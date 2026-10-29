@@ -148,7 +148,7 @@ struct LimitsSettingsView: View {
     @ViewBuilder
     private func providerIcon(id: String) -> some View {
         switch id {
-        case "cursor", "kimi", "kiro", "grok", "copilot", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse":
+        case "cursor", "kimi", "kiro", "grok", "copilot", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao":
             let filename: String = {
                 switch id {
                 case "cursor": return "cursor.svg"
@@ -167,6 +167,7 @@ struct LimitsSettingsView: View {
                 case "workbuddyAi": return "codebuddy.svg"
                 case "deepseek": return "deepseek.svg"
                 case "muse": return "muse.svg"
+                case "doubao": return "doubao.svg"
                 default: return "copilot.svg"
                 }
             }()
