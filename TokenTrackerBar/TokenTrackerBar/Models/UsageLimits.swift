@@ -22,11 +22,12 @@ struct UsageLimitsResponse: Codable, Equatable {
     let workbuddy: WorkbuddyLimits?
     let workbuddyAi: WorkbuddyLimits?
     let deepseek: DeepseekLimits?
+    let doubao: DoubaoLimits?
     var customCredits: ThreeWindowLimits?
 
     enum CodingKeys: String, CodingKey {
         case fetchedAt = "fetched_at"
-        case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi
+        case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, doubao
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
         case deepseek, customCredits
@@ -737,6 +738,7 @@ struct ThreeWindowLimits: Codable, Equatable {
 
 typealias CodingPlanLimits = ThreeWindowLimits
 typealias AgentPlanLimits = ThreeWindowLimits
+typealias DoubaoLimits = ThreeWindowLimits
 
 /// One WorkBuddy edition's credits (China and AI each publish their own row).
 /// The plan window is the subscription's base credits with its cycle reset;
@@ -990,6 +992,7 @@ extension UsageLimitsResponse {
             (workbuddy?.configured ?? false, workbuddy?.error),
             (workbuddyAi?.configured ?? false, workbuddyAi?.error),
             (deepseek?.configured ?? false, deepseek?.error),
+            (doubao?.configured ?? false, doubao?.error),
             (customCredits?.configured ?? false, customCredits?.error),
         ]
         return providers.contains { $0.0 && $0.1 == nil }
@@ -1037,6 +1040,7 @@ extension UsageLimitsResponse {
             workbuddy: workbuddy,
             workbuddyAi: workbuddyAi,
             deepseek: deepseek,
+            doubao: doubao,
             customCredits: customCredits
         )
     }
