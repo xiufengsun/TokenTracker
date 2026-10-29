@@ -38,6 +38,7 @@ const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
 const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
+const { fetchDoubaoLimits } = require("./doubao-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
@@ -1089,7 +1090,7 @@ const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
   "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
-  "workbuddy", "workbuddyAi", "deepseek", "customCredits",
+  "workbuddy", "workbuddyAi", "deepseek", "doubao", "customCredits",
 ]);
 
 // Normalize a caller-supplied hidden-provider list (array, Set, or
@@ -4722,7 +4723,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, doubao, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4952,6 +4953,14 @@ async function fetchUsageLimitsUncached({
         persistCache: cacheGeneration === usageLimitsCacheGeneration,
       }),
       "DeepSeek",
+      providerTimeoutMs,
+    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    // Doubao (豆包): subscription credits windows from Doubao's web endpoints,
+    // keyed by the desktop app's local session (DOUBAO_COOKIE env or decrypted
+    // Chromium cookies). Limits-only — Doubao exposes no token accounting.
+    hiddenSet.has("doubao") ? hiddenSentinel : withProviderTimeout(
+      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs }),
+      "Doubao",
       providerTimeoutMs,
     ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
@@ -5475,6 +5484,7 @@ async function fetchUsageLimitsUncached({
     // stamps cached_at/stale on both its live and last-good paths, so pass it
     // through verbatim like grok.
     deepseek,
+    doubao: withPlanLabel(doubao, doubao?.plan_label, "Doubao"),
     customCredits,
   };
 
@@ -5676,6 +5686,7 @@ module.exports = {
   fetchCommandcodeLimits,
   fetchQoderLimits,
   fetchQoderCnLimits,
+  readMacosKeychainGenericPasswordAsync,
   fetchWorkbuddyLimits,
   fetchWorkbuddyAiLimits,
   withWorkbuddyProviderTimeout,
