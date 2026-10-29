@@ -154,6 +154,7 @@ describe("useLimitsDisplayPrefs", () => {
         "deepseek",
         "customCredits",
         "devin",
+        "doubao",
         "gemini",
         "workbuddy",
         "workbuddyAi",
