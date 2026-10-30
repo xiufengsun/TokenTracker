@@ -38,7 +38,7 @@ const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
 const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
-const { fetchDoubaoLimits } = require("./doubao-limits");
+const { fetchDoubaoLimits, readDoubaoLimitsFallback } = require("./doubao-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
@@ -4962,7 +4962,13 @@ async function fetchUsageLimitsUncached({
       fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs }),
       "Doubao",
       providerTimeoutMs,
-    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    ).catch(async (reason) => {
+      // The timeout race discards fetchDoubaoLimits' own cache fallback, so
+      // re-serve it here (readDoubaoLimitsFallback binds it to the active
+      // session); otherwise the error result keeps the section actionable.
+      const cached = await readDoubaoLimitsFallback({ home, env, platform, securityRunner, nowMs });
+      return cached || { configured: true, error: reason?.message || "Unknown error" };
+    }),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
       config: customCreditsConfig, fetchImpl: providerFetch, nowMs: injectedNowMs,
     }),
