@@ -346,6 +346,23 @@ function sessionModelPricing(record, row) {
   return getModelPricingInfo(row.model, { ...row, source: record.source, at });
 }
 
+// Whether tokens of a model row went unpriced. The rate card above speaks for
+// the largest share only; the cost is complete only if every share has a
+// price, each judged by its own source — a few tokens of an unknown model on
+// the API beside a Copilot bulk are still a gap in the estimate. This follows
+// computeRowCost: a share by its own source, what the shares leave over by the
+// record's, and a row without shares as a whole, gateway parts included.
+function sessionRowHasUnpricedUsage(record, row) {
+  if (finite(row.total_tokens) <= 0) return false;
+  const routed = routedBackendParts(row);
+  if (routed.length === 0) return sessionModelPricing(record, row).status === "unpriced";
+  const at = record.started_at || record.ended_at;
+  const priced = (source) => getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source, at }).status !== "unpriced";
+  const attributed = routed.reduce((sum, part) => sum + finite(part.total_tokens), 0);
+  return (attributed < finite(row.total_tokens) && !priced(record.source))
+    || routed.some((part) => finite(part.total_tokens) > 0 && !priced(part.source));
+}
+
 function repriceSessionRecord(record) {
   if (Array.isArray(record.usage_buckets)) {
     // A router agent's bucket names the backend its minute went through, which
@@ -360,7 +377,7 @@ function repriceSessionRecord(record) {
     for (const row of modelUsage) {
       row.cost_usd = sessionModelCost(record, row);
       row.pricing = sessionModelPricing(record, row);
-      if (row.total_tokens > 0 && row.pricing.status === "unpriced") hasUnpricedUsage = true;
+      if (sessionRowHasUnpricedUsage(record, row)) hasUnpricedUsage = true;
     }
     record.model_usage = modelUsage;
     record.model = modelUsage.length > 1 ? "mixed" : modelUsage[0].model;
@@ -2833,9 +2850,13 @@ function scopeSessionUsage(row, from, to, context) {
     mergeUsageMetadata(model, bucket);
     // A router agent's bucket is one backend's minute: the rebuilt row gets
     // that backend's share, so the range is billed by backend as the whole
-    // session is.
+    // session is. The share keeps the bucket's own total, which the model row
+    // above was summed with: a pi total can carry reasoning tokens that
+    // tokenTotals leaves out of its sum.
     if (typeof bucket.source === "string" && bucket.source) {
-      mergeBackendUsage(model, { backend_usage: [{ backend: bucket.backend, source: bucket.source, ...tokenTotals(bucket) }] });
+      mergeBackendUsage(model, { backend_usage: [
+        { backend: bucket.backend, source: bucket.source, ...tokenTotals(bucket), total_tokens: finite(bucket.total_tokens) },
+      ] });
     }
     if (!bucket.usage_events) model.usage_events += 1;
     byModel.set(modelName, model);

@@ -277,6 +277,52 @@ test("pi bills a date range by the backend that range went through", async (t) =
   assert.equal(secondDay.model_usage[0].pricing.source, "subscription");
 });
 
+test("pi keeps a total that carries reasoning tokens whole when a date range rebuilds the shares", async (t) => {
+  // pi's totalTokens already contains its reasoning tokens. The minute bucket
+  // stores that total; a range view that rebuilt the share from the other
+  // columns would come up four tokens short, and bill them a second time as
+  // a remainder at the record's source.
+  const home = fixture(t);
+  const turn = assistant({ id: "r1", provider: "github-copilot", input: 10, output: 5, totalTokens: 19 });
+  turn.message.usage.reasoningTokens = 4;
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [header(), turn]);
+  const row = await scanPiSession(file);
+  assert.equal(row.total_tokens, 19);
+  assert.deepEqual(shares(row.model_usage[0]), [["github-copilot", "pi-github-copilot", 19]]);
+
+  const scoped = listSessionsForBrowser([row], { from: "2026-10-10", to: "2026-10-10" }).sessions[0];
+  assert.equal(scoped.total_tokens, 19);
+  assert.deepEqual(shares(scoped.model_usage[0]), [["github-copilot", "pi-github-copilot", 19]]);
+  assert.equal(scoped.model_usage[0].pricing.source, "subscription");
+  assert.equal(scoped.cost_usd, 0);
+  assert.equal(scoped.cost_is_partial, false);
+});
+
+test("pi marks a session's cost as a lower bound when any routed share has no price", async (t) => {
+  // Most of an unknown model's tokens through Copilot, which prices anything
+  // at nothing, and a few through the API, where an unknown model has no rate.
+  // The rate card speaks for the bulk; the estimate is still incomplete.
+  const home = fixture(t);
+  const lines = (model) => [
+    header(),
+    assistant({ id: "u1", model, provider: "anthropic", input: 40, output: 0, totalTokens: 40 }),
+    assistant({ id: "u2", model, provider: "github-copilot", input: 60, output: 0, totalTokens: 60, time: T0 + 2000 }),
+  ];
+  const unknown = await scanPiSession(writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, lines("mystery-model-9")));
+  assert.deepEqual(shares(unknown.model_usage[0]), [
+    ["anthropic", "pi-anthropic", 40],
+    ["github-copilot", "pi-github-copilot", 60],
+  ]);
+  assert.equal(unknown.model_usage[0].pricing.status, "free");
+  assert.equal(unknown.cost_usd, 0);
+  assert.equal(unknown.cost_is_partial, true);
+
+  // The same two turns of a model the API does price: complete.
+  const known = await scanPiSession(writeSession(home, `2026-10-10T13-00-00-000Z_${SESSION_ID}.jsonl`, lines("claude-sonnet-4-5")));
+  assert.equal(known.model_usage[0].pricing.status, "free");
+  assert.equal(known.cost_is_partial, false);
+});
+
 test("pi backend shares survive the sidecar and price the same on the way back", async (t) => {
   const home = fixture(t);
   writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
