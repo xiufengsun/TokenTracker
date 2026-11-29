@@ -97,6 +97,7 @@ const PROVIDER_COLORS = {
   ANYTHINGLLM: "var(--provider-anythingllm)", // AnythingLLM primary cyan
   LMSTUDIO: "var(--provider-lmstudio)", // LM Studio icon gradient lead
   OLLAMA: "var(--provider-ollama)", // Ollama neutral gray
+  MLX: "var(--provider-mlx)", // Apple MLX dark slate
   UNSLOTH: "var(--provider-unsloth)",  // Unsloth green
 };
 

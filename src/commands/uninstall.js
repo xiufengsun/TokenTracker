@@ -132,6 +132,14 @@ async function cmdUninstall(argv) {
   const openclawHookRemove = await removeOpenclawHookConfig({ home, trackerDir, env: process.env });
   const grokHookRemove = await removeGrokHook({ home, trackerDir, env: process.env });
   const ompHookRemove = await removeOmpHook({ home, trackerDir, env: process.env });
+  {
+    const { findMlxSitePackages, removeMlxHook } = require("../lib/mlx-hook");
+    for (const env of findMlxSitePackages({ home })) {
+      try {
+        removeMlxHook(env);
+      } catch (_e) {}
+    }
+  }
 
   // Remove installed notify handler.
   await fs.unlink(notifyPath).catch(() => {});

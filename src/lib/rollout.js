@@ -15207,19 +15207,18 @@ async function parseUnslothIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Ollama (via the TokenTracker proxy, src/lib/ollama-proxy.js)
+// Usage ledgers written by TokenTracker itself for runtimes that keep no
+// history: Ollama (proxy, src/lib/ollama-proxy.js -> ollama-usage.jsonl) and
+// MLX-LM (Python hook, src/lib/mlx-hook.js -> mlx-usage.jsonl).
 //
-// Data: ~/.tokentracker/tracker/ollama-usage.jsonl, append-only, one line per
-// response: { at, model, input_tokens, output_tokens, endpoint }. Ollama keeps
-// no history itself, so only traffic relayed by the proxy is counted.
-// Cursor = byte offset + inode; a replaced/truncated file restarts at 0.
+// Append-only, one line per response: { at, model, input_tokens,
+// output_tokens, endpoint }. Cursor = byte offset + inode; a replaced or
+// truncated file restarts at 0.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const OLLAMA_SOURCE = "ollama";
-
-async function parseOllamaIncremental({ ledgerPath, cursors, queuePath, onProgress } = {}) {
+async function parseUsageLedgerIncremental({ source, ledgerPath, cursors, queuePath, onProgress } = {}) {
   await ensureDir(path.dirname(queuePath));
-  const prior = cursors.ollama && typeof cursors.ollama === "object" ? cursors.ollama : {};
+  const prior = cursors[source] && typeof cursors[source] === "object" ? cursors[source] : {};
   let stat = null;
   try {
     stat = fssync.statSync(ledgerPath);
@@ -15259,8 +15258,8 @@ async function parseOllamaIncremental({ ledgerPath, cursors, queuePath, onProgre
     const bucketStart = row && typeof row.at === "string" ? toUtcHalfHourStart(row.at) : null;
     const model = row && typeof row.model === "string" ? row.model.trim() : "";
     if (totals && bucketStart && model) {
-      addTotals(getHourlyBucket(hourlyState, OLLAMA_SOURCE, model, bucketStart).totals, totals);
-      touchedBuckets.add(bucketKey(OLLAMA_SOURCE, model, bucketStart));
+      addTotals(getHourlyBucket(hourlyState, source, model, bucketStart).totals, totals);
+      touchedBuckets.add(bucketKey(source, model, bucketStart));
       eventsAggregated += 1;
     }
     if (cb) {
@@ -15272,8 +15271,16 @@ async function parseOllamaIncremental({ ledgerPath, cursors, queuePath, onProgre
   const updatedAt = new Date().toISOString();
   hourlyState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
-  cursors.ollama = { inode: stat.ino, offset: start + consumed, updatedAt };
+  cursors[source] = { inode: stat.ino, offset: start + consumed, updatedAt };
   return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+
+function parseOllamaIncremental(options) {
+  return parseUsageLedgerIncremental({ ...options, source: "ollama" });
+}
+
+function parseMlxIncremental(options) {
+  return parseUsageLedgerIncremental({ ...options, source: "mlx" });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -27190,6 +27197,7 @@ module.exports = {
   normalizeUnslothUsageRow,
   parseUnslothIncremental,
   parseOllamaIncremental,
+  parseMlxIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmTimestamp,
   readAnythingllmUsageRows,

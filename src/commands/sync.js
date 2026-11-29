@@ -142,6 +142,7 @@ const {
   resolveUnslothDbPath,
   parseUnslothIncremental,
   parseOllamaIncremental,
+  parseMlxIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmIncremental,
   resolveDevinDbPath,
@@ -207,6 +208,7 @@ const {
 } = require("../lib/cursor-store");
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
 const { resolveOllamaLedgerPath } = require("../lib/ollama-proxy");
+const { resolveMlxLedgerPath } = require("../lib/mlx-hook");
 const { readCloudSyncEnabled } = require("../lib/cloud-sync-prefs");
 const {
   appendUniqueDirs,
@@ -402,6 +404,7 @@ const AUTO_SYNC_SOURCES = new Set([
   "roocode",
   "trae-cn",
   "trae",
+  "mlx",
   "ollama",
   "unsloth",
   "workbuddy",
@@ -1998,6 +2001,24 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // MLX-LM keeps no history; the TokenTracker Python hook writes this ledger.
+    let mlxResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (sourceAllowed("mlx")) {
+      const mlxLedgerPath = resolveMlxLedgerPath(trackerDir);
+      if (fssync.existsSync(mlxLedgerPath)) {
+        try {
+          mlxResult = await parseMlxIncremental({
+            ledgerPath: mlxLedgerPath,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("MLX"),
+          });
+        } catch (err) {
+          warnProviderParseFailure("MLX", err, opts);
+        }
+      }
+    }
+
     let opensquillaResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opensquilla")) {
       const opensquillaDbPaths = resolveOpenSquillaDbPaths(process.env)
@@ -3551,6 +3572,7 @@ async function cmdSync(argv, context = {}) {
       lmstudioResult.recordsProcessed +
       unslothResult.recordsProcessed +
       ollamaResult.recordsProcessed +
+      mlxResult.recordsProcessed +
       opensquillaResult.recordsProcessed +
       anythingllmResult.recordsProcessed +
       devinResult.recordsProcessed +
@@ -3601,6 +3623,7 @@ async function cmdSync(argv, context = {}) {
       lmstudioResult.bucketsQueued +
       unslothResult.bucketsQueued +
       ollamaResult.bucketsQueued +
+      mlxResult.bucketsQueued +
       opensquillaResult.bucketsQueued +
       anythingllmResult.bucketsQueued +
       devinResult.bucketsQueued +
