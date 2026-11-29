@@ -5,7 +5,9 @@ const { ensureDir, readJson, writeJson } = require("./fs");
 const { buildNotifyCommand, notifyIdentity } = require("./notify-command");
 
 const DEFAULT_EVENT = "SessionEnd";
-const CLAUDE_USAGE_EVENTS = ["SessionStart", "Stop", DEFAULT_EVENT];
+// UserPromptSubmit marks a turn as started so the desktop pet can animate while Claude works;
+// PreToolUse lets its bubble name the kind of tool in use (tool name only, never its input).
+const CLAUDE_USAGE_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", DEFAULT_EVENT];
 
 async function upsertClaudeHook({ settingsPath, hookCommand, event = DEFAULT_EVENT }) {
   return upsertClaudeHooks({ settingsPath, hookCommand, events: [event] });

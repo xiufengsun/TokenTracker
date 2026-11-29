@@ -1542,15 +1542,54 @@ if (debugEnabled) {
 }
 
 // Capture before the throttle and before spawning sync. Never persist stdin.
+let hookEvent = null;
 if (source === 'claude') {
-  try { captureClaudeBackend(trackerDir, JSON.parse(fs.readFileSync(0, 'utf8'))); } catch (_) {}
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch (_) {}
+  if (payload) {
+    hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
+    try { captureClaudeBackend(trackerDir, payload); } catch (_) {}
+    try { recordAgentActivity(payload.session_id, hookEvent, payload.tool_name); } catch (_) {}
+  }
+}
+
+// Live "agent is working" state for the desktop pet: session id -> active flag,
+// current tool name and timestamp only (no prompt, no tool input, no cwd).
+// Atomic replace so watchers never see a half-written file.
+function recordAgentActivity(sessionId, event, toolName) {
+  if (!event) return;
+  const activityPath = path.join(trackerDir, 'agent-activity.json');
+  let sessions = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(activityPath, 'utf8'));
+    if (parsed && parsed.sessions && typeof parsed.sessions === 'object') sessions = parsed.sessions;
+  } catch (_) {}
+  const now = Date.now();
+  for (const key of Object.keys(sessions)) {
+    const at = Date.parse(sessions[key] && sessions[key].at);
+    if (!(now - at < 3_600_000)) delete sessions[key];
+  }
+  const entry = {
+    source,
+    active: event === 'UserPromptSubmit' || event === 'PreToolUse',
+    at: new Date(now).toISOString()
+  };
+  if (event === 'PreToolUse' && typeof toolName === 'string') {
+    // MCP tool names embed server names; keep only the generic kind.
+    const tool = toolName.startsWith('mcp__') ? 'mcp' : toolName;
+    if (/^[A-Za-z0-9_.:-]{1,64}$/.test(tool)) entry.tool = tool;
+  }
+  sessions[String(sessionId || 'default')] = entry;
+  const tmpPath = activityPath + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, sessions }), 'utf8');
+  fs.renameSync(tmpPath, activityPath);
 }
 ${backendFromUrl.toString()}
 ${hashClaudeRange.toString()}
 ${captureClaudeBackend.toString()}
 
-// Throttle spawn: at most once per 20 seconds.
-try {
+// Throttle spawn: at most once per 20 seconds. A prompt submit or tool start has no usage yet.
+if (hookEvent !== 'UserPromptSubmit' && hookEvent !== 'PreToolUse') try {
     const throttlePath = path.join(trackerDir, 'sync.throttle');
     const now = Date.now();
     let last = 0;

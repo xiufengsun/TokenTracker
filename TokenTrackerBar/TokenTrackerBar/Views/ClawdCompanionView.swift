@@ -109,6 +109,12 @@ struct ClawdCompanionView: View {
             }
             lastTokens = newTokens
         }
+        .onChange(of: viewModel.isAgentWorking) { working in
+            // A working agent counts as life: wake the pet and re-arm its idle timer.
+            guard working else { return }
+            if petState.sleepState != nil { petState.sleepState = nil }
+            onKeepActive?()
+        }
         .onChange(of: viewModel.isSyncing) { syncing in
             if !syncing {
                 if viewModel.todayTokens <= lastTokens {
@@ -262,7 +268,7 @@ struct ClawdCompanionView: View {
     /// The floating bubble is shown while hovering (precise data) or briefly after a tap —
     /// but only when enough of the pet is on-screen (not edge-tucked or dragging off).
     private var floatingBubbleVisible: Bool {
-        (hoveringCharacter || floatingBubbleShown || modelStatusText != nil)
+        (hoveringCharacter || floatingBubbleShown || modelStatusText != nil || agentStatusText != nil)
             && petState.bubbleAllowed
     }
 
@@ -1328,6 +1334,8 @@ struct ClawdCompanionView: View {
             if viewModel.error != nil { return .error }
             if viewModel.isSyncing { return .workingTyping }
             if modelStatusText != nil { return .happy }
+            if viewModel.activeAgentSessions > 1 { return .workingJuggling }
+            if viewModel.isAgentWorking { return .workingTyping }
             if viewModel.isLoading { return .workingThinking }
             if viewModel.todayTokens == 0 { return .sleeping }
             return idleVariant
@@ -1335,7 +1343,7 @@ struct ClawdCompanionView: View {
 
         // 1.5. Idle-timer sleep/wake override — but never mask an active
         //      working/error/disconnected state (the pet shouldn't doze mid-sync).
-        let isBusy = rawState == .workingTyping || rawState == .happy ||
+        let isBusy = rawState == .workingTyping || rawState == .workingJuggling || rawState == .happy ||
             rawState == .disconnected || rawState == .error
         if let sleepState = petState.sleepState, !isBusy {
             if petState.isTucked {
@@ -1458,7 +1466,14 @@ struct ClawdCompanionView: View {
             }
             if let usage { return usage }
         }
+        if let agentStatusText { return agentStatusText }
         return currentQuip
+    }
+
+    /// What the working agent is doing, from Claude Code hooks (tool kind only).
+    private var agentStatusText: String? {
+        guard viewModel.activeAgentSessions > 0 else { return nil }
+        return Strings.agentActivity(tool: viewModel.agentTool, sessions: viewModel.activeAgentSessions)
     }
 
     private struct PetLimitReading {
