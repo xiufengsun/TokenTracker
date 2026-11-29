@@ -944,6 +944,7 @@ settings.appearance.language.traditional_chinese,ui,SettingsPage,SettingsPage,la
 settings.appearance.language.japanese,ui,SettingsPage,SettingsPage,language_japanese,Japanese,,active
 settings.appearance.language.korean,ui,SettingsPage,SettingsPage,language_korean,Korean,,active
 settings.appearance.language.german,ui,SettingsPage,SettingsPage,language_german,German,,active
+settings.appearance.language.french,ui,SettingsPage,SettingsPage,language_french,French,,active
 dashboard.context_breakdown.heading,dashboard,DashboardPage,UsageOverview,heading,"Context Breakdown",,active
 dashboard.context_breakdown.heading_claude,dashboard,DashboardPage,UsageOverview,heading_claude,"Claude Context Breakdown",,active
 dashboard.context_breakdown.heading_codex,dashboard,DashboardPage,UsageOverview,heading_codex,"Codex Context Breakdown",,active
