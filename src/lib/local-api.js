@@ -23,6 +23,7 @@ const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id")
 const { functionUrlFor, fetchFunctionResponse } = require("./function-url");
 const { createCloudDeviceTokenStore } = require("./cloud-device-token");
 const { parseBearerToken } = require("./bearer-token");
+const { t3QuotaSourceConfig, isT3QuotaAuthorized, buildT3QuotaResponse } = require("./t3-quota-source");
 const { writeJsonAtomicSync } = require("./atomic-json");
 const { negotiateEncoding } = require("./accept-encoding");
 const { createLocalUsageTransfer, MAX_BYTES: LOCAL_USAGE_MAX_BYTES } = require("./local-usage-transfer");
@@ -1440,6 +1441,7 @@ function buildProxyHeaders(headers) {
 // ---------------------------------------------------------------------------
 
 function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null }) {
+  const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
     identity: () => ({ id: getOrCreateMachineId(qp), name: getSystemDeviceName(), platform: process.platform }) });
@@ -3281,12 +3283,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const afterBuildCacheKey = sessionsResponseCacheKey(cacheParams);
         const body = JSON.stringify({ from, to, ...result });
         const afterSerializeCacheKey = sessionsResponseCacheKey(cacheParams);
-        const incomplete = Boolean(sessions.sidecarReadFailed) ||
-          (Array.isArray(sessions.incompleteDirs) && sessions.incompleteDirs.length > 0) ||
-          result.skipped_files !== 0;
         const cacheable = Boolean(afterBuildCacheKey) &&
           afterBuildCacheKey === afterSerializeCacheKey &&
-          !incomplete;
+          result.data_health.status !== "partial";
         const entry = rememberSessionsResponse(cacheable ? afterBuildCacheKey : null, Buffer.from(body));
         await sendSessionsResponse(req, res, entry);
       } catch (error) {
@@ -3635,6 +3634,42 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, result);
       } catch {
         json(res, { error: "Could not update the Cursor connection" }, 500);
+      }
+      return true;
+    }
+
+    if (p === "/functions/tokentracker-custom-credits-config") {
+      if (!isAuthorizedLocalMutation(req)) {
+        json(res, { error: "Unauthorized" }, 401);
+        return true;
+      }
+      const config = require("./custom-credits");
+      const options = { trackerDir: trackerDataDir };
+      const method = String(req.method || "GET").toUpperCase();
+      try {
+        if (method === "GET") {
+          json(res, config.publicConfig(config.readConfig(options)));
+          return true;
+        }
+        let result;
+        if (method === "PUT") {
+          let body;
+          try { body = await readJsonBody(req); } catch {
+            json(res, { error: "Invalid JSON body" }, 400);
+            return true;
+          }
+          result = config.saveConfig(options, body);
+        } else if (method === "DELETE") {
+          result = config.clearConfig(options);
+        } else {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        require("./usage-limits").resetUsageLimitsCache({ invalidateInFlight: true });
+        json(res, result);
+      } catch (error) {
+        if (error instanceof config.ConfigError) json(res, { error: error.message }, 400);
+        else json(res, { error: "Could not access custom credit settings." }, 500);
       }
       return true;
     }
@@ -4230,6 +4265,35 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    if (p === "/functions/tokentracker-t3-quota") {
+      if (!t3QuotaSource) {
+        json(res, { error: "Quota source is disabled" }, 404);
+      } else if (req.method !== "GET") {
+        res.setHeader("Allow", "GET");
+        json(res, { error: "Method Not Allowed" }, 405);
+      } else if (!isT3QuotaAuthorized(req.headers?.authorization, t3QuotaSource)) {
+        json(res, { error: "Unauthorized" }, 401);
+      } else {
+        try {
+          const { getUsageLimits, USAGE_LIMITS_PROVIDER_IDS } = require("./usage-limits");
+          const snapshot = await getUsageLimits({
+            home: os.homedir(),
+            trackerDir: trackerDataDir,
+            env: process.env,
+            platform: process.platform,
+            hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "kimi"),
+            providerTimeoutMs: 6500,
+          });
+          const report = buildT3QuotaResponse(snapshot.kimi, t3QuotaSource.providerInstanceId);
+          if (report) json(res, report);
+          else json(res, { error: "Fresh Kimi quota unavailable" }, 503);
+        } catch {
+          json(res, { error: "Fresh Kimi quota unavailable" }, 503);
+        }
+      }
+      return true;
+    }
+
     // --- usage-limits ---
     if (p === "/functions/tokentracker-usage-limits") {
       const { getUsageLimits, resetUsageLimitsCache, normalizeHiddenProviders } = require("./usage-limits");
@@ -4268,6 +4332,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           // cooldown) — an explicit user refresh should hit upstream.
           forceRefresh,
           devinEnabled,
+          // Legacy unauthenticated readers can still fetch public provider
+          // rows, but cannot read the custom gateway config or poll its API.
+          allowCustomCredits: localAuthorized,
           hiddenProviders,
         });
         json(res, data);

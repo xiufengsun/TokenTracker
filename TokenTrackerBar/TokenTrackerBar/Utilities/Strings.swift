@@ -31,6 +31,8 @@ enum Strings {
     static var serverStarting: String { t("Starting TokenTracker", "正在启动 TokenTracker", "正在啟動 TokenTracker", "TokenTracker を起動中", "TokenTracker 시작 중") }
     static var serverPreparing: String { t("This usually takes a few seconds.", "通常只需要几秒钟。", "通常只需要幾秒鐘。", "通常は数秒で完了します。", "보통 몇 초 정도 걸립니다.") }
     static var loadingData: String { t("Loading data…", "正在加载数据…", "正在載入資料…", "データを読み込み中…", "데이터 불러오는 중…") }
+    static var localUsage: String { t("Local usage", "本机用量", "本機用量", "このMacの使用量", "이 Mac 사용량") }
+    static var localUsageUnavailable: String { t("Local usage unavailable", "暂时无法读取本机用量", "暫時無法讀取本機用量", "このMacの使用量を取得できません", "이 Mac 사용량을 불러올 수 없음") }
     static var noData: String { t("No data", "暂无数据", "暫無資料", "データなし", "데이터 없음") }
     static var retryButton: String { t("Retry", "重试", "重試", "再試行", "다시 시도") }
     static var openDashboard: String { t("Open Dashboard", "打开仪表盘", "開啟儀表盤", "ダッシュボードを開く", "대시보드 열기") }
@@ -67,6 +69,15 @@ enum Strings {
     static var cursorAutoLabel: String { t("Auto", "自动", "自動", "自動", "자동") }
     static var cursorGrokBotLabel: String { t("Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot") }
     static var codexCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧") }
+
+    static var customCreditsTitle: String { t("Custom credits", "自定义服务额度", "自訂服務額度", "カスタムサービスのクレジット", "사용자 지정 서비스 크레딧") }
+    static func derivedCreditPeriod(_ period: String) -> String {
+        t("\(period) est.", "\(period)·折算", "\(period)·折算", "\(period)・換算", "\(period) 환산")
+    }
+
+    static var dailyCreditBudgetExplanation: String {
+        t("Budget = daily limit × calendar days.", "预算按日限额乘以该周期天数折算。", "預算按日限額乘以該週期天數折算。", "日額上限に期間の日数を掛けた予算です。", "일일 한도에 해당 기간의 일수를 곱한 예산입니다.")
+    }
 
     static func limitCreditsDetail(used: Double, total: Double, remaining: Double) -> String {
         let formatter = NumberFormatter()
@@ -325,6 +336,7 @@ enum Strings {
     static var menuAbout: String { t("About TokenTracker", "关于 TokenTracker", "關於 TokenTracker", "TokenTracker について", "TokenTracker 정보") }
 
     static var menuHelp: String { t("TokenTracker Help", "TokenTracker 帮助", "TokenTracker 說明", "TokenTracker ヘルプ", "TokenTracker 도움말") }
+    static var menuSilentStart: String { t("Silent Start", "静默启动", "Silent Start", "Silent Start", "Silent Start") }
     static var menuLaunchAtLogin: String { t("Launch at Login", "登录时启动", "登入時啟動", "ログイン時に起動", "로그인 시 실행") }
     static var menuStarOnGitHub: String { t("★ Star on GitHub", "★ 在 GitHub 上标星", "★ 在 GitHub 上標星", "★ GitHub でスターを付ける", "★ GitHub에서 스타하기") }
     static var menuShowStats: String { t("Show Numeric Values", "显示数值", "顯示數值", "数値の表示", "수치 표시") }
