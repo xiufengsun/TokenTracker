@@ -15207,6 +15207,76 @@ async function parseUnslothIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Ollama (via the TokenTracker proxy, src/lib/ollama-proxy.js)
+//
+// Data: ~/.tokentracker/tracker/ollama-usage.jsonl, append-only, one line per
+// response: { at, model, input_tokens, output_tokens, endpoint }. Ollama keeps
+// no history itself, so only traffic relayed by the proxy is counted.
+// Cursor = byte offset + inode; a replaced/truncated file restarts at 0.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const OLLAMA_SOURCE = "ollama";
+
+async function parseOllamaIncremental({ ledgerPath, cursors, queuePath, onProgress } = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const prior = cursors.ollama && typeof cursors.ollama === "object" ? cursors.ollama : {};
+  let stat = null;
+  try {
+    stat = fssync.statSync(ledgerPath);
+  } catch (_e) {}
+  if (!stat) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  const sameFile = prior.inode === stat.ino && Number(prior.offset) <= stat.size;
+  const start = sameFile ? Number(prior.offset) || 0 : 0;
+  if (start >= stat.size) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+
+  const fd = fssync.openSync(ledgerPath, "r");
+  let text;
+  try {
+    const buffer = Buffer.alloc(stat.size - start);
+    fssync.readSync(fd, buffer, 0, buffer.length, start);
+    text = buffer.toString("utf8");
+  } finally {
+    fssync.closeSync(fd);
+  }
+  // Only consume complete lines; a line still being appended waits for next sync.
+  const lastNewline = text.lastIndexOf("\n");
+  if (lastNewline < 0) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  const consumed = Buffer.byteLength(text.slice(0, lastNewline + 1), "utf8");
+  const lines = text.slice(0, lastNewline).split("\n");
+
+  const hourlyState = normalizeHourlyState(cursors?.hourly);
+  const touchedBuckets = new Set();
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+  for (let index = 0; index < lines.length; index++) {
+    recordsProcessed += 1;
+    let row = null;
+    try {
+      row = JSON.parse(lines[index]);
+    } catch (_e) {}
+    const totals = row ? normalizeLocalStudioTokens(row) : null;
+    const bucketStart = row && typeof row.at === "string" ? toUtcHalfHourStart(row.at) : null;
+    const model = row && typeof row.model === "string" ? row.model.trim() : "";
+    if (totals && bucketStart && model) {
+      addTotals(getHourlyBucket(hourlyState, OLLAMA_SOURCE, model, bucketStart).totals, totals);
+      touchedBuckets.add(bucketKey(OLLAMA_SOURCE, model, bucketStart));
+      eventsAggregated += 1;
+    }
+    if (cb) {
+      cb({ index: index + 1, total: lines.length, recordsProcessed, eventsAggregated, bucketsQueued: touchedBuckets.size });
+    }
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets });
+  const updatedAt = new Date().toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.ollama = { inode: stat.ino, offset: start + consumed, updatedAt };
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // AnythingLLM Desktop (Mintplex Labs)
 //
 // Data: SQLite at
@@ -27119,6 +27189,7 @@ module.exports = {
   readUnslothUsageRows,
   normalizeUnslothUsageRow,
   parseUnslothIncremental,
+  parseOllamaIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmTimestamp,
   readAnythingllmUsageRows,

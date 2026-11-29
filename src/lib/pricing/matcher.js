@@ -391,7 +391,9 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   // or Batch/Flex delivery exclusions that run later in this function.
   const unpricedByNormalizer =
     lookupModel === "__tokentracker_unpriced_unsloth_model__" ||
-    (sourceKey === "unsloth" && (rawLower.startsWith("local/") || rawLower.startsWith("unpriced/")));
+    (sourceKey === "unsloth" && (rawLower.startsWith("local/") || rawLower.startsWith("unpriced/"))) ||
+    // Ollama runs models locally (cloud models are a flat subscription): never per-token.
+    sourceKey === "ollama";
   const clineGateway =
     sourceKey === "cline" &&
     (/(?:^|\/)cline-(?:free|pass)\//.test(rawLower) ||

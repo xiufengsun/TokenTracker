@@ -96,6 +96,7 @@ const PROVIDER_COLORS = {
   ZCODE: "#14b8a6",        // teal-500 (Z.ai / GLM — distinct from the blues)
   ANYTHINGLLM: "var(--provider-anythingllm)", // AnythingLLM primary cyan
   LMSTUDIO: "var(--provider-lmstudio)", // LM Studio icon gradient lead
+  OLLAMA: "var(--provider-ollama)", // Ollama neutral gray
   UNSLOTH: "var(--provider-unsloth)",  // Unsloth green
 };
 
