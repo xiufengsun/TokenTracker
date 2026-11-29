@@ -296,7 +296,7 @@ TokenTracker は使用量データをローカルで処理します。プロン�
 | `CODEX_HOME` | Codex CLI ディレクトリの上書き | `~/.codex` |
 | `TOKENTRACKER_ACODE_HOME` | AStudio ディレクトリの上書き | `~/.acode` |
 | `GEMINI_HOME` | Gemini CLI ディレクトリの上書き | `~/.gemini` |
-| `TOKENTRACKER_T3_HOME` | Antigravity (`agy`) プロファイルの自動検出に使う T3 Code 状態ディレクトリの上書き | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | Antigravity (`agy`) プロファイルの自動検出に使う T3 Code 状態ディレクトリの上書き。未設定の場合は T3 Code 自身の `T3CODE_HOME` を使う | `~/.t3`、または `$T3CODE_HOME` |
 
 ---
 

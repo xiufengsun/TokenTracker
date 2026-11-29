@@ -296,7 +296,7 @@ TokenTracker는 사용량 데이터를 로컬에서 처리합니다. 프롬프�
 | `CODEX_HOME` | Codex CLI 디렉토리 오버라이드 | `~/.codex` |
 | `TOKENTRACKER_ACODE_HOME` | AStudio 디렉토리 오버라이드 | `~/.acode` |
 | `GEMINI_HOME` | Gemini CLI 디렉토리 오버라이드 | `~/.gemini` |
-| `TOKENTRACKER_T3_HOME` | Antigravity(`agy`) 프로필을 자동 검색할 T3 Code 상태 디렉터리 재정의 | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | Antigravity(`agy`) 프로필을 자동 검색할 T3 Code 상태 디렉터리 재정의. 설정하지 않으면 T3 Code 자체의 `T3CODE_HOME`을 따름 | `~/.t3` 또는 `$T3CODE_HOME` |
 
 ---
 
