@@ -1,3 +1,5 @@
+-- Numbered 0055 so this filename stays unique on production D1, which already
+-- applied a different 0045_report_session_day.sql plus 0046-0054.
 -- Snapshot writes after a device reset were blocked for the whole time
 -- status stayed 'reset'. Clients only complete after a fully acknowledged
 -- re-upload, so a dropped session left the user off every public board.

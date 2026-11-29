@@ -8,7 +8,7 @@ import resets from "../../migrations/0011_device_resets.sql?raw";
 import rollups from "../../migrations/0032_report_rollup.sql?raw";
 import reports from "../../migrations/0030_public_reports.sql?raw";
 import guards from "../../migrations/0040_device_reset_snapshot_guards.sql?raw";
-import guardsAfterReset from "../../migrations/0045_device_reset_snapshot_guards_after_reset.sql?raw";
+import guardsAfterReset from "../../migrations/0055_device_reset_snapshot_guards_after_reset.sql?raw";
 import billing from "../../migrations/0020_billing.sql?raw";
 import { dispatchDevice, dispatchBillingDevices } from "../src/devices";
 import { issueSession } from "../src/auth";
