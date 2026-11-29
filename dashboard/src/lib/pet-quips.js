@@ -290,12 +290,12 @@ export function petLabels(locale) {
 // Bubble while an AI agent works (Claude Code hooks → agent-activity.json): the
 // kind of tool in use, never its input. Mirrors macOS Strings.agentActivity.
 const AGENT_LABELS = {
-  "en": { thinking: "Claude is thinking…", command: "Running a command 💻", code: "Writing code ✍️", read: "Reading files 📖", web: "Searching the web 🌐", agent: "Delegating to a sub-agent 🤝", tool: "Using a tool 🔧" },
-  "zh-CN": { thinking: "Claude 正在思考…", command: "正在运行命令 💻", code: "正在写代码 ✍️", read: "正在阅读文件 📖", web: "正在搜索网络 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
-  "zh-TW": { thinking: "Claude 正在思考…", command: "正在執行指令 💻", code: "正在寫程式 ✍️", read: "正在閱讀檔案 📖", web: "正在搜尋網路 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
-  "ja": { thinking: "Claude が考え中…", command: "コマンド実行中 💻", code: "コードを書いています ✍️", read: "ファイルを読んでいます 📖", web: "ウェブ検索中 🌐", agent: "サブエージェントに委任中 🤝", tool: "ツールを使用中 🔧" },
-  "ko": { thinking: "Claude가 생각 중…", command: "명령 실행 중 💻", code: "코드 작성 중 ✍️", read: "파일 읽는 중 📖", web: "웹 검색 중 🌐", agent: "하위 에이전트에 위임 중 🤝", tool: "도구 사용 중 🔧" },
-  "fr": { thinking: "Claude réfléchit…", command: "Lance une commande 💻", code: "Écrit du code ✍️", read: "Lit des fichiers 📖", web: "Cherche sur le web 🌐", agent: "Délègue à un sous-agent 🤝", tool: "Utilise un outil 🔧" },
+  "en": { waiting: "Claude is waiting for you 👋", thinking: "Claude is thinking…", command: "Running a command 💻", code: "Writing code ✍️", read: "Reading files 📖", web: "Searching the web 🌐", agent: "Delegating to a sub-agent 🤝", tool: "Using a tool 🔧" },
+  "zh-CN": { waiting: "Claude 在等你回复 👋", thinking: "Claude 正在思考…", command: "正在运行命令 💻", code: "正在写代码 ✍️", read: "正在阅读文件 📖", web: "正在搜索网络 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
+  "zh-TW": { waiting: "Claude 在等你回覆 👋", thinking: "Claude 正在思考…", command: "正在執行指令 💻", code: "正在寫程式 ✍️", read: "正在閱讀檔案 📖", web: "正在搜尋網路 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
+  "ja": { waiting: "Claude があなたを待っています 👋", thinking: "Claude が考え中…", command: "コマンド実行中 💻", code: "コードを書いています ✍️", read: "ファイルを読んでいます 📖", web: "ウェブ検索中 🌐", agent: "サブエージェントに委任中 🤝", tool: "ツールを使用中 🔧" },
+  "ko": { waiting: "Claude가 답을 기다려요 👋", thinking: "Claude가 생각 중…", command: "명령 실행 중 💻", code: "코드 작성 중 ✍️", read: "파일 읽는 중 📖", web: "웹 검색 중 🌐", agent: "하위 에이전트에 위임 중 🤝", tool: "도구 사용 중 🔧" },
+  "fr": { waiting: "Claude attend ta réponse 👋", thinking: "Claude réfléchit…", command: "Lance une commande 💻", code: "Écrit du code ✍️", read: "Lit des fichiers 📖", web: "Cherche sur le web 🌐", agent: "Délègue à un sous-agent 🤝", tool: "Utilise un outil 🔧" },
 };
 const AGENT_TOOL_KINDS = {
   Bash: "command",
@@ -305,11 +305,12 @@ const AGENT_TOOL_KINDS = {
   Task: "agent", Agent: "agent",
 };
 
-/** Bubble text for a working agent: `{ activeSessions, latestTool }` → label or null. */
+/** Bubble text for a working agent: `{ activeSessions, latestTool, waitingSessions }` → label or null. */
 export function agentActivityLabel(locale, activity) {
   const sessions = Number(activity?.activeSessions) || 0;
   if (sessions <= 0) return null;
   const labels = AGENT_LABELS[normalizePetLocale(locale)] || AGENT_LABELS.en;
+  if ((Number(activity?.waitingSessions) || 0) > 0) return labels.waiting;
   const tool = activity?.latestTool;
   const label = tool ? labels[AGENT_TOOL_KINDS[tool] || "tool"] : labels.thinking;
   return sessions > 1 ? `×${sessions} · ${label}` : label;

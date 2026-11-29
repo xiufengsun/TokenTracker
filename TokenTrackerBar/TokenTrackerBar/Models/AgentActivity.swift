@@ -1,7 +1,8 @@
 import Foundation
 
 /// Live "an AI agent is working" state written by notify.cjs from Claude Code
-/// hooks: UserPromptSubmit marks a session active, Stop/SessionEnd idle.
+/// hooks: UserPromptSubmit/PreToolUse mark a session active (Notification and
+/// question tools mark it waiting on the user), Stop/SessionEnd idle.
 enum AgentActivity {
     static var fileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -18,6 +19,8 @@ enum AgentActivity {
         var activeSessions = 0
         /// Tool name of the most recently updated active session; nil while it is thinking.
         var latestTool: String?
+        /// Sessions blocked on the user (permission prompt, question, plan approval).
+        var waitingSessions = 0
     }
 
     static func summary(data: Data, now: Date = Date()) -> Summary {
@@ -33,6 +36,7 @@ enum AgentActivity {
                   let at = (session["at"] as? String).flatMap(formatter.date(from:)),
                   now.timeIntervalSince(at) < staleAfter else { continue }
             result.activeSessions += 1
+            if session["waiting"] as? Bool == true { result.waitingSessions += 1 }
             if at > latestAt {
                 latestAt = at
                 result.latestTool = session["tool"] as? String

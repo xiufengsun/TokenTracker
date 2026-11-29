@@ -204,6 +204,7 @@ const PET_STATE_TO_PATH = {
   "sleeping": "sleep/sleeping.svg",
   "disconnected": "status/disconnected.svg",
   "error": "status/error.svg",
+  "notification": "status/notification.svg",
   "static-base": "static-base.svg",
   // Mini mode variants
   "mini-idle": "mini/idle.svg",
@@ -552,7 +553,7 @@ function Pet() {
   const [miniMode, setMiniMode] = useState(false);
   const [sleepState, setSleepState] = useState(null);
   const [modelStatus, setModelStatus] = useState(null);
-  const [agentActivity, setAgentActivity] = useState({ activeSessions: 0, latestTool: null });
+  const [agentActivity, setAgentActivity] = useState({ activeSessions: 0, latestTool: null, waitingSessions: 0 });
   const selectedPet = pets.find((pet) => pet.id === character) || pets[0];
   const dragRef = useRef(null);
   const tapIndexRef = useRef(0);
@@ -694,7 +695,9 @@ function Pet() {
         const next = resp.ok ? await resp.json() : null;
         if (!cancelled && next) {
           setAgentActivity((prev) =>
-            prev.activeSessions === next.activeSessions && prev.latestTool === next.latestTool ? prev : next);
+            prev.activeSessions === next.activeSessions
+              && prev.latestTool === next.latestTool
+              && prev.waitingSessions === next.waitingSessions ? prev : next);
         }
       } catch {
         /* server restarting: keep the last state until the next poll */
@@ -818,8 +821,12 @@ function Pet() {
     ambientState: idleVariant,
   });
 
-  // Several agents at once juggle, like macOS' workingJuggling.
+  // Several agents at once juggle, like macOS' workingJuggling; an agent blocked on
+  // the user (permission prompt, question) waves for attention instead.
   if (autoState === "working-typing" && agentActivity.activeSessions > 1) autoState = "working-juggling";
+  if (autoState === "working-typing" || autoState === "working-juggling") {
+    if (agentActivity.waitingSessions > 0) autoState = "notification";
+  }
 
   // Apply sleep/wake override — but never mask an active working/celebration/error/
   // disconnected state (parity with macOS isBusy: workingTyping / happy / disconnected /
@@ -827,6 +834,7 @@ function Pet() {
   const busy =
     autoState === "working-typing" ||
     autoState === "working-juggling" ||
+    autoState === "notification" ||
     autoState === "happy" ||
     autoState === "working-overheated" ||
     autoState === "disconnected";
@@ -836,7 +844,7 @@ function Pet() {
 
   // Mini mode state redirection
   if (miniMode) {
-    if (autoState === "working-overheated" || autoState === "disconnected") {
+    if (autoState === "working-overheated" || autoState === "disconnected" || autoState === "notification") {
       autoState = "mini-alert";
     } else if (
       autoState === "sleeping" ||

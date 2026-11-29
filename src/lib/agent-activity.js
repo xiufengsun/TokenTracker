@@ -11,7 +11,7 @@ const path = require("node:path");
 const STALE_AFTER_MS = 15 * 60 * 1000;
 
 function summarizeAgentActivity(raw, now = Date.now()) {
-  const summary = { activeSessions: 0, latestTool: null };
+  const summary = { activeSessions: 0, latestTool: null, waitingSessions: 0 };
   const sessions = raw && typeof raw.sessions === "object" ? raw.sessions : null;
   if (!sessions) return summary;
   let latestAt = -Infinity;
@@ -19,6 +19,7 @@ function summarizeAgentActivity(raw, now = Date.now()) {
     const at = Date.parse(session?.at);
     if (session?.active !== true || !(now - at < STALE_AFTER_MS)) continue;
     summary.activeSessions += 1;
+    if (session.waiting === true) summary.waitingSessions += 1;
     if (at > latestAt) {
       latestAt = at;
       summary.latestTool = typeof session.tool === "string" ? session.tool : null;
@@ -32,7 +33,7 @@ function readAgentActivitySummary(trackerDir, now = Date.now()) {
     const raw = JSON.parse(fs.readFileSync(path.join(trackerDir, "agent-activity.json"), "utf8"));
     return summarizeAgentActivity(raw, now);
   } catch (_e) {
-    return { activeSessions: 0, latestTool: null };
+    return { activeSessions: 0, latestTool: null, waitingSessions: 0 };
   }
 }
 

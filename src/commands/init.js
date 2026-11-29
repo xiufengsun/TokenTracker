@@ -1574,14 +1574,15 @@ if (source === 'claude') {
   if (payload) {
     hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
     try { captureClaudeBackend(trackerDir, payload); } catch (_) {}
-    try { recordAgentActivity(payload.session_id, hookEvent, payload.tool_name); } catch (_) {}
+    try { recordAgentActivity(payload.session_id, hookEvent, payload); } catch (_) {}
   }
 }
 
 // Live "agent is working" state for the desktop pet: session id -> active flag,
 // current tool name and timestamp only (no prompt, no tool input, no cwd).
 // Atomic replace so watchers never see a half-written file.
-function recordAgentActivity(sessionId, event, toolName) {
+function recordAgentActivity(sessionId, event, payload) {
+  const toolName = payload && payload.tool_name;
   if (!event) return;
   const activityPath = path.join(trackerDir, 'agent-activity.json');
   let sessions = {};
@@ -1594,11 +1595,25 @@ function recordAgentActivity(sessionId, event, toolName) {
     const at = Date.parse(sessions[key] && sessions[key].at);
     if (!(now - at < 3_600_000)) delete sessions[key];
   }
+  const previous = sessions[String(sessionId || 'default')] || {};
+  // Claude is waiting on the user: a permission prompt, or a tool that asks a
+  // question / a plan approval. The idle reminder after a finished turn is not.
+  const notificationType = payload && typeof payload.notification_type === 'string' ? payload.notification_type : '';
+  const asksUser = event === 'PreToolUse' && (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode');
+  const waiting = asksUser
+    || (event === 'Notification' && notificationType !== 'idle_prompt' && notificationType !== 'auth_success');
+  const working = event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'PostToolUse'
+    || (event === 'Notification' && previous.active === true);
   const entry = {
     source,
-    active: event === 'UserPromptSubmit' || event === 'PreToolUse',
+    active: working || waiting,
     at: new Date(now).toISOString()
   };
+  if (waiting) entry.waiting = true;
+  // A notification or a finished tool keeps naming the tool that was in use.
+  if ((event === 'Notification' || event === 'PostToolUse') && typeof previous.tool === 'string' && entry.active) {
+    entry.tool = previous.tool;
+  }
   if (event === 'PreToolUse' && typeof toolName === 'string') {
     // MCP tool names embed server names; keep only the generic kind.
     const tool = toolName.startsWith('mcp__') ? 'mcp' : toolName;
@@ -1613,8 +1628,9 @@ ${backendFromUrl.toString()}
 ${hashClaudeRange.toString()}
 ${captureClaudeBackend.toString()}
 
-// Throttle spawn: at most once per 20 seconds. A prompt submit or tool start has no usage yet.
-if (hookEvent !== 'UserPromptSubmit' && hookEvent !== 'PreToolUse') try {
+// Throttle spawn: at most once per 20 seconds. Prompt submits, tool events and
+// notifications carry no new usage; only turn/session ends trigger a sync.
+if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification'].includes(hookEvent)) try {
     const throttlePath = path.join(trackerDir, 'sync.throttle');
     const now = Date.now();
     let last = 0;

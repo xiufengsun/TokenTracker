@@ -8,10 +8,10 @@ final class AgentActivityTests: XCTestCase {
     func testLatestActiveSessionNamesTheTool() {
         let summary = AgentActivity.summary(data: data(#"""
             "a":{"active":true,"tool":"Read","at":"2026-11-29T20:59:00.000Z"},
-            "b":{"active":true,"tool":"Bash","at":"2026-11-29T20:59:30.000Z"},
+            "b":{"active":true,"tool":"Bash","waiting":true,"at":"2026-11-29T20:59:30.000Z"},
             "c":{"active":false,"tool":"Edit","at":"2026-11-29T20:59:50.000Z"}
             """#), now: now)
-        XCTAssertEqual(summary, AgentActivity.Summary(activeSessions: 2, latestTool: "Bash"))
+        XCTAssertEqual(summary, AgentActivity.Summary(activeSessions: 2, latestTool: "Bash", waitingSessions: 1))
     }
 
     func testThinkingSessionHasNoToolAndStaleSessionsExpire() {

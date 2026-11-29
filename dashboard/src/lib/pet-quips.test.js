@@ -192,5 +192,6 @@ describe("French pet copy and agent activity bubble", () => {
     expect(agentActivityLabel("fr", { activeSessions: 1, latestTool: null })).toBe("Claude réfléchit…");
     expect(agentActivityLabel("fr", { activeSessions: 1, latestTool: "Edit" })).toBe("Écrit du code ✍️");
     expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
+    expect(agentActivityLabel("fr", { activeSessions: 2, latestTool: "Bash", waitingSessions: 1 })).toBe("Claude attend ta réponse 👋");
   });
 });

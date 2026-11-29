@@ -657,6 +657,11 @@ enum Strings {
         , "Le repère indique le rythme régulier ; au-delà signifie que vous avez de l'avance.")
     }
 
+    /// Pet bubble while an AI agent is blocked on the user.
+    static var agentWaiting: String {
+        t("Claude is waiting for you 👋", "Claude 在等你回复 👋", "Claude 在等你回覆 👋", "Claude があなたを待っています 👋", "Claude가 답을 기다려요 👋", "Claude attend ta réponse 👋")
+    }
+
     /// Pet bubble while an AI agent works: what kind of tool it is using (never its input).
     static func agentActivity(tool: String?, sessions: Int) -> String {
         let label: String
