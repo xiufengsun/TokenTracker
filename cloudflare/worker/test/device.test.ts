@@ -8,6 +8,7 @@ import resets from "../../migrations/0011_device_resets.sql?raw";
 import rollups from "../../migrations/0032_report_rollup.sql?raw";
 import reports from "../../migrations/0030_public_reports.sql?raw";
 import guards from "../../migrations/0040_device_reset_snapshot_guards.sql?raw";
+import guardsAfterReset from "../../migrations/0055_device_reset_snapshot_guards_after_reset.sql?raw";
 import billing from "../../migrations/0020_billing.sql?raw";
 import { dispatchDevice, dispatchBillingDevices } from "../src/devices";
 import { issueSession } from "../src/auth";
@@ -94,6 +95,12 @@ describe("Worker device flow and ingest", () => {
       .trim()
       .split(/(?=CREATE TRIGGER)/)) {
       await env.DB.prepare(trigger).run();
+    }
+    for (const trigger of guardsAfterReset
+      .split(/(?=CREATE TRIGGER|DROP TRIGGER)/)
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith("CREATE TRIGGER") || s.startsWith("DROP TRIGGER"))) {
+      await env.DB.prepare(trigger.replace(/;\s*$/, "")).run();
     }
     await env.DB.prepare(
       "INSERT INTO tokentracker_cloud_policy VALUES ('sandbox','active','2020-01-01T00:00:00Z','hosted')",
@@ -328,6 +335,16 @@ describe("Worker device flow and ingest", () => {
       ).first("n"),
     ).toBe(1);
     expect((await writeRank()).meta.changes).toBe(0);
+    const freshAt = new Date(Date.now() + 60_000).toISOString();
+    const writeFresh = () =>
+      env.DB.prepare(
+        `INSERT INTO tokentracker_leaderboard_snapshots(user_id,period,from_day,to_day,rank,generated_at)
+      VALUES ('reset-owner','week','2026-11-16','2026-11-22',1,?)`,
+      )
+        .bind(freshAt)
+        .run();
+    // A cron snapshot after reset_at must land even while status is still 'reset'.
+    expect((await writeFresh()).meta.changes).toBe(1);
     const refresh = { action: "refresh", operation_id };
     expect((await post("device-usage-reset", refresh, b.token)).status).toBe(
       404,
