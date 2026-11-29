@@ -45,27 +45,6 @@ function run(cmd, args) {
   }
 }
 
-// Ollama.app's "Expose Ollama to the network" forces OLLAMA_HOST=0.0.0.0:11434,
-// so the proxy takes that exposure over (listens on 0.0.0.0) and the app's flag
-// is switched off while the proxy is enabled, then restored on disable.
-function ollamaAppDbPath(home = os.homedir()) {
-  return path.join(home, "Library", "Application Support", "Ollama", "db.sqlite");
-}
-
-function readOllamaExpose(dbPath = ollamaAppDbPath()) {
-  if (!fs.existsSync(dbPath)) return false;
-  try {
-    return cp.execFileSync("/usr/bin/sqlite3", [dbPath, "select expose from settings"], { encoding: "utf8" }).trim() === "1";
-  } catch (_e) {
-    return false;
-  }
-}
-
-function writeOllamaExpose(value, dbPath = ollamaAppDbPath()) {
-  if (!fs.existsSync(dbPath)) return false;
-  return run("/usr/bin/sqlite3", [dbPath, `update settings set expose=${value ? 1 : 0}`]);
-}
-
 function stopOllamaApp() {
   if (!run("/usr/bin/pgrep", ["-x", "Ollama"])) return false;
   const waitGone = () => {
@@ -93,11 +72,8 @@ async function cmdOllamaProxy(argv = []) {
   if (action === "status") {
     const ledger = resolveOllamaLedgerPath(trackerDir);
     const lines = fs.existsSync(ledger) ? fs.readFileSync(ledger, "utf8").split("\n").filter(Boolean).length : 0;
-    out(`Ollama proxy: ${config.enabled ? "enabled" : "disabled"} (${config.listenHost}:11434 -> ${config.upstream})`);
+    out(`Ollama proxy: ${config.enabled ? "enabled" : "disabled"} (:11434 -> Ollama on ${config.upstream}, or *:11434 when exposed)`);
     out(`Recorded responses: ${lines} (${ledger})`);
-    if (config.enabled && process.platform === "darwin" && readOllamaExpose()) {
-      out("Warning: \"Expose Ollama to the network\" was switched back on; run `ollama-proxy enable` again.");
-    }
     return;
   }
 
@@ -115,15 +91,7 @@ async function cmdOllamaProxy(argv = []) {
   }
 
   const wasRunning = stopOllamaApp();
-  let next = { ...config, enabled: enable };
-  if (enable && readOllamaExpose()) {
-    writeOllamaExpose(false);
-    next = { ...next, listenHost: "0.0.0.0", restoreExpose: true };
-  } else if (!enable && config.restoreExpose) {
-    writeOllamaExpose(true);
-    next = { ...next, listenHost: "127.0.0.1", restoreExpose: false };
-  }
-  writeOllamaProxyConfig(trackerDir, next);
+  writeOllamaProxyConfig(trackerDir, { ...config, enabled: enable });
 
   const agent = launchAgentPath();
   if (enable) {
@@ -136,8 +104,8 @@ async function cmdOllamaProxy(argv = []) {
   }
   const restarted = wasRunning && run("/usr/bin/open", ["-a", "Ollama"]);
   out(enable
-    ? `Proxy enabled: Ollama moves to ${upstreamHost}, TokenTracker listens on ${next.listenHost}:11434.`
-    : `Proxy disabled: Ollama is back on ${config.restoreExpose ? "0.0.0.0" : "127.0.0.1"}:11434.`);
+    ? `Proxy enabled: TokenTracker listens on :11434 (Ollama on ${upstreamHost}, or kept on *:11434 when exposed to the network).`
+    : "Proxy disabled: Ollama is back on :11434.");
   out(restarted ? "Ollama app restarted." : "Restart Ollama for the change to apply.");
   out("Restart TokenTracker (or `tracker serve`) so the proxy starts or stops.");
 }

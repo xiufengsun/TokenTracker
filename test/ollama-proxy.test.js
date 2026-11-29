@@ -4,7 +4,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { createOllamaProxyServer } = require("../src/lib/ollama-proxy");
+const { createOllamaProxyServer, startOllamaProxy } = require("../src/lib/ollama-proxy");
 const { parseOllamaIncremental } = require("../src/lib/rollout");
 
 function listen(server) {
@@ -125,4 +125,62 @@ test("Ollama ledger parser buckets usage once and resumes from its offset", asyn
   assert.equal(latest.input_tokens, 111);
   assert.equal(latest.output_tokens, 22);
   assert.equal(latest.total_tokens, 133);
+});
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = http.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function nativeUpstream(label) {
+  return http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => res.end(JSON.stringify({ model: label, done: true, prompt_eval_count: 1, eval_count: 2 }) + "\n"));
+  });
+}
+
+test("Ollama proxy relays to the moved Ollama when it is not exposed", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-ollama-"));
+  const upstream = nativeUpstream("local-layout");
+  const upstreamPort = await listen(upstream);
+  const port = await freePort();
+  const proxy = startOllamaProxy({
+    trackerDir: dir,
+    upstream: `http://127.0.0.1:${upstreamPort}`,
+    listenPort: port,
+    probe: async () => false,
+    listAddresses: () => ["192.0.2.10"],
+  });
+  t.after(() => {
+    proxy.stop();
+    upstream.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await proxy.ready;
+  assert.deepEqual(proxy.addresses().sort(), ["127.0.0.1", "::1"], "never exposes what Ollama does not");
+  const res = await post(port, "/api/chat", {});
+  assert.ok(res.text.includes("local-layout"));
+});
+
+test("Ollama proxy shares the port with a network-exposed Ollama", { skip: process.platform !== "darwin" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-ollama-"));
+  const port = await freePort();
+  const exposed = nativeUpstream("exposed-layout");
+  await new Promise((resolve) => exposed.listen(port, "::", resolve));
+  const proxy = startOllamaProxy({ trackerDir: dir, listenPort: port, listAddresses: () => [] });
+  t.after(() => {
+    proxy.stop();
+    exposed.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await proxy.ready;
+  assert.deepEqual(proxy.addresses().sort(), ["127.0.0.1", "::1"]);
+  const res = await post(port, "/api/chat", {});
+  assert.ok(res.text.includes("exposed-layout"));
+  const ledger = fs.readFileSync(path.join(dir, "ollama-usage.jsonl"), "utf8");
+  assert.ok(ledger.includes('"model":"exposed-layout"'), "request went through the proxy");
 });

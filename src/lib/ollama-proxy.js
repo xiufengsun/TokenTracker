@@ -7,6 +7,8 @@
 // never prompts, responses, or request bodies.
 
 const http = require("node:http");
+const net = require("node:net");
+const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -40,12 +42,9 @@ function readOllamaProxyConfig(trackerDir) {
     return {
       enabled: raw?.enabled === true,
       upstream: typeof raw?.upstream === "string" && raw.upstream ? raw.upstream : DEFAULT_UPSTREAM,
-      // 0.0.0.0 only when it takes over Ollama.app's "Expose to the network".
-      listenHost: raw?.listenHost === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1",
-      restoreExpose: raw?.restoreExpose === true,
     };
   } catch (_e) {
-    return { enabled: false, upstream: DEFAULT_UPSTREAM, listenHost: "127.0.0.1", restoreExpose: false };
+    return { enabled: false, upstream: DEFAULT_UPSTREAM };
   }
 }
 
@@ -158,26 +157,23 @@ function sendBadGateway(res, error) {
   res.end(JSON.stringify({ error: `TokenTracker Ollama proxy: upstream unavailable (${error.code || error.message})` }));
 }
 
-function createOllamaProxyServer({ upstream = DEFAULT_UPSTREAM, ledgerPath, onError = () => {} } = {}) {
-  const target = new URL(upstream);
-  return http.createServer((req, res) => {
+// `upstream` is a URL string, or a function returning { hostname, port } so the
+// running proxy can follow Ollama between its two layouts (see startOllamaProxy).
+function createOllamaProxyHandler({ upstream = DEFAULT_UPSTREAM, ledgerPath, onError = () => {} } = {}) {
+  const fixed = typeof upstream === "string" ? new URL(upstream) : null;
+  const resolveTarget = () => (fixed ? { hostname: fixed.hostname.replace(/^\[|\]$/g, ""), port: fixed.port } : upstream());
+  return (req, res) => {
     const pathname = (req.url || "/").split("?")[0];
     const sniff = USAGE_PATHS.has(pathname) && req.method === "POST";
     const forward = (body) => {
-      const headers = { ...req.headers, host: target.host };
+      const target = resolveTarget();
+      const headers = { ...req.headers, host: `127.0.0.1:${target.port}` };
       if (body) {
         headers["content-length"] = String(body.length);
         delete headers["transfer-encoding"];
       }
       const upstreamReq = http.request(
-        {
-          protocol: target.protocol,
-          hostname: target.hostname,
-          port: target.port,
-          method: req.method,
-          path: req.url,
-          headers,
-        },
+        { hostname: target.hostname, port: target.port, method: req.method, path: req.url, headers },
         (upstreamRes) => {
           res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
           const sniffer = sniff && upstreamRes.statusCode === 200 ? createUsageSniffer() : null;
@@ -213,55 +209,124 @@ function createOllamaProxyServer({ upstream = DEFAULT_UPSTREAM, ledgerPath, onEr
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => forward(withStreamUsage(Buffer.concat(chunks))));
     req.on("error", (e) => sendBadGateway(res, e));
+  };
+}
+
+function createOllamaProxyServer(options) {
+  return http.createServer(createOllamaProxyHandler(options));
+}
+
+// Reaches a wildcard-bound Ollama without hitting the proxy's own sockets.
+const LOOPBACK_LINK_LOCAL = "fe80::1%lo0";
+
+function probeTcp(hostname, port, timeoutMs = 500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: hostname, port });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
   });
 }
 
-// Keeps trying to bind: until Ollama has moved to its upstream port, 11434 is
-// still Ollama's own and the proxy must stay out of the way.
+function externalAddresses(interfaces = os.networkInterfaces()) {
+  const out = [];
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries || []) {
+      if (entry.internal || (entry.family === "IPv6" && entry.address.startsWith("fe80:"))) continue;
+      out.push(entry.address);
+    }
+  }
+  return out;
+}
+
+// Two layouts, re-detected every `reconcileMs`, so toggling Ollama.app's
+// "Expose Ollama to the network" never breaks Ollama nor stops counting:
+// - exposed: Ollama owns the wildcard *:11434. Specific-address binds win over
+//   a wildcard, so the proxy binds loopback + every LAN address on 11434 and
+//   relays to Ollama through fe80::1%lo0 (an address it never binds itself).
+// - local: Ollama follows OLLAMA_HOST to 127.0.0.1:11435 and the proxy binds
+//   loopback only, so nothing gets exposed that the user did not expose.
 function startOllamaProxy({
   trackerDir,
   upstream = DEFAULT_UPSTREAM,
-  listenHost = "127.0.0.1",
   listenPort = DEFAULT_LISTEN_PORT,
-  retryMs = 30_000,
+  reconcileMs = 15_000,
   log = () => {},
+  probe = probeTcp,
+  listAddresses = externalAddresses,
 } = {}) {
-  const target = new URL(upstream);
-  if (Number(target.port) === Number(listenPort) && ["127.0.0.1", "localhost"].includes(target.hostname)) {
+  const local = new URL(upstream);
+  const localTarget = { hostname: local.hostname, port: Number(local.port) };
+  if (localTarget.port === Number(listenPort)) {
     throw new Error("Ollama proxy upstream must differ from its listen port");
   }
-  const server = createOllamaProxyServer({
-    upstream,
+  let target = localTarget;
+  const handler = createOllamaProxyHandler({
+    upstream: () => target,
     ledgerPath: resolveOllamaLedgerPath(trackerDir),
     onError: (e) => log(`Ollama proxy ledger warning: ${e.message}`),
   });
-  let timer = null;
+  const servers = new Map();
+  const warned = new Set();
   let stopped = false;
-  let warned = false;
-  const tryListen = () => {
-    if (stopped) return;
-    const onError = (e) => {
-      if (e.code !== "EADDRINUSE") log(`Ollama proxy error: ${e.message}`);
-      else if (!warned) {
-        warned = true;
-        log(`Ollama proxy waiting: port ${listenPort} is in use (set OLLAMA_HOST=${target.host} for Ollama)`);
-      }
-      timer = setTimeout(tryListen, retryMs);
-      timer.unref?.();
-    };
-    server.once("error", onError);
-    server.listen(listenPort, listenHost, () => {
-      server.off("error", onError);
-      log(`Ollama proxy on ${listenHost}:${listenPort} -> ${upstream}`);
+  let timer = null;
+  let mode = null;
+
+  const bind = (address) =>
+    new Promise((resolve) => {
+      const server = http.createServer(handler);
+      server.once("error", (e) => {
+        const key = `${address}:${e.code}`;
+        if (!warned.has(key)) {
+          warned.add(key);
+          log(`Ollama proxy cannot listen on ${address}:${listenPort} (${e.code})`);
+        }
+        resolve();
+      });
+      server.listen(listenPort, address, () => {
+        servers.set(address, server);
+        resolve();
+      });
     });
+
+  const reconcile = async () => {
+    if (stopped) return;
+    const exposed = await probe(LOOPBACK_LINK_LOCAL, listenPort);
+    target = exposed ? { hostname: LOOPBACK_LINK_LOCAL, port: Number(listenPort) } : localTarget;
+    const wanted = new Set(["127.0.0.1", "::1", ...(exposed ? listAddresses() : [])]);
+    for (const [address, server] of servers) {
+      if (!wanted.has(address)) {
+        server.close();
+        servers.delete(address);
+      }
+    }
+    for (const address of wanted) {
+      if (!servers.has(address) && !stopped) await bind(address);
+    }
+    const nextMode = exposed ? "exposed" : "local";
+    if (nextMode !== mode) {
+      mode = nextMode;
+      log(`Ollama proxy (${mode}) on ${[...servers.keys()].join(", ")}:${listenPort} -> ${target.hostname}:${target.port}`);
+    }
+    if (!stopped) {
+      timer = setTimeout(reconcile, reconcileMs);
+      timer.unref?.();
+    }
   };
-  tryListen();
+  const ready = reconcile();
+
   return {
-    server,
+    ready,
+    addresses: () => [...servers.keys()],
     stop() {
       stopped = true;
       if (timer) clearTimeout(timer);
-      server.close();
+      for (const server of servers.values()) server.close();
+      servers.clear();
     },
   };
 }

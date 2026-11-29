@@ -661,7 +661,6 @@ function startConfiguredOllamaProxy(trackerDir) {
     return startOllamaProxy({
       trackerDir,
       upstream: config.upstream,
-      listenHost: config.listenHost,
       log: (line) => process.stdout.write(`${line}\n`),
     });
   } catch (e) {
