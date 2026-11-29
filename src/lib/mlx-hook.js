@@ -24,6 +24,7 @@ const HOOK_SOURCE = String.raw`# Installed by TokenTracker. Remove with "tracker
 import importlib.abc
 import json
 import os
+import re
 import sys
 import time
 
@@ -34,10 +35,14 @@ _names = {}
 
 
 def _clean(name):
-    name = str(name or "").rstrip("/")
-    if os.path.isabs(name) or name.startswith("~"):
-        # Local paths: keep the folder name (an HF cache snapshot keeps its repo).
-        parts = name.split(os.sep)
+    name = str(name or "").rstrip("/\\")
+    # A Hugging Face repo id is "org/name"; anything else with separators is a
+    # local path (POSIX or Windows), reduced to its folder name so no user path
+    # is stored. An HF cache snapshot keeps its repo id.
+    is_path = (os.path.isabs(name) or name.startswith(("~", ".", "/")) or "\\" in name
+               or re.match(r"^[A-Za-z]:", name) is not None or name.count("/") > 1)
+    if is_path:
+        parts = [part for part in re.split(r"[\\/]+", name) if part]
         for part in parts:
             if part.startswith("models--"):
                 return part[len("models--"):].replace("--", "/")

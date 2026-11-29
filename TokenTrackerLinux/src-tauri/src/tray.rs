@@ -36,7 +36,12 @@ fn fallback_tray_icon() -> tauri::Result<Image<'static>> {
 /// Tray labels: French when the session locale is French, English otherwise.
 fn tray_labels(lang: &str) -> [&'static str; 4] {
     if lang.to_ascii_lowercase().starts_with("fr") {
-        ["Ouvrir le tableau de bord", "Afficher le pet", "Démarrage silencieux", "Quitter"]
+        [
+            "Ouvrir le tableau de bord",
+            "Afficher le pet",
+            "Démarrage silencieux",
+            "Quitter",
+        ]
     } else {
         ["Open Dashboard", "Show Pet", "Silent Start", "Quit"]
     }

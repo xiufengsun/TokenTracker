@@ -71,6 +71,15 @@ test("MLX hook records model and token counts only, then sync buckets them", { s
     assert.equal(row.output_tokens, 5);
     assert.ok(!text.includes("secret"));
 
+    // Model ids are reduced the same way on every OS; user paths never leak.
+    const cleaned = cp.execFileSync(
+      python,
+      ["-c", "import site,sys,json; site.addsitedir(sys.argv[1]); import tokentracker_mlx_hook as h; print(json.dumps([h._clean(n) for n in sys.argv[2:]]))",
+        site, "C:\\Users\\me\\hub\\models--org--Model-4bit\\snapshots\\abc", "org/Model-4bit", "/Users/me/my-model", "C:\\models\\my-model"],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    assert.deepEqual(JSON.parse(cleaned), ["org/Model-4bit", "org/Model-4bit", "my-model", "my-model"]);
+
     const queuePath = path.join(dir, "queue.jsonl");
     const result = await parseMlxIncremental({ ledgerPath, cursors: {}, queuePath });
     assert.equal(result.eventsAggregated, 1);
