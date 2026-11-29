@@ -525,6 +525,11 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
  * Known required columns: Date, Model, Input (w/ Cache Write),
  * Input (w/o Cache Write), Cache Read, Output Tokens, Total Tokens, Cost.
  * Optional: Kind, Max Mode.
+ *
+ * An export with rows but without a required column throws, naming the
+ * columns it does have: reading it as empty would leave Cursor looking like
+ * it tracks nothing, with nothing to say why (#1128). An export with no rows
+ * at all is empty, as before.
  */
 function parseCursorCsv(csvText) {
   const lines = csvText.split("\n").filter((l) => l.trim().length > 0);
@@ -547,10 +552,24 @@ function parseCursorCsv(csvText) {
   const kindIdx = columnIndex.get("Kind");
   const maxModeIdx = columnIndex.get("Max Mode");
 
-  const required = [dateIdx, modelIdx, inputWithIdx, inputWithoutIdx, cacheReadIdx, outputIdx, totalIdx, costIdx];
-  if (required.some((idx) => idx === undefined)) return [];
+  // Cursor has added columns before (Cloud Agent ID, Automation ID). A column
+  // renamed or dropped would otherwise make every export read as empty, and
+  // Cursor would look like it tracks nothing, with nothing to say why (#1128).
+  const missing = Object.entries({
+    "Date": dateIdx, "Model": modelIdx, "Input (w/ Cache Write)": inputWithIdx,
+    "Input (w/o Cache Write)": inputWithoutIdx, "Cache Read": cacheReadIdx,
+    "Output Tokens": outputIdx, "Total Tokens": totalIdx, "Cost": costIdx,
+  }).filter(([, idx]) => idx === undefined).map(([column]) => column);
+  if (missing.length > 0) {
+    const names = headerFields.filter(Boolean).join(", ") || "(none)";
+    throw new Error(
+      `Cursor usage export has no ${missing.join(", ")} column${missing.length > 1 ? "s" : ""}; its columns are: ${names}`,
+    );
+  }
 
-  const minFields = Math.max(...required) + 1;
+  const minFields = Math.max(
+    dateIdx, modelIdx, inputWithIdx, inputWithoutIdx, cacheReadIdx, outputIdx, totalIdx, costIdx,
+  ) + 1;
 
   const records = [];
   for (let i = 1; i < lines.length; i++) {

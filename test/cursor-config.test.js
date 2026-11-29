@@ -183,6 +183,32 @@ describe("parseCursorCsv — empty/invalid", () => {
     const csv = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
     assert.deepStrictEqual(parseCursorCsv(csv), []);
   });
+
+  it("says which column an export with rows is missing, instead of reading it as empty", () => {
+    // Cost dropped: nothing in the export can be read, and that has to be
+    // said rather than look like "Cursor tracked nothing" (#1128).
+    const csv = `Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens
+"2026-06-30T10:15:00.000Z","Included","composer-2-fast","No","120","100","30","40","190"`;
+
+    assert.throws(
+      () => parseCursorCsv(csv),
+      /^Error: Cursor usage export has no Cost column; its columns are: Date, Kind, Model, Max Mode, Input \(w\/ Cache Write\), Input \(w\/o Cache Write\), Cache Read, Output Tokens, Total Tokens$/,
+    );
+  });
+
+  it("names every missing column at once", () => {
+    assert.throws(
+      () => parseCursorCsv('Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"'),
+      /has no Input \(w\/ Cache Write\), Input \(w\/o Cache Write\), Cache Read, Output Tokens, Total Tokens, Cost columns; its columns are: Date, Model$/,
+    );
+  });
+
+  it("does not mistake a page that is not a CSV for an empty export", () => {
+    assert.throws(
+      () => parseCursorCsv("<html>\n<body>Please sign in</body>"),
+      /Cursor usage export has no Date, Model, Input \(w\/ Cache Write\),.* columns; its columns are: <html>$/,
+    );
+  });
 });
 
 // ── normalizeCursorUsage ──

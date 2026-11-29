@@ -716,6 +716,47 @@ test("all-local background sync refreshes Cursor while default background stays 
   });
 });
 
+test("a Cursor export that cannot be read is reported even when Bot usage arrives", async () => {
+  // The Limits card and the Tokens tab read Cursor through two different
+  // routes. When the export fails but the Bot RPC delivers, the Bot rows show
+  // and nothing else does — and the export's failure used to be swallowed.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    // Rows, but without a column the parser needs.
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns; its columns are: Date, Model/],
+    // No export at all.
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        await cmdSync([], context);
+      } finally {
+        process.stderr.write = realWrite;
+      }
+
+      // The Bot rows are imported all the same, and the export says why it was not.
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+      assert.match(written.join(""), expected);
+    });
+  }
+});
+
 test("default background auto sync includes Reasonix telemetry", async () => {
   await withTempSyncEnv(async (home) => {
     await writeReasonixTelemetry(home, "reasonix-default-background");

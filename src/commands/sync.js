@@ -2262,7 +2262,21 @@ async function cmdSync(argv, context = {}) {
             cursorUsageFetcher({ cookie: cursorAuth.cookie }),
             cursorAuth.accessToken ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs }) : null,
           ]);
-          const records = csv.status === "fulfilled" ? parseCursorCsv(csv.value) : [];
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way. It used to be passed over in
+          // silence whenever the Bot RPC delivered rows, and Cursor then looked
+          // like it tracked nothing on the Tokens tab while its Bot usage did
+          // show (#1128).
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts);
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts);
+          }
           const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
           if (records.length || grokBotRecords.length) {
             if (progress?.enabled) {
@@ -2291,7 +2305,6 @@ async function cmdSync(argv, context = {}) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotSyncedThrough = untilMs;
           }
-          if (csv.status === "rejected" && !grokBotRecords.length) throw csv.reason;
         } catch (err) {
           if (!opts.auto) {
             process.stderr.write(`Cursor sync: ${err.message}\n`);
