@@ -3580,6 +3580,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- user-status (stub) ---
+    // Live "agent is working" state for the web pet (Windows/Linux hosts).
+    if (p === "/functions/tokentracker-agent-activity") {
+      json(res, require("./agent-activity").readAgentActivitySummary(trackerDataDir));
+      return true;
+    }
+
     if (p === "/functions/tokentracker-user-status") {
       json(res, {
         user_id: "local-user", email: "local@localhost", name: "Local User", is_public: false,

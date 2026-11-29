@@ -52,3 +52,18 @@ test("Claude hooks mark sessions active on prompt submit and idle on Stop, witho
     [],
   );
 });
+
+test("agent activity summary counts fresh active sessions and keeps the latest tool", () => {
+  const { summarizeAgentActivity } = require("../src/lib/agent-activity");
+  const now = Date.parse("2026-11-29T21:00:00.000Z");
+  const summary = summarizeAgentActivity({
+    sessions: {
+      a: { active: true, tool: "Read", at: "2026-11-29T20:59:00.000Z" },
+      b: { active: true, tool: "Bash", at: "2026-11-29T20:59:30.000Z" },
+      c: { active: false, tool: "Edit", at: "2026-11-29T20:59:50.000Z" },
+      stale: { active: true, tool: "Bash", at: "2026-11-29T20:00:00.000Z" },
+    },
+  }, now);
+  assert.deepEqual(summary, { activeSessions: 2, latestTool: "Bash" });
+  assert.deepEqual(summarizeAgentActivity(null, now), { activeSessions: 0, latestTool: null });
+});

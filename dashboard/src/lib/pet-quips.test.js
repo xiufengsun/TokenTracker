@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { getCopyLocale, setCopyLocale } from "./copy";
 import { ZH_CN_LOCALE } from "./locale";
 import {
+  agentActivityLabel,
   formatCompactTokens,
   buildPetLimitSummary,
   buildPetLimitSummaries,
   buildQuipPool,
   formatPetLimitSummary,
+  normalizePetLocale,
   petLabels,
 } from "./pet-quips.js";
 
@@ -175,5 +177,20 @@ describe("formatCompactTokens unit system", () => {
     const pool = buildQuipPool("en", { last7dTokens: 123_456_789, unitSystem: "chinese" });
     expect(pool.some((line) => line.includes("1.2亿"))).toBe(true);
     expect(pool.some((line) => line.includes("123.5M"))).toBe(false);
+  });
+});
+
+describe("French pet copy and agent activity bubble", () => {
+  it("speaks French for fr locales", () => {
+    expect(normalizePetLocale("fr-FR")).toBe("fr");
+    expect(petLabels("fr").today).toBe("Aujourd'hui");
+    expect(buildQuipPool("fr", { tokens: 0 }).some((line) => line.includes("tokens"))).toBe(true);
+  });
+
+  it("names the kind of tool a working agent uses, never more", () => {
+    expect(agentActivityLabel("fr", { activeSessions: 0, latestTool: "Bash" })).toBeNull();
+    expect(agentActivityLabel("fr", { activeSessions: 1, latestTool: null })).toBe("Claude réfléchit…");
+    expect(agentActivityLabel("fr", { activeSessions: 1, latestTool: "Edit" })).toBe("Écrit du code ✍️");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
   });
 });

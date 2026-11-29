@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  agentActivityLabel,
   buildQuipPool,
   buildPetLimitSummaries,
   formatCompactTokens as formatTokens,
@@ -551,6 +552,7 @@ function Pet() {
   const [miniMode, setMiniMode] = useState(false);
   const [sleepState, setSleepState] = useState(null);
   const [modelStatus, setModelStatus] = useState(null);
+  const [agentActivity, setAgentActivity] = useState({ activeSessions: 0, latestTool: null });
   const selectedPet = pets.find((pet) => pet.id === character) || pets[0];
   const dragRef = useRef(null);
   const tapIndexRef = useRef(0);
@@ -681,6 +683,30 @@ function Pet() {
     window.addEventListener("pet:dark", apply);
     return () => window.removeEventListener("pet:dark", apply);
   }, []);
+  // Live AI-agent activity (Claude Code hooks), polled from the bundled local server:
+  // the Windows/Linux twin of the macOS app's agent-activity.json watcher.
+  useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const resp = await fetch("/functions/tokentracker-agent-activity", { cache: "no-store" });
+        const next = resp.ok ? await resp.json() : null;
+        if (!cancelled && next) {
+          setAgentActivity((prev) =>
+            prev.activeSessions === next.activeSessions && prev.latestTool === next.latestTool ? prev : next);
+        }
+      } catch {
+        /* server restarting: keep the last state until the next poll */
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 2000);
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
   // Syncing state pushed by the native host (drives the typing animation, like macOS).
   useEffect(() => {
     const update = () => setIsSyncing(Boolean(window.__ttPetSyncing));
@@ -786,17 +812,21 @@ function Pet() {
     rage,
     connected,
     syncing: isSyncing,
-    typing: userTyping,
+    typing: userTyping || agentActivity.activeSessions > 0,
     celebrating: Boolean(modelStatus),
     todayTokens: today.tokens,
     ambientState: idleVariant,
   });
+
+  // Several agents at once juggle, like macOS' workingJuggling.
+  if (autoState === "working-typing" && agentActivity.activeSessions > 1) autoState = "working-juggling";
 
   // Apply sleep/wake override — but never mask an active working/celebration/error/
   // disconnected state (parity with macOS isBusy: workingTyping / happy / disconnected /
   // error; "working-overheated" here is the rage gag, this platform's error analogue).
   const busy =
     autoState === "working-typing" ||
+    autoState === "working-juggling" ||
     autoState === "happy" ||
     autoState === "working-overheated" ||
     autoState === "disconnected";
@@ -933,6 +963,8 @@ function Pet() {
       bubbleText = `${label} · +${formatTokens(modelStatus.tokensDelta, { unitSystem })} (${currency.symbol}${costValue.toFixed(3)})`;
     } else if (hovering) {
       bubbleText = usageText;
+    } else {
+      bubbleText = agentActivityLabel(locale, agentActivity);
     }
   }
 
