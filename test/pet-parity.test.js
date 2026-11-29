@@ -412,7 +412,9 @@ test("macOS floating pet grows its host for multi-row usage bubbles", () => {
   );
   assert.match(
     macControllerSource,
-    /let highestAllowedOrigin = max\(visibleFrame\.minY, visibleFrame\.maxY - nextFrame\.height\)/,
+    // Only the sprite band must stay below the screen top: clamping the whole
+    // panel (transparent bubble band included) kept the pet from reaching the top.
+    /let highestAllowedOrigin = max\(visibleFrame\.minY, visibleFrame\.maxY - spriteBand\)/,
   );
   assert.match(
     macControllerSource,
