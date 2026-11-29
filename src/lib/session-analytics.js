@@ -1,6 +1,6 @@
 "use strict";
 const { mergeCostCoverage, normalizeCostCoverage } = require("./cost-provenance");
-const { createBackendResolver, mergeBackendUsage, claudeLines } = require("./claude-backend");
+const { createBackendResolver, mergeBackendUsage, claudeLines, routedBackendParts } = require("./claude-backend");
 
 // Metadata-only session analytics sidecar.
 //
@@ -106,7 +106,11 @@ const {
 // their parent session. A new source always takes the next number: bumping the
 // version invalidates every cached row, so one must never be reused.
 // v32 preserves cost coverage and scan evidence; existing derived rows rebuild.
-const SIDECAR_VERSION = 32;
+// v33 keeps the backend each pi turn was routed through on its model row and
+// minute bucket, so a session that reaches one model through Anthropic and
+// GitHub Copilot bills each part by its own rate. Older pi rows carry no
+// backend and must be rescanned to get one.
+const SIDECAR_VERSION = 33;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
@@ -328,8 +332,24 @@ function sessionModelCost(record, row) {
     hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
 }
 
+// The rate card shown beside a model row is its record's, unless a router
+// agent routed the whole row through named backends: then it is the backend's
+// that carries the most tokens, so a Copilot-only row reads as the free
+// subscription it was rather than as an API rate beside a zero cost.
+function sessionModelPricing(record, row) {
+  const at = record.started_at || record.ended_at;
+  const routed = routedBackendParts(row);
+  if (routed.length > 0 && routed.reduce((sum, part) => sum + finite(part.total_tokens), 0) >= finite(row.total_tokens)) {
+    const largest = routed.reduce((a, b) => (finite(b.total_tokens) > finite(a.total_tokens) ? b : a));
+    return getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source: largest.source, at });
+  }
+  return getModelPricingInfo(row.model, { ...row, source: record.source, at });
+}
+
 function repriceSessionRecord(record) {
   if (Array.isArray(record.usage_buckets)) {
+    // A router agent's bucket names the backend its minute went through, which
+    // is the source that prices it; every other bucket takes the record's.
     record.usage_buckets = record.usage_buckets.map((bucket) => ({
       ...bucket, cost_usd: computeRowCost({ source: record.source, ...bucket }),
     }));
@@ -339,7 +359,7 @@ function repriceSessionRecord(record) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
       row.cost_usd = sessionModelCost(record, row);
-      row.pricing = getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at });
+      row.pricing = sessionModelPricing(record, row);
       if (row.total_tokens > 0 && row.pricing.status === "unpriced") hasUnpricedUsage = true;
     }
     record.model_usage = modelUsage;
@@ -418,7 +438,7 @@ function modelUsageForAggregation(record) {
   }
   const priced = rows.map((row) => denseModelUsageRow({
     ...row,
-    pricing: getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at }),
+    pricing: sessionModelPricing(record, row),
     cost_usd: Number.isFinite(Number(row.cost_usd))
       ? Number(row.cost_usd)
       : sessionModelCost(record, row),
@@ -2811,6 +2831,12 @@ function scopeSessionUsage(row, from, to, context) {
     };
     addTotals(model, bucket);
     mergeUsageMetadata(model, bucket);
+    // A router agent's bucket is one backend's minute: the rebuilt row gets
+    // that backend's share, so the range is billed by backend as the whole
+    // session is.
+    if (typeof bucket.source === "string" && bucket.source) {
+      mergeBackendUsage(model, { backend_usage: [{ backend: bucket.backend, source: bucket.source, ...tokenTotals(bucket) }] });
+    }
     if (!bucket.usage_events) model.usage_events += 1;
     byModel.set(modelName, model);
   }

@@ -18,6 +18,7 @@ const {
 } = require("../src/lib/session-analytics");
 const { parsePiIncremental } = require("../src/lib/rollout");
 const { piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("../src/lib/pi-session");
+const { computeRowCost } = require("../src/lib/pricing");
 
 const T0 = Date.UTC(2026, 9, 10, 12, 0, 0);
 const SESSION_ID = "01a1bc31-0000-7000-8000-000000000001";
@@ -189,11 +190,22 @@ test("pi session totals match the hourly sync parser for the same assistant rows
   assert.equal(queued[0].cache_creation_input_tokens, row.tokens.cache_creation_input_tokens);
 });
 
+// What one Anthropic-routed turn of this fixture costs at the API rate, by the
+// source the hourly queue gives that backend.
+function anthropicCost(input = 10, output = 5, total = 15) {
+  return computeRowCost({
+    source: "pi-anthropic", model: "claude-sonnet-4-5",
+    input_tokens: input, cached_input_tokens: 0, cache_creation_input_tokens: 0,
+    output_tokens: output, reasoning_output_tokens: 0, total_tokens: total,
+  });
+}
+const shares = (row) => (row.backend_usage || []).map((part) => [part.backend, part.source, part.total_tokens]);
+
 test("pi keeps every routed backend's tokens when one model is reached two ways", async (t) => {
-  // pi is a router. The Sessions sidecar has one source per row and no place to
-  // carry a per-model backend, so both turns land on the model row — see the
-  // follow-up noted in the PR description. What must never regress is the
-  // accounting: all 45 tokens are present, in as many rows as the reader uses.
+  // pi is a router: the same model can go through Anthropic and through a
+  // Copilot subscription, which do not cost the same. The model row keeps the
+  // session's token totals whole and carries the split alongside, and each
+  // share is billed by its own backend (#1078).
   const home = fixture(t);
   const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
     header(),
@@ -201,10 +213,107 @@ test("pi keeps every routed backend's tokens when one model is reached two ways"
     assistant({ id: "e2", provider: "github-copilot", input: 20, output: 10, totalTokens: 30, time: T0 + 2000 }),
   ]);
   const row = await scanPiSession(file);
-  const rowTokens = row.model_usage.reduce((sum, m) => sum + m.total_tokens, 0);
   assert.equal(row.total_tokens, 45);
-  assert.equal(rowTokens, row.total_tokens);
-  assert.equal(row.model_usage.some((m) => m.model === "claude-sonnet-4-5"), true);
+  assert.equal(row.model_usage.length, 1);
+  const [model] = row.model_usage;
+  assert.equal(model.model, "claude-sonnet-4-5");
+  assert.equal(model.total_tokens, 45);
+  assert.deepEqual(shares(model), [
+    ["anthropic", "pi-anthropic", 15],
+    ["github-copilot", "pi-github-copilot", 30],
+  ]);
+
+  // The API turn at the API rate; the Copilot turn, which the Usage tab prices
+  // as a subscription, at nothing — where the unsplit row billed all 45.
+  assert.ok(anthropicCost() > 0);
+  assert.equal(model.cost_usd, anthropicCost());
+  assert.equal(row.cost_usd, anthropicCost());
+  assert.ok(anthropicCost() < computeRowCost({ source: "pi", ...model, backend_usage: undefined }));
+
+  // Each minute belongs to one backend and is priced by it.
+  assert.deepEqual(row.usage_buckets.map((bucket) => [bucket.source, bucket.total_tokens, bucket.cost_usd > 0]), [
+    ["pi-anthropic", 15, true],
+    ["pi-github-copilot", 30, false],
+  ]);
+});
+
+test("pi session whose every turn went through Copilot reads as the subscription, at no charge", async (t) => {
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "c1", provider: "github-copilot", input: 20, output: 10, totalTokens: 30 }),
+  ]);
+  const row = await scanPiSession(file);
+  assert.equal(row.total_tokens, 30);
+  assert.equal(row.cost_usd, 0);
+  assert.equal(row.model_usage[0].pricing.status, "free");
+  assert.equal(row.model_usage[0].pricing.source, "subscription");
+});
+
+test("pi bills a date range by the backend that range went through", async (t) => {
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "d1", provider: "anthropic", input: 10, output: 5, totalTokens: 15 }),
+    assistant({ id: "d2", provider: "github-copilot", input: 20, output: 10, totalTokens: 30, time: T0 + 86_400_000 }),
+  ]);
+  const row = await scanPiSession(file);
+  assert.ok(anthropicCost() > 0);
+  assert.equal(row.total_tokens, 45);
+  assert.equal(row.cost_usd, anthropicCost());
+
+  // The range view rebuilds its model rows from the minute buckets, so the
+  // backend has to come back out of those.
+  const scoped = (from, to) => listSessionsForBrowser([row], { from, to }).sessions[0];
+  const firstDay = scoped("2026-10-10", "2026-10-10");
+  assert.equal(firstDay.total_tokens, 15);
+  assert.equal(firstDay.cost_usd, anthropicCost());
+  assert.deepEqual(shares(firstDay.model_usage[0]), [["anthropic", "pi-anthropic", 15]]);
+
+  const secondDay = scoped("2026-10-11", "2026-10-11");
+  assert.equal(secondDay.total_tokens, 30);
+  assert.equal(secondDay.cost_usd, 0);
+  assert.deepEqual(shares(secondDay.model_usage[0]), [["github-copilot", "pi-github-copilot", 30]]);
+  assert.equal(secondDay.model_usage[0].pricing.source, "subscription");
+});
+
+test("pi backend shares survive the sidecar and price the same on the way back", async (t) => {
+  const home = fixture(t);
+  writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "s1", provider: "anthropic", input: 10, output: 5, totalTokens: 15 }),
+    assistant({ id: "s2", provider: "github-copilot", input: 20, output: 10, totalTokens: 30, time: T0 + 2000 }),
+  ]);
+  const sessions = await buildSessionAnalytics({ home, force: true });
+  const row = sessions.find((candidate) => candidate.source === "pi");
+  assert.ok(row);
+  assert.equal(row.total_tokens, 45);
+  assert.deepEqual(shares(row.model_usage[0]), [
+    ["anthropic", "pi-anthropic", 15],
+    ["github-copilot", "pi-github-copilot", 30],
+  ]);
+  assert.equal(row.cost_usd, anthropicCost());
+  assert.ok(row.usage_buckets.every((bucket) => typeof bucket.source === "string"));
+
+  // The by-model summary bills the same way as the session.
+  const summary = summarizeSessions([row]);
+  assert.equal(summary.summary.cost_usd, anthropicCost());
+});
+
+test("pi turns without a recorded backend are priced as before", async (t) => {
+  // Older pi formats carry no provider: no share, and the record's own source prices it.
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "n1", provider: null, input: 10, output: 5, totalTokens: 15 }),
+  ]);
+  const row = await scanPiSession(file);
+  assert.equal(row.model_usage[0].backend_usage, undefined);
+  assert.ok(row.usage_buckets.every((bucket) => bucket.source === undefined));
+  assert.equal(row.cost_usd, computeRowCost({
+    source: "pi", model: "claude-sonnet-4-5", input_tokens: 10, cached_input_tokens: 0,
+    cache_creation_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0, total_tokens: 15,
+  }));
 });
 
 test("resumeCommandFor rejects unsafe pi session ids", () => {
