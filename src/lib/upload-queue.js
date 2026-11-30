@@ -223,28 +223,54 @@ function parseHourlyLine(bytes) {
   return hourly?.hourStart ? { key: hourly.key, rawHour: row.hour_start } : null;
 }
 
-// Only the already-acknowledged legacy prefix can have an unknown cloud
-// winner. Store its last line's { start, end } until the repair is sent.
+// This watermark advances atomically with each canonical cursor commit. Older
+// uploaders preserve it while moving offset, exposing exactly their byte range.
+function canonicalHourlyRepairPrefix(state) {
+  const prefix = state.canonicalHourlyRepairPrefix;
+  const repairs = state.canonicalHourlyRepairs;
+  return Number.isSafeInteger(prefix) && prefix >= 0 && prefix <= Number(state.offset || 0) &&
+    repairs && typeof repairs === "object" && !Array.isArray(repairs) ? prefix : null;
+}
+
+function needsHourlyRepairDiscovery(state) {
+  return canonicalHourlyRepairPrefix(state) !== Number(state.offset || 0);
+}
+
+function hasPendingHourlyRepairs(state) {
+  return (state.offset > 0 && needsHourlyRepairDiscovery(state)) ||
+    Object.values(state.canonicalHourlyRepairs || {}).some(entry => entry !== "done");
+}
+
+// Only legacy acknowledgments can have an unknown cloud winner. Store the
+// last conflicting line's { start, end } until the repair is sent.
 // After acknowledgment, { uploadedThrough } holds back covered queue rows.
 // "done" releases the key for ordinary uploads and the account overlay.
-async function discoverCanonicalHourlyRepairs(queuePath, offset, previous) {
-  const repairs = {};
+async function discoverCanonicalHourlyRepairs(queuePath, state) {
+  const offset = Number(state.offset || 0);
+  const prefix = canonicalHourlyRepairPrefix(state);
+  const repairs = prefix === null ? {} : { ...state.canonicalHourlyRepairs };
+  const legacy = state.canonicalHourlyRepairPrefix == null ? state.canonicalHourlyRepairs : null;
   if (!Number.isSafeInteger(offset) || offset <= 0) return repairs;
+  // The older writer may have compacted its pending tail before advancing.
+  // Recheck outstanding out-of-order uploads against the remaining rows.
+  for (const [key, entry] of Object.entries(repairs)) {
+    if (entry?.uploadedThrough != null) repairs[key] = "uploaded";
+  }
   const firstSpelling = new Map();
   let file;
   try {
     file = await fs.open(queuePath, "r");
-    for await (const line of iterateQueueLines(file, 0, Math.min(offset, (await file.stat()).size))) {
+    for await (const line of iterateQueueLines(file, prefix ?? 0, Math.min(offset, (await file.stat()).size))) {
       if (!line.complete) break;
       const entry = parseHourlyLine(line.bytes);
       if (!entry) continue;
       const { key, rawHour } = entry;
       if (!firstSpelling.has(key)) firstSpelling.set(key, rawHour);
-      if (!Object.hasOwn(repairs, key) && firstSpelling.get(key) === rawHour) continue;
+      if ((!Object.hasOwn(repairs, key) || repairs[key] === "done") && firstSpelling.get(key) === rawHour) continue;
       // Older checkpoints also contained ordinary keys. Import only genuine
       // conflicts. An old "uploaded" marker has no corresponding byte range.
-      repairs[key] = previous?.[key] === "done" || previous?.[key] === "uploaded"
-        ? previous[key] : { start: line.start, end: line.start + line.bytes.length };
+      repairs[key] = legacy?.[key] === "done" || legacy?.[key] === "uploaded"
+        ? legacy[key] : { start: line.start, end: line.start + line.bytes.length };
     }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -254,30 +280,47 @@ async function discoverCanonicalHourlyRepairs(queuePath, offset, previous) {
   return repairs;
 }
 
-function hasOpenCanonicalHourlyRepairs(repairs) {
-  return Object.values(repairs || {}).some(entry => entry !== "done");
-}
-
-// Pending entries point into the immutable prefix. Choose their latest
-// complete snapshot after compaction, once per eligible window. Only persist
-// a tail position once the corresponding repair has actually been accepted.
-async function planCanonicalHourlyRepairs(queuePath, offset, size, repairs) {
+// Keep scan progress separate from the acknowledged cursor and repair map.
+// Appends extend the scan. An atomic queue replacement invalidates tail
+// positions, so start again from the immutable acknowledged prefix.
+async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
+  const offset = Number(state.offset || 0);
   const pending = new Map();
   const completed = [];
-  for (const [key, entry] of Object.entries(repairs)) {
+  for (const [key, entry] of Object.entries(state.canonicalHourlyRepairs)) {
     if (entry === "uploaded") pending.set(key, null);
     else if (entry?.uploadedThrough <= offset) completed.push(key);
     else if (entry?.start != null) pending.set(key, entry);
   }
+  let checkpoint;
   if (pending.size && offset < size) {
     const file = await fs.open(queuePath, "r");
     try {
-      for await (const line of iterateQueueLines(file, offset, size)) {
-        if (!line.complete) break;
-        const entry = parseHourlyLine(line.bytes);
-        if (entry && pending.has(entry.key)) {
-          pending.set(entry.key, { start: line.start, end: line.start + line.bytes.length });
+      const stat = await file.stat({ bigint: true });
+      const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+      let scan = state.canonicalHourlyRepairScan;
+      if (scan?.identity !== identity || scan.offset !== offset ||
+          !Number.isSafeInteger(scan.through) || scan.through < offset || scan.through > size ||
+          !scan.latest || typeof scan.latest !== "object" || Array.isArray(scan.latest)) {
+        scan = { identity, offset, through: offset, latest: {} };
+      }
+      // A torn last line is reconsidered from its start once the file grows.
+      const start = scan.partialEnd === size ? size : scan.through;
+      for await (const line of iterateQueueLines(file, start, size)) {
+        checkpoint = scan;
+        if (!line.complete) {
+          scan.partialEnd = size;
+          break;
         }
+        const entry = parseHourlyLine(line.bytes);
+        scan.through = line.start + line.bytes.length;
+        if (entry && pending.has(entry.key)) {
+          scan.latest[entry.key] = { start: line.start, end: scan.through };
+        }
+        if (Date.now() >= deadline) return { checkpoint, paused: true };
+      }
+      for (const [key, range] of Object.entries(scan.latest)) {
+        if (pending.has(key)) pending.set(key, range);
       }
     } finally {
       await file.close();
@@ -290,7 +333,7 @@ async function planCanonicalHourlyRepairs(queuePath, offset, size, repairs) {
     // An uploaded key with no remaining row needs no additional ingest.
     else completed.push(key);
   }
-  return { send, completed };
+  return { send, completed, checkpoint };
 }
 
 // Read just the selected batch. Later windows may choose newer snapshots for
@@ -316,6 +359,6 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 }
 
 module.exports = {
-  BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasOpenCanonicalHourlyRepairs,
+  BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, readHourlyRepairBatch, sessionVerificationStamp,
 };

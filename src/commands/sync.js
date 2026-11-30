@@ -178,7 +178,7 @@ const {
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
 const {
-  compactPendingQueue, discoverCanonicalHourlyRepairs, hasOpenCanonicalHourlyRepairs,
+  compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
   readHourlyRepairBatch, sessionVerificationStamp,
 } = require("../lib/upload-queue");
@@ -3709,9 +3709,8 @@ async function cmdSync(argv, context = {}) {
       const queueSizeBefore = await safeStatSize(queuePath);
       // An undiscovered legacy prefix may need a repair even at EOF. Defer
       // discovery until the window opens so a cooldown preserves its cursor.
-      const needsDiscovery = uploadStateBefore.offset > 0 && needsHourlyRepairDiscovery(uploadStateBefore);
       const pendingBytesBefore = Math.max(
-        needsDiscovery || hasOpenCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs) ? 1 : 0,
+        hasPendingHourlyRepairs(uploadStateBefore) ? 1 : 0,
         queueSizeBefore - Number(uploadStateBefore.offset || 0),
       );
       // Automatic producers honor success and failure deadlines. A verified
@@ -3740,10 +3739,10 @@ async function cmdSync(argv, context = {}) {
       if (opts.drain && autoUploadDecision.reason === "throttled") {
         // At EOF a readiness check can finish during cooldown if it confirms
         // the legacy prefix needs no repair.
-        if (needsDiscovery && queueSizeBefore === uploadStateBefore.offset) {
+        if (queueSizeBefore > 0 && queueSizeBefore === uploadStateBefore.offset && needsHourlyRepairDiscovery(uploadStateBefore)) {
           await ensureHourlyRepairDiscovery(queuePath, queueStatePath, uploadStateBefore);
         }
-        if (queueSizeBefore !== uploadStateBefore.offset || hasOpenCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs)) {
+        if (queueSizeBefore !== uploadStateBefore.offset || hasPendingHourlyRepairs(uploadStateBefore)) {
           throw Object.assign(new Error("Cloud upload is backed off; retry after the current upload cooldown"), {
             code: "SYNC_UPLOAD_BACKOFF",
             retryAfterMs: Math.max(0, autoUploadDecision.blockedUntilMs - Date.now()),
@@ -3762,8 +3761,13 @@ async function cmdSync(argv, context = {}) {
       // were uploaded. Spend its normal window on recent snapshots first.
       const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
-      const { replay } = await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
-        repairs: state.canonicalHourlyRepairs, recentFirst });
+      // Resume the scan on the same queue even if more duplicates have been
+      // appended. Recovery replays still need their ordered upload filter.
+      let replay;
+      if (!state.canonicalHourlyRepairScan || recentFirst) {
+        ({ replay } = await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
+          repairs: state.canonicalHourlyRepairs, recentFirst }));
+      }
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device
@@ -3903,8 +3907,7 @@ async function cmdSync(argv, context = {}) {
     // is local project-usage state, so counting it here creates false backlog
     // and can keep auto retry alive even after cloud sync has drained.
     const pendingBytes = Math.max(0, queueSize - Number(afterState.offset || 0));
-    const pendingHourlyRepairs = hasOpenCanonicalHourlyRepairs(afterState.canonicalHourlyRepairs) ||
-      (afterState.offset > 0 && needsHourlyRepairDiscovery(afterState));
+    const pendingHourlyRepairs = hasPendingHourlyRepairs(afterState);
 
     if (pendingBytes === 0 && !pendingHourlyRepairs && uploadEnabled && canUpload()) {
       await finishCloudDeviceUsageReset({ trackerDir, ownerId: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
@@ -4572,21 +4575,11 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
-// A zero-length discovery is still a checkpoint. Do not rediscover conflicts
-// in rows that this uploader has since sent using canonical bucket identity.
-function needsHourlyRepairDiscovery(state) {
-  const prefix = state.canonicalHourlyRepairPrefix;
-  const repairs = state.canonicalHourlyRepairs;
-  return !Number.isSafeInteger(prefix) || prefix < 0 || prefix > Number(state.offset || 0) ||
-    !repairs || typeof repairs !== "object" || Array.isArray(repairs);
-}
-
 async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
   if (!needsHourlyRepairDiscovery(state)) return;
-  const offset = Number(state.offset || 0);
-  const previous = state.canonicalHourlyRepairPrefix == null ? state.canonicalHourlyRepairs : null;
-  state.canonicalHourlyRepairs = await discoverCanonicalHourlyRepairs(queuePath, offset, previous);
-  state.canonicalHourlyRepairPrefix = offset;
+  state.canonicalHourlyRepairs = await discoverCanonicalHourlyRepairs(queuePath, state);
+  state.canonicalHourlyRepairPrefix = Number(state.offset || 0);
+  delete state.canonicalHourlyRepairScan;
   await writeJson(queueStatePath, state);
 }
 
@@ -4626,6 +4619,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   const commitOffset = async (nextOffset) => {
     offset = nextOffset;
     state.offset = offset;
+    state.canonicalHourlyRepairPrefix = offset;
     if (baselineKnown || offset >= queueSize) {
       baselineKnown = true;
       state.cloudBaselineOffset = offset;
@@ -4638,7 +4632,13 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
 
   const repairs = state.canonicalHourlyRepairs;
-  const { send, completed } = await planCanonicalHourlyRepairs(queuePath, offset, queueSize, repairs);
+  const { send, completed, checkpoint, paused } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
+  if (checkpoint) {
+    state.canonicalHourlyRepairScan = checkpoint;
+    await writeJson(queueStatePath, state);
+  }
+  if (paused) return resultSoFar();
+  if (!send.length) delete state.canonicalHourlyRepairScan;
   if (completed.length) {
     for (const key of completed) repairs[key] = "done";
     await commitOffset(offset);
@@ -4762,6 +4762,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       }
       for (const key of result.completedRepairs || []) repairs[key] = "done";
       sentRepairs += repairBatch.length;
+      if (sentRepairs === send.length) delete state.canonicalHourlyRepairScan;
       await commitOffset(result.nextOffset);
     }
   } catch (error) {
@@ -8138,6 +8139,7 @@ async function relabelClaudeMemQueueRows(queuePath, queueStatePath = null) {
     // Relabeling can shift a pending repair's byte range and change its key.
     delete state.canonicalHourlyRepairPrefix;
     delete state.canonicalHourlyRepairs;
+    delete state.canonicalHourlyRepairScan;
     state.updatedAt = new Date().toISOString();
     await fs.writeFile(queueStatePath, JSON.stringify(state), "utf8");
   }

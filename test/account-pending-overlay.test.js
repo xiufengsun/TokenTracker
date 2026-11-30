@@ -149,10 +149,14 @@ test("reader withholds the delta for a prefix whose timestamp spellings collide 
   assert.deepEqual(beforeAck.after.map((r) => [r.model, r.total_tokens]), [["n", 7]]);
   assert.equal(beforeAck.before.length, 0, "an uploaded repair still withholds the bucket while 40 is pending");
 
-  writeState({ offset: fs.statSync(queuePath).size, canonicalHourlyRepairs: {} });
-  assert.equal(await readDelta(createPendingUploadReader(), queuePath), null);
+  const eof = fs.statSync(queuePath).size;
+  writeState({ offset: eof, canonicalHourlyRepairs: {} });
+  const reader = createPendingUploadReader();
+  assert.equal(await readDelta(reader, queuePath), null);
   fs.appendFileSync(queuePath, JSON.stringify(row("m", "2026-11-30T10:00:00.000000Z", 41)) + "\n");
-  const next = await readDelta(createPendingUploadReader(), queuePath);
+  assert.equal(await readDelta(reader, queuePath), null, "an unverified repair map cannot release an ambiguous bucket");
+  writeState({ offset: eof, canonicalHourlyRepairPrefix: eof, canonicalHourlyRepairs: {} });
+  const next = await readDelta(reader, queuePath);
   assert.deepEqual(next.after.map((r) => [r.model, r.total_tokens]), [["m", 41]]);
   assert.deepEqual(next.before.map((r) => [r.model, r.total_tokens]), [["m", 40]]);
 });

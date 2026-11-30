@@ -23,7 +23,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { isAccountLevelSource } = require("./source-metadata");
-const { hourlyUploadIdentity } = require("./upload-queue");
+const { hourlyUploadIdentity, needsHourlyRepairDiscovery } = require("./upload-queue");
 
 const CHUNK_BYTES = 64 * 1024;
 // drainQueueToCloud spends at most 90 s per run; a marker older than this was
@@ -57,8 +57,7 @@ function describeUploadState(text) {
   const offset = Number(state?.offset);
   if (!Number.isSafeInteger(offset) || offset < 0) return null;
   const uploadingMs = Date.parse(state.uploadingSince);
-  const repairs = state.canonicalHourlyRepairs && typeof state.canonicalHourlyRepairs === "object" &&
-    !Array.isArray(state.canonicalHourlyRepairs) ? state.canonicalHourlyRepairs : null;
+  const repairs = needsHourlyRepairDiscovery(state) ? null : state.canonicalHourlyRepairs;
   return {
     offset,
     // A request in flight (or one a dead sync left behind) may have stored
@@ -209,7 +208,7 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     if (!uploadState.baselineKnown || uploadState.uploading) return result;
     const state = await load(queuePath, uploadState.offset);
     if (!state || state.pending.size === 0) return result;
-    if (state.changed?.version !== state.version) {
+    if (state.changed?.version !== state.version || state.changed.uploadKey !== key) {
       const after = [];
       const before = [];
       const discovered = uploadState.canonicalHourlyRepairs != null;
@@ -227,7 +226,7 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
       }
       const uploadedHourStarts = new Set();
       for (const entry of state.uploaded.values()) uploadedHourStarts.add(entry.row.hour_start);
-      state.changed = { version: state.version, value: after.length ? { after, before, uploadedHourStarts } : null };
+      state.changed = { version: state.version, uploadKey: key, value: after.length ? { after, before, uploadedHourStarts } : null };
     }
     result.delta = state.changed.value;
     return result;

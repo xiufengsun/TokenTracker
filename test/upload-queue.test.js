@@ -447,6 +447,134 @@ test("conflict-free discovery reads the legacy prefix once and records no ordina
   assert.equal(bytes, 0, "an idle run does not reopen history for repair discovery");
 });
 
+test("a same-owner legacy acknowledgment after discovery never overlays 55 and repairs only its range", async t => {
+  const prior = row("prior", 1);
+  const first = row("conflict", 50);
+  const alternate = { ...row("conflict", 35), hour_start: "2026-10-12T00:00:00" };
+  const x = await fixture(t, encode(prior));
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
+  const state = async () => JSON.parse(await fs.readFile(x.queueStatePath));
+  const ack = offset => ({ offset, cloudBaselineOffset: offset });
+  await fs.writeFile(x.queueStatePath, JSON.stringify(ack(Buffer.byteLength(encode(prior)))));
+  const cloud = new Map();
+  const requests = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer fixture");
+    const { hourly } = JSON.parse(options.body);
+    requests.push(hourly.map(r => r.total_tokens));
+    const batch = new Map();
+    for (const r of hourly) batch.set(r.model, Math.max(batch.get(r.model) ?? 0, r.total_tokens));
+    for (const [model, total] of batch) cloud.set(model, total);
+    return Response.json({ upload_scope: "community" });
+  });
+  await drainQueueToCloud(args);
+  // This canonical batch has two raw spellings but a known winner. Scanning
+  // it again as legacy history would create a spurious repair.
+  await fs.appendFile(x.queuePath, encode(prior) + encode({ ...prior, hour_start: alternate.hour_start }));
+  await drainQueueToCloud(args);
+  const checkpoint = await state();
+  assert.deepEqual(checkpoint.canonicalHourlyRepairs, {});
+  assert.equal(checkpoint.canonicalHourlyRepairPrefix, checkpoint.offset);
+
+  // d3212357 batches by raw timestamp and preserves unknown state fields.
+  const legacyBatch = [first, alternate];
+  await fs.appendFile(x.queuePath, legacyBatch.map(encode).join(""));
+  await fetch(args.baseUrl + "/functions/tokentracker-ingest", {
+    headers: { Authorization: "Bearer fixture" }, body: JSON.stringify({ hourly: legacyBatch }), method: "POST",
+  });
+  const legacyOffset = (await fs.stat(x.queuePath)).size;
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ ...checkpoint, ...ack(legacyOffset) }));
+  await fs.appendFile(x.queuePath, encode({ ...alternate, input_tokens: 40, total_tokens: 40 }));
+  const reader = require("../src/lib/account-pending-overlay").createPendingUploadReader();
+  const view = async () => {
+    const { delta } = await reader.read(x.queuePath);
+    const local = rows => rows?.find(r => r.model === first.model)?.total_tokens ?? 0;
+    return cloud.get(first.model) + local(delta?.after) - local(delta?.before);
+  };
+  assert.equal(await view(), 50, "the stale discovery map cannot authorize the +5 delta");
+  await drainQueueToCloud({ ...args, maxBatches: 1 });
+  assert.equal((await state()).offset, legacyOffset, "the repair precedes ordinary cursor advancement");
+  assert.equal(await view(), 40);
+  await drainQueueToCloud(args);
+  assert.equal(await view(), 40);
+  assert.deepEqual(requests, [[1], [50, 35], [40]]);
+  assert.equal((await state()).canonicalHourlyRepairPrefix, (await fs.stat(x.queuePath)).size);
+});
+
+test("a legacy cursor advance after compaction invalidates out-of-order repair byte positions", async t => {
+  const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
+  const prefix = encode(row("model", 50)) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const gap = encode(row("gap", 1));
+  const x = await fixture(t, prefix + gap.repeat(10) + encode(alternate(40)));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(...JSON.parse(options.body).hourly.map(r => r.total_tokens));
+    return Response.json({ upload_scope: "community" });
+  });
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
+  await drainQueueToCloud({ ...args, maxBatches: 1 });
+  assert.deepEqual(sent, [40]);
+  const checkpoint = JSON.parse(await fs.readFile(x.queueStatePath));
+  await fs.appendFile(x.queuePath, encode(alternate(42)));
+  // A legacy writer compacts without the canonical suppression boundary,
+  // then acknowledges just the surviving gap row.
+  await compactPendingQueue({ ...x, offset, minPendingBytes: 0 });
+  const legacyOffset = offset + Buffer.byteLength(gap);
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ ...checkpoint, offset: legacyOffset, cloudBaselineOffset: legacyOffset }));
+  await drainQueueToCloud(args);
+  assert.deepEqual(sent, [40, 42]);
+  const state = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(state.offset, (await fs.stat(x.queuePath)).size);
+  assert.equal(state.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(42)).key], "done");
+});
+
+test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
+  const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
+  const prefix = encode(row("model", 50)) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const backlog = Array.from({ length: 30_000 }, (_, i) => encode(row(i, 1))).join("");
+  const x = await fixture(t, prefix + encode(alternate(60)) + backlog);
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  // Charge each physical queue read against a deterministic 25 ms window.
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const open = fs.open;
+  t.mock.method(fs, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === x.queuePath) {
+      const read = handle.read.bind(handle);
+      handle.read = (...args) => { now += 6; return read(...args); };
+    }
+    return handle;
+  });
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(...JSON.parse(options.body).hourly);
+    return Response.json({ upload_scope: "community" });
+  });
+  const drain = () => drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture",
+    maxDurationMs: 25, maxBatches: 1 });
+  let through = offset;
+  for (let window = 0; window < 30 && !sent.length; window++) {
+    await drain();
+    const state = JSON.parse(await fs.readFile(x.queueStatePath));
+    assert.equal(state.offset, offset, "planning and out-of-order repair must preserve the upload cursor");
+    if (!sent.length) {
+      assert.ok(state.canonicalHourlyRepairScan.through > through, "each expired window checkpoints new bytes");
+      through = state.canonicalHourlyRepairScan.through;
+    }
+    if (window === 0) {
+      assert.equal(sent.length, 0);
+      // The latest candidate also has to survive another window before EOF.
+      await fs.appendFile(x.queuePath, encode(alternate(40)) + encode(row("later", 1)).repeat(4000) + '{"partial":');
+    }
+  }
+  assert.deepEqual(sent.map(r => r.total_tokens), [40]);
+  assert.equal((JSON.parse(await fs.readFile(x.queueStatePath))).canonicalHourlyRepairScan, undefined);
+});
+
 test("the upload window has a hard 100-batch cap even when a caller requests more", async (t) => {
   const x = await fixture(t, Array.from({ length: 101 }, (_, i) => encode(row(String(i), 1))).join(""));
   const realFetch = global.fetch;

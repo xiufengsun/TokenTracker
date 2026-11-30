@@ -9,6 +9,7 @@ const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { createAsyncQueueReader } = require("./async-queue-reader");
+const { hasPendingHourlyRepairs } = require("./upload-queue");
 const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, dataBaseUrlFor, resolveRuntimeConfig, assertInsforgeRuntime, normalizeInstanceBaseUrl, clearDeviceIdentity, resetInstanceState } = require("./runtime-config");
 const {
   filterRowsByUsageScope,
@@ -3120,7 +3121,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           cloudAccess.uploaded = state.lastSuccessAttemptId === extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID &&
             Number(state.lastSuccessMs || 0) >= syncStartedAt;
           const queueState = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "queue.state.json"), "utf8"));
-          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0);
+          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0) ||
+            hasPendingHourlyRepairs(queueState);
         } catch { /* no upload has been attempted yet */ }
         json(res, { ok: true, ...result, ...cloudAccess });
       } catch (e) {
