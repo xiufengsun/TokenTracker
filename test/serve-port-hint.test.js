@@ -150,6 +150,11 @@ test("serve --no-replace skips evicting a listener on an explicit port", () => {
     /ensurePortFreeFn:\s*opts\.portExplicit && opts\.replace !== false \? ensurePortFree : null/,
     "an explicit port still evicts by default, but --no-replace must bind or fail without cleanup",
   );
+  assert.match(
+    source,
+    /opts\.portExplicit && opts\.replace !== false && await isHealthySameInstallation\(opts\.port\)/,
+    "--no-replace must not no-op on a same-installation listener before the loopback bind",
+  );
 });
 
 // #267: Windows Delivery Optimization (DoSvc) holds 0.0.0.0:7680 on the host,

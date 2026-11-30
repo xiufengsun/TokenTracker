@@ -140,7 +140,17 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   );
   assert.match(
     source,
-    /tcp:127\.0\.0\.1:\\\(port\)/,
+    /systemCARestartGeneration/,
+    "overlapping preference toggles must not let an older restart take ownership",
+  );
+  assert.match(
+    source,
+    /attachToExternalTokenTrackerIfHealthy[\s\S]*serverProcess = nil[\s\S]*process\.terminate\(\)/s,
+    "a losing replacement must be detached before the adopted CLI is published",
+  );
+  assert.match(
+    source,
+    /tcp@127\.0\.0\.1:\\\(port\)/,
     "restart listener checks are limited to the loopback address TokenTracker binds",
   );
   assert.match(

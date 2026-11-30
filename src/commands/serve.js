@@ -72,7 +72,7 @@ async function cmdServe(argv) {
   // An explicit port may already belong to this exact installation (for
   // example a duplicate CLI launch or a native wake/retry). Detect that before
   // init/sync/runtime repair so the duplicate is a true no-op.
-  if (opts.portExplicit && await isHealthySameInstallation(opts.port)) {
+  if (opts.portExplicit && opts.replace !== false && await isHealthySameInstallation(opts.port)) {
     writeHealthyDuplicateNotice(opts.port);
     return;
   }

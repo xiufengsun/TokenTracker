@@ -34,6 +34,8 @@ final class ServerManager: ObservableObject {
     private var serverProcess: Process?
     private var healthCheckTask: Task<Void, Never>?
     private var launchKind: LaunchKind?
+    private var systemCARestartGeneration = 0
+    private var systemCARestartRunning = false
 
     private enum LaunchKind {
         case embedded
@@ -107,6 +109,16 @@ final class ServerManager: ObservableObject {
     /// an external listener alone, because this setting does not apply to them.
     /// Unlike retry(), this path never evicts another TokenTracker listener.
     func restartEmbeddedServerForSystemCATrustChange() async -> Bool {
+        systemCARestartGeneration += 1
+        let generation = systemCARestartGeneration
+        while systemCARestartRunning {
+            if generation != systemCARestartGeneration { return isServerRunning }
+            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
+        }
+        if generation != systemCARestartGeneration { return isServerRunning }
+        systemCARestartRunning = true
+        defer { systemCARestartRunning = false }
+
         // Require a still-live embedded child. A crashed process can leave
         // launchKind == .embedded while a standalone CLI has taken the port.
         guard let embedded = findEmbeddedServer(),
@@ -158,6 +170,7 @@ final class ServerManager: ObservableObject {
             serverProcess?.isRunning == true
                 && listeningLoopbackPids(on: Constants.serverPort).contains(where: { isProcess($0, ownedBy: owned) })
         } ?? false
+        guard generation == systemCARestartGeneration else { return isServerRunning }
         if healthy, listenerIsOurs {
             status = .running
             startHealthCheckLoop(ownership: .ownedProcess)
@@ -172,8 +185,14 @@ final class ServerManager: ObservableObject {
 
     private func attachToExternalTokenTrackerIfHealthy() async -> Bool {
         guard await APIClient.shared.isHealthyTokenTrackerServer() else { return false }
-        status = .running
+        if let process = serverProcess {
+            // Detach first so the losing replacement's exit cannot clear
+            // launchKind or mark the adopted server failed.
+            serverProcess = nil
+            if process.isRunning { process.terminate() }
+        }
         launchKind = .external
+        status = .running
         startHealthCheckLoop(ownership: .externalProcess)
         return true
     }
@@ -215,7 +234,7 @@ final class ServerManager: ObservableObject {
 
 
     private func listeningLoopbackPids(on port: Int) -> [Int32] {
-        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp:127.0.0.1:\(port)", "-sTCP:LISTEN"]) else {
+        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp@127.0.0.1:\(port)", "-sTCP:LISTEN"]) else {
             return []
         }
         let ownPid = ProcessInfo.processInfo.processIdentifier
