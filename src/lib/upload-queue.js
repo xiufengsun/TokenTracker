@@ -241,6 +241,82 @@ function hasPendingHourlyRepairs(state) {
     Object.values(state.canonicalHourlyRepairs || {}).some(entry => entry !== "done");
 }
 
+function queueFileIdentityFromStat(stat) {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+async function queueFileIdentity(queuePath) {
+  try {
+    return queueFileIdentityFromStat(await fs.stat(queuePath, { bigint: true }));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+// A same-inode append keeps existing byte ranges. A rewrite is still valid
+// when the measured line is intact (this client's compact copies the prefix).
+// A legacy compact drops or shifts those lines and must not skip later rows.
+async function readCompleteLineEndingAt(queuePath, end) {
+  if (!Number.isSafeInteger(end) || end <= 0) return null;
+  const file = await fs.open(queuePath, "r");
+  try {
+    const size = (await file.stat()).size;
+    if (end > size) return null;
+    const tail = Buffer.alloc(1);
+    if (!(await file.read(tail, 0, 1, end - 1)).bytesRead || tail[0] !== 10) return null;
+    let start = end - 1;
+    const buf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(start, 1)));
+    while (start > 0) {
+      const length = Math.min(buf.length, start);
+      const { bytesRead } = await file.read(buf, 0, length, start - length);
+      if (!bytesRead) break;
+      const newline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
+      if (newline !== -1) {
+        start = start - bytesRead + newline + 1;
+        break;
+      }
+      start -= bytesRead;
+    }
+    const line = Buffer.allocUnsafe(end - start);
+    if ((await file.read(line, 0, line.length, start)).bytesRead !== line.length) return null;
+    return { start, end, bytes: line };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  } finally {
+    await file.close();
+  }
+}
+
+function positionLooksStale(entry, size) {
+  return entry?.uploadedThrough > size || entry?.end > size || entry?.start > size ||
+    (entry?.start != null && entry?.end != null && entry.end <= entry.start);
+}
+
+async function lineStillMatches(queuePath, key, end) {
+  const line = await readCompleteLineEndingAt(queuePath, end);
+  return line != null && parseHourlyLine(line.bytes)?.key === key;
+}
+
+async function clearStaleHourlyRepairPositions(queuePath, state, identity, size) {
+  const repairs = state.canonicalHourlyRepairs;
+  const identityChanged = Boolean(identity && state.canonicalHourlyRepairFileId && state.canonicalHourlyRepairFileId !== identity);
+  let stale = false;
+  for (const [key, entry] of Object.entries(repairs || {})) {
+    if (!entry || typeof entry !== "object") continue;
+    const end = entry.uploadedThrough ?? entry.end;
+    if (positionLooksStale(entry, size) || ((identityChanged || state.canonicalHourlyRepairFileId == null) &&
+        end != null && !await lineStillMatches(queuePath, key, end))) {
+      repairs[key] = "uploaded";
+      stale = true;
+    }
+  }
+  if (stale) delete state.canonicalHourlyRepairScan;
+  if (identity) state.canonicalHourlyRepairFileId = identity;
+  return stale;
+}
+
 // Only legacy acknowledgments can have an unknown cloud winner. Store the
 // last conflicting line's { start, end } until the repair is sent.
 // After acknowledgment, { uploadedThrough } holds back covered queue rows.
@@ -285,6 +361,13 @@ async function discoverCanonicalHourlyRepairs(queuePath, state) {
 // positions, so start again from the immutable acknowledged prefix.
 async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
   const offset = Number(state.offset || 0);
+  let identity = null;
+  try {
+    identity = queueFileIdentityFromStat(await fs.stat(queuePath, { bigint: true }));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  await clearStaleHourlyRepairPositions(queuePath, state, identity, size);
   const pending = new Map();
   const completed = [];
   for (const [key, entry] of Object.entries(state.canonicalHourlyRepairs)) {
@@ -297,7 +380,7 @@ async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
     const file = await fs.open(queuePath, "r");
     try {
       const stat = await file.stat({ bigint: true });
-      const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+      identity = queueFileIdentityFromStat(stat);
       let scan = state.canonicalHourlyRepairScan;
       if (scan?.identity !== identity || scan.offset !== offset ||
           !Number.isSafeInteger(scan.through) || scan.through < offset || scan.through > size ||
@@ -333,7 +416,7 @@ async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
     // An uploaded key with no remaining row needs no additional ingest.
     else completed.push(key);
   }
-  return { send, completed, checkpoint };
+  return { send, completed, checkpoint, fileId: identity };
 }
 
 // Read just the selected batch. Later windows may choose newer snapshots for
@@ -360,5 +443,6 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
-  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, readHourlyRepairBatch, sessionVerificationStamp,
+  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, queueFileIdentity,
+  readHourlyRepairBatch, sessionVerificationStamp,
 };

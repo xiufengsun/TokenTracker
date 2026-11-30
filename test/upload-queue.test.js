@@ -530,6 +530,52 @@ test("a legacy cursor advance after compaction invalidates out-of-order repair b
   assert.equal(state.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(42)).key], "done");
 });
 
+test("a rejected upload after legacy compaction still sends the newer correction", async t => {
+  const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
+  const prefix = encode(row("model", 50)) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const gap = encode(row("gap", 1));
+  const x = await fixture(t, prefix + gap.repeat(10) + encode(alternate(40)));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const sent = [];
+  const cloud = new Map();
+  t.mock.method(global, "fetch", async (_url, options) => {
+    const rows = JSON.parse(options.body).hourly;
+    sent.push(rows.map(r => r.total_tokens));
+    for (const r of rows) cloud.set(r.model, r.total_tokens);
+    return Response.json({ upload_scope: "community" });
+  });
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
+  await drainQueueToCloud({ ...args, maxBatches: 1 });
+  assert.deepEqual(sent, [[40]]);
+  const checkpoint = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.ok(checkpoint.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(40)).key].uploadedThrough > offset);
+  await fs.appendFile(x.queuePath, encode(alternate(42)));
+  // d3212357 compact ignores the canonical uploadedThrough boundary and
+  // leaves the cursor unchanged when its own request is rejected.
+  await compactPendingQueue({ queuePath: x.queuePath, offset, minPendingBytes: 0 });
+  await fs.writeFile(x.queueStatePath, JSON.stringify({
+    ...checkpoint,
+    offset,
+    cloudBaselineOffset: offset,
+    canonicalHourlyRepairPrefix: offset,
+  }));
+  await drainQueueToCloud(args);
+  assert.deepEqual(sent[0], [40]);
+  assert.ok(sent.some(batch => batch.includes(42)), "the compacted 42 must not be skipped from a stale uploadedThrough");
+  assert.equal(cloud.get(alternate(42).model), 42);
+  await fs.appendFile(x.queuePath, encode(alternate(45)));
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  const { delta } = await createPendingUploadReader().read(x.queuePath);
+  const local = rows => rows?.find(r => r.model === alternate(45).model)?.total_tokens ?? 0;
+  const view = (cloud.get(alternate(45).model) ?? 0) + local(delta?.after) - local(delta?.before);
+  assert.notEqual(view, 43, "a stale 40 must not combine with a later 45 after skipping 42");
+  assert.ok(view === 42 || view === 45);
+  await drainQueueToCloud(args);
+  assert.ok(sent.some(batch => batch.includes(45)));
+  assert.equal(cloud.get(alternate(45).model), 45);
+});
+
 test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
   const prefix = encode(row("model", 50)) + encode(alternate(35));

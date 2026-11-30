@@ -179,6 +179,7 @@ const {
 } = require("../lib/upload-throttle");
 const {
   compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
+  queueFileIdentity,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
   readHourlyRepairBatch, sessionVerificationStamp,
 } = require("../lib/upload-queue");
@@ -3764,7 +3765,7 @@ async function cmdSync(argv, context = {}) {
       // Resume the scan on the same queue even if more duplicates have been
       // appended. Recovery replays still need their ordered upload filter.
       let replay;
-      if (!state.canonicalHourlyRepairScan || recentFirst) {
+      if (!state.canonicalHourlyRepairScan) {
         ({ replay } = await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
           repairs: state.canonicalHourlyRepairs, recentFirst }));
       }
@@ -4587,6 +4588,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
+  const fileId = await queueFileIdentity(queuePath);
   let inserted = 0;
   let skipped = 0;
   let batches = 0;
@@ -4620,6 +4622,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     offset = nextOffset;
     state.offset = offset;
     state.canonicalHourlyRepairPrefix = offset;
+    if (fileId) state.canonicalHourlyRepairFileId = fileId;
     if (baselineKnown || offset >= queueSize) {
       baselineKnown = true;
       state.cloudBaselineOffset = offset;
@@ -4632,7 +4635,8 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
 
   const repairs = state.canonicalHourlyRepairs;
-  const { send, completed, checkpoint, paused } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
+  const { send, completed, checkpoint, paused, fileId: plannedFileId } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
+  if (plannedFileId) state.canonicalHourlyRepairFileId = plannedFileId;
   if (checkpoint) {
     state.canonicalHourlyRepairScan = checkpoint;
     await writeJson(queueStatePath, state);
@@ -8140,6 +8144,7 @@ async function relabelClaudeMemQueueRows(queuePath, queueStatePath = null) {
     delete state.canonicalHourlyRepairPrefix;
     delete state.canonicalHourlyRepairs;
     delete state.canonicalHourlyRepairScan;
+    delete state.canonicalHourlyRepairFileId;
     state.updatedAt = new Date().toISOString();
     await fs.writeFile(queueStatePath, JSON.stringify(state), "utf8");
   }

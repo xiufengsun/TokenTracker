@@ -1324,6 +1324,76 @@ test("an eligible window resumes unsent repairs even when the ordinary cursor is
   });
 });
 
+test("recent-first recovery lets an active repair scan finish across ordinary appends", async t => {
+  const { CLOUDFLARE_API_URL, hourly, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async home => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const write = (file, value) => fs.writeFile(path.join(tracker, file), JSON.stringify(value));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const pending = Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly(new Date(Date.UTC(2026, 0, 1, i)).toISOString(), 1, "p" + i)) + "\n").join("");
+    const queue = path.join(tracker, "queue.jsonl");
+    await fs.writeFile(queue, prefix + pending);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+    const sent = [];
+    t.mock.method(global, "fetch", async (_url, init) => {
+      sent.push(JSON.parse(init.body).hourly.map(r => r.total_tokens));
+      return Response.json({ upload_scope: "community" });
+    });
+    const realNow = Date.now.bind(Date);
+    let now = realNow();
+    t.mock.method(Date, "now", () => now);
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (file === queue) {
+        const read = handle.read.bind(handle);
+        handle.read = (...args) => { now += 20_000; return read(...args); };
+      }
+      return handle;
+    });
+    const sync = async () => {
+      now = realNow();
+      await write("upload.throttle.json", {});
+      await cmdSync(["--auto", "--background", "--publish-account", "--drain"],
+        { home, trackerDataDir: tracker, scanSources: [] });
+    };
+    const stateOf = async () => JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    await sync();
+    let state = await stateOf();
+    assert.equal(state.offset, prefixOffset, "planning must not advance the upload cursor");
+    assert.equal(Object.hasOwn(state, "cloudBaselineOffset"), false);
+    assert.ok(state.canonicalHourlyRepairScan, "the first short window must checkpoint the scan");
+    const firstThrough = state.canonicalHourlyRepairScan.through;
+    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    let through = firstThrough;
+    for (let window = 0; window < 40 && !sent.some(batch => batch.includes(40)); window++) {
+      await sync();
+      state = await stateOf();
+      if (!sent.some(batch => batch.includes(40))) {
+        assert.equal(state.offset, prefixOffset, "an in-progress scan must keep the acknowledged prefix");
+        assert.ok(state.canonicalHourlyRepairScan, "the scan remains until the latest snapshot is sent");
+        assert.ok(state.canonicalHourlyRepairScan.through > through, "ordinary appends must not restart the scan at the beginning of the tail");
+        through = state.canonicalHourlyRepairScan.through;
+      }
+    }
+    assert.ok(sent.some(batch => batch.includes(40)), "a later window must send the latest complete snapshot");
+    assert.equal(sent.some(batch => batch.includes(35) && !batch.includes(40) && !batch.includes(50)) ||
+      sent.flat().includes(40), true);
+  });
+});
+
 test("explicit account publication uploads after bounded background parsing", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
