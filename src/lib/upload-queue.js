@@ -75,6 +75,19 @@ async function* iterateQueueLines(handle, start, end) {
   if (carry.length) yield { bytes: carry, start: lineStart, complete: false };
 }
 
+// Winner ranges come from a completed scan. Use positioned reads so fetching
+// one line leaves the surrounding sequential iterator alone.
+async function readQueueLine(handle, { start, end }) {
+  const bytes = Buffer.allocUnsafe(end - start);
+  for (let offset = 0; offset < bytes.length;) {
+    const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, start + offset);
+    if (!bytesRead) throw new Error("Queue changed while reading a winning snapshot");
+    offset += bytesRead;
+  }
+  if (!bytes.length || bytes.indexOf(10) !== bytes.length - 1) throw new Error("Invalid queue line range");
+  return bytes;
+}
+
 function localHourlyKey(row) {
   return JSON.stringify(["hourly", row.source || "", row.model || "", row.hour_start]);
 }
@@ -119,22 +132,27 @@ function addReplayRange(ranges, line, snapshot) {
 // Caller holds sync.lock. Recent-first recovery reorders the full pending
 // range and receives the new positions of its repair lines. Other callers
 // preserve the bytes through the last outstanding acknowledgment.
-async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepairs = [], recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
-  const repairPositions = new Map();
-  for (const entry of [...Object.values(repairs || {}), ...plannedRepairs]) {
-    const end = entry?.uploadedThrough ?? entry?.end;
-    if (recentFirst && end > offset) repairPositions.set(end, null);
-    else if (!recentFirst && end > offset) offset = end;
-  }
+async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepairs = [], expectedFileId, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
   let input;
   let output;
   let temporary;
   try {
     input = await fs.open(queuePath, "r");
-    const before = await input.stat();
-    const pendingBytesBefore = Math.max(0, before.size - offset);
+    const before = await input.stat({ bigint: true });
+    const previousFileId = queueFileIdentityFromStat(before);
+    if (expectedFileId !== undefined && expectedFileId !== previousFileId) {
+      return { compacted: false, inputChanged: true };
+    }
+    const repairPositions = new Map();
+    for (const entry of [...Object.values(repairs || {}), ...plannedRepairs]) {
+      const end = entry?.uploadedThrough ?? entry?.end;
+      if (recentFirst && end > offset) repairPositions.set(end, null);
+      else if (!recentFirst && end > offset) offset = end;
+    }
+    const size = Number(before.size);
+    const pendingBytesBefore = Math.max(0, size - offset);
     const unchanged = { compacted: false, removedRecords: 0, pendingBytesBefore, pendingBytesAfter: pendingBytesBefore };
-    if (!before.isFile() || !Number.isSafeInteger(offset) || offset < 0 || offset >= before.size || pendingBytesBefore < minPendingBytes) return unchanged;
+    if (!before.isFile() || !Number.isSafeInteger(offset) || offset < 0 || offset >= size || pendingBytesBefore < minPendingBytes) return unchanged;
     if (offset > 0) {
       const boundary = Buffer.alloc(1);
       await input.read(boundary, 0, 1, offset - 1);
@@ -149,7 +167,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     const superseded = new Set();
     let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
-    for await (const line of iterateQueueLines(input, offset, before.size)) {
+    for await (const line of iterateQueueLines(input, offset, size)) {
       const snapshot = line.complete ? snapshotKey(line.bytes) : null;
       // An opaque complete record may depend on the surrounding records.
       // Preserve the existing order in that case. A torn tail stays last.
@@ -160,13 +178,9 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       if (replayWinners && snapshot.uploadKey) {
         // A protected line is a suppression boundary. Only move a winner
         // into a discarded slot on its own side of that boundary.
-        const slot = firstUploadSlot.get(snapshot.uploadKey);
         if (repairPositions.has(end)) firstUploadSlot.delete(snapshot.uploadKey);
-        else if (!slot) firstUploadSlot.set(snapshot.uploadKey, { key: snapshot.key, end });
-        else if (slot.key === snapshot.key || slot.winnerBytes) {
-          // The first spelling has been replaced. Keep only its upload key's
-          // latest complete bytes, independently of the streaming read buffer.
-          slot.winnerBytes = Buffer.from(line.bytes);
+        else if (!firstUploadSlot.has(snapshot.uploadKey)) {
+          firstUploadSlot.set(snapshot.uploadKey, { key: snapshot.key, end });
         }
         const priorKey = replayWinners.get(snapshot.uploadKey);
         if (priorKey && priorKey !== snapshot.key) {
@@ -188,13 +202,23 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
     if (!removedRecords && !reorder) {
-      if (recentFirst) unchanged.replay = { superseded, winners: winnerRanges, from: offset, end: before.size };
+      if (recentFirst) unchanged.replay = { superseded, winners: winnerRanges, from: offset, end: size };
       return unchanged;
+    }
+    // A later raw row or a retained local-only watermark can discard the
+    // first spelling. Decide after local dedup, using the actual upload winner.
+    for (const [uploadKey, slot] of firstUploadSlot || []) {
+      const winner = winnerRanges.get(uploadKey);
+      if (latest.get(slot.key).end !== slot.end && winner.end > slot.end &&
+          latest.get(replayWinners.get(uploadKey)).end === winner.end) {
+        slot.winner = winner;
+      }
     }
 
     temporary = `${queuePath}.compact.${crypto.randomUUID()}`;
-    output = await fs.open(temporary, "wx", before.mode & 0o777);
-    await output.chmod(before.mode & 0o777);
+    const mode = Number(before.mode) & 0o777;
+    output = await fs.open(temporary, "wx", mode);
+    await output.chmod(mode);
     for (let position = 0; position < offset;) {
       const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, offset - position));
       const { bytesRead } = await input.read(chunk, 0, chunk.length, position);
@@ -203,7 +227,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       position += bytesRead;
     }
     let pendingBytesAfter = 0;
-    const ordered = reorder ? ranges.sort((a, b) => b.day - a.day) : [{ start: offset, end: before.size }];
+    const ordered = reorder ? ranges.sort((a, b) => b.day - a.day) : [{ start: offset, end: size }];
     for (const range of ordered) {
       for await (const line of iterateQueueLines(input, range.start, range.end)) {
         const snapshot = line.complete ? snapshotKey(line.bytes) : null;
@@ -215,12 +239,12 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
         let bytes = line.bytes;
         if (repairPositions.has(end)) {
           repairPositions.set(end, { start, end: start + bytes.length });
-        } else if (slot?.winnerBytes && end === slot.end) {
-          bytes = slot.winnerBytes;
+        } else if (slot?.winner && end === slot.end) {
+          bytes = await readQueueLine(input, slot.winner);
           writesWinner = true;
-        } else if (snapshot && (!latestLocal || (writesWinner && slot?.winnerBytes))) {
+        } else if (snapshot && (!latestLocal || (writesWinner && slot?.winner))) {
           continue;
-        } else if (slot?.winnerBytes && end > slot.end) {
+        } else if (slot?.winner && end > slot.end) {
           // Keep the raw spelling for local totals. Older uploaders already
           // skip watermark records, even if they resume after the moved winner.
           const closingBrace = bytes.lastIndexOf(0x7d);
@@ -232,7 +256,6 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       }
     }
     if ([...repairPositions.values()].includes(null)) throw new Error("Queue changed while relocating hourly repairs");
-    const previousFileId = queueFileIdentityFromStat(await input.stat({ bigint: true }));
     const fileId = queueFileIdentityFromStat(await output.stat({ bigint: true }));
     await output.sync();
     await output.close();
@@ -240,8 +263,8 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     // Windows cannot replace the destination while our read handle is open.
     await input.close();
     input = null;
-    const current = await fs.stat(queuePath);
-    if (current.ino !== before.ino || current.size !== before.size || current.mtimeMs !== before.mtimeMs) {
+    const current = await fs.stat(queuePath, { bigint: true });
+    if (queueFileIdentityFromStat(current) !== previousFileId || current.size !== before.size || current.mtimeNs !== before.mtimeNs) {
       throw new Error("Queue changed during pending compaction");
     }
     await fs.rename(temporary, queuePath);
@@ -251,7 +274,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       ...(recentFirst ? { repairPositions, replay: { superseded, winners: winnerRanges, from: offset, end: offset + pendingBytesAfter } } : {}),
     };
   } catch (error) {
-    if (error.code === "ENOENT" && !input && !temporary) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
+    if (error.code === "ENOENT" && !input && !temporary && expectedFileId == null) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
     throw error;
   } finally {
     await input?.close();
@@ -263,10 +286,12 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
 // Called with a finished repair plan under sync.lock. Translate all positions
 // before the next state write. A restart between rename and checkpoint sees
 // the old file identity and revalidates its saved acknowledgments.
-async function prepareRecentFirstQueue(queuePath, state, send) {
+async function prepareRecentFirstQueue(queuePath, state, send, expectedFileId = state.canonicalHourlyRepairFileId ?? null) {
   const offset = Number(state.offset || 0);
   const repairs = state.canonicalHourlyRepairs;
-  const compact = await compactPendingQueue({ queuePath, offset, repairs, plannedRepairs: send, recentFirst: true });
+  const compact = await compactPendingQueue({
+    queuePath, offset, repairs, plannedRepairs: send, expectedFileId, recentFirst: true,
+  });
   if (!compact.compacted) return compact;
 
   for (const entry of [...Object.values(repairs), ...send]) {
@@ -335,36 +360,26 @@ async function queueFileIdentity(queuePath) {
 // A same-inode append keeps existing byte ranges. A rewrite is still valid
 // when the measured line is intact (this client's compact copies the prefix).
 // A legacy compact drops or shifts those lines and must not skip later rows.
-async function readCompleteLineEndingAt(queuePath, end) {
-  if (!Number.isSafeInteger(end) || end <= 0) return null;
-  const file = await fs.open(queuePath, "r");
-  try {
-    const size = (await file.stat()).size;
-    if (end > size) return null;
-    const tail = Buffer.alloc(1);
-    if (!(await file.read(tail, 0, 1, end - 1)).bytesRead || tail[0] !== 10) return null;
-    let start = end - 1;
-    const buf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(start, 1)));
-    while (start > 0) {
-      const length = Math.min(buf.length, start);
-      const { bytesRead } = await file.read(buf, 0, length, start - length);
-      if (!bytesRead) break;
-      const newline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
-      if (newline !== -1) {
-        start = start - bytesRead + newline + 1;
-        break;
-      }
-      start -= bytesRead;
+async function readCompleteLineEndingAt(file, end) {
+  if (!file || !Number.isSafeInteger(end) || end <= 0) return null;
+  const tail = Buffer.alloc(1);
+  if (!(await file.read(tail, 0, 1, end - 1)).bytesRead || tail[0] !== 10) return null;
+  let start = end - 1;
+  const buf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(start, 1)));
+  while (start > 0) {
+    const length = Math.min(buf.length, start);
+    const { bytesRead } = await file.read(buf, 0, length, start - length);
+    if (!bytesRead) break;
+    const newline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
+    if (newline !== -1) {
+      start = start - bytesRead + newline + 1;
+      break;
     }
-    const line = Buffer.allocUnsafe(end - start);
-    if ((await file.read(line, 0, line.length, start)).bytesRead !== line.length) return null;
-    return { start, end, bytes: line };
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  } finally {
-    await file.close();
+    start -= bytesRead;
   }
+  const line = Buffer.allocUnsafe(end - start);
+  if ((await file.read(line, 0, line.length, start)).bytesRead !== line.length) return null;
+  return { start, end, bytes: line };
 }
 
 function positionLooksStale(entry, size) {
@@ -376,14 +391,14 @@ function hourlyRepairLineFingerprint(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-async function lineStillMatches(queuePath, key, end, fingerprint) {
-  const line = await readCompleteLineEndingAt(queuePath, end);
+async function lineStillMatches(file, key, end, fingerprint) {
+  const line = await readCompleteLineEndingAt(file, end);
   if (line == null || parseHourlyLine(line.bytes)?.key !== key) return false;
   if (fingerprint) return hourlyRepairLineFingerprint(line.bytes) === fingerprint;
   return true;
 }
 
-async function clearStaleHourlyRepairPositions(queuePath, state, identity, size) {
+async function clearStaleHourlyRepairPositions(file, state, identity, size) {
   const repairs = state.canonicalHourlyRepairs;
   const sameFile = identity && state.canonicalHourlyRepairFileId === identity;
   let stale = false;
@@ -396,7 +411,7 @@ async function clearStaleHourlyRepairPositions(queuePath, state, identity, size)
     // An unchanged inode is already verified. Re-reading every fingerprint
     // would exhaust a short drain window when thousands of acks sit ahead.
     if (positionLooksStale(entry, size) || unverifiedAck ||
-        (end != null && !sameFile && !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
+        (end != null && !sameFile && !await lineStillMatches(file, key, end, entry.fingerprint))) {
       repairs[key] = "uploaded";
       stale = true;
     }
@@ -449,14 +464,26 @@ async function discoverCanonicalHourlyRepairs(queuePath, state) {
 // Appends extend the scan. An atomic queue replacement invalidates tail
 // positions, so start again from the immutable acknowledged prefix.
 async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
-  const offset = Number(state.offset || 0);
-  let identity = null;
+  let file;
   try {
-    identity = queueFileIdentityFromStat(await fs.stat(queuePath, { bigint: true }));
+    file = await fs.open(queuePath, "r");
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  await clearStaleHourlyRepairPositions(queuePath, state, identity, size);
+  try {
+    // Fingerprints, saved positions and the winner scan all refer to this
+    // opened file even if another writer replaces the path during planning.
+    const stat = await file?.stat({ bigint: true });
+    const identity = stat ? queueFileIdentityFromStat(stat) : null;
+    return await planHourlyRepairsForFile(file, state, identity, Math.min(size, Number(stat?.size ?? 0)), deadline);
+  } finally {
+    await file?.close();
+  }
+}
+
+async function planHourlyRepairsForFile(file, state, identity, size, deadline) {
+  const offset = Number(state.offset || 0);
+  await clearStaleHourlyRepairPositions(file, state, identity, size);
   const pending = new Map();
   const completed = [];
   for (const [key, entry] of Object.entries(state.canonicalHourlyRepairs)) {
@@ -466,36 +493,29 @@ async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
   }
   let checkpoint;
   if (pending.size && offset < size) {
-    const file = await fs.open(queuePath, "r");
-    try {
-      const stat = await file.stat({ bigint: true });
-      identity = queueFileIdentityFromStat(stat);
-      let scan = state.canonicalHourlyRepairScan;
-      if (scan?.identity !== identity || scan.offset !== offset ||
-          !Number.isSafeInteger(scan.through) || scan.through < offset || scan.through > size ||
-          !scan.latest || typeof scan.latest !== "object" || Array.isArray(scan.latest)) {
-        scan = { identity, offset, through: offset, latest: {} };
+    let scan = state.canonicalHourlyRepairScan;
+    if (scan?.identity !== identity || scan.offset !== offset ||
+        !Number.isSafeInteger(scan.through) || scan.through < offset || scan.through > size ||
+        !scan.latest || typeof scan.latest !== "object" || Array.isArray(scan.latest)) {
+      scan = { identity, offset, through: offset, latest: {} };
+    }
+    // A torn last line is reconsidered from its start once the file grows.
+    const start = scan.partialEnd === size ? size : scan.through;
+    for await (const line of iterateQueueLines(file, start, size)) {
+      checkpoint = scan;
+      if (!line.complete) {
+        scan.partialEnd = size;
+        break;
       }
-      // A torn last line is reconsidered from its start once the file grows.
-      const start = scan.partialEnd === size ? size : scan.through;
-      for await (const line of iterateQueueLines(file, start, size)) {
-        checkpoint = scan;
-        if (!line.complete) {
-          scan.partialEnd = size;
-          break;
-        }
-        const entry = parseHourlyLine(line.bytes);
-        scan.through = line.start + line.bytes.length;
-        if (entry && pending.has(entry.key)) {
-          scan.latest[entry.key] = { start: line.start, end: scan.through };
-        }
-        if (Date.now() >= deadline) return { checkpoint, paused: true };
+      const entry = parseHourlyLine(line.bytes);
+      scan.through = line.start + line.bytes.length;
+      if (entry && pending.has(entry.key)) {
+        scan.latest[entry.key] = { start: line.start, end: scan.through };
       }
-      for (const [key, range] of Object.entries(scan.latest)) {
-        if (pending.has(key)) pending.set(key, range);
-      }
-    } finally {
-      await file.close();
+      if (Date.now() >= deadline) return { checkpoint, paused: true };
+    }
+    for (const [key, range] of Object.entries(scan.latest)) {
+      if (pending.has(key)) pending.set(key, range);
     }
   }
   const send = [];
@@ -536,5 +556,5 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   hourlyUploadIdentity, isSupersededHourlySnapshot, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
-  readHourlyRepairBatch, sessionVerificationStamp,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp,
 };

@@ -1417,6 +1417,112 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
 test("recent-first recovery delivers an alternate spelling across a backlog of unique models",
   t => checkSameDayRecovery(t, false));
 
+async function replayAfterRejectedCompact(t, resumeAfterPrefix) {
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const ordinary = (total, zone = "Z") => hourly("2026-11-29T08:00:00" + zone, total, "other");
+    const history = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const prefix = history + line(ordinary(70));
+    const sameDay = Array.from({ length: 30_000 }, (_, i) =>
+      line(hourly("2026-11-29T08:00:00Z", 1, "p" + i))).join("");
+    await fs.writeFile(queue, prefix + sameDay +
+      [ordinary(60), ordinary(21), ordinary(32, ""), repair(40)].map(line).join(""));
+    await write("queue.state.json", { offset: Buffer.byteLength(prefix) });
+    global.fetch.mock.mockImplementationOnce(async (_url, init) => {
+      assert.deepEqual(JSON.parse(init.body).hourly.map(r => r.total_tokens), [40]);
+      return new Response("rate limited", { status: 429 });
+    });
+    await assert.rejects(sync, err => err.status === 429);
+    assert.equal((await stateOf()).offset, Buffer.byteLength(prefix));
+    const retained = async () => (await fs.readFile(queue, "utf8")).trimEnd().split("\n")
+      .map(JSON.parse).filter(row => row.model === "other");
+    const watermark = { ...ordinary(21), kind: "account_sync_watermark", superseded_hourly: true };
+    assert.deepEqual(await retained(), [ordinary(70), ordinary(32, ""), watermark]);
+
+    // An erased cursor can replay from zero or have already advanced over
+    // the legacy 50/35 prefix. In both cases the acknowledged 70 is pending.
+    await write("queue.state.json", { offset: resumeAfterPrefix ? Buffer.byteLength(history) : 0 });
+    await sync();
+    assert.equal(sent.length, 10);
+    if (resumeAfterPrefix) {
+      assert.deepEqual(sent[0], [40]);
+      assert.equal(sent[1][0], 32);
+    } else {
+      assert.deepEqual(sent[0].slice(0, 2), [40, 32]);
+    }
+    assert.deepEqual(sent.flat().filter(n => n !== 1), [40, 32]);
+    assert.deepEqual(await retained(), [ordinary(32, ""), watermark]);
+    const rewritten = await fs.readFile(queue, "utf8");
+    assert.ok(rewritten.includes(line(ordinary(32, "")) + line(hourly("2026-11-29T08:00:00Z", 1, "p0"))));
+  });
+}
+
+test("an erased cursor replays the first upload slot discarded by a retained watermark",
+  t => replayAfterRejectedCompact(t, false));
+test("a resumed erased cursor sends its repair then the winner displaced by a retained watermark",
+  t => replayAfterRejectedCompact(t, true));
+
+test("recent-first recovery replans a queue replaced between repair validation and compact-open", async t => {
+  const crypto = require("node:crypto");
+  const { hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const key = hourlyUploadIdentity(repair(40)).key;
+    const prefix = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const gap = line(hourly("2026-11-29T08:00:00Z", 1, "gap"));
+    const pending = prefix + gap.repeat(2);
+    const through = Buffer.byteLength(pending + line(repair(40)));
+    await fs.writeFile(queue, pending + line(repair(40)));
+    const replacement = queue + ".replacement";
+    await fs.writeFile(replacement, pending + line(repair(42)));
+    assert.equal((await fs.stat(replacement)).size, through);
+    const offset = Buffer.byteLength(prefix);
+    const fingerprint = crypto.createHash("sha256").update(line(repair(40))).digest("hex");
+    await write("queue.state.json", { offset, canonicalHourlyRepairPrefix: offset,
+      canonicalHourlyRepairs: { [key]: { uploadedThrough: through, fingerprint } } });
+
+    // Watch the planner checkpoint its verified identity, then let an
+    // external writer replace the file at the next queue open under sync.lock.
+    const verifiedId = await queueFileIdentity(queue);
+    const rename = fs.rename;
+    let verified = false;
+    let replaced = false;
+    t.mock.method(fs, "rename", async (from, to) => {
+      await rename(from, to);
+      if (to === path.join(path.dirname(queue), "queue.state.json")) {
+        const state = await stateOf();
+        if (state.canonicalHourlyRepairs[key]?.fingerprint === fingerprint) {
+          assert.equal(state.canonicalHourlyRepairFileId, verifiedId);
+          verified = true;
+        }
+      }
+    });
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      if (file === queue && verified && !replaced) {
+        await rename(replacement, queue);
+        replaced = true;
+      }
+      return open(file, ...args);
+    });
+
+    await sync();
+    assert.ok(replaced);
+    assert.deepEqual(sent, [[42], [1]]);
+    const state = await stateOf();
+    assert.equal(state.canonicalHourlyRepairs[key], "done");
+    assert.equal(state.canonicalHourlyRepairFileId, await queueFileIdentity(queue));
+    assert.equal(state.cloudBaselineOffset, (await fs.stat(queue)).size);
+    await fs.appendFile(queue, line(repair(45)));
+    const { delta } = await createPendingUploadReader().read(queue);
+    const cloud = sent[0][0];
+    assert.equal(cloud + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
+  });
+});
+
 test("local daily usage keeps both raw spellings after compaction moves their upload winner", async () => {
   const { hourly } = officialCutoverFixture();
   const { compactPendingQueue } = require("../src/lib/upload-queue");

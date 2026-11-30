@@ -181,7 +181,7 @@ const {
   compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   prepareRecentFirstQueue,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
-  readHourlyRepairBatch, sessionVerificationStamp,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp,
 } = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
@@ -4641,26 +4641,37 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
 
   const repairs = state.canonicalHourlyRepairs;
-  const previousFileId = state.canonicalHourlyRepairFileId;
-  const { send, completed, checkpoint, paused } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
-  if (checkpoint) state.canonicalHourlyRepairScan = checkpoint;
-  // Verifying a replacement may consume the entire window, including when
-  // every fingerprint matched and there was no repair scan to checkpoint.
-  if (checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
-    await writeJson(queueStatePath, state);
-  }
-  if (paused) return resultSoFar();
-  if (!send.length) delete state.canonicalHourlyRepairScan;
-  // Order ordinary uploads once, after a resumed scan has seen all appends.
-  // As with pre-drain compaction, queue rewriting consumes no request budget.
-  if (recentFirst && !replay && offset < queueSize) {
+  let plan;
+  for (;;) {
+    const previousFileId = state.canonicalHourlyRepairFileId;
+    plan = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
+    if (plan.checkpoint) state.canonicalHourlyRepairScan = plan.checkpoint;
+    // Verifying a replacement may consume the entire window, including when
+    // every fingerprint matched and there was no repair scan to checkpoint.
+    if (plan.checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
+      await writeJson(queueStatePath, state);
+    }
+    if (plan.paused) return resultSoFar();
+    if (!plan.send.length) delete state.canonicalHourlyRepairScan;
+    if (!recentFirst || replay || offset >= queueSize) break;
+
     const preparationStart = Date.now();
-    const compact = await prepareRecentFirstQueue(queuePath, state, send);
+    const compact = await prepareRecentFirstQueue(queuePath, state, plan.send, plan.fileId);
+    if (compact.inputChanged) {
+      // Keep the old identity on its fingerprints. Replan against the new
+      // file before relocating any rows or acting on a completed repair.
+      if (Date.now() >= deadline) return resultSoFar();
+      queueSize = await safeStatSize(queuePath);
+      continue;
+    }
     replay = compact.replay;
     if (replay) queueSize = replay.end;
     if (compact.compacted) await writeJson(queueStatePath, state);
+    // Rewriting the pending queue consumes no upload budget.
     deadline += Date.now() - preparationStart;
+    break;
   }
+  const { send, completed } = plan;
   if (completed.length) {
     for (const key of completed) repairs[key] = "done";
     await commitOffset(offset);
@@ -4934,13 +4945,8 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, 
         if (!replay.delivered) replay.delivered = new Set();
         const winner = replay.winners?.get(hourly.key);
         if (winner && !bucketMap.has(hourly.key) && !replay.delivered.has(hourly.key) && winner.end <= replay.end) {
-          let hoisted;
-          for await (const line of iterateQueueLines(handle, winner.start, winner.end)) {
-            if (!line.complete || line.bytes.length !== winner.end - winner.start) break;
-            const row = JSON.parse(line.bytes);
-            if (hourlyUploadIdentity(row)?.key === hourly.key) hoisted = row;
-          }
-          if (hoisted) {
+          const hoisted = JSON.parse(await readQueueLine(handle, winner));
+          if (hourlyUploadIdentity(hoisted)?.key === hourly.key) {
             hoisted.source = hourly.source;
             hoisted.model = hourly.model;
             bucketMap.set(hourly.key, normalizeUploadBucket(hoisted));
