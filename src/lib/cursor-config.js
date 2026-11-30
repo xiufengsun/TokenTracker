@@ -528,11 +528,24 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
  *
  * An export with rows but without a required column throws, naming the
  * columns it does have: reading it as empty would leave Cursor looking like
- * it tracks nothing, with nothing to say why (#1128). An export with no rows
- * at all is empty, as before.
+ * it tracks nothing, with nothing to say why (#1128). So does an answer that
+ * is not a CSV at all — a sign-in or an error page in HTML or JSON, in one
+ * line or more — without echoing the page. An export with no rows at all is
+ * empty, as before.
  */
+// A CSV's first line names its columns. An answer that opens with markup or a
+// JSON bracket is a page — Cursor's sign-in, or an error — sent in place of the
+// export, however long it is. Said without the page itself, which can be long
+// and is no use to anyone reading the log.
+function assertCursorCsvBody(firstLine) {
+  if (/^\s*[<[{]/.test(firstLine)) {
+    throw new Error("Cursor usage export is not a CSV: the answer looks like a sign-in or error page");
+  }
+}
+
 function parseCursorCsv(csvText) {
   const lines = csvText.split("\n").filter((l) => l.trim().length > 0);
+  if (lines.length > 0) assertCursorCsvBody(lines[0]);
   if (lines.length < 2) return [];
 
   const headerFields = parseCsvLine(lines[0]).map((f) => stripQuotes(f));

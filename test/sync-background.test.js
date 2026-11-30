@@ -1068,3 +1068,73 @@ test("lightweight flag aliases bounded background sync", async () => {
     assert.doesNotMatch(queue, /"total_tokens":58/);
   });
 });
+
+test("the desktop apps' refresh reports a Cursor export it cannot read, and still imports Bot usage", async () => {
+  // The macOS, Windows and Linux apps refresh Cursor through --auto; Linux
+  // with --auto --background --all-local-sources. #1128 was reported from the
+  // app, so the warning has to reach the server log there as well.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns; its columns are: Date, Model/],
+    ["<html><body>Please sign in</body></html>",
+      /Cursor sync: Cursor usage export is not a CSV: the answer looks like a sign-in or error page/],
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        await cmdSync(["--auto", "--background", "--all-local-sources"], context);
+      } finally {
+        process.stderr.write = realWrite;
+      }
+
+      assert.match(written.join(""), expected);
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+    });
+  }
+});
+
+test("the plain background refresh still leaves Cursor alone, so it has nothing to warn about", async () => {
+  // --auto --background without --all-local-sources does not fetch Cursor at all.
+  await withTempSyncEnv(async () => {
+    let fetchCalls = 0;
+    const context = {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => {
+          fetchCalls += 1;
+          return "<html><body>Please sign in</body></html>";
+        },
+        fetchGrokBotUsage: async () => [],
+      },
+    };
+    const written = [];
+    const realWrite = process.stderr.write;
+    process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+    try {
+      await cmdSync(["--auto", "--background"], context);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+
+    assert.equal(fetchCalls, 0);
+    assert.doesNotMatch(written.join(""), /Cursor sync/);
+  });
+});
