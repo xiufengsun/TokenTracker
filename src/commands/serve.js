@@ -54,8 +54,12 @@ const STATIC_ASSET_EXTENSIONS = new Set([
   ".xml",
 ]);
 
-function buildPortInUseHint(port) {
-  return `Port ${port} is still in use after cleanup. Try: npx ${NPM_PACKAGE_NAME} serve --port ${port + 1}\n`;
+function buildPortInUseHint(port, { replace = true } = {}) {
+  const retryFlags = replace
+    ? `--port ${port + 1}`
+    : `--port ${port + 1} --no-replace`;
+  const suffix = replace ? "after cleanup" : "and --no-replace does not evict the listener";
+  return `Port ${port} is still in use ${suffix}. Try: npx ${NPM_PACKAGE_NAME} serve ${retryFlags}\n`;
 }
 
 function isPortUnavailableError(error) {
@@ -189,7 +193,7 @@ async function cmdServe(argv) {
     });
   } catch (e) {
     if (isPortUnavailableError(e)) {
-      process.stderr.write(buildPortInUseHint(opts.port));
+      process.stderr.write(buildPortInUseHint(opts.port, opts));
     } else {
       process.stderr.write(`Server error: ${e.message}\n`);
     }

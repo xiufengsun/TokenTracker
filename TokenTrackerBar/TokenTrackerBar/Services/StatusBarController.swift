@@ -1536,6 +1536,14 @@ final class StatusBarController: NSObject {
         // the app launches the bundled server, avoiding mid-session port races.
         if SystemCATrustPreference.isEnabled() {
             SystemCATrustPreference.setEnabled(false)
+            StatusBarController.prepareForSystemAlert()
+            let alert = NSAlert()
+            alert.messageText = Strings.alertUseSystemCAOffTitle
+            alert.informativeText = Strings.alertUseSystemCAOffMessage
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: Strings.alertUseSystemCAOffConfirm)
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
             return
         }
 

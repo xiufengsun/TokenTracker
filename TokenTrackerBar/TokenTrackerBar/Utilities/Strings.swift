@@ -348,6 +348,15 @@ enum Strings {
     ) }
     static var alertUseSystemCAConfirm: String { t("Enable", "开启", "開啟", "有効にする", "사용") }
     static var alertUseSystemCACancel: String { t("Cancel", "取消", "取消", "キャンセル", "취소") }
+    static var alertUseSystemCAOffTitle: String { t("Quit and reopen TokenTracker", "请退出并重新打开 TokenTracker", "請退出並重新打開 TokenTracker", "TokenTracker を終了して再起動してください", "TokenTracker를 종료한 뒤 다시 여세요") }
+    static var alertUseSystemCAOffMessage: String { t(
+        "The running server still uses the previous certificate trust until you quit and reopen TokenTracker.",
+        "当前正在运行的服务器仍使用之前的证书信任设置，需退出并重新打开 TokenTracker 后才会生效。",
+        "目前正在執行的伺服器仍使用先前的憑證信任設定，需退出並重新打開 TokenTracker 後才會生效。",
+        "実行中のサーバーは、TokenTracker を終了して再起動するまで以前の証明書信頼設定を使い続けます。",
+        "실행 중인 서버는 TokenTracker를 종료한 뒤 다시 열 때까지 이전 인증서 신뢰 설정을 계속 사용합니다."
+    ) }
+    static var alertUseSystemCAOffConfirm: String { t("OK", "好", "好", "OK", "확인") }
     static var menuLaunchAtLogin: String { t("Launch at Login", "登录时启动", "登入時啟動", "ログイン時に起動", "로그인 시 실행") }
     static var menuStarOnGitHub: String { t("★ Star on GitHub", "★ 在 GitHub 上标星", "★ 在 GitHub 上標星", "★ GitHub でスターを付ける", "★ GitHub에서 스타하기") }
     static var menuShowStats: String { t("Show Numeric Values", "显示数值", "顯示數值", "数値の表示", "수치 표시") }

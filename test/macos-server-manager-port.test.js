@@ -93,6 +93,7 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   assert.match(statusBar, /Strings\.menuUseSystemCertificates/);
   assert.match(statusBar, /#selector\(toggleUseSystemCertificates\)/);
   assert.match(statusBar, /alertUseSystemCAMessage/);
+  assert.match(statusBar, /alertUseSystemCAOffMessage/);
   assert.doesNotMatch(statusBar, /restartEmbeddedServerForSystemCATrustChange/);
   assert.match(
     strings,
