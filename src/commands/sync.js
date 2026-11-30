@@ -179,7 +179,7 @@ const {
 } = require("../lib/upload-throttle");
 const {
   compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
-  prepareRecentFirstQueue,
+  prepareRecentFirstQueue, queueFileIdentity,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
   readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, withQueueFile,
 } = require("../lib/upload-queue");
@@ -4627,7 +4627,11 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     !state.uploadingSince;
   if (!baselineKnown) delete state.cloudBaselineOffset;
   delete state.uploadingSince;
-  const commitOffset = async (nextOffset) => {
+  const repairs = state.canonicalHourlyRepairs;
+  const commitBatch = async ({ nextOffset, completedRepairs = [] }, plan) => {
+    for (const key of plan.completed) repairs[key] = "done";
+    plan.completed = [];
+    for (const key of completedRepairs) repairs[key] = "done";
     offset = nextOffset;
     state.offset = offset;
     state.canonicalHourlyRepairPrefix = offset;
@@ -4642,7 +4646,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     await writeJson(queueStatePath, state);
   };
 
-  const repairs = state.canonicalHourlyRepairs;
   const useRecentFirst = recentFirst || Boolean(replay);
   const preparePlan = async () => {
     while (Date.now() < deadline) {
@@ -4675,6 +4678,12 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
   let plan = await preparePlan();
   let sentRepairs = 0;
+  const replanChangedInput = () => {
+    // Only the planner can verify outstanding repairs against the replacement.
+    replay = null;
+    sentRepairs = 0;
+    return batches < batchBudget ? preparePlan() : null;
+  };
 
   try {
     while (plan && batches < batchBudget && Date.now() < deadline) {
@@ -4682,24 +4691,14 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       const result = await readQueueBatch(queuePath, offset, limit, repairs, replay, {
         expectedFileId: plan.fileId, repairBatch, end: queueSize,
       });
-      if (result.inputChanged) {
-        // Only the planner can verify fingerprints against a replacement.
-        // Restart at the committed cursor with the remaining request budget.
-        replay = null;
-        sentRepairs = 0;
-        plan = await preparePlan();
+      if (result.inputChanged || await queueFileIdentity(queuePath) !== plan.fileId) {
+        plan = await replanChangedInput();
         continue;
-      }
-      if (plan.completed.length) {
-        for (const key of plan.completed) repairs[key] = "done";
-        plan.completed = [];
-        await commitOffset(offset);
       }
       if (result.buckets.length === 0 && result.sessionStates.length === 0) {
         // Complete ignored rows can advance locally. Incomplete bytes stay put.
-        if (result.nextOffset > offset || (!baselineKnown && offset >= queueSize)) {
-          for (const key of result.completedRepairs || []) repairs[key] = "done";
-          await commitOffset(result.nextOffset);
+        if (plan.completed.length || result.nextOffset > offset || (!baselineKnown && offset >= queueSize)) {
+          await commitBatch(result, plan);
         }
         break;
       }
@@ -4781,6 +4780,16 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       inserted += Number(data?.inserted || 0);
       skipped += Number(data?.skipped || 0);
       batches += 1;
+      if (await queueFileIdentity(queuePath) !== plan.fileId) {
+        // The cloud accepted rows past our cursor from a file the path no
+        // longer names. Withhold the overlay until the replacement is drained.
+        baselineKnown = false;
+        delete state.cloudBaselineOffset;
+        delete state.uploadingSince;
+        await writeJson(queueStatePath, state);
+        plan = await replanChangedInput();
+        continue;
+      }
 
       // The acknowledged winner, its suppression boundary and the ordinary
       // cursor become visible to the overlay/restart in one atomic write.
@@ -4789,10 +4798,9 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
           ? { uploadedThrough: end, fingerprint: result.repairFingerprints?.[key] }
           : "done";
       }
-      for (const key of result.completedRepairs || []) repairs[key] = "done";
       sentRepairs += repairBatch.length;
       if (sentRepairs === plan.send.length) delete state.canonicalHourlyRepairScan;
-      await commitOffset(result.nextOffset);
+      await commitBatch(result, plan);
     }
   } catch (error) {
     if (state.uploadingSince) {

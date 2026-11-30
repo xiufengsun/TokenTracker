@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { cmdSync } = require("../src/commands/sync");
+const { cmdSync, drainQueueToCloud } = require("../src/commands/sync");
 const { openLock } = require("../src/lib/fs");
 const { publicAnonFor } = require("./helpers/public-instance-fixture");
 const publicAnon = publicAnonFor("background");
@@ -1551,7 +1551,7 @@ test("recent-first recovery replans a queue replaced between repair validation a
   });
 });
 
-async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
+async function checkAcknowledgedQueueReplacement(t, timing) {
   const { hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
   const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
   await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
@@ -1563,6 +1563,7 @@ async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
     const gap = line(hourly("2026-12-01T08:00:00Z", 1, "gap"));
     const tail = line(hourly("2026-11-29T08:00:00Z", 2, "end"));
     const ordered = total => prefix + gap + line(repair(total)) + tail;
+    const duringScan = timing === "compact-read";
     const beforeForty = duringScan ? prefix + gap : prefix + tail + gap;
     await fs.writeFile(queue, beforeForty + line(repair(40)) + (duringScan ? tail : ""));
     const replacement = queue + ".replacement";
@@ -1598,11 +1599,12 @@ async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
     };
     const open = fs.open;
     t.mock.method(fs, "open", async (file, ...args) => {
-      if (file === queue && compacted && !replaced) await replace();
+      if (file === queue && timing === "before-batch-open" && compacted && !replaced) await replace();
       const handle = await open(file, ...args);
-      if (file === queue && duringScan && verified && !replaced) {
+      if (file === queue && !replaced && ((duringScan && verified) || (timing === "batch-read" && compacted))) {
         const read = handle.read.bind(handle);
         handle.read = async (...args) => {
+          if (timing === "batch-read" && !replaced) assert.equal(args[3], offset, "first read on the verified handle");
           if (args[3] === offset && !replaced) await replace();
           return read(...args);
         };
@@ -1610,10 +1612,31 @@ async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
       return handle;
     });
 
+    if (timing === "ingest") {
+      global.fetch.mock.mockImplementationOnce(async (_url, init) => {
+        sent.push(JSON.parse(init.body).hourly.map(r => r.total_tokens));
+        assert.ok((await stateOf()).uploadingSince);
+        await replace();
+        return Response.json({ inserted: 2, upload_scope: "community" });
+      });
+      const result = await drainQueueToCloud({
+        baseUrl: "https://fixture.test", deviceToken: "fixture", queuePath: queue,
+        queueStatePath: path.join(path.dirname(queue), "queue.state.json"), recentFirst: true, maxBatches: 1,
+      });
+      assert.equal(result.batches, 1);
+      assert.equal(result.inserted, 2);
+      assert.deepEqual(sent, [[1, 2]], "the accepted request spends the last slot in this window");
+      const state = await stateOf();
+      assert.equal(state.offset, offset);
+      assert.equal(state.canonicalHourlyRepairPrefix, offset);
+      assert.deepEqual(state.canonicalHourlyRepairs[key], { uploadedThrough: 414, fingerprint });
+      assert.equal(state.cloudBaselineOffset, undefined);
+      assert.equal(state.uploadingSince, undefined);
+    }
     await sync();
     assert.ok(replaced);
     assert.equal(compacted, !duringScan);
-    assert.deepEqual(sent, [[42], [1, 2]]);
+    assert.deepEqual(sent, timing === "ingest" ? [[1, 2], [42], [1, 2]] : [[42], [1, 2]]);
     const state = await stateOf();
     assert.equal(state.canonicalHourlyRepairs[key], "done");
     assert.equal(state.canonicalHourlyRepairFileId, replacementId);
@@ -1621,14 +1644,19 @@ async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
     assert.equal(state.cloudBaselineOffset, state.offset);
     await fs.appendFile(queue, line(repair(45)));
     const { delta } = await createPendingUploadReader().read(queue);
-    assert.equal(sent[0][0] + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
+    const cloud = sent.at(-2)[0];
+    assert.equal(cloud + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
   });
 }
 
 test("a replacement just before the batch reader opens the compacted queue sends 42 and displays 45",
-  t => replaceAcknowledgedQueueAtBatchRead(t, false));
+  t => checkAcknowledgedQueueReplacement(t, "before-batch-open"));
 test("a replacement during a compact scan with no rewrite sends 42 and displays 45",
-  t => replaceAcknowledgedQueueAtBatchRead(t, true));
+  t => checkAcknowledgedQueueReplacement(t, "compact-read"));
+test("a replacement on the first batch read from the verified compacted queue sends 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "batch-read"));
+test("a replacement during ordinary ingest counts the request, retries 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "ingest"));
 
 test("local daily usage keeps both raw spellings after compaction moves their upload winner", async () => {
   const { hourly } = officialCutoverFixture();

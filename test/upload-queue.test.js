@@ -386,6 +386,24 @@ test("real HTTP response-body stall obeys the drain deadline without advancing t
   assert.ok(Date.now() - started < 10_000);
 });
 
+test("an append to the same queue during ingest commits the batch and leaves the append pending", async t => {
+  const first = encode(row("model", 40));
+  const x = await fixture(t, first);
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(JSON.parse(options.body).hourly.map(r => r.total_tokens));
+    if (sent.length === 1) await fs.appendFile(x.queuePath, encode(row("model", 45)));
+    return Response.json({ upload_scope: "community" });
+  });
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", maxBatches: 1 };
+  await drainQueueToCloud(args);
+  const state = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(state.offset, Buffer.byteLength(first));
+  assert.equal(state.cloudBaselineOffset, state.offset);
+  await drainQueueToCloud(args);
+  assert.deepEqual(sent, [[40], [45]]);
+});
+
 test("compaction after a repair acknowledgment keeps the boundary and allows a newer append", async t => {
   const first = row("model", 50);
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
