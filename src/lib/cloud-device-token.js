@@ -8,26 +8,37 @@ const {
   normalizeInstanceBaseUrl,
 } = require("./runtime-config");
 
-// Called after the local API has proved the upload token's owner.
-function bindCloudUploadOwner(trackerDir, ownerId, baseUrl) {
+// The uploader holds sync.lock through binding, throttle checks and drain.
+// Older CLI credentials lack a user_id. Only that exact token can resume
+// its cursor, and a later account binding must replay from zero.
+function bindCloudUploadOwner(trackerDir, ownerId, baseUrl, { deviceToken, resetNote = "reset_after_upload_owner_change" } = {}) {
   const ownerPath = path.join(trackerDir, "cloud-upload-owner.json");
   let previous;
   try { previous = JSON.parse(fs.readFileSync(ownerPath, "utf8")); } catch { /* unbound */ }
   const officialPrimary = normalizeInstanceBaseUrl(baseUrl) === CLOUDFLARE_API_URL;
   if (officialPrimary) baseUrl = CLOUDFLARE_API_URL;
-  if (previous?.ownerId === ownerId && previous.baseUrl === baseUrl) return;
+  const namedOwner = typeof ownerId === "string" && ownerId.trim() !== "";
+  if (!namedOwner && typeof previous?.ownerId === "string" && previous.ownerId.trim()) {
+    throw new Error("The upload cursor belongs to a signed-in account. Run tokentracker device-login to identify this token's owner.");
+  }
+  const binding = namedOwner ? { ownerId, baseUrl }
+    : { tokenHash: crypto.createHash("sha256").update(deviceToken).digest("hex"), baseUrl };
+  const sameOwner = namedOwner ? previous?.ownerId === ownerId
+    : !previous?.ownerId && previous?.tokenHash === binding.tokenHash;
+  if (sameOwner && previous.baseUrl === baseUrl) return binding;
   // The official primary serves the restored data for this same account.
   // A missing binding, owner change, rollback or custom instance must replay.
-  const sameOfficialAccount = previous?.ownerId === ownerId && officialPrimary &&
+  const sameOfficialAccount = namedOwner && sameOwner && officialPrimary &&
     typeof previous.baseUrl === "string" && dataBaseUrlFor(previous.baseUrl) === baseUrl;
   if (!sameOfficialAccount) {
     fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({
-      offset: 0, updatedAt: new Date().toISOString(), note: "reset_after_upload_owner_change",
+      offset: 0, updatedAt: new Date().toISOString(), note: resetNote,
     }), { mode: 0o600 });
     try { fs.unlinkSync(path.join(trackerDir, "upload.throttle.json")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }
-  fs.writeFileSync(ownerPath, JSON.stringify({ ownerId, baseUrl }), { mode: 0o600 });
+  fs.writeFileSync(ownerPath, JSON.stringify(binding), { mode: 0o600 });
+  return binding;
 }
 
 function validBinding(binding) {

@@ -156,14 +156,14 @@ function createCloudSyncHome(prefix) {
   return { tmpHome, trackerDir };
 }
 
-function installDeviceTokenFetch(fetchCalls) {
+function installDeviceTokenFetch(fetchCalls, accessToken = "access-token") {
   global.fetch = async (urlStr, opts = {}) => {
     fetchCalls.push({ url: String(urlStr), opts });
     if (String(urlStr) === "https://cloud.example/api/auth/refresh?client_type=mobile") {
-      return { ok: true, status: 200, json: async () => ({ accessToken: "access-token" }) };
+      return { ok: true, status: 200, json: async () => ({ accessToken }) };
     }
     if (String(urlStr) === "https://cloud.example/functions/tokentracker-device-token-issue") {
-      assert.equal(opts.headers.Authorization, "Bearer access-token");
+      assert.equal(opts.headers.Authorization, "Bearer " + accessToken);
       const body = JSON.parse(String(opts.body || "{}"));
       assert.equal(body.machine_id, "machine-abcdef12");
       return {
@@ -422,7 +422,8 @@ test("local-api manual and drain sync still issue relayed cloud device tokens", 
     for (const testCase of cases) {
       const fixture = createCloudSyncHome(testCase.prefix);
       const fetchCalls = [];
-      installDeviceTokenFetch(fetchCalls);
+      const accessToken = `e30.${Buffer.from(JSON.stringify({ sub: "fixture-owner", exp: Date.now() / 1000 + 3600 })).toString("base64url")}.sig`;
+      installDeviceTokenFetch(fetchCalls, accessToken);
       try {
         const call = await runLocalSync(
           testCase.body,
@@ -434,6 +435,9 @@ test("local-api manual and drain sync still issue relayed cloud device tokens", 
         );
         assert.deepEqual(call.args.slice(-testCase.expectedArgs.length), testCase.expectedArgs);
         assert.equal(call.options.env.TOKENTRACKER_DEVICE_TOKEN, "issued-device-token");
+        assert.equal(call.options.env.TOKENTRACKER_CLOUD_OWNER_ID, "fixture-owner");
+        assert.equal(fs.existsSync(path.join(fixture.trackerDir, "cloud-upload-owner.json")), false,
+          "only the lock-holding child can bind the cursor");
         assert.equal(fetchCalls.filter((c) => c.url.endsWith("/api/auth/refresh?client_type=mobile")).length, 1);
         assert.equal(fetchCalls.filter((c) => c.url.endsWith("/functions/tokentracker-device-token-issue")).length, 1);
       } finally {

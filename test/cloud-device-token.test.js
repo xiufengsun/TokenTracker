@@ -61,6 +61,22 @@ for (const [label, previous, next] of [
   });
 }
 
+test("CLI credentials without a user_id resume only their own checkpoint", async t => {
+  const { dir } = await fixture(t);
+  const owner = path.join(dir, "cloud-upload-owner.json");
+  const state = path.join(dir, "queue.state.json");
+  const bind = token => bindCloudUploadOwner(dir, null, DEFAULT_BASE_URL, { deviceToken: token });
+  bind("unknown-token-1");
+  assert.ok(!(await fs.readFile(owner, "utf8")).includes("unknown-token-1"));
+  await fs.writeFile(state, '{"offset":40,"cloudBaselineOffset":40}');
+  bind("unknown-token-1");
+  assert.deepEqual(JSON.parse(await fs.readFile(state)), { offset: 40, cloudBaselineOffset: 40 });
+  bind("unknown-token-2");
+  const reset = JSON.parse(await fs.readFile(state));
+  assert.equal(reset.offset, 0);
+  assert.equal(Object.hasOwn(reset, "cloudBaselineOffset"), false);
+});
+
 test("disk reuse requires the exact owner, API base and machine identity", async (t) => {
   const { dir, file } = await fixture(t);
   assert.equal(createCloudDeviceTokenStore(file).set(binding, "device-a"), true);

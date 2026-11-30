@@ -23,6 +23,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { isAccountLevelSource } = require("./source-metadata");
+const { hourlyUploadIdentity } = require("./upload-queue");
 
 const CHUNK_BYTES = 64 * 1024;
 // drainQueueToCloud spends at most 90 s per run; a marker older than this was
@@ -85,10 +86,10 @@ function parseUploadRow(line, normalizeRow) {
   let row;
   try { row = JSON.parse(line); } catch { return null; }
   if (!row || typeof row !== "object" || row.kind) return null;
-  if (typeof row.hour_start !== "string" || !row.hour_start) return null;
-  const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
-  const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
-  const normalized = { ...normalizeRow({ ...row, source, model }) };
+  const hourly = hourlyUploadIdentity(row);
+  if (!hourly?.hourStart) return null;
+  const { key, source, model, hourStart } = hourly;
+  const normalized = { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) };
   // The cloud schema has no backend dimension; upload strips it.
   delete normalized.backend_usage;
   // The account edges ignore a bare provider-reported total (Grok, Cline) and
@@ -96,7 +97,7 @@ function parseUploadRow(line, normalizeRow) {
   // the delta the same way.
   delete normalized.total_cost_usd;
   return {
-    key: `${source}|${model}|${row.hour_start}`,
+    key,
     row: normalized,
     // Account-level sources (Cursor, TRAE CN) are the same account seen from
     // every device; the cloud keeps one canonical row per key (and reads TRAE

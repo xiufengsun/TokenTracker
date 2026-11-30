@@ -6,15 +6,32 @@ const BACKLOG_BYTES = 1_000_000;
 const CHUNK_BYTES = 64 * 1024;
 const { TOKEN_COLUMNS } = require("./account-usage-dedup");
 
-function sessionSnapshotMs(row) {
-  const verifiedMs = Date.parse(row?.snapshot_verified_at);
+// Match timestamp() in the Cloudflare device ingest worker. Date.parse alone
+// loses the last three digits of both bucket keys and session fetch stamps.
+function uploadTimestamp(value) {
+  if (typeof value !== "string") return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const micros = value.match(/\.\d{3}(\d{1,3})/)?.[1]?.padEnd(3, "0") || "000";
+  return new Date(ms).toISOString().replace("Z", micros + "Z");
+}
+
+function hourlyUploadIdentity(row) {
+  if (typeof row?.hour_start !== "string" || !row.hour_start) return null;
+  const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
+  const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
+  const hourStart = uploadTimestamp(row.hour_start);
+  return { source, model, hourStart, key: JSON.stringify(["hourly", source, model, hourStart ?? row.hour_start]) };
+}
+
+function sessionVerificationStamp(row) {
   if (typeof row?.source !== "string" || row.source.trim().toLowerCase() !== "trae-cn" ||
       typeof row.session_id !== "string" || !row.session_id.trim() || row.session_id.trim().length > 256 ||
       typeof row.model !== "string" || !row.model.trim() || row.model.trim().length > 200 ||
-      !Number.isFinite(Date.parse(row.bucket_start)) || !Number.isFinite(verifiedMs) ||
+      uploadTimestamp(row.bucket_start) === null ||
       TOKEN_COLUMNS.some((column) => !Number.isSafeInteger(Number(row[column])) || Number(row[column]) < 0) ||
       Number(row.total_tokens) !== Number(row.input_tokens) + Number(row.output_tokens) + Number(row.cached_input_tokens) + Number(row.cache_creation_input_tokens)) return null;
-  return verifiedMs;
+  return uploadTimestamp(row.snapshot_verified_at);
 }
 
 // Keep raw bytes, including CRLF and incomplete tails. Upload offsets are
@@ -48,15 +65,14 @@ function snapshotKey(bytes) {
   try { row = JSON.parse(bytes.toString("utf8")); } catch { return null; }
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   if (row.kind === "account_session_state") {
-    const verifiedMs = sessionSnapshotMs(row);
-    if (verifiedMs === null) return null;
-    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedMs, bucketStart: row.bucket_start };
+    const verifiedAt = sessionVerificationStamp(row);
+    if (verifiedAt === null) return null;
+    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedAt, bucketStart: row.bucket_start };
   }
   // Preserve unknown control records even when they happen to carry a bucket.
-  if (Object.hasOwn(row, "kind") || typeof row.hour_start !== "string" || !Number.isFinite(Date.parse(row.hour_start))) return null;
-  const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
-  const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
-  return { key: JSON.stringify(["hourly", source, model, row.hour_start]), verifiedMs: null, bucketStart: row.hour_start };
+  if (Object.hasOwn(row, "kind")) return null;
+  const hourly = hourlyUploadIdentity(row);
+  return hourly?.hourStart ? { key: hourly.key, verifiedAt: null, bucketStart: hourly.hourStart } : null;
 }
 
 // A recovery replay groups complete snapshots by UTC day. Equal-day records
@@ -100,8 +116,8 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
       if (previous) removedRecords += 1;
       // Account truth uses a strictly newer fetch stamp; equal stamps retain
       // the first observation, even after a replay or local clock rollback.
-      if (!previous || snapshot.verifiedMs === null || snapshot.verifiedMs > previous.verifiedMs) {
-        latest.set(snapshot.key, { start: line.start, verifiedMs: snapshot.verifiedMs });
+      if (!previous || snapshot.verifiedAt === null || snapshot.verifiedAt > previous.verifiedAt) {
+        latest.set(snapshot.key, { start: line.start, verifiedAt: snapshot.verifiedAt });
       }
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
@@ -150,4 +166,4 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
   }
 }
 
-module.exports = { BACKLOG_BYTES, compactPendingQueue, iterateQueueLines, sessionSnapshotMs };
+module.exports = { BACKLOG_BYTES, compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp };

@@ -177,7 +177,7 @@ const {
   recordUploadSuccess,
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
-const { compactPendingQueue, iterateQueueLines, sessionSnapshotMs } = require("../lib/upload-queue");
+const { compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp } = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
   batchSize: 200,
@@ -215,7 +215,7 @@ const {
   scanRootDirState,
 } = require("../lib/scan-roots");
 const { resolveRuntimeConfig, dataBaseUrlFor, isLegacyInsforgeBaseUrl, DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../lib/runtime-config");
-const { resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
+const { bindCloudUploadOwner, resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
 
 function formatSyncUploadSummaryLine({ runtimeDeviceToken, uploadResult, tokenPresentOnDisk }) {
   if (runtimeDeviceToken) {
@@ -648,23 +648,6 @@ async function cmdSync(argv, context = {}) {
     // Ingest is a whole-row upsert per bucket key, making replay idempotent.
     if (config && isLegacyInsforgeBaseUrl(config.baseUrl) &&
         !Object.hasOwn(process.env, "TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN")) {
-      const priorQueueState = (await readJson(queueStatePath)) || {};
-      // Prepare the replay exactly once. The note survives successful batches,
-      // so retryable failures retain both their committed offset and backoff
-      // instead of restarting history and hammering the backend on every hook.
-      if (priorQueueState.note !== LEGACY_BASE_URL_MIGRATION_NOTE) {
-        await writeJson(queueStatePath, {
-          ...priorQueueState,
-          offset: 0,
-          updatedAt: new Date().toISOString(),
-          note: LEGACY_BASE_URL_MIGRATION_NOTE,
-        });
-        try {
-          await fs.unlink(uploadThrottlePath);
-        } catch (error) {
-          if (error?.code !== "ENOENT") throw error;
-        }
-      }
       const replacementDeviceToken =
         typeof process.env.TOKENTRACKER_DEVICE_TOKEN === "string"
           ? process.env.TOKENTRACKER_DEVICE_TOKEN.trim()
@@ -708,8 +691,6 @@ async function cmdSync(argv, context = {}) {
         : {}),
     });
     const cursors = cursorStore.cursors;
-    const uploadThrottle = normalizeUploadState(await readJson(uploadThrottlePath));
-    let uploadThrottleState = uploadThrottle;
     let grokHookSignal = null;
     let grokHookSignalPath = null;
     for (const candidate of [grokSignalPath, legacyGrokSignalPath]) {
@@ -3676,12 +3657,49 @@ async function cmdSync(argv, context = {}) {
       : resolvedRuntime;
     cloudResetRuntime = runtime;
 
+    const uploadEnabled = runtime.deviceToken && runtime.baseUrl &&
+      (!isBackgroundLightweightSync || opts.publishAccount) && canUpload();
+    const configuredToken = legacyBaseUrlMigration?.previousDeviceToken ??
+      (runtime.sources.deviceToken === "config" ? runtime.deviceToken : null);
+    const bindToken = (deviceToken) => {
+      // A replacement token from the environment has no claim to the saved
+      // CLI login's user_id. The legacy migration may try both credentials.
+      let ownerId;
+      if (process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN) {
+        ownerId = process.env.TOKENTRACKER_CLOUD_OWNER_ID;
+      } else if (deviceToken === configuredToken) {
+        ownerId = config.user_id;
+      }
+      return bindCloudUploadOwner(trackerDir, ownerId, runtime.baseUrl, {
+        deviceToken, resetNote: legacyBaseUrlMigration ? LEGACY_BASE_URL_MIGRATION_NOTE : undefined,
+      });
+    };
+    const uploadBinding = uploadEnabled ? bindToken(runtime.deviceToken) : null;
+    if (legacyBaseUrlMigration) {
+      const priorQueueState = (await readJson(queueStatePath)) || {};
+      // Prepare the replay exactly once. The note survives successful batches,
+      // so retryable failures retain both their committed offset and backoff
+      // instead of restarting history and hammering the backend on every hook.
+      if (priorQueueState.note !== LEGACY_BASE_URL_MIGRATION_NOTE) {
+        await writeJson(queueStatePath, {
+          ...priorQueueState,
+          offset: 0,
+          updatedAt: new Date().toISOString(),
+          note: LEGACY_BASE_URL_MIGRATION_NOTE,
+        });
+        try {
+          await fs.unlink(uploadThrottlePath);
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+      }
+    }
+    let uploadThrottleState = normalizeUploadState(await readJson(uploadThrottlePath));
     let uploadResult = { inserted: 0, skipped: 0 };
     let uploadAttempted = false;
     let autoUploadDecision = null;
 
-    if (canUpload() && (opts.auto || opts.publishAccount) && runtime.deviceToken && runtime.baseUrl &&
-        (!isBackgroundLightweightSync || opts.publishAccount)) {
+    if (uploadEnabled && (opts.auto || opts.publishAccount)) {
       const uploadStateBefore = (await readJson(queueStatePath)) || { offset: 0 };
       const queueSizeBefore = await safeStatSize(queuePath);
       const pendingBytesBefore = Math.max(
@@ -3719,9 +3737,7 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    if (canUpload() && runtime.deviceToken && runtime.baseUrl &&
-        (!isBackgroundLightweightSync || opts.publishAccount) &&
-        (!autoUploadDecision || autoUploadDecision.allowed)) {
+    if (uploadEnabled && canUpload() && (!autoUploadDecision || autoUploadDecision.allowed)) {
       // Decide the window budget from the original backlog. Compact only once
       // upload is allowed so a cooldown run cannot shrink away that budget.
       const state = (await readJson(queueStatePath)) || {};
@@ -3729,13 +3745,8 @@ async function cmdSync(argv, context = {}) {
       // Old local servers erased the byte offset and baseline on cutover. A
       // matching binding permits replay to this account, but proves no bytes
       // were uploaded. Spend its normal window on recent snapshots first.
-      const ownerId = process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN
-        ? process.env.TOKENTRACKER_CLOUD_OWNER_ID
-        : runtime.sources.deviceToken === "config" && config?.user_id;
-      const checkReplayOwner = ownerId && uploadOrigin === CLOUDFLARE_API_URL &&
+      const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
-      const owner = checkReplayOwner ? await readJson(path.join(trackerDir, "cloud-upload-owner.json")) : null;
-      const recentFirst = owner?.baseUrl === CLOUDFLARE_API_URL && owner.ownerId === ownerId;
       await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), recentFirst });
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
@@ -3749,6 +3760,7 @@ async function cmdSync(argv, context = {}) {
       }
       try {
         let successfulDeviceToken = runtime.deviceToken;
+        let partialFallbackError;
         const configuredMirror = runtimeConfig.cloudflareDualWrite;
         let mirrorUsageToCloudflare = typeof configuredMirror === "boolean" ? configuredMirror : undefined;
         if (process.env.TOKENTRACKER_CLOUDFLARE_DUAL_WRITE === "1") mirrorUsageToCloudflare = true;
@@ -3781,7 +3793,21 @@ async function cmdSync(argv, context = {}) {
             Number(stateAfterFailure.offset || 0) === 0;
           if (!canFallbackWithoutSplittingHistory) throw error;
           successfulDeviceToken = fallbackDeviceToken;
-          uploadResult = await drainWithToken(successfulDeviceToken);
+          bindToken(fallbackDeviceToken);
+          uploadThrottleState = normalizeUploadState(await readJson(uploadThrottlePath));
+          try {
+            uploadResult = await drainWithToken(fallbackDeviceToken);
+          } catch (fallbackError) {
+            if (!fallbackError.uploadResult?.batches) {
+              // The fallback committed no batch. Its reset cursor is still
+              // zero. Restore the primary claim and apply the retry cooldown.
+              await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify(uploadBinding), { mode: 0o600 });
+              throw fallbackError;
+            }
+            // The next hook must resume with the accepted fallback token.
+            uploadResult = fallbackError.uploadResult;
+            partialFallbackError = fallbackError;
+          }
         }
         // A successful ingest response proves which credential belongs to the
         // current backend. Only now commit the token and remove the retry marker.
@@ -3801,6 +3827,7 @@ async function cmdSync(argv, context = {}) {
               latestConfig.anonKey === legacyBaseUrlMigration.persistedAnonKey;
             if (!hasLegacyBaseUrl && !hasUnchangedLegacyAnonKey) return null;
             if (hasLegacyBaseUrl) {
+              if (latestConfig.deviceToken !== successfulDeviceToken) delete latestConfig.user_id;
               latestConfig.deviceToken = successfulDeviceToken;
               delete latestConfig.baseUrl;
             }
@@ -3810,6 +3837,7 @@ async function cmdSync(argv, context = {}) {
             return latestConfig;
           });
         }
+        if (partialFallbackError) throw partialFallbackError;
         // Record success so the exponential backoff step resets — otherwise
         // a single past failure keeps us pessimistically throttled forever.
         if (uploadResult.batches > 0) {
@@ -3859,7 +3887,7 @@ async function cmdSync(argv, context = {}) {
     // and can keep auto retry alive even after cloud sync has drained.
     const pendingBytes = Math.max(0, queueSize - Number(afterState.offset || 0));
 
-    if (pendingBytes === 0 && canUpload() && runtime.deviceToken) {
+    if (pendingBytes === 0 && uploadEnabled && canUpload()) {
       await finishCloudDeviceUsageReset({ trackerDir, ownerId: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
         baseUrl: runtime.baseUrl, anonKey: runtime.anonKey, deviceToken: runtime.deviceToken,
         deviceId: process.env.TOKENTRACKER_CLOUD_DEVICE_ID });
@@ -4758,30 +4786,29 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
         continue;
       }
       if (bucket?.kind === "account_session_state") {
-        if (typeof bucket.source === "string" && typeof bucket.session_id === "string" && bucket.session_id.trim()) {
+        if (typeof bucket.bucket_start === "string" && typeof bucket.snapshot_verified_at === "string" &&
+            typeof bucket.source === "string" && typeof bucket.session_id === "string" && bucket.session_id.trim()) {
           const ssSource = bucket.source.trim().toLowerCase();
           const stateKey = ssSource + "|" + bucket.session_id.trim();
           const sessionState = {
             source: ssSource,
             session_id: bucket.session_id.trim(),
             model: typeof bucket.model === "string" ? bucket.model : "",
-            bucket_start: typeof bucket.bucket_start === "string" ? bucket.bucket_start : "",
+            bucket_start: bucket.bucket_start,
             input_tokens: Number(bucket.input_tokens) || 0,
             output_tokens: Number(bucket.output_tokens) || 0,
             cached_input_tokens: Number(bucket.cached_input_tokens) || 0,
             cache_creation_input_tokens: Number(bucket.cache_creation_input_tokens) || 0,
             reasoning_output_tokens: Number(bucket.reasoning_output_tokens) || 0,
             total_tokens: Number(bucket.total_tokens) || 0,
-            ...(typeof bucket.snapshot_verified_at === "string" && bucket.snapshot_verified_at
-              ? { snapshot_verified_at: bucket.snapshot_verified_at }
-              : {}),
+            snapshot_verified_at: bucket.snapshot_verified_at,
           };
           const priorState = sessionStateMap.get(stateKey);
-          const verifiedMs = sessionSnapshotMs(bucket);
-          const priorVerifiedMs = sessionStateStamps.get(stateKey) ?? null;
-          if (!priorState || (verifiedMs !== null && (priorVerifiedMs === null || verifiedMs > priorVerifiedMs))) {
+          const verifiedAt = sessionVerificationStamp(bucket);
+          const priorVerifiedAt = sessionStateStamps.get(stateKey) ?? null;
+          if (!priorState || (verifiedAt !== null && (priorVerifiedAt === null || verifiedAt > priorVerifiedAt))) {
             sessionStateMap.set(stateKey, sessionState);
-            sessionStateStamps.set(stateKey, verifiedMs);
+            sessionStateStamps.set(stateKey, verifiedAt);
           }
           // Counted like a bucket row: the record rides THIS batch and its
           // bytes are covered by nextOffset, so the next batch resumes right
@@ -4796,10 +4823,9 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
       // the bucket stream (they carry no hour_start and would be skipped
       // downstream anyway, but be explicit).
       if (bucket?.kind === "account_sync_watermark") continue;
-      const hourStart = typeof bucket?.hour_start === "string" ? bucket.hour_start : null;
-      if (!hourStart) continue;
-      const source = (typeof bucket?.source === "string" ? bucket.source.trim().toLowerCase() : "") || "codex";
-      const model = (typeof bucket?.model === "string" ? bucket.model.trim() : "") || "unknown";
+      const hourly = hourlyUploadIdentity(bucket);
+      if (!hourly) continue;
+      const { key, source, model } = hourly;
       bucket.source = source;
       bucket.model = model;
       // Apply the same legacy-row corrections every local reader applies
@@ -4814,7 +4840,7 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
         bucket = { ...bucket };
         delete bucket.backend_usage;
       }
-      bucketMap.set(`${source}|${model}|${hourStart}`, bucket);
+      bucketMap.set(key, bucket);
       linesRead += 1;
       if (linesRead >= maxBuckets) break;
     }

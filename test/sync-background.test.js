@@ -840,6 +840,57 @@ test("background auto sync does not upload with cloud credentials", async () => 
   });
 });
 
+for (const cliOwner of ["B", null]) {
+  test(`standalone CLI upload (user_id=${cliOwner}) between A's old binding and official cutover`, async t => {
+    const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+    await withTempSyncEnv(async home => {
+      const tracker = path.join(home, ".tokentracker", "tracker");
+      await fs.mkdir(tracker, { recursive: true });
+      const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+      await write("cloud-sync-pref.json", { enabled: true });
+      await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+      const rows = [11, 22].map((total_tokens, i) => ({
+        source: "claude", model: "m" + i, hour_start: "2026-11-30T10:00:00Z", total_tokens,
+      }));
+      const lines = rows.map(r => JSON.stringify(r) + "\n");
+      const prefix = Buffer.byteLength(lines[0]);
+      await fs.writeFile(path.join(tracker, "queue.jsonl"), lines.join(""));
+      await write("queue.state.json", { offset: prefix, cloudBaselineOffset: prefix });
+      await write("upload.throttle.json", { nextAllowedAtMs: Date.now() + 86_400_000 });
+      await write("config.json", { deviceToken: "cli-token", ...(cliOwner ? { user_id: cliOwner } : {}) });
+      const uploads = [];
+      t.mock.method(global, "fetch", async (_url, init) => {
+        uploads.push([init.headers.Authorization, JSON.parse(init.body).hourly]);
+        return new Response(JSON.stringify({ inserted: 2 }));
+      });
+      const sync = () => cmdSync(["--auto", "--background", "--publish-account"], { home, trackerDataDir: tracker, scanSources: [] });
+      if (!cliOwner) {
+        await assert.rejects(sync(), /device-login/);
+        assert.deepEqual(uploads, []);
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json"))),
+          { offset: prefix, cloudBaselineOffset: prefix });
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(tracker, "cloud-upload-owner.json"))),
+          { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+        assert.ok(JSON.parse(await fs.readFile(path.join(tracker, "upload.throttle.json"))).nextAllowedAtMs > Date.now());
+        return;
+      }
+      await sync();
+      assert.deepEqual(uploads, [["Bearer cli-token", rows]], "B replays from zero despite A's deadline");
+      const owner = JSON.parse(await fs.readFile(path.join(tracker, "cloud-upload-owner.json")));
+      assert.equal(owner.ownerId, cliOwner);
+      await sync();
+      assert.equal(uploads.length, 1, "the same CLI credential keeps its checkpoint");
+      process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "local-token";
+      process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+      process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+      await sync();
+      assert.deepEqual(uploads[1], ["Bearer local-token", rows], "A receives its missing history after cutover");
+      const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+      assert.equal(state.cloudBaselineOffset, Buffer.byteLength(lines.join("")));
+    });
+  });
+}
+
 test("already-reset official replay publishes recent buckets in its first community window", async (t) => {
   const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
   await withTempSyncEnv(async (home) => {
@@ -859,20 +910,28 @@ test("already-reset official replay publishes recent buckets in its first commun
     const hourly = (hour_start, total_tokens) => ({ source: "claude", model: "m", hour_start, input_tokens: total_tokens, total_tokens });
     const old = Array.from({ length: 2010 }, (_, i) => hourly(new Date(Date.UTC(2026, 0, 1, 0, i * 30)).toISOString(), 10));
     old[0] = hourly("2025-12-31T23:30:00.000Z", 10);
-    const recent = hourly("2026-11-30T10:00:00.000Z", 50);
-    const correction = { ...recent, total_tokens: 35, input_tokens: 35 };
+    const recent = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00.000Z", 35);
     const queue = path.join(tracker, "queue.jsonl");
-    await fs.writeFile(queue, [...old, recent, correction].map(r => JSON.stringify(r) + "\n").join(""));
+    await fs.writeFile(queue, [recent, ...old, correction].map(r => JSON.stringify(r) + "\n").join(""));
 
     // Restore contains all but one historical bucket. Model the worker's
     // whole-row upsert so both skipped history and double counting are visible.
-    const cloud = new Map(old.slice(1).map(r => [r.hour_start, r.total_tokens]));
+    // Every fixture timestamp here is a whole second.
+    const bucketKey = r => JSON.stringify([new Date(r.hour_start).toISOString(), r.source, r.model]);
+    const cloud = new Map(old.slice(1).map(r => [bucketKey(r), r.total_tokens]));
     const calls = [];
     t.mock.method(global, "fetch", async (url, init) => {
       assert.equal(String(url), CLOUDFLARE_API_URL + "/functions/tokentracker-ingest");
       const { hourly } = JSON.parse(init.body);
       calls.push(hourly);
-      for (const row of hourly) cloud.set(row.hour_start, row.total_tokens);
+      // Ingest keeps the larger total within a single request.
+      const batch = new Map();
+      for (const row of hourly) {
+        const key = bucketKey(row);
+        batch.set(key, Math.max(batch.get(key) ?? 0, row.total_tokens));
+      }
+      for (const [key, total] of batch) cloud.set(key, total);
       return new Response(JSON.stringify({ inserted: hourly.length, upload_scope: "community" }));
     });
     const statePath = path.join(tracker, "queue.state.json");
@@ -884,8 +943,8 @@ test("already-reset official replay publishes recent buckets in its first commun
     await cmdSync(opts, context);
     assert.equal(calls.length, 10);
     assert.deepEqual(calls[0][0], correction);
-    assert.equal(cloud.get(recent.hour_start), 35);
-    assert.equal(cloud.has(old[0].hour_start), false);
+    assert.equal(cloud.get(bucketKey(recent)), 35);
+    assert.equal(cloud.has(bucketKey(old[0])), false);
     const partial = JSON.parse(await fs.readFile(statePath));
     assert.ok(partial.offset > 0 && partial.offset < (await fs.stat(queue)).size);
     assert.equal(Object.hasOwn(partial, "cloudBaselineOffset"), false);
@@ -902,7 +961,12 @@ test("already-reset official replay publishes recent buckets in its first commun
     assert.deepEqual(calls[10][0], next);
     const complete = JSON.parse(await fs.readFile(statePath));
     assert.equal(complete.cloudBaselineOffset, (await fs.stat(queue)).size);
-    assert.deepEqual(cloud, new Map([...old, correction, next].map(r => [r.hour_start, r.total_tokens])));
+    assert.deepEqual(cloud, new Map([...old, correction, next].map(r => [bucketKey(r), r.total_tokens])));
+    await fs.appendFile(queue, JSON.stringify(hourly(recent.hour_start, 40)) + "\n");
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const { delta } = await createPendingUploadReader().read(queue);
+    assert.deepEqual(delta.before.map(r => r.total_tokens), [35]);
+    assert.equal(cloud.get(bucketKey(recent)) + delta.after[0].total_tokens - delta.before[0].total_tokens, 40);
   });
 });
 
@@ -995,7 +1059,10 @@ test("background account publication respects persisted upload failure backoff",
     );
     await fs.mkdir(path.join(home, ".tokentracker", "tracker"), { recursive: true });
     await fs.writeFile(path.join(home, ".tokentracker", "tracker", "cloud-sync-pref.json"), JSON.stringify({ enabled: true }));
-    process.env.TOKENTRACKER_DEVICE_TOKEN = "test-device-token";
+    await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"),
+      JSON.stringify({ ownerId: "bound-user", baseUrl: "https://cloud.example" }));
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device-token";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "bound-user";
     process.env.TOKENTRACKER_INSFORGE_BASE_URL = "https://cloud.example";
     const originalFetch = global.fetch;
     let ingestCalls = 0;

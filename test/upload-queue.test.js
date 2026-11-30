@@ -92,6 +92,41 @@ test("recent-first replay preserves acknowledged bytes, winning session correcti
   assert.equal(await fs.readFile(x.queuePath, "utf8"), opaque);
 });
 
+test("batching and compaction keep the last hourly correction for each UTC microsecond", async t => {
+  const first = { ...row("model", 50), hour_start: "2026-10-12T00:00:00.000001Z" };
+  const distinct = { ...first, hour_start: "2026-10-12T00:00:00.000002Z" };
+  const last = { ...row("model", 35), hour_start: "2026-10-12T02:00:00.000001+02:00" };
+  const x = await fixture(t, [first, distinct, last].map(encode).join(""));
+  const batch = await readQueueBatch(x.queuePath, 0, 200);
+  assert.deepEqual(batch.buckets, [last, distinct]);
+  await compactPendingQueue({ ...x, recentFirst: true });
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), [distinct, last].map(encode).join(""));
+});
+
+test("session compaction and batching keep the newer microsecond and the first observation on a tie", async t => {
+  const first = { ...session(50), snapshot_verified_at: "2026-10-12T01:00:00.000001Z" };
+  const correction = { ...session(35), snapshot_verified_at: "2026-10-12T00:00:00.000002-01:00" };
+  const tie = { ...session(70), snapshot_verified_at: "2026-10-12T01:00:00.0000029Z" };
+  const x = await fixture(t, [first, correction, tie].map(encode).join(""));
+  assert.deepEqual((await readQueueBatch(x.queuePath, 0, 200)).sessionStates.map(r => r.total_tokens), [35]);
+  await compactPendingQueue({ ...x, recentFirst: true });
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), encode(correction));
+});
+
+test("array-valued session timestamps preserve file order and cannot displace a valid observation", async t => {
+  const valid = session(50);
+  const recent = { ...row("recent", 1), hour_start: "2026-11-30T12:00:00Z" };
+  for (const field of ["bucket_start", "snapshot_verified_at"]) {
+    const invalid = session(35);
+    invalid[field] = [invalid[field]];
+    const raw = [valid, invalid, recent].map(encode).join("");
+    const x = await fixture(t, raw);
+    await compactPendingQueue({ ...x, recentFirst: true });
+    assert.equal(await fs.readFile(x.queuePath, "utf8"), raw);
+    assert.deepEqual((await readQueueBatch(x.queuePath, 0, 200)).sessionStates.map(r => r.total_tokens), [50]);
+  }
+});
+
 test("unknown, invalid, watermark, CRLF and incomplete tail records survive byte-for-byte", async (t) => {
   const unknown = encode({ ...row("a", 40), kind: "future_control" });
   const invalid = "{invalid}\r\n";

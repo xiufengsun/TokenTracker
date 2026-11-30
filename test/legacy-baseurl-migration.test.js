@@ -401,14 +401,8 @@ test("sync removes an unchanged legacy anon key after a concurrent login updates
     await fs.appendFile(path.join(trackerDir, "queue.jsonl"), pendingLine, "utf8");
     await cmdSync(["--auto", "--publish-account"]);
 
-    assert.equal(ingestCalls.length, 1, "new pending rows stay queued through the automatic cooldown");
-    const throttlePath = path.join(trackerDir, "upload.throttle.json");
-    const deadline = await readJsonFile(throttlePath);
-    deadline.lastSuccessMs = Date.now() - 17 * 60_000;
-    deadline.nextAllowedAtMs = deadline.lastSuccessMs + 15 * 60_000;
-    await fs.writeFile(throttlePath, JSON.stringify(deadline), "utf8");
-    await cmdSync(["--auto", "--publish-account"]);
-    assert.equal(ingestCalls.length, 2);
+    assert.equal(ingestCalls.length, 2, "a different login replays immediately on its own window");
+    assert.deepEqual(JSON.parse(ingestCalls[1].body).hourly, [JSON.parse(queue), pendingRow]);
     assert.equal(ingestCalls[1].headers.apikey, undefined);
     assert.equal(ingestCalls[1].headers.Authorization, "Bearer current-login-token");
   });
@@ -425,6 +419,7 @@ test("sync adopts a current-backend device token supplied by the signed-in local
         baseUrl: LEGACY_BASE_URL,
         deviceToken: "legacy-token",
         deviceId: "legacy-device",
+        user_id: "legacy-user",
         machineId: "machine-1",
       },
       queue,
@@ -439,6 +434,7 @@ test("sync adopts a current-backend device token supplied by the signed-in local
     const config = await readJsonFile(path.join(trackerDir, "config.json"));
     assert.equal(config.baseUrl, undefined);
     assert.equal(config.deviceToken, "current-session-token");
+    assert.equal(config.user_id, undefined, "the old token's owner cannot be attributed to the replacement");
     assert.equal(config.deviceId, "legacy-device");
     assert.equal(config.machineId, "machine-1");
     assert.equal(ingestCalls.length, 1);
@@ -596,7 +592,7 @@ test("tokenless migration preparation is stable across repeated hooks", async ()
   });
 });
 
-test("a partial non-auth upload failure resumes after the committed offset", async () => {
+test("a partial non-auth upload failure resumes after the committed offset with the accepted fallback token", async () => {
   await withTempHome(async (home) => {
     const trackerDir = await writeTrackerState(home, {});
     await cmdSync(["--auto"]);
@@ -606,15 +602,18 @@ test("a partial non-auth upload failure resumes after the committed offset", asy
       config: {
         baseUrl: LEGACY_BASE_URL,
         deviceToken: "legacy-token",
+        user_id: "legacy-user",
         machineId: "machine-1",
       },
       queue,
       queueState: { offset: Buffer.byteLength(queue) },
     });
 
+    process.env.TOKENTRACKER_DEVICE_TOKEN = "rejected-replacement";
     let firstRunIngestCalls = 0;
-    global.fetch = async (url) => {
+    global.fetch = async (url, options) => {
       if (String(url).endsWith("/tokentracker-ingest")) {
+        if (options.headers.Authorization === "Bearer rejected-replacement") return new Response("Unauthorized", { status: 401 });
         firstRunIngestCalls += 1;
         if (firstRunIngestCalls === 1) {
           return {
@@ -660,6 +659,7 @@ test("a partial non-auth upload failure resumes after the committed offset", asy
 
     const retryBatchSizes = [];
     global.fetch = successfulFetch((_url, options) => {
+      assert.equal(options.headers.Authorization, "Bearer legacy-token");
       retryBatchSizes.push(JSON.parse(options.body).hourly.length);
     });
     await cmdSync(["--auto"]);
@@ -848,9 +848,12 @@ test("sync leaves a current base URL config untouched", async () => {
         installedAt: "2026-05-01T00:00:00.000Z",
         baseUrl: DEFAULT_BASE_URL,
         deviceToken: "current-token",
+        user_id: "current-user",
       },
       queueState: { offset: 500, updatedAt: "2026-07-27T00:00:00.000Z" },
     });
+    await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"),
+      JSON.stringify({ ownerId: "current-user", baseUrl: DEFAULT_BASE_URL }));
 
     await cmdSync(["--auto"]);
 

@@ -21,7 +21,7 @@ const { resetCloudDeviceUsage, readCloudUsageReset } = require("./cloud-usage-re
 const { createPendingUploadReader, mergeAccountPayload, readUploadStateSync } = require("./account-pending-overlay");
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
 const { functionUrlFor, fetchFunctionResponse } = require("./function-url");
-const { bindCloudUploadOwner, createCloudDeviceTokenStore } = require("./cloud-device-token");
+const { createCloudDeviceTokenStore } = require("./cloud-device-token");
 const { parseBearerToken } = require("./bearer-token");
 const { t3QuotaSourceConfig, isT3QuotaAuthorized, buildT3QuotaResponse } = require("./t3-quota-source");
 const { writeJsonAtomicSync } = require("./atomic-json");
@@ -3071,7 +3071,6 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
               (extraEnv.TOKENTRACKER_CLOUD_DEVICE_ID && reset.deviceId !== extraEnv.TOKENTRACKER_CLOUD_DEVICE_ID))) {
             json(res, { ok: false, code: "cloud_usage_reset_owner_changed" }, 409); return true;
           }
-          bindCloudUploadOwner(path.dirname(qp), localSyncDeviceTokenUserId, uploadBaseUrl);
         }
         const controller = new AbortController();
         if (extraEnv.TOKENTRACKER_DEVICE_TOKEN) activeCloudSyncs.add(controller);
