@@ -4,6 +4,7 @@ const { isUtf8 } = require("node:buffer");
 
 const BACKLOG_BYTES = 1_000_000;
 const CHUNK_BYTES = 64 * 1024;
+const SUPERSEDED_HOURLY_FIELDS = Buffer.from(',"kind":"account_sync_watermark","superseded_hourly":true');
 const { TOKEN_COLUMNS } = require("./account-usage-dedup");
 
 // The worker runs Date.parse in UTC. Supply that default on the client too,
@@ -78,6 +79,10 @@ function localHourlyKey(row) {
   return JSON.stringify(["hourly", row.source || "", row.model || "", row.hour_start]);
 }
 
+function isSupersededHourlySnapshot(row) {
+  return row?.kind === "account_sync_watermark" && row.superseded_hourly === true;
+}
+
 function snapshotKey(bytes) {
   if (!isUtf8(bytes)) return null;
   let row;
@@ -89,21 +94,21 @@ function snapshotKey(bytes) {
     return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedAt, bucketStart: uploadTimestamp(row.bucket_start) };
   }
   // Preserve unknown control records even when they happen to carry a bucket.
-  if (Object.hasOwn(row, "kind")) return null;
+  const localOnly = isSupersededHourlySnapshot(row);
+  if (Object.hasOwn(row, "kind") && !localOnly) return null;
   const hourly = hourlyUploadIdentity(row);
   // Local daily usage retains one row per raw source/model/hour_start.
   // The upload reader separately picks the winner per worker identity.
   return hourly?.hourStart ? {
     key: localHourlyKey(row),
-    uploadKey: hourly.key,
+    uploadKey: localOnly ? null : hourly.key,
     verifiedAt: null,
     bucketStart: hourly.hourStart,
   } : null;
 }
 
-// A recovery replay groups complete snapshots by UTC day. Equal-day records
-// retain their order, including alternate spellings of the same timestamp.
-// Store byte ranges so sorting a large queue never buffers its bodies.
+// Group complete snapshots by UTC day. Stable sorting preserves file order
+// within a day, so the rewrite can fill a discarded slot with its winner.
 function addReplayRange(ranges, line, snapshot) {
   const day = snapshot ? Math.floor(Date.parse(snapshot.bucketStart) / 86_400_000) : -Infinity;
   const end = line.start + line.bytes.length;
@@ -119,7 +124,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
   for (const entry of [...Object.values(repairs || {}), ...plannedRepairs]) {
     const end = entry?.uploadedThrough ?? entry?.end;
     if (recentFirst && end > offset) repairPositions.set(end, null);
-    else if (!recentFirst && entry?.uploadedThrough > offset) offset = entry.uploadedThrough;
+    else if (!recentFirst && end > offset) offset = end;
   }
   let input;
   let output;
@@ -140,6 +145,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     // key. Keep both on disk and omit the losing spelling from this replay.
     const replayWinners = recentFirst ? new Map() : null;
     const winnerRanges = recentFirst ? new Map() : null;
+    const firstUploadSlot = recentFirst ? new Map() : null;
     const superseded = new Set();
     let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
@@ -150,14 +156,25 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       if (ranges && line.complete && !snapshot) ranges = null;
       if (ranges) addReplayRange(ranges, line, snapshot);
       if (snapshot == null) continue;
+      const end = line.start + line.bytes.length;
       if (replayWinners && snapshot.uploadKey) {
+        // A protected line is a suppression boundary. Only move a winner
+        // into a discarded slot on its own side of that boundary.
+        const slot = firstUploadSlot.get(snapshot.uploadKey);
+        if (repairPositions.has(end)) firstUploadSlot.delete(snapshot.uploadKey);
+        else if (!slot) firstUploadSlot.set(snapshot.uploadKey, { key: snapshot.key, end });
+        else if (slot.key === snapshot.key || slot.winnerBytes) {
+          // The first spelling has been replaced. Keep only its upload key's
+          // latest complete bytes, independently of the streaming read buffer.
+          slot.winnerBytes = Buffer.from(line.bytes);
+        }
         const priorKey = replayWinners.get(snapshot.uploadKey);
         if (priorKey && priorKey !== snapshot.key) {
           superseded.add(priorKey);
           superseded.delete(snapshot.key);
         }
         replayWinners.set(snapshot.uploadKey, snapshot.key);
-        winnerRanges.set(snapshot.uploadKey, { start: line.start, end: line.start + line.bytes.length });
+        winnerRanges.set(snapshot.uploadKey, { start: line.start, end });
       }
       const previous = latest.get(snapshot.key);
       // Keep a referenced repair line even when a newer snapshot has the
@@ -166,7 +183,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       // Account truth uses a strictly newer fetch stamp; equal stamps retain
       // the first observation, even after a replay or local clock rollback.
       if (!previous || snapshot.verifiedAt === null || snapshot.verifiedAt > previous.verifiedAt) {
-        latest.set(snapshot.key, { end: line.start + line.bytes.length, verifiedAt: snapshot.verifiedAt });
+        latest.set(snapshot.key, { end, verifiedAt: snapshot.verifiedAt });
       }
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
@@ -191,20 +208,32 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
       for await (const line of iterateQueueLines(input, range.start, range.end)) {
         const snapshot = line.complete ? snapshotKey(line.bytes) : null;
         const end = line.start + line.bytes.length;
+        const slot = firstUploadSlot?.get(snapshot?.uploadKey);
+        const latestLocal = snapshot && latest.get(snapshot.key).end === end;
+        let writesWinner = latestLocal && replayWinners?.get(snapshot.uploadKey) === snapshot.key;
+        const start = offset + pendingBytesAfter;
+        let bytes = line.bytes;
         if (repairPositions.has(end)) {
-          const start = offset + pendingBytesAfter;
-          repairPositions.set(end, { start, end: start + line.bytes.length });
-        } else if (snapshot != null && latest.get(snapshot.key).end !== end) continue;
-        const writtenStart = offset + pendingBytesAfter;
-        if (winnerRanges && snapshot?.uploadKey && replayWinners.get(snapshot.uploadKey) === snapshot.key
-            && latest.get(snapshot.key)?.end === end) {
-          winnerRanges.set(snapshot.uploadKey, { start: writtenStart, end: writtenStart + line.bytes.length });
+          repairPositions.set(end, { start, end: start + bytes.length });
+        } else if (slot?.winnerBytes && end === slot.end) {
+          bytes = slot.winnerBytes;
+          writesWinner = true;
+        } else if (snapshot && (!latestLocal || (writesWinner && slot?.winnerBytes))) {
+          continue;
+        } else if (slot?.winnerBytes && end > slot.end) {
+          // Keep the raw spelling for local totals. Older uploaders already
+          // skip watermark records, even if they resume after the moved winner.
+          const closingBrace = bytes.lastIndexOf(0x7d);
+          bytes = Buffer.concat([bytes.subarray(0, closingBrace), SUPERSEDED_HOURLY_FIELDS, bytes.subarray(closingBrace)]);
         }
-        await output.writeFile(line.bytes);
-        pendingBytesAfter += line.bytes.length;
+        if (writesWinner) winnerRanges.set(snapshot.uploadKey, { start, end: start + bytes.length });
+        await output.writeFile(bytes);
+        pendingBytesAfter += bytes.length;
       }
     }
     if ([...repairPositions.values()].includes(null)) throw new Error("Queue changed while relocating hourly repairs");
+    const previousFileId = queueFileIdentityFromStat(await input.stat({ bigint: true }));
+    const fileId = queueFileIdentityFromStat(await output.stat({ bigint: true }));
     await output.sync();
     await output.close();
     output = null;
@@ -218,7 +247,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     await fs.rename(temporary, queuePath);
     temporary = null;
     return {
-      compacted: true, removedRecords, pendingBytesBefore, pendingBytesAfter,
+      compacted: true, previousFileId, fileId, removedRecords, pendingBytesBefore, pendingBytesAfter,
       ...(recentFirst ? { repairPositions, replay: { superseded, winners: winnerRanges, from: offset, end: offset + pendingBytesAfter } } : {}),
     };
   } catch (error) {
@@ -246,7 +275,7 @@ async function prepareRecentFirstQueue(queuePath, state, send) {
     if (entry.uploadedThrough != null) entry.uploadedThrough = range.end;
     else Object.assign(entry, range);
   }
-  state.canonicalHourlyRepairFileId = await queueFileIdentity(queuePath);
+  state.canonicalHourlyRepairFileId = compact.fileId;
   const scan = state.canonicalHourlyRepairScan;
   if (scan) {
     // The torn tail stays last. A retry can resume at the first incomplete
@@ -506,6 +535,6 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
-  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
+  hourlyUploadIdentity, isSupersededHourlySnapshot, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
   readHourlyRepairBatch, sessionVerificationStamp,
 };

@@ -1337,8 +1337,6 @@ async function withSlowRecovery(t, msPerRead, run) {
     process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
     process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
     process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
-    const backlog = Array.from({ length: 30_000 }, (_, i) =>
-      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("");
     const queue = path.join(tracker, "queue.jsonl");
     const sent = [];
     t.mock.method(global, "fetch", async (_url, init) => {
@@ -1364,12 +1362,12 @@ async function withSlowRecovery(t, msPerRead, run) {
         { home, trackerDataDir: tracker, scanSources: [] });
     };
     const stateOf = async () => JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
-    await run({ hourly, backlog, queue, write, sent, sync, stateOf });
+    await run({ hourly, queue, write, sent, sync, stateOf });
   });
 }
 
-test("recent-first recovery lets an active repair scan finish across ordinary appends", async t => {
-  await withSlowRecovery(t, 20_000, async ({ hourly, backlog, queue, write, sent, sync, stateOf }) => {
+async function checkSameDayRecovery(t, repeatedSpelling) {
+  await withSlowRecovery(t, 20_000, async ({ hourly, queue, write, sent, sync, stateOf }) => {
     const first = hourly("2026-11-30T10:00:00Z", 50);
     const correction = hourly("2026-11-30T10:00:00", 35);
     const obsolete = hourly("2026-11-29T08:00:00Z", 70, "other");
@@ -1378,8 +1376,12 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
     const prefixOffset = Buffer.byteLength(prefix);
     // Same UTC day as the ordinary 70/32 pair, so equal-day file order would
     // otherwise defer 32 until after the 30,000-row community cap.
-    const sameDay = Array.from({ length: 30_000 }, (_, i) =>
-      JSON.stringify(hourly("2026-11-29T08:00:00Z", 1, "p" + i)) + "\n").join("");
+    const sameDay = Array.from({ length: 30_000 }, (_, i) => {
+      const row = repeatedSpelling && i === 21
+        ? hourly("2026-11-29T08:00:00Z", 21, "other")
+        : hourly("2026-11-29T08:00:00Z", 1, "p" + i);
+      return JSON.stringify(row) + "\n";
+    }).join("");
     await fs.writeFile(queue, prefix + JSON.stringify(obsolete) + "\n" + sameDay);
     await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
     await sync();
@@ -1404,12 +1406,77 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
     assert.deepEqual(sent[0], [40], "the finishing window sends the repair first");
     assert.ok(sent.length <= 10, "the finishing community window keeps the ten-request cap");
     assert.ok(sent.slice(1).some(batch => batch.includes(32)), "the same window must deliver the ordinary correction");
+    assert.equal(sent[1][0], 32, "the winner takes the first ordinary upload slot");
     assert.equal(sent.some(batch => batch.includes(70)), false, "the obsolete 70 must not reach ingest");
+    assert.equal(sent.some(batch => batch.includes(21)), false, "the intermediate 21 must not reach ingest");
+  });
+}
+
+test("recent-first recovery lets an active repair scan finish across ordinary appends",
+  t => checkSameDayRecovery(t, true));
+test("recent-first recovery delivers an alternate spelling across a backlog of unique models",
+  t => checkSameDayRecovery(t, false));
+
+test("local daily usage keeps both raw spellings after compaction moves their upload winner", async () => {
+  const { hourly } = officialCutoverFixture();
+  const { compactPendingQueue } = require("../src/lib/upload-queue");
+  await withTempSyncEnv(async home => {
+    const queue = path.join(home, "queue.jsonl");
+    const rows = [
+      hourly("2026-11-29T08:00:00Z", 70, "other"), hourly("2026-11-29T08:00:00Z", 21, "other"),
+      hourly("2026-11-29T08:00:00", 32, "other"),
+    ];
+    await fs.writeFile(queue, rows.map(row => JSON.stringify(row) + "\n").join(""));
+    await compactPendingQueue({ queuePath: queue, recentFirst: true });
+    assert.equal(await localDailyTotal(home, queue, "2026-11-29"), 21 + 32);
+  });
+});
+
+test("cmdSync compacts after 2,000 fingerprinted acknowledgments and sends the remaining ordinary row", async t => {
+  const { BACKLOG_BYTES, queueFileIdentity } = require("../src/lib/upload-queue");
+  await withSlowRecovery(t, 16, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const prefix = [];
+    const acknowledged = [];
+    for (let i = 0; i < 2000; i++) {
+      const model = String(i);
+      prefix.push(line(hourly("2026-11-30T10:00:00Z", 50, model)), line(hourly("2026-11-30T10:00:00", 35, model)));
+      acknowledged.push(line(hourly("2026-11-30T10:00:00", 40, model)));
+    }
+    const history = prefix.join("");
+    const offset = Buffer.byteLength(history);
+    await fs.writeFile(queue, history + acknowledged.join(""));
+    const through = (await fs.stat(queue)).size;
+    await write("queue.state.json", { offset, cloudBaselineOffset: offset });
+    await sync();
+    // Initial verification of the legacy prefix can use a planning window.
+    if (!sent.length) await sync();
+    const before = await stateOf();
+    assert.equal(before.offset, offset);
+    const repairs = Object.values(before.canonicalHourlyRepairs);
+    assert.equal(repairs.length, 2000);
+    assert.ok(repairs.every(entry => entry.fingerprint && entry.uploadedThrough > offset));
+    assert.deepEqual(sent.map(batch => batch.length), Array(10).fill(200));
+    const originalId = await queueFileIdentity(queue);
+    assert.equal(before.canonicalHourlyRepairFileId, originalId);
+
+    const ordinary = line(hourly("2026-11-29T08:00:00Z", 45, "other"));
+    await fs.appendFile(queue, ordinary.repeat(Math.ceil(BACKLOG_BYTES / Buffer.byteLength(ordinary))));
+    await sync();
+    const state = await stateOf();
+    const compactedId = await queueFileIdentity(queue);
+    assert.notEqual(compactedId, originalId);
+    assert.deepEqual(sent.slice(10), [[45]]);
+    assert.equal(state.canonicalHourlyRepairFileId, compactedId);
+    assert.equal(state.offset, through + Buffer.byteLength(ordinary));
+    assert.equal(state.offset, (await fs.stat(queue)).size);
   });
 });
 
 test("conflict-free recent-first recovery advances each slow-read community window", async t => {
-  await withSlowRecovery(t, 2_000, async ({ backlog, queue, write, sent, sync, stateOf }) => {
+  await withSlowRecovery(t, 2_000, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const backlog = Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("");
     await fs.writeFile(queue, backlog);
     await write("queue.state.json", { offset: 0 });
     let offset = 0;

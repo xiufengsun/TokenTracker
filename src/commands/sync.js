@@ -3624,8 +3624,7 @@ async function cmdSync(argv, context = {}) {
     }
     if (cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction) {
       const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
-        repairs: state.canonicalHourlyRepairs, minPendingBytes: 0 });
+      await compactQueuePreservingRepairs(queuePath, queueStatePath, state, 0);
       cursors.migrations[KIMI_MODEL_REPAIR_KEY].pendingCompaction = false;
       await cursorStore.commit(cursors);
     }
@@ -3764,8 +3763,7 @@ async function cmdSync(argv, context = {}) {
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
       // Recent-first ordering needs the latest repair positions from planning.
       if (!recentFirst && !state.canonicalHourlyRepairScan) {
-        await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
-          repairs: state.canonicalHourlyRepairs });
+        await compactQueuePreservingRepairs(queuePath, queueStatePath, state);
       }
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
@@ -4574,6 +4572,18 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
+async function compactQueuePreservingRepairs(queuePath, queueStatePath, state, minPendingBytes) {
+  const compact = await compactPendingQueue({
+    queuePath, offset: Number(state.offset || 0), repairs: state.canonicalHourlyRepairs, minPendingBytes,
+  });
+  // The prefix through the last repair was copied byte-for-byte. Carry its
+  // verification forward only if the input itself was the verified file.
+  if (compact.compacted && state.canonicalHourlyRepairFileId === compact.previousFileId) {
+    state.canonicalHourlyRepairFileId = compact.fileId;
+    await writeJson(queueStatePath, state);
+  }
+}
+
 async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
   if (!needsHourlyRepairDiscovery(state)) return;
   state.canonicalHourlyRepairs = await discoverCanonicalHourlyRepairs(queuePath, state);
@@ -4631,10 +4641,12 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
 
   const repairs = state.canonicalHourlyRepairs;
-  const { send, completed, checkpoint, paused, fileId: plannedFileId } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
-  if (plannedFileId) state.canonicalHourlyRepairFileId = plannedFileId;
-  if (checkpoint) {
-    state.canonicalHourlyRepairScan = checkpoint;
+  const previousFileId = state.canonicalHourlyRepairFileId;
+  const { send, completed, checkpoint, paused } = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
+  if (checkpoint) state.canonicalHourlyRepairScan = checkpoint;
+  // Verifying a replacement may consume the entire window, including when
+  // every fingerprint matched and there was no repair scan to checkpoint.
+  if (checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
     await writeJson(queueStatePath, state);
   }
   if (paused) return resultSoFar();
@@ -4908,10 +4920,8 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, 
         }
         continue;
       }
-      // Pre-release watermark records from this feature branch's dev queues
-      // are obsolete control records: drop them instead of letting them enter
-      // the bucket stream (they carry no hour_start and would be skipped
-      // downstream anyway, but be explicit).
+      // Includes legacy watermarks and local spellings superseded by a
+      // winner that recent-first compaction moved earlier in the queue.
       if (bucket?.kind === "account_sync_watermark") continue;
       const hourly = hourlyUploadIdentity(bucket);
       if (!hourly) continue;

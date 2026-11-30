@@ -9,7 +9,7 @@ const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { createAsyncQueueReader } = require("./async-queue-reader");
-const { hasPendingHourlyRepairs } = require("./upload-queue");
+const { hasPendingHourlyRepairs, isSupersededHourlySnapshot } = require("./upload-queue");
 const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, dataBaseUrlFor, resolveRuntimeConfig, assertInsforgeRuntime, normalizeInstanceBaseUrl, clearDeviceIdentity, resetInstanceState } = require("./runtime-config");
 const {
   filterRowsByUsageScope,
@@ -359,7 +359,10 @@ function normalizeQueueRow(row) {
 const readQueueData = createAsyncQueueReader({
   label: "readQueueData",
   parseRow(row) {
-    if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
+    if (isSupersededHourlySnapshot(row)) {
+      delete row.kind;
+      delete row.superseded_hourly;
+    } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
     return {
       key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
       row: normalizeQueueRow(row),

@@ -124,6 +124,30 @@ test("recent-first replay uploads only the canonical winner even when raw spelli
   assert.equal(await fs.readFile(x.queuePath, "utf8"), raw + encode(row("model", 42)));
 });
 
+test("recent-first compaction writes the winner at the first discarded upload slot", async t => {
+  const prefix = encode(row("uploaded", 1));
+  const offset = Buffer.byteLength(prefix);
+  const other = total => ({ ...row("other", total), model: "other", hour_start: "2026-11-29T08:00:00Z" });
+  const winner = { ...other(32), hour_start: "2026-11-29T08:00:00" };
+  const gap = { ...other(1), model: "gap" };
+  const x = await fixture(t, prefix + [other(70), gap, other(21), winner].map(encode).join(""));
+  const { replay, removedRecords } = await compactPendingQueue({ ...x, offset, recentFirst: true });
+  assert.equal(removedRecords, 1);
+  const bytes = await fs.readFile(x.queuePath);
+  const pending = bytes.subarray(offset).toString().trimEnd().split("\n").map(JSON.parse);
+  assert.deepEqual(pending[0], winner);
+  assert.equal(pending.filter(r => r.total_tokens === 32).length, 1);
+  assert.equal(pending.some(r => r.total_tokens === 70), false);
+  const range = replay.winners.get(hourlyUploadIdentity(winner).key);
+  assert.deepEqual(range, { start: offset, end: offset + Buffer.byteLength(encode(winner)) });
+  assert.equal(bytes.subarray(range.start, range.end).toString(), encode(winner));
+  // A new window has no in-memory replay map. A later append with the
+  // superseded spelling is still eligible under its own byte position.
+  assert.deepEqual((await readQueueBatch(x.queuePath, range.end, 200)).buckets, [gap]);
+  await fs.appendFile(x.queuePath, encode(other(45)));
+  assert.deepEqual((await readQueueBatch(x.queuePath, range.end, 200)).buckets, [gap, other(45)]);
+});
+
 test("session compaction and batching keep the newer microsecond and the first observation on a tie", async t => {
   const first = { ...session(50), snapshot_verified_at: "2026-10-12T01:00:00.000001Z" };
   const correction = { ...session(35), snapshot_verified_at: "2026-10-12T00:00:00.000002-01:00" };
@@ -682,7 +706,7 @@ test("an equal-length correction at the acknowledged boundary is not skipped aft
 test("a fingerprint-less 47f44b36 acknowledgment retries the equal-length replacement after a 429",
   t => checkReplacedAcknowledgment(t, true));
 
-test("unchanged fingerprinted acknowledgments do not exhaust a later drain window", async t => {
+async function checkFingerprintedDrain(t, replaced) {
   const prefix = encode(row("start", 1));
   const offset = Buffer.byteLength(prefix);
   const repairs = {};
@@ -705,6 +729,11 @@ test("unchanged fingerprinted acknowledgments do not exhaust a later drain windo
     canonicalHourlyRepairs: repairs, canonicalHourlyRepairFileId: await queueFileIdentity(x.queuePath),
   }));
   await fs.appendFile(x.queuePath, encode(row("later", 7)));
+  if (replaced) {
+    const replacement = x.queuePath + ".replacement";
+    await fs.copyFile(x.queuePath, replacement);
+    await fs.rename(replacement, x.queuePath);
+  }
   const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
@@ -722,11 +751,23 @@ test("unchanged fingerprinted acknowledgments do not exhaust a later drain windo
     sent.push(JSON.parse(options.body).hourly.map(r => r.total_tokens));
     return Response.json({ upload_scope: "community" });
   });
-  await drainQueueToCloud({ ...args, maxDurationMs: 90_000, maxBatches: 10 });
+  const drain = () => drainQueueToCloud({ ...args, maxDurationMs: 90_000, maxBatches: 10 });
+  await drain();
+  if (replaced) {
+    assert.deepEqual(sent, [], "verifying the replacement consumes the first window");
+    const verified = JSON.parse(await fs.readFile(x.queueStatePath));
+    assert.equal(verified.canonicalHourlyRepairFileId, await queueFileIdentity(x.queuePath));
+    assert.equal(verified.offset, offset);
+    await drain();
+  }
   assert.ok(sent.some(batch => batch.includes(7)), "the ordinary row must be sent before the deadline");
   const state = JSON.parse(await fs.readFile(x.queueStatePath));
   assert.equal(state.offset, (await fs.stat(x.queuePath)).size);
-});
+}
+test("unchanged fingerprinted acknowledgments do not exhaust a later drain window",
+  t => checkFingerprintedDrain(t, false));
+test("a verified replacement identity survives a deadline before the first ordinary upload",
+  t => checkFingerprintedDrain(t, true));
 
 test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
