@@ -71,6 +71,8 @@ enum Strings {
     static var codexCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧") }
 
     static var customCreditsTitle: String { t("Custom credits", "自定义服务额度", "自訂服務額度", "カスタムサービスのクレジット", "사용자 지정 서비스 크레딧") }
+    static var customCreditUsageUnavailable: String { t("Credit usage is unavailable.", "暂时无法读取额度用量。", "暫時無法讀取額度用量。", "クレジット使用量を取得できません。", "크레딧 사용량을 불러올 수 없습니다.") }
+    static var customCreditPeriodsUnavailable: String { t("Some periods have no complete credit total.", "部分周期的额度用量尚不完整。", "部分週期的額度用量尚不完整。", "一部の期間のクレジット使用量を取得できません。", "일부 기간의 전체 크레딧 사용량을 확인할 수 없습니다.") }
     static func derivedCreditPeriod(_ period: String) -> String {
         t("\(period) est.", "\(period)·折算", "\(period)·折算", "\(period)・換算", "\(period) 환산")
     }

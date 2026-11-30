@@ -43,7 +43,7 @@ const { fetchQoderLimits, fetchQoderCnLimits } = require("./qoder-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
-const { fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, withoutRevokedCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { resolveKimiProfile } = require("./kimi-profile");
@@ -4709,7 +4709,7 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   const times = [];
   collectResetTimesMs(data, times);
   const upcoming = times.filter((t) => t > fetchedAtMs);
-  const ttlExpiry = fetchedAtMs + CACHE_TTL_MS;
+  const ttlExpiry = Math.min(fetchedAtMs + CACHE_TTL_MS, creditCacheExpiresAtMs(data?.customCredits));
   if (upcoming.length === 0) return ttlExpiry;
   return Math.min(ttlExpiry, Math.max(Math.min(...upcoming), fetchedAtMs + CACHE_MIN_TTL_MS));
 }
@@ -4736,10 +4736,10 @@ async function getUsageLimits(options = {}) {
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
   if (cache?.data && nowMs < cache.expiresAtMs) {
-    return cache.data;
+    return withoutRevokedCreditReading(cache.data);
   }
   if (inFlightBySelection[selection]) {
-    return inFlightBySelection[selection];
+    return withoutRevokedCreditReading(await inFlightBySelection[selection]);
   }
   const cacheGeneration = usageLimitsCacheGeneration;
   const promise = fetchUsageLimitsUncached({
@@ -4752,7 +4752,7 @@ async function getUsageLimits(options = {}) {
     if (inFlightBySelection[selection] === promise) inFlightBySelection[selection] = null;
   });
   inFlightBySelection[selection] = promise;
-  return promise;
+  return withoutRevokedCreditReading(await promise);
 }
 
 /**

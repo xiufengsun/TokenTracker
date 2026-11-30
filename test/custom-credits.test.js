@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { createLocalApiHandler } = require("../src/lib/local-api");
-const { fetchCustomCreditLimits, saveConfig, readCreditLimitsConfig } = require("../src/lib/custom-credits");
+const { fetchCustomCreditLimits, saveConfig, clearConfig, readCreditLimitsConfig } = require("../src/lib/custom-credits");
 const { getUsageLimits, resetUsageLimitsCache, USAGE_LIMITS_PROVIDER_IDS } = require("../src/lib/usage-limits");
 
 const config = { gatewayBaseUrl: "https://gateway.example/api/v1/", apiKey: "test-key-one", dailyCreditLimit: 150 };
@@ -257,6 +257,178 @@ test("local-auth settings hide the key, bind retained secrets to the full base U
   assert.equal((await call("DELETE")).status, 200);
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(await fetchCustomCreditLimits({ trackerDir, fetchImpl: assert.fail }), { configured: false });
+});
+
+test("retains only current windows on transient gateway failures under the same authorized configuration", async (t) => {
+  const trackerDir = tempDir(t);
+  saveConfig({ trackerDir }, { ...config, displayName: "Private gateway" });
+  resetUsageLimitsCache();
+  t.after(() => resetUsageLimitsCache());
+  const start = Date.parse("2026-11-30T15:59:56Z"); // Month/day reset in four seconds.
+  let clock = start;
+  t.mock.method(Date, "now", () => clock);
+  let failures = {};
+  let credits = 7;
+  const options = {
+    home: trackerDir, trackerDir, hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "customCredits"),
+    async fetchImpl(url) {
+      const window = new URL(url).searchParams.get("window");
+      const status = failures[window] || failures.all;
+      if (status === "offline") throw new TypeError("fetch failed");
+      if (status) return new Response(null, { status });
+      return Response.json({ window, data: window ? [{ credit: credits }] : [] });
+    },
+  };
+  const read = async () => (await getUsageLimits(options)).customCredits;
+  const amounts = (row) => slots.map((slot) => row[slot]?.used_credits ?? null);
+  assert.deepEqual(amounts(await read()), [7, 7, 7]);
+  clock += 500;
+  failures = { week: 503 };
+  credits = 9;
+  resetUsageLimitsCache();
+  const mixed = await read();
+  assert.deepEqual(amounts(mixed), [9, 7, 9]);
+  assert.equal(mixed.plan_label, "Private gateway");
+  assert.equal(mixed.error, null);
+  assert.equal(mixed.partial, false);
+  assert.equal(mixed.provenance.stale, true);
+  assert.equal(mixed.provenance.source, "memory-cache");
+  assert.equal(mixed.provenance.captured_at, new Date(start).toISOString());
+  assert.deepEqual((await getUsageLimits({ ...options, allowCustomCredits: false })).customCredits, { configured: false });
+  // Verify the aggregate's minimum TTL cannot carry November's balances into December.
+  clock = start + 4000;
+  failures = { all: "offline" };
+  const rolled = await read();
+  assert.deepEqual(amounts(rolled), [null, 7, null]);
+  assert.equal(rolled.partial, true);
+  assert.deepEqual(rolled.daily_history, []);
+  assert.equal(rolled.cached_at, new Date(start).toISOString());
+  clock += 13 * 3600_000;
+  assert.deepEqual(amounts(await read()), [null, null, null]);
+  failures = {};
+  resetUsageLimitsCache();
+  const live = await read();
+  assert.deepEqual(amounts(live), [9, 9, 9]);
+  assert.equal(live.provenance.stale, false);
+  failures = { all: 403 };
+  resetUsageLimitsCache();
+  assert.ok((await read()).error);
+  failures = { all: 503 };
+  resetUsageLimitsCache();
+  assert.ok((await read()).error);
+});
+
+test("rejection revokes custom readings in other warm selections and still-pending aggregates", async (t) => {
+  const trackerDir = tempDir(t);
+  saveConfig({ trackerDir }, config);
+  resetUsageLimitsCache();
+  t.after(() => resetUsageLimitsCache());
+  let clock = Date.parse("2026-11-29T00:00:00Z");
+  t.mock.method(Date, "now", () => clock);
+  let status = 200;
+  let releaseOtherProvider;
+  const held = new Promise((resolve) => { releaseOtherProvider = resolve; });
+  t.after(releaseOtherProvider);
+  let otherProviderCalls = 0;
+  let creditCalls = 0;
+  let onCreditPoll;
+  const options = {
+    trackerDir, home: trackerDir, env: { DEEPSEEK_API_KEY: "test-deepseek-key" },
+    hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "customCredits"),
+    async fetchImpl(url) {
+      if (new URL(url).hostname !== "gateway.example") {
+        otherProviderCalls++;
+        await held;
+        return Response.json({ is_available: true, balance_infos: [{ currency: "USD", total_balance: "5", granted_balance: "0", topped_up_balance: "5" }] });
+      }
+      const window = new URL(url).searchParams.get("window");
+      creditCalls++;
+      if (!window) onCreditPoll?.();
+      if (status !== 200) return new Response(null, { status });
+      return Response.json({ window, data: window ? [{ credit: 9 }] : [{ date: "2026-11-29", credit: 9 }] });
+    },
+  };
+  assert.equal((await getUsageLimits(options)).customCredits.primary_window.used_credits, 9);
+  clock += 180_000;
+  status = 503;
+  assert.equal((await getUsageLimits(options)).customCredits.stale, true);
+  const completedCredits = new Promise((resolve) => { onCreditPoll = resolve; });
+  const slowOptions = { ...options, hiddenProviders: options.hiddenProviders.filter((id) => id !== "deepseek") };
+  const slow = getUsageLimits(slowOptions);
+  await completedCredits;
+  await new Promise((resolve) => setImmediate(resolve));
+  status = 403;
+  assert.ok((await getUsageLimits({ ...options, devinEnabled: true })).customCredits.error);
+  status = 503;
+  const callsAtRejection = creditCalls;
+  const joined = getUsageLimits(slowOptions);
+  releaseOtherProvider();
+  for (const read of [getUsageLimits(options), slow, joined, getUsageLimits(slowOptions)]) {
+    const row = (await read).customCredits;
+    assert.ok(row.error);
+    assert.deepEqual(row.daily_history, []);
+    assert.ok(slots.every((slot) => !row[slot]));
+  }
+  assert.equal(otherProviderCalls, 1);
+  assert.equal(creditCalls, callsAtRejection);
+  assert.deepEqual((await getUsageLimits({ ...options, allowCustomCredits: false })).customCredits, { configured: false });
+  clock += 180_000;
+  status = 200;
+  assert.equal((await getUsageLimits(options)).customCredits.primary_window.used_credits, 9);
+});
+
+test("an outage retains the latest confirmed daily total recovered from model-days", async (t) => {
+  const trackerDir = tempDir(t);
+  saveConfig({ trackerDir }, config);
+  let mode = "live";
+  const read = () => fetchCustomCreditLimits({ trackerDir, nowMs, fetchImpl: async (url) => {
+    const window = new URL(url).searchParams.get("window");
+    if (mode === "offline" || (mode === "recover" && window === "today")) return new Response(null, { status: 503 });
+    const data = window
+      ? [{ credit: 1, daily: [{ date: "2024-02-29", credit: 0.75 }] }]
+      : [{ date: "2024-02-29", credit: 0.75 }];
+    return Response.json({ window, data });
+  } });
+  assert.equal((await read()).primary_window.used_credits, 1);
+  mode = "recover";
+  assert.equal((await read()).primary_window.used_credits, 0.75);
+  mode = "offline";
+  assert.equal((await read()).primary_window.used_credits, 0.75);
+});
+
+test("rejected or unpriced windows and a disconnected, replaced or different gateway never revive old readings", async (t) => {
+  const trackerDir = tempDir(t);
+  const options = { trackerDir, nowMs };
+  let response = "valid";
+  const read = (opts = options) => fetchCustomCreditLimits({ ...opts, fetchImpl: async (url) => {
+    const window = new URL(url).searchParams.get("window");
+    if (response === "unavailable") return new Response(null, { status: 503 });
+    const data = response === "unpriced" ? [{ credit: null, total_tokens: 20 }] : [{ credit: 8 }];
+    return Response.json({ window, data: window ? data : [] });
+  } });
+  saveConfig(options, config);
+  assert.equal((await read()).primary_window.used_credits, 8);
+  response = "unpriced";
+  assert.ok((await read()).error);
+  response = "unavailable";
+  assert.ok((await read()).error);
+  response = "valid";
+  await read();
+  saveConfig(options, { ...config, apiKey: "different-test-key" });
+  response = "unavailable";
+  assert.ok((await read()).error);
+  response = "valid";
+  await read();
+  clearConfig(options);
+  saveConfig(options, { ...config, apiKey: "different-test-key" });
+  response = "unavailable";
+  assert.ok((await read()).error);
+  response = "valid";
+  await read();
+  const otherDir = tempDir(t);
+  saveConfig({ trackerDir: otherDir }, { ...config, apiKey: "different-test-key" });
+  response = "unavailable";
+  assert.ok((await read({ ...options, trackerDir: otherDir })).error);
 });
 
 test("a canonical base ending in /v1 survives reads, budget edits and key rotation", async (t) => {
