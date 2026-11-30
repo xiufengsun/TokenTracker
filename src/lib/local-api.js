@@ -1535,15 +1535,19 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (runtime.configurationError || (!fs.existsSync(runtimeConfigPath) && !fs.existsSync(qp))) return runtime;
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
-      const officialCutover = runtime.sessionMigrationFrom === DEFAULT_BASE_URL &&
-        (!instanceFingerprint || instanceFingerprint === fingerprintFor({
-          baseUrl: runtime.sessionMigrationFrom, anonKey: runtime.anonKey,
-        }));
+      // device-login can persist the new URL before the dashboard first sees it.
+      const officialCutover = runtime.baseUrl === CLOUDFLARE_API_URL &&
+        (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
+          : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
       if (!officialCutover && (instanceFingerprint || runtime.baseUrl !== DEFAULT_BASE_URL)) {
         clearRelayCookies("backend instance changed");
         _nativeAuthPending = false; _nativeAuthExpiry = 0;
-        resetInstanceState(path.dirname(qp));
-        if (trackerDataDir !== path.dirname(qp)) resetInstanceState(trackerDataDir);
+        // A CLI login can also precede the very first dashboard fingerprint.
+        // Clear unverified relay credentials and leave the checkpoint to sync.
+        const preserveUploadState = !instanceFingerprint && runtime.baseUrl === CLOUDFLARE_API_URL &&
+          config.deviceTokenBaseUrl === CLOUDFLARE_API_URL && Boolean(runtime.deviceToken && config.user_id);
+        resetInstanceState(path.dirname(qp), { preserveUploadState });
+        if (trackerDataDir !== path.dirname(qp)) resetInstanceState(trackerDataDir, { preserveUploadState });
         accountViewFailures.clear(); accountViewInFlight.clear();
         if (["deviceToken", "deviceId", "user_id"].some(key => config?.[key]) &&
             normalizeInstanceBaseUrl(config.deviceTokenBaseUrl) !== runtime.baseUrl) {

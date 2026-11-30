@@ -6,11 +6,26 @@ const BACKLOG_BYTES = 1_000_000;
 const CHUNK_BYTES = 64 * 1024;
 const { TOKEN_COLUMNS } = require("./account-usage-dedup");
 
-// Match timestamp() in the Cloudflare device ingest worker. Date.parse alone
-// loses the last three digits of both bucket keys and session fetch stamps.
+// The worker runs Date.parse in UTC. Supply that default on the client too,
+// and retain the three fractional digits beyond Date's millisecond precision.
 function uploadTimestamp(value) {
   if (typeof value !== "string") return null;
-  const ms = Date.parse(value);
+  let utc = value;
+  if (/^(?:\d{4}|[+-]\d{6})(?:-\d{2}){0,2}t/i.test(value)) {
+    if (!/(?:z|[+-]\d{2}:?\d{2})$/i.test(value)) utc += "Z";
+  } else {
+    // ISO date-only forms already use UTC. V8's legacy forms (including
+    // space-separated date-times) accept a trailing GMT when no zone was given.
+    const isoDate = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/.test(value);
+    const legacy = value.replace(/\([^()]*\)/g, " "); // RFC date comments carry no offset
+    const afterNumber = legacy.slice(legacy.search(/\d/));
+    const hasZone = /(?:z|ut|utc|gmt|[ecmp][ds]t)\b|:\d{2}(?:\.\d+)?(?:\s*[ap]m)?\s*[+-]\d/i.test(afterNumber);
+    if (!isoDate && !hasZone) {
+      if (!Number.isFinite(Date.parse(value))) return null;
+      utc = legacy + " GMT";
+    }
+  }
+  const ms = Date.parse(utc);
   if (!Number.isFinite(ms)) return null;
   const micros = value.match(/\.\d{3}(\d{1,3})/)?.[1]?.padEnd(3, "0") || "000";
   return new Date(ms).toISOString().replace("Z", micros + "Z");
@@ -67,7 +82,7 @@ function snapshotKey(bytes) {
   if (row.kind === "account_session_state") {
     const verifiedAt = sessionVerificationStamp(row);
     if (verifiedAt === null) return null;
-    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedAt, bucketStart: row.bucket_start };
+    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedAt, bucketStart: uploadTimestamp(row.bucket_start) };
   }
   // Preserve unknown control records even when they happen to carry a bucket.
   if (Object.hasOwn(row, "kind")) return null;

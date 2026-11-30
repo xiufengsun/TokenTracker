@@ -7,6 +7,11 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { cmdDeviceLogin, pollOnce } = require("../src/commands/device-login");
+const { cmdSync } = require("../src/commands/sync");
+const { createLocalApiHandler } = require("../src/lib/local-api");
+const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+const { bindPublicInstance } = require("./helpers/public-instance-fixture");
+const { withHome } = require("./helpers/with-home");
 const publicAnon = [Buffer.from('{"alg":"HS256"}').toString("base64url"),
   Buffer.from('{"role":"anon"}').toString("base64url"), "test-signature"].join(".");
 
@@ -166,3 +171,74 @@ test("cmdDeviceLogin rejects approved responses without a usable device token", 
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+for (const [approvedOwner, savedFingerprint] of [["A", true], ["A", false], ["B", true]]) {
+  test(`official device-login as ${approvedOwner} with ${savedFingerprint ? "a saved" : "no"} runtime fingerprint`, async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-official-device-login-"));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    t.after(withHome(home));
+    const prevMigration = process.env.TOKENTRACKER_SESSION_MIGRATION;
+    t.after(() => {
+      if (prevMigration === undefined) delete process.env.TOKENTRACKER_SESSION_MIGRATION;
+      else process.env.TOKENTRACKER_SESSION_MIGRATION = prevMigration;
+    });
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1"; // bin/tracker.js default
+
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    const file = name => path.join(tracker, name);
+    const read = name => fs.readFile(file(name), "utf8");
+    await bindPublicInstance(tracker, DEFAULT_BASE_URL, publicAnon, { machineId: "machine-1234", user_id: "A",
+      deviceToken: "old-device", deviceTokenBaseUrl: DEFAULT_BASE_URL });
+    if (!savedFingerprint) await fs.unlink(file("runtime-instance.json"));
+    const row = { source: "claude", model: "m", hour_start: "2026-11-30T10:00:00Z", total_tokens: 11 };
+    const line = JSON.stringify(row) + "\n";
+    const offset = Buffer.byteLength(line);
+    const state = JSON.stringify({ offset, cloudBaselineOffset: offset, updatedAt: "before-login" });
+    const cooldown = JSON.stringify({ nextAllowedAtMs: Date.now() + 3_600_000 });
+    const owner = JSON.stringify({ ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    await fs.writeFile(file("queue.jsonl"), line);
+    await fs.writeFile(file("queue.state.json"), state);
+    await fs.writeFile(file("upload.throttle.json"), cooldown);
+    await fs.writeFile(file("cloud-upload-owner.json"), owner);
+    await fs.writeFile(file("cloud-sync-pref.json"), '{"enabled":true}');
+    const uploads = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      assert.equal(new URL(url).origin, CLOUDFLARE_API_URL);
+      if (url.endsWith("/tokentracker-device-flow-authorize")) {
+        assert.equal(JSON.parse(init.body).machine_id, "machine-1234");
+        return Response.json({ device_code: "code", verification_uri: "https://www.tokentracker.cc/device", expires_in: 900 });
+      }
+      if (url.endsWith("/tokentracker-device-flow-poll")) {
+        return Response.json({ status: "approved", user_id: approvedOwner, device_token: "approved-device" });
+      }
+      assert.ok(url.endsWith("/tokentracker-ingest"));
+      assert.equal(init.headers.Authorization, "Bearer approved-device");
+      uploads.push(JSON.parse(init.body).hourly);
+      return Response.json({ inserted: 1 });
+    });
+    await cmdDeviceLogin(["--json"], { home, sleep: async () => {
+      assert.equal(await read("queue.state.json"), state);
+      assert.equal(await read("upload.throttle.json"), cooldown);
+      assert.equal(await read("cloud-upload-owner.json"), owner);
+      assert.equal(JSON.parse(await read("config.json")).baseUrl, DEFAULT_BASE_URL);
+    } });
+    const config = JSON.parse(await read("config.json"));
+    assert.equal(config.baseUrl, CLOUDFLARE_API_URL);
+    assert.equal(config.user_id, approvedOwner);
+    assert.equal(config.deviceTokenBaseUrl, CLOUDFLARE_API_URL);
+    // The dashboard may first discover the new official URL after approval.
+    const handler = createLocalApiHandler({ queuePath: file("queue.jsonl"), trackerDataDir: tracker });
+    await handler({ method: "GET" }, { writeHead() {}, end() {} }, new URL("http://localhost/api/runtime-config.js"));
+    assert.equal(await read("queue.state.json"), state);
+    assert.equal(await read("upload.throttle.json"), cooldown);
+    await cmdSync(["--auto", "--background", "--publish-account"], { home, trackerDataDir: tracker, scanSources: [] });
+    assert.deepEqual(JSON.parse(await read("cloud-upload-owner.json")), { ownerId: approvedOwner, baseUrl: CLOUDFLARE_API_URL });
+    if (approvedOwner === "A") {
+      assert.deepEqual(uploads, []);
+      assert.equal(await read("queue.state.json"), state);
+      assert.equal(await read("upload.throttle.json"), cooldown);
+    } else {
+      assert.deepEqual(uploads, [[row]], "the new owner replays from zero despite A's cooldown");
+    }
+  });
+}

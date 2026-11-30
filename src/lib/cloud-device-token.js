@@ -28,6 +28,9 @@ function bindCloudUploadOwner(trackerDir, ownerId, baseUrl, { deviceToken, reset
   if (sameOwner && previous.baseUrl === baseUrl) return binding;
   // The official primary serves the restored data for this same account.
   // A missing binding, owner change, rollback or custom instance must replay.
+  // A pre-binding standalone CLI could advance this cursor as another user
+  // without changing the owner file. Its cursor and cooldown carry no user
+  // or token identity, so that history is indistinguishable from this owner's.
   const sameOfficialAccount = namedOwner && sameOwner && officialPrimary &&
     typeof previous.baseUrl === "string" && dataBaseUrlFor(previous.baseUrl) === baseUrl;
   if (!sameOfficialAccount) {

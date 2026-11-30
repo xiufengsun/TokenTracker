@@ -166,6 +166,7 @@ async function writeMuseSession(home, sessionId) {
 async function withTempSyncEnv(fn) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-background-"));
   const saved = {
+    TZ: process.env.TZ,
     HOME: process.env.HOME,
     USERPROFILE: process.env.USERPROFILE,
     APPDATA: process.env.APPDATA,
@@ -894,6 +895,7 @@ for (const cliOwner of ["B", null]) {
 test("already-reset official replay publishes recent buckets in its first community window", async (t) => {
   const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
   await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
     const tracker = path.join(home, ".tokentracker", "tracker");
     await fs.mkdir(tracker, { recursive: true });
     const opts = ["--auto", "--background", "--publish-account", "--drain"];
@@ -911,14 +913,17 @@ test("already-reset official replay publishes recent buckets in its first commun
     const old = Array.from({ length: 2010 }, (_, i) => hourly(new Date(Date.UTC(2026, 0, 1, 0, i * 30)).toISOString(), 10));
     old[0] = hourly("2025-12-31T23:30:00.000Z", 10);
     const recent = hourly("2026-11-30T10:00:00Z", 50);
-    const correction = hourly("2026-11-30T10:00:00.000Z", 35);
+    const correction = hourly("2026-11-30T10:00:00", 35);
     const queue = path.join(tracker, "queue.jsonl");
     await fs.writeFile(queue, [recent, ...old, correction].map(r => JSON.stringify(r) + "\n").join(""));
 
     // Restore contains all but one historical bucket. Model the worker's
     // whole-row upsert so both skipped history and double counting are visible.
     // Every fixture timestamp here is a whole second.
-    const bucketKey = r => JSON.stringify([new Date(r.hour_start).toISOString(), r.source, r.model]);
+    const bucketKey = r => {
+      const utc = r.hour_start.endsWith("Z") ? r.hour_start : r.hour_start + "Z";
+      return JSON.stringify([new Date(utc).toISOString(), r.source, r.model]);
+    };
     const cloud = new Map(old.slice(1).map(r => [bucketKey(r), r.total_tokens]));
     const calls = [];
     t.mock.method(global, "fetch", async (url, init) => {

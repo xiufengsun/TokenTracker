@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const http = require("node:http");
-const { compactPendingQueue } = require("../src/lib/upload-queue");
+const { compactPendingQueue, hourlyUploadIdentity } = require("../src/lib/upload-queue");
 const { readQueueBatch, drainQueueToCloud } = require("../src/commands/sync");
 const { upsertAccountSessionStates } = require("../src/lib/account-usage-dedup");
 
@@ -111,6 +111,30 @@ test("session compaction and batching keep the newer microsecond and the first o
   assert.deepEqual((await readQueueBatch(x.queuePath, 0, 200)).sessionStates.map(r => r.total_tokens), [35]);
   await compactPendingQueue({ ...x, recentFirst: true });
   assert.equal(await fs.readFile(x.queuePath, "utf8"), encode(correction));
+});
+
+test("offsetless queue timestamps use the worker's UTC clock on a Singapore host", async t => {
+  const previousTZ = process.env.TZ;
+  t.after(() => {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  });
+  process.env.TZ = "Asia/Singapore";
+  for (const stamp of ["2026-10-12", "2026-10-12 00:00:00", "2026-10-12 08:00:00 +0800",
+    "Mon, 12 Oct 2026 00:00:00", "Sun, 11 Oct 2026 17:00:00 PDT"]) {
+    assert.equal(hourlyUploadIdentity({ hour_start: stamp }).hourStart, "2026-10-12T00:00:00.000000Z", stamp);
+  }
+  const first = { ...session(50), snapshot_verified_at: "2026-10-12T01:00:00.000001Z" };
+  const newer = { ...session(35), snapshot_verified_at: "2026-10-12T01:00:00.000002",
+    bucket_start: "2026-10-13T00:30:00" };
+  const hourly = row("model", 50);
+  const correction = { ...row("model", 35), hour_start: "2026-10-12T00:00:00" };
+  const x = await fixture(t, [hourly, first, correction, newer].map(encode).join(""));
+  const batch = await readQueueBatch(x.queuePath, 0, 200);
+  assert.deepEqual(batch.sessionStates.map(r => r.total_tokens), [35]);
+  assert.deepEqual(batch.buckets, [correction]);
+  await compactPendingQueue({ ...x, recentFirst: true });
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), [newer, correction].map(encode).join(""));
 });
 
 test("array-valued session timestamps preserve file order and cannot displace a valid observation", async t => {

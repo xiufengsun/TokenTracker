@@ -6,7 +6,10 @@ const fs = require("node:fs/promises");
 
 const { readJson, updateJsonLocked } = require("../lib/fs");
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
-const { resolveRuntimeConfig, assertInsforgeRuntime, normalizeInstanceBaseUrl, clearDeviceIdentity, resetInstanceState } = require("../lib/runtime-config");
+const {
+  DEFAULT_BASE_URL, CLOUDFLARE_API_URL, resolveRuntimeConfig, assertInsforgeRuntime,
+  normalizeInstanceBaseUrl, clearDeviceIdentity, resetInstanceState,
+} = require("../lib/runtime-config");
 const { functionUrlFor, fetchFunctionResponse } = require("../lib/function-url");
 
 const POLL_INTERVAL_MS = 5_000;
@@ -93,16 +96,22 @@ async function cmdDeviceLogin(argv = [], options = {}) {
       throw new Error("Device authorization returned a different dashboard. Configure --dashboard-url for this instance.");
     }
   }
-  await updateJsonLocked(configPath, async current => {
+  const pendingConfig = await updateJsonLocked(configPath, async current => {
     const previous = resolveRuntimeConfig({ config, env: {} });
     const latest = resolveRuntimeConfig({ config: current, env: {} });
     if ((latest.baseUrl !== previous.baseUrl || latest.anonKey !== previous.anonKey) &&
         (latest.baseUrl !== baseUrl || latest.anonKey !== runtime.anonKey)) {
       throw new Error("Backend instance changed during device login");
     }
-    const changedInstance = previous.baseUrl !== baseUrl || previous.anonKey !== runtime.anonKey;
+    // Keep the existing login usable during approval. The first upload with
+    // the approved user_id will bind or replay the checkpoint under sync.lock.
+    const storedBase = normalizeInstanceBaseUrl(current.baseUrl || DEFAULT_BASE_URL);
+    const officialCutover = storedBase === DEFAULT_BASE_URL && baseUrl === CLOUDFLARE_API_URL &&
+      latest.anonKey === runtime.anonKey;
+    const pendingBaseUrl = officialCutover ? storedBase : baseUrl;
+    const changedInstance = latest.baseUrl !== pendingBaseUrl || latest.anonKey !== runtime.anonKey;
     if (changedInstance) resetInstanceState(trackerDir);
-    return { ...(changedInstance ? clearDeviceIdentity(current) : current), baseUrl,
+    return { ...(changedInstance ? clearDeviceIdentity(current) : current), baseUrl: pendingBaseUrl,
       anonKey: runtime.anonKey, dashboardUrl: runtime.dashboardUrl };
   });
 
@@ -157,7 +166,8 @@ async function cmdDeviceLogin(argv = [], options = {}) {
         throw new Error("device login approved but server did not return a device token");
       }
       await updateJsonLocked(configPath, async (current) => {
-        if (normalizeInstanceBaseUrl(current.baseUrl) !== baseUrl || current.anonKey !== runtime.anonKey) {
+        const currentBase = normalizeInstanceBaseUrl(current.baseUrl);
+        if ((currentBase !== pendingConfig.baseUrl && currentBase !== baseUrl) || current.anonKey !== runtime.anonKey) {
           throw new Error("Backend instance changed during device login");
         }
         return { ...current,
