@@ -98,16 +98,112 @@ final class ServerManager: ObservableObject {
     /// Restart only an app-owned embedded Node server so a system-CA
     /// preference change can take effect. Leaves a system-CLI fallback or
     /// an external listener alone, because this setting does not apply to them.
+    /// Unlike retry(), this path never evicts another TokenTracker listener.
     func restartEmbeddedServerForSystemCATrustChange() async -> Bool {
         // Require a still-live embedded child. A crashed process can leave
-        // launchKind == .embedded while a standalone CLI has taken the port;
-        // retry() would otherwise identity-match and terminate that CLI.
-        guard findEmbeddedServer() != nil,
+        // launchKind == .embedded while a standalone CLI has taken the port.
+        guard let embedded = findEmbeddedServer(),
               launchKind == .embedded,
               let process = serverProcess,
               process.isRunning else { return false }
-        await retry()
-        return isServerRunning
+
+        let ownedPid = process.processIdentifier
+        // Snapshot before SIGTERM: a proxy child may be reparented after the
+        // parent exits, so later ppid walks would no longer reach ownedPid.
+        let ownedListeners = Set(
+            listeningPids(on: Constants.serverPort).filter { isProcess($0, ownedBy: ownedPid) } + [ownedPid]
+        )
+        healthCheckTask?.cancel()
+        healthCheckTask = nil
+        process.terminate()
+        await waitForProcessToExit(process, timeout: 5)
+        if process.isRunning {
+            kill(ownedPid, SIGKILL)
+            await waitForProcessToExit(process, timeout: 1)
+        }
+        if serverProcess === process {
+            serverProcess = nil
+            launchKind = nil
+        }
+
+        // Stop only the listeners we already owned; never a standalone CLI
+        // that bound the port while the old server was draining.
+        await terminateRecordedListeners(ownedListeners, on: Constants.serverPort)
+
+        if hasListener(on: Constants.serverPort) {
+            // Someone else bound the port during drain. Leave that listener
+            // untouched and attach to it if it is already healthy.
+            if await APIClient.shared.checkServerHealth() {
+                status = .running
+                startHealthCheckLoop(ownership: .externalProcess)
+                return true
+            }
+            status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
+            return false
+        }
+
+        status = .starting
+        launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath)
+        let started = await waitForServer(timeout: 15)
+        if started {
+            status = .running
+            startHealthCheckLoop(ownership: .ownedProcess)
+            return true
+        }
+        status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
+        return false
+    }
+
+    private func waitForProcessToExit(_ process: Process, timeout: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
+        }
+    }
+
+    /// SIGTERM leftover children of the app-owned server that still listen
+    /// on the dashboard port. Unrelated TokenTracker processes are ignored.
+    private func terminateRecordedListeners(_ ownedPids: Set<Int32>, on port: Int) async {
+        var signalled = false
+        for pid in listeningPids(on: port) where ownedPids.contains(pid) {
+            if kill(pid, SIGTERM) == 0 { signalled = true }
+        }
+        if signalled {
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, listeningPids(on: port).contains(where: { ownedPids.contains($0) }) {
+                try? await Task.sleep(nanoseconds: 50 * 1_000_000)
+            }
+        }
+    }
+
+    private func hasListener(on port: Int) -> Bool {
+        !listeningPids(on: port).isEmpty
+    }
+
+    private func listeningPids(on port: Int) -> [Int32] {
+        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp:\(port)", "-sTCP:LISTEN"]) else {
+            return []
+        }
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        return output
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n")
+            .compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { $0 != ownPid }
+    }
+
+    /// True when `pid` is `ownedPid` or a descendant of it.
+    private func isProcess(_ pid: Int32, ownedBy ownedPid: Int32) -> Bool {
+        var current = pid
+        for _ in 0..<16 {
+            if current == ownedPid { return true }
+            if current <= 1 { return false }
+            guard let output = shellOutput("/bin/ps", args: ["-p", "\(current)", "-o", "ppid="]),
+                  let parent = Int32(output.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  parent != current else { return false }
+            current = parent
+        }
+        return false
     }
 
     /// Retry starting the server (e.g. from a Retry button).

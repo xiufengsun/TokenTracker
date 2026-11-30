@@ -79,15 +79,39 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
     source,
     /func restartEmbeddedServerForSystemCATrustChange\(\) async -> Bool/,
   );
+  const restartStart = source.indexOf("func restartEmbeddedServerForSystemCATrustChange()");
+  const retryStart = source.indexOf("func retry() async");
+  assert.ok(restartStart > 0 && retryStart > restartStart, "dedicated restart should be defined before generic retry()");
+  const restart = source.slice(restartStart, retryStart);
   assert.match(
-    source,
+    restart,
     /launchKind == \.embedded/,
     "toggling the setting must not restart a fallback or stale launch",
   );
   assert.match(
-    source,
+    restart,
     /process\.isRunning else \{ return false \}/,
-    "a dead embedded process must not authorize retry() after an external CLI takes the port",
+    "a dead embedded process must not authorize a restart after an external CLI takes the port",
+  );
+  assert.doesNotMatch(
+    restart,
+    /\bretry\(\)/,
+    "the preference toggle must not reuse retry(), which evicts any TokenTracker listener",
+  );
+  assert.doesNotMatch(
+    restart,
+    /killExistingServerOnPort/,
+    "the preference toggle must not evict a standalone CLI that bound the port during drain",
+  );
+  assert.match(
+    restart,
+    /terminateRecordedListeners/,
+    "only listeners snapshotted from the app-owned process may be signalled",
+  );
+  assert.match(
+    restart,
+    /hasListener\(on: Constants\.serverPort\)/,
+    "if another process binds during drain, the restart should attach or fail without evicting it",
   );
   assert.match(
     source,
