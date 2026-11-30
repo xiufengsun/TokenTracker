@@ -3724,8 +3724,19 @@ async function cmdSync(argv, context = {}) {
         (!autoUploadDecision || autoUploadDecision.allowed)) {
       // Decide the window budget from the original backlog. Compact only once
       // upload is allowed so a cooldown run cannot shrink away that budget.
-      const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0) });
+      const state = (await readJson(queueStatePath)) || {};
+      const uploadOrigin = dataBaseUrlFor(runtime.baseUrl);
+      // Old local servers erased the byte offset and baseline on cutover. A
+      // matching binding permits replay to this account, but proves no bytes
+      // were uploaded. Spend its normal window on recent snapshots first.
+      const ownerId = process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN
+        ? process.env.TOKENTRACKER_CLOUD_OWNER_ID
+        : runtime.sources.deviceToken === "config" && config?.user_id;
+      const checkReplayOwner = ownerId && uploadOrigin === CLOUDFLARE_API_URL &&
+        Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
+      const owner = checkReplayOwner ? await readJson(path.join(trackerDir, "cloud-upload-owner.json")) : null;
+      const recentFirst = owner?.baseUrl === CLOUDFLARE_API_URL && owner.ownerId === ownerId;
+      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), recentFirst });
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device
@@ -3738,7 +3749,6 @@ async function cmdSync(argv, context = {}) {
       }
       try {
         let successfulDeviceToken = runtime.deviceToken;
-        const uploadOrigin = dataBaseUrlFor(runtime.baseUrl);
         const configuredMirror = runtimeConfig.cloudflareDualWrite;
         let mirrorUsageToCloudflare = typeof configuredMirror === "boolean" ? configuredMirror : undefined;
         if (process.env.TOKENTRACKER_CLOUDFLARE_DUAL_WRITE === "1") mirrorUsageToCloudflare = true;
@@ -4543,7 +4553,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   // full drain. `uploadingSince` marks a request whose rows the cloud may
   // already hold while the cursor does not show them yet; one left behind by
   // a run that died mid-request means the baseline is unknown.
-  let baselineKnown = Number.isSafeInteger(offset) && Number(state.cloudBaselineOffset) === offset &&
+  let baselineKnown = Number.isSafeInteger(offset) && state.cloudBaselineOffset === offset &&
     !state.uploadingSince;
   if (!baselineKnown) delete state.cloudBaselineOffset;
   delete state.uploadingSince;

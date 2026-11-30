@@ -60,7 +60,7 @@ function describeUploadState(text) {
     offset,
     // A request in flight (or one a dead sync left behind) may have stored
     // rows past the cursor.
-    baselineKnown: Number(state.cloudBaselineOffset) === offset && !state.uploadingSince,
+    baselineKnown: state.cloudBaselineOffset === offset && !state.uploadingSince,
     uploading: Number.isFinite(uploadingMs) && Date.now() - uploadingMs < UPLOAD_IN_FLIGHT_STALE_MS,
     key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null]),
   };

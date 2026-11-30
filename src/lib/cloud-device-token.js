@@ -2,9 +2,33 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const {
+  CLOUDFLARE_API_URL,
+  dataBaseUrlFor,
   resolveRuntimeConfig,
   normalizeInstanceBaseUrl,
 } = require("./runtime-config");
+
+// Called after the local API has proved the upload token's owner.
+function bindCloudUploadOwner(trackerDir, ownerId, baseUrl) {
+  const ownerPath = path.join(trackerDir, "cloud-upload-owner.json");
+  let previous;
+  try { previous = JSON.parse(fs.readFileSync(ownerPath, "utf8")); } catch { /* unbound */ }
+  const officialPrimary = normalizeInstanceBaseUrl(baseUrl) === CLOUDFLARE_API_URL;
+  if (officialPrimary) baseUrl = CLOUDFLARE_API_URL;
+  if (previous?.ownerId === ownerId && previous.baseUrl === baseUrl) return;
+  // The official primary serves the restored data for this same account.
+  // A missing binding, owner change, rollback or custom instance must replay.
+  const sameOfficialAccount = previous?.ownerId === ownerId && officialPrimary &&
+    typeof previous.baseUrl === "string" && dataBaseUrlFor(previous.baseUrl) === baseUrl;
+  if (!sameOfficialAccount) {
+    fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({
+      offset: 0, updatedAt: new Date().toISOString(), note: "reset_after_upload_owner_change",
+    }), { mode: 0o600 });
+    try { fs.unlinkSync(path.join(trackerDir, "upload.throttle.json")); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  fs.writeFileSync(ownerPath, JSON.stringify({ ownerId, baseUrl }), { mode: 0o600 });
+}
 
 function validBinding(binding) {
   return ["userId", "baseUrl", "machineId"].every(
@@ -141,6 +165,7 @@ function resolveDeviceTokenPresence({
 }
 
 module.exports = {
+  bindCloudUploadOwner,
   createCloudDeviceTokenStore,
   resolveDeviceTokenPresence,
   readCloudDeviceTokenEntry,

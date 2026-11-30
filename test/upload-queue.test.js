@@ -74,6 +74,24 @@ test("compaction closes its input handle before replacing the original queue", a
   } finally { fs.open = realOpen; fs.rename = realRename; }
 });
 
+test("recent-first replay preserves acknowledged bytes, winning session corrections and a torn tail", async (t) => {
+  const prefix = encode(row("已上传", 3));
+  const old = encode(row("old", 4));
+  const recent = encode({ ...row("recent", 5), hour_start: "2026-11-30T12:30:00Z" });
+  const corrected = { ...session(0), bucket_start: "2026-11-29T12:30:00Z" };
+  const tail = '{"partial":';
+  const x = await fixture(t, prefix + old + encode(session(80)) + recent + encode(corrected) + tail);
+  const options = { ...x, offset: Buffer.byteLength(prefix), recentFirst: true };
+  await compactPendingQueue(options);
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), prefix + recent + encode(corrected) + old + tail);
+  assert.equal((await compactPendingQueue(options)).compacted, false);
+  // Unknown controls could carry ordering semantics. Retain their context.
+  const opaque = old + encode({ kind: "future_control" }) + recent;
+  await fs.writeFile(x.queuePath, opaque);
+  assert.equal((await compactPendingQueue({ ...options, offset: 0 })).compacted, false);
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), opaque);
+});
+
 test("unknown, invalid, watermark, CRLF and incomplete tail records survive byte-for-byte", async (t) => {
   const unknown = encode({ ...row("a", 40), kind: "future_control" });
   const invalid = "{invalid}\r\n";

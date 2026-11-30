@@ -183,6 +183,9 @@ async function withTempSyncEnv(fn) {
     TOKENTRACKER_TRAE_DB: process.env.TOKENTRACKER_TRAE_DB,
     REASONIX_STATE_HOME: process.env.REASONIX_STATE_HOME,
     TOKENTRACKER_DEVICE_TOKEN: process.env.TOKENTRACKER_DEVICE_TOKEN,
+    TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN: process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN,
+    TOKENTRACKER_CLOUD_OWNER_ID: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
+    TOKENTRACKER_SESSION_MIGRATION: process.env.TOKENTRACKER_SESSION_MIGRATION,
     TOKENTRACKER_INSFORGE_BASE_URL: process.env.TOKENTRACKER_INSFORGE_BASE_URL,
     TOKENTRACKER_INSFORGE_ANON_KEY: process.env.TOKENTRACKER_INSFORGE_ANON_KEY,
     TOKENTRACKER_OPENCLAW_HOME: process.env.TOKENTRACKER_OPENCLAW_HOME,
@@ -834,6 +837,72 @@ test("background auto sync does not upload with cloud credentials", async () => 
 
     assert.equal(fetchCalls, 0);
     assert.equal(await fs.stat(path.join(home, ".tokentracker", "tracker", "queue.state.json")).catch(() => null), null);
+  });
+});
+
+test("already-reset official replay publishes recent buckets in its first community window", async (t) => {
+  const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  await withTempSyncEnv(async (home) => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    // Last version already rebound the owner and erased the original cursor.
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    await write("queue.state.json", { offset: 0, updatedAt: "2026-11-28T00:00:00Z" });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const hourly = (hour_start, total_tokens) => ({ source: "claude", model: "m", hour_start, input_tokens: total_tokens, total_tokens });
+    const old = Array.from({ length: 2010 }, (_, i) => hourly(new Date(Date.UTC(2026, 0, 1, 0, i * 30)).toISOString(), 10));
+    old[0] = hourly("2025-12-31T23:30:00.000Z", 10);
+    const recent = hourly("2026-11-30T10:00:00.000Z", 50);
+    const correction = { ...recent, total_tokens: 35, input_tokens: 35 };
+    const queue = path.join(tracker, "queue.jsonl");
+    await fs.writeFile(queue, [...old, recent, correction].map(r => JSON.stringify(r) + "\n").join(""));
+
+    // Restore contains all but one historical bucket. Model the worker's
+    // whole-row upsert so both skipped history and double counting are visible.
+    const cloud = new Map(old.slice(1).map(r => [r.hour_start, r.total_tokens]));
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      assert.equal(String(url), CLOUDFLARE_API_URL + "/functions/tokentracker-ingest");
+      const { hourly } = JSON.parse(init.body);
+      calls.push(hourly);
+      for (const row of hourly) cloud.set(row.hour_start, row.total_tokens);
+      return new Response(JSON.stringify({ inserted: hourly.length, upload_scope: "community" }));
+    });
+    const statePath = path.join(tracker, "queue.state.json");
+    await write("upload.throttle.json", { nextAllowedAtMs: Date.now() + 60_000 });
+    await cmdSync(["--auto", "--background", "--publish-account"], context);
+    assert.equal(calls.length, 0);
+    assert.equal(JSON.parse(await fs.readFile(statePath)).offset, 0);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(calls.length, 10);
+    assert.deepEqual(calls[0][0], correction);
+    assert.equal(cloud.get(recent.hour_start), 35);
+    assert.equal(cloud.has(old[0].hour_start), false);
+    const partial = JSON.parse(await fs.readFile(statePath));
+    assert.ok(partial.offset > 0 && partial.offset < (await fs.stat(queue)).size);
+    assert.equal(Object.hasOwn(partial, "cloudBaselineOffset"), false);
+    // An independently invoked CLI with the same bound owner can also
+    // publish new usage first while finishing the remaining history.
+    delete process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN;
+    delete process.env.TOKENTRACKER_CLOUD_OWNER_ID;
+    await write("config.json", { baseUrl: CLOUDFLARE_API_URL, deviceToken: "test-cli-device",
+      deviceTokenBaseUrl: CLOUDFLARE_API_URL, user_id: "A" });
+    const next = hourly("2026-12-01T00:00:00.000Z", 15);
+    await fs.appendFile(queue, JSON.stringify(next) + "\n");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.deepEqual(calls[10][0], next);
+    const complete = JSON.parse(await fs.readFile(statePath));
+    assert.equal(complete.cloudBaselineOffset, (await fs.stat(queue)).size);
+    assert.deepEqual(cloud, new Map([...old, correction, next].map(r => [r.hour_start, r.total_tokens])));
   });
 });
 

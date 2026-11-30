@@ -50,18 +50,28 @@ function snapshotKey(bytes) {
   if (row.kind === "account_session_state") {
     const verifiedMs = sessionSnapshotMs(row);
     if (verifiedMs === null) return null;
-    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedMs };
+    return { key: JSON.stringify(["session", row.source.trim().toLowerCase(), row.session_id.trim()]), verifiedMs, bucketStart: row.bucket_start };
   }
   // Preserve unknown control records even when they happen to carry a bucket.
   if (Object.hasOwn(row, "kind") || typeof row.hour_start !== "string" || !Number.isFinite(Date.parse(row.hour_start))) return null;
   const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
   const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
-  return { key: JSON.stringify(["hourly", source, model, row.hour_start]), verifiedMs: null };
+  return { key: JSON.stringify(["hourly", source, model, row.hour_start]), verifiedMs: null, bucketStart: row.hour_start };
+}
+
+// A recovery replay groups complete snapshots by UTC day. Equal-day records
+// retain their order, including alternate spellings of the same timestamp.
+// Store byte ranges so sorting a large queue never buffers its bodies.
+function addReplayRange(ranges, line, snapshot) {
+  const day = snapshot ? Math.floor(Date.parse(snapshot.bucketStart) / 86_400_000) : -Infinity;
+  const end = line.start + line.bytes.length;
+  if (ranges.at(-1)?.day === day) ranges.at(-1).end = end;
+  else ranges.push({ start: line.start, end, day });
 }
 
 // Caller holds sync.lock. Only rewrite pending snapshots; uploaded history and
 // queue.state.json stay byte-for-byte unchanged across an atomic replacement.
-async function compactPendingQueue({ queuePath, offset = 0, minPendingBytes = BACKLOG_BYTES }) {
+async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
   let input;
   let output;
   let temporary;
@@ -77,9 +87,14 @@ async function compactPendingQueue({ queuePath, offset = 0, minPendingBytes = BA
       if (boundary[0] !== 10) return unchanged;
     }
     const latest = new Map();
+    let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
     for await (const line of iterateQueueLines(input, offset, before.size)) {
       const snapshot = line.complete ? snapshotKey(line.bytes) : null;
+      // An opaque complete record may depend on the surrounding records.
+      // Preserve the existing order in that case. A torn tail stays last.
+      if (ranges && line.complete && !snapshot) ranges = null;
+      if (ranges) addReplayRange(ranges, line, snapshot);
       if (snapshot == null) continue;
       const previous = latest.get(snapshot.key);
       if (previous) removedRecords += 1;
@@ -89,7 +104,8 @@ async function compactPendingQueue({ queuePath, offset = 0, minPendingBytes = BA
         latest.set(snapshot.key, { start: line.start, verifiedMs: snapshot.verifiedMs });
       }
     }
-    if (!removedRecords) return unchanged;
+    const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
+    if (!removedRecords && !reorder) return unchanged;
 
     temporary = `${queuePath}.compact.${crypto.randomUUID()}`;
     output = await fs.open(temporary, "wx", before.mode & 0o777);
@@ -102,11 +118,14 @@ async function compactPendingQueue({ queuePath, offset = 0, minPendingBytes = BA
       position += bytesRead;
     }
     let pendingBytesAfter = 0;
-    for await (const line of iterateQueueLines(input, offset, before.size)) {
-      const snapshot = line.complete ? snapshotKey(line.bytes) : null;
-      if (snapshot != null && latest.get(snapshot.key).start !== line.start) continue;
-      await output.writeFile(line.bytes);
-      pendingBytesAfter += line.bytes.length;
+    const ordered = reorder ? ranges.sort((a, b) => b.day - a.day) : [{ start: offset, end: before.size }];
+    for (const range of ordered) {
+      for await (const line of iterateQueueLines(input, range.start, range.end)) {
+        const snapshot = line.complete ? snapshotKey(line.bytes) : null;
+        if (snapshot != null && latest.get(snapshot.key).start !== line.start) continue;
+        await output.writeFile(line.bytes);
+        pendingBytesAfter += line.bytes.length;
+      }
     }
     await output.sync();
     await output.close();

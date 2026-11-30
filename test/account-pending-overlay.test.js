@@ -95,6 +95,8 @@ test("reader adds nothing until a full drain has established the cloud baseline"
   assert.equal(await readDelta(reader, queuePath), null);
   writeState({ offset, baseline: offset - 1 });
   assert.equal(await readDelta(reader, queuePath), null);
+  fs.writeFileSync(path.join(dir, "queue.state.json"), '{"offset":0,"cloudBaselineOffset":null}');
+  assert.equal(await readDelta(reader, queuePath), null, "unknown must not coerce to a proven empty prefix");
 
   writeState({ offset });
   assert.deepEqual((await readDelta(reader, queuePath)).after.map((r) => r.total_tokens), [2]);
