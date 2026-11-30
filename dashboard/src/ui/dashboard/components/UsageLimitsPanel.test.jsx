@@ -763,6 +763,35 @@ describe("UsageLimitsPanel", () => {
     expect(within(group).getByText(copy("limits.explain.body"))).toBeInTheDocument();
   });
 
+  it("draws Antigravity pace markers only for used windows with a known duration and reset", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T08:05:00Z"));
+    const antigravity = {
+      configured: true,
+      primary_window: { used_percent: 50, reset_at: "2026-12-04T08:05:00Z", limit_window_seconds: 7 * 86400 },
+      secondary_window: { used_percent: 0, reset_at: null, limit_window_seconds: 5 * 3600 },
+      tertiary_window: { used_percent: 24, reset_at: "2026-12-03T08:05:00Z", limit_window_seconds: 7 * 86400 },
+      quaternary_window: { used_percent: 48, reset_at: "2026-11-30T08:27:00Z", limit_window_seconds: 5 * 3600 },
+    };
+    const panel = (data, mode = "used") => (
+      <UsageLimitsPanel antigravity={data} order={["antigravity"]} displayMode={mode} />
+    );
+    const { rerender } = render(panel(antigravity));
+    const group = screen.getByText("Antigravity").closest("[role='button']");
+    const markers = (key) => within(group).getByText(copy(key)).parentElement.querySelectorAll("div.absolute.top-0.h-full");
+    expect(markers("limits.label.antigravity_claude_5h")).toHaveLength(0);
+    expect(markers("limits.label.antigravity_claude_weekly")[1]?.style.left).toContain("42.857");
+    expect(markers("limits.label.antigravity_gemini_5h")[1]?.style.left).toContain("92.666");
+    expect(markers("limits.label.antigravity_gemini_weekly")[1]?.style.left).toContain("57.142");
+
+    const activeClaude = { used_percent: 48, reset_at: "2026-11-30T08:27:00Z" };
+    rerender(panel({ configured: true, secondary_window: { ...activeClaude, limit_window_seconds: 5 * 3600 } }, "remaining"));
+    expect(markers("limits.label.antigravity_claude_5h")[1]?.style.left).toContain("7.333");
+
+    rerender(panel({ configured: true, secondary_window: activeClaude }));
+    expect(markers("limits.label.antigravity_claude_5h")).toHaveLength(0);
+  });
+
   it("shows Grok's weekly pace marker below 5% usage in remaining mode", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-25T00:00:00.000Z"));

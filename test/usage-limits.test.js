@@ -10,6 +10,7 @@ const {
   cacheExpiresAtMs,
   extractGeminiOauthClientCredentials,
   getUsageLimits,
+  USAGE_LIMITS_PROVIDER_IDS,
   normalizePlanLabel,
   loadKimiCredentials,
   normalizeCursorUsageSummary,
@@ -284,20 +285,23 @@ function antigravityRemoteFetchImpl({
 }
 
 describe("getUsageLimits antigravity cache", () => {
-  it("reads remaining quota from Cloud Code when OAuth credentials exist", async () => {
+  it("retains Cloud Code quota window durations through disk fallback and a live refresh", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-remote-"));
     try {
       writeAntigravityOauthToken(tmp);
       const fetchCalls = [];
-      const result = await getUsageLimits({
+      const options = {
         home: tmp,
         platform: "linux",
         providerTimeoutMs: 1000,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
+        nowMs: Date.parse("2026-08-31T09:00:00Z"),
         securityRunner() { return { status: 1, stdout: "" }; },
         commandRunner() { return { status: 1, stdout: "" }; },
         fetchImpl: antigravityRemoteFetchImpl({ calls: fetchCalls }),
-      });
+      };
+      const result = await getUsageLimits(options);
 
       assert.equal(result.antigravity.configured, true);
       assert.equal(result.antigravity.error, null);
@@ -307,6 +311,22 @@ describe("getUsageLimits antigravity cache", () => {
       assert.equal(result.antigravity.tertiary_window.used_percent, 60);
       assert.equal(result.antigravity.quaternary_window.used_percent, 10);
       assert.ok(fetchCalls.some((url) => urlHostMatches(url, "daily-cloudcode-pa.googleapis.com")));
+
+      resetUsageLimitsCache();
+      const cached = await getUsageLimits({
+        ...options,
+        async fetchImpl() { throw new Error("offline"); },
+      });
+      assert.equal(cached.antigravity.cached, true);
+      resetUsageLimitsCache();
+      const refreshed = await getUsageLimits({ ...options, forceRefresh: true });
+      assert.equal(refreshed.antigravity.cached, undefined);
+      const expectedSeconds = { primary_window: 604800, secondary_window: 18000, tertiary_window: 604800, quaternary_window: 18000 };
+      for (const [key, seconds] of Object.entries(expectedSeconds)) {
+        assert.equal(result.antigravity[key].limit_window_seconds, seconds);
+        assert.deepEqual(cached.antigravity[key], result.antigravity[key]);
+        assert.deepEqual(refreshed.antigravity[key], result.antigravity[key]);
+      }
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -3711,6 +3731,9 @@ describe("normalizeAntigravityResponse", () => {
     assert.equal(result.tertiary_window.used_percent, 55);
     // Gemini 5h: Flash at 1.0 → 0% used
     assert.equal(result.quaternary_window.used_percent, 0);
+    for (const window of [result.primary_window, result.secondary_window, result.tertiary_window, result.quaternary_window]) {
+      assert.equal(window.limit_window_seconds, undefined);
+    }
   });
 
   it("supports GetCommandModelConfigs fallback payloads", () => {
@@ -3743,6 +3766,10 @@ describe("normalizeAntigravityQuotaSummary", () => {
     assert.equal(result.tertiary_window.used_percent, 60);
     assert.equal(result.quaternary_window.used_percent, 10);
     assert.equal(result.primary_window.reset_at, "2026-09-07T00:00:00.000Z");
+    assert.equal(result.primary_window.limit_window_seconds, 7 * 86400);
+    assert.equal(result.secondary_window.limit_window_seconds, 5 * 3600);
+    assert.equal(result.tertiary_window.limit_window_seconds, 7 * 86400);
+    assert.equal(result.quaternary_window.limit_window_seconds, 5 * 3600);
   });
 
   it("still accepts the local Connect-RPC wrapper", () => {

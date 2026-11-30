@@ -3554,11 +3554,13 @@ function normalizeAntigravityQuotaSummary(body) {
   }
 
   // Map bucketId → window, regardless of which group they live in
-  const makeWindow = (remainingFraction, resetTime) => {
-    if (typeof remainingFraction !== "number") return null;
+  const makeWindow = (bucket, windowSeconds) => {
+    if (typeof bucket?.remainingFraction !== "number") return null;
+    const { remainingFraction, resetTime } = bucket;
     return buildWindow({
       usedPercent: Math.round((1 - remainingFraction) * 100),
       resetAt: parseAntigravityDate(resetTime) || (typeof resetTime === "string" ? resetTime : null),
+      windowSeconds,
     });
   };
 
@@ -3572,10 +3574,10 @@ function normalizeAntigravityQuotaSummary(body) {
   }
 
   const windows = {
-    primary_window: makeWindow(buckets["3p-weekly"]?.remainingFraction, buckets["3p-weekly"]?.resetTime),
-    secondary_window: makeWindow(buckets["3p-5h"]?.remainingFraction, buckets["3p-5h"]?.resetTime),
-    tertiary_window: makeWindow(buckets["gemini-weekly"]?.remainingFraction, buckets["gemini-weekly"]?.resetTime),
-    quaternary_window: makeWindow(buckets["gemini-5h"]?.remainingFraction, buckets["gemini-5h"]?.resetTime),
+    primary_window: makeWindow(buckets["3p-weekly"], 7 * 86400),
+    secondary_window: makeWindow(buckets["3p-5h"], 5 * 3600),
+    tertiary_window: makeWindow(buckets["gemini-weekly"], 7 * 86400),
+    quaternary_window: makeWindow(buckets["gemini-5h"], 5 * 3600),
   };
 
   // If the groups parsed but none of the known bucketIds matched (upstream
