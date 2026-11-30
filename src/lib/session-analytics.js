@@ -319,6 +319,40 @@ function serializeSessionRecord(row) {
   return JSON.stringify({ ...row, model_usage: row.model_usage.map(serializeModelUsageRow) });
 }
 
+// GPT-6.2's dated Ultrafast promotion must use usage time, never the date
+// a session is opened. Preserve all other models' existing pricing behavior.
+function sessionModelCost(record, row) {
+  if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
+    const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
+    if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+      return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
+    }
+  }
+  if (rowHasRoutedParts(row)) {
+    const fromBuckets = routedSessionModelCost(record, row);
+    if (fromBuckets !== null) return fromBuckets;
+  }
+  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
+    return computeRowCost({ source: record.source, ...row });
+  }
+  const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
+    bucket.model === row.model && Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp)));
+  const complete = buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
+    .filter((field) => field.endsWith("_tokens"))
+    .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
+  if (complete) return buckets.reduce((sum, bucket) =>
+    sum + computeRowCost({ source: record.source, ...bucket }), 0);
+  return computeRowCost({ source: record.source, ...row,
+    hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
+}
+
+// Whether a row carries a router agent's share: one that names a source.
+// The same test as routedBackendParts, spelled out here because this cost
+// function is lifted out of the file and run on its own by a test.
+function rowHasRoutedParts(row) {
+  return Array.isArray(row?.backend_usage) && row.backend_usage.some((part) => typeof part?.source === "string" && part.source);
+}
+
 // What one minute of a session costs. A router agent's minute names the
 // backend that took it and carries its own time, and is priced by both, as
 // the hourly queue prices that same minute by its own hour: a time-priced
@@ -340,33 +374,6 @@ function routedSessionModelCost(record, row) {
     .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
   if (!complete) return null;
   return buckets.reduce((sum, bucket) => sum + sessionBucketCost(record, bucket), 0);
-}
-
-// GPT-6.2's dated Ultrafast promotion must use usage time, never the date
-// a session is opened. Preserve all other models' existing pricing behavior.
-function sessionModelCost(record, row) {
-  if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
-    const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
-    if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
-      return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
-    }
-  }
-  if (routedBackendParts(row).length > 0) {
-    const fromBuckets = routedSessionModelCost(record, row);
-    if (fromBuckets !== null) return fromBuckets;
-  }
-  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
-    return computeRowCost({ source: record.source, ...row });
-  }
-  const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
-    bucket.model === row.model && Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp)));
-  const complete = buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
-    .filter((field) => field.endsWith("_tokens"))
-    .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
-  if (complete) return buckets.reduce((sum, bucket) =>
-    sum + computeRowCost({ source: record.source, ...bucket }), 0);
-  return computeRowCost({ source: record.source, ...row,
-    hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
 }
 
 // What makes two rate cards one card to a reader: the status, where the price
