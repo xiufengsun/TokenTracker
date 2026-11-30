@@ -1325,6 +1325,11 @@ final class StatusBarController: NSObject {
         confettiItem.state = WeeklyLimitResetDetector.confettiEnabled() ? .on : .off
         menu.addItem(confettiItem)
 
+        let systemCAItem = NSMenuItem(title: Strings.menuUseSystemCertificates, action: #selector(toggleUseSystemCertificates), keyEquivalent: "")
+        systemCAItem.target = self
+        systemCAItem.state = SystemCATrustPreference.isEnabled() ? .on : .off
+        menu.addItem(systemCAItem)
+
         menu.addItem(.separator())
 
         // ── Group 4: System & App Info ──
@@ -1521,6 +1526,37 @@ final class StatusBarController: NSObject {
         // renders the same toggle (spec §5.3); it no-ops with no webview alive.
         Self.setSilentStart(!UserDefaults.standard.bool(forKey: Self.launchSilentlyKey))
         NativeBridge.shared.pushSettings()
+    }
+
+    @objc private func toggleUseSystemCertificates() {
+        // The menu is rebuilt on every open, so the checkmark updates then.
+        // Enabling requires an explicit confirmation because it expands trust
+        // to eligible Keychain roots and can expose provider credentials to a
+        // trusted inspection proxy. The environment is applied the next time
+        // the app launches the bundled server, avoiding mid-session port races.
+        if SystemCATrustPreference.isEnabled() {
+            SystemCATrustPreference.setEnabled(false)
+            StatusBarController.prepareForSystemAlert()
+            let alert = NSAlert()
+            alert.messageText = Strings.alertUseSystemCAOffTitle
+            alert.informativeText = Strings.alertUseSystemCAOffMessage
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: Strings.alertUseSystemCAOffConfirm)
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+
+        StatusBarController.prepareForSystemAlert()
+        let alert = NSAlert()
+        alert.messageText = Strings.alertUseSystemCATitle
+        alert.informativeText = Strings.alertUseSystemCAMessage
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: Strings.alertUseSystemCAConfirm)
+        alert.addButton(withTitle: Strings.alertUseSystemCACancel)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        SystemCATrustPreference.setEnabled(true)
     }
 
     @objc private func toggleDesktopPet() {

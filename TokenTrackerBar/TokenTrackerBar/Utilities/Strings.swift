@@ -337,6 +337,26 @@ enum Strings {
 
     static var menuHelp: String { t("TokenTracker Help", "TokenTracker 帮助", "TokenTracker 說明", "TokenTracker ヘルプ", "TokenTracker 도움말") }
     static var menuSilentStart: String { t("Silent Start", "静默启动", "Silent Start", "Silent Start", "Silent Start") }
+    static var menuUseSystemCertificates: String { t("Use System Certificates", "使用系统证书", "使用系統憑證", "システム証明書を使用", "시스템 인증서 사용") }
+    static var alertUseSystemCATitle: String { t("Trust macOS system certificates?", "信任 macOS 系统证书？", "信任 macOS 系統憑證？", "macOS のシステム証明書を信頼しますか？", "macOS 시스템 인증서를 신뢰할까요?") }
+    static var alertUseSystemCAMessage: String { t(
+        "This adds eligible certificates from the macOS Keychain for HTTPS requests made by the bundled server. Certificate and hostname checks stay enabled. A trusted inspection proxy can read provider credentials and responses for traffic it intercepts. Quit and reopen TokenTracker for this to take effect.",
+        "开启后，内置服务器的 HTTPS 请求会同时信任符合条件的 macOS 钥匙串证书。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。请退出并重新打开 TokenTracker 后生效。",
+        "開啟後，內建伺服器的 HTTPS 請求會同時信任符合條件的 macOS 鑰匙圈憑證。憑證和主機名稱校驗仍然開啟。已信任的檢查代理可以讀取它攔截到的流量中的服務商憑據和回應。請退出並重新打開 TokenTracker 後生效。",
+        "有効にすると、バンドルされたサーバーの HTTPS リクエストは、条件を満たす macOS キーチェーンの証明書も信頼します。証明書とホスト名の検証は有効なままです。信頼済みの検査プロキシは、傍受した通信のプロバイダー資格情報と応答を読めます。反映するには TokenTracker を終了して再起動してください。",
+        "켜면 번들 서버의 HTTPS 요청이 조건을 충족하는 macOS 키체인 인증서도 신뢰합니다. 인증서와 호스트 이름 검사는 계속 켜져 있습니다. 신뢰된 검사 프록시는 가로챈 트래픽의 제공자 자격 증명과 응답을 읽을 수 있습니다. 적용하려면 TokenTracker를 종료한 뒤 다시 여세요."
+    ) }
+    static var alertUseSystemCAConfirm: String { t("Enable", "开启", "開啟", "有効にする", "사용") }
+    static var alertUseSystemCACancel: String { t("Cancel", "取消", "取消", "キャンセル", "취소") }
+    static var alertUseSystemCAOffTitle: String { t("Quit and reopen TokenTracker", "请退出并重新打开 TokenTracker", "請退出並重新打開 TokenTracker", "TokenTracker を終了して再起動してください", "TokenTracker를 종료한 뒤 다시 여세요") }
+    static var alertUseSystemCAOffMessage: String { t(
+        "The running server still uses the previous certificate trust until you quit and reopen TokenTracker.",
+        "当前正在运行的服务器仍使用之前的证书信任设置，需退出并重新打开 TokenTracker 后才会生效。",
+        "目前正在執行的伺服器仍使用先前的憑證信任設定，需退出並重新打開 TokenTracker 後才會生效。",
+        "実行中のサーバーは、TokenTracker を終了して再起動するまで以前の証明書信頼設定を使い続けます。",
+        "실행 중인 서버는 TokenTracker를 종료한 뒤 다시 열 때까지 이전 인증서 신뢰 설정을 계속 사용합니다."
+    ) }
+    static var alertUseSystemCAOffConfirm: String { t("OK", "好", "好", "OK", "확인") }
     static var menuLaunchAtLogin: String { t("Launch at Login", "登录时启动", "登入時啟動", "ログイン時に起動", "로그인 시 실행") }
     static var menuStarOnGitHub: String { t("★ Star on GitHub", "★ 在 GitHub 上标星", "★ 在 GitHub 上標星", "★ GitHub でスターを付ける", "★ GitHub에서 스타하기") }
     static var menuShowStats: String { t("Show Numeric Values", "显示数值", "顯示數值", "数値の表示", "수치 표시") }

@@ -414,6 +414,29 @@ tokentracker uninstall
 
 </details>
 
+<details>
+<summary><b>公司 TLS 检查代理下，限额页显示 fetch failed</b></summary>
+
+<br/>
+
+macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。请退出并重新打开 TokenTracker 后生效。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
+
+该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。在 Node 22.19–22.x，或 Node 24.6 及以上（以及自行启动 CLI 时应用内置的 22.22.2）可用：
+
+```bash
+NODE_USE_SYSTEM_CA=1 tokentracker serve
+```
+
+在其他仍受支持的 Node 20+ 运行时（包括 Node 23 和 Node 24.0–24.5）上，改为指定已批准的 PEM 根证书：
+
+```bash
+NODE_EXTRA_CA_CERTS=/path/to/approved-root.pem tokentracker serve
+```
+
+如果外部服务器已经在运行，设置上述变量后需要重新启动它。不要关闭 TLS 校验（`NODE_TLS_REJECT_UNAUTHORIZED=0`）。
+
+</details>
+
 ### macOS App
 
 <details>
@@ -458,6 +481,21 @@ xattr -cr /Applications/TokenTracker.app
 - ❌ 不用：点 **不允许**，这两个 provider 会被静默跳过，其他一切正常
 
 授权一次即可记住。注意 ad-hoc 签名的版本每次升级后签名身份会变，所以每次升级都会重新弹一次。
+
+</details>
+
+<details>
+<summary><b>公司网络下限额页显示 fetch failed</b></summary>
+
+<br/>
+
+如果同一台 Mac 上 `curl` 正常，但应用限额页报 `fetch failed` 或 `SELF_SIGNED_CERT_IN_CHAIN`，通常是公司 TLS 检查的根证书已在钥匙串中受信任，而内置 Node 仍只用自带证书库。
+
+1. 打开 TokenTracker 菜单，开启 **使用系统证书**（默认关闭）。
+2. 阅读确认说明：证书和主机名校验仍然开启，但已信任的检查代理可以读取它拦截到的服务商凭据和响应。
+3. 确认后请退出并重新打开 TokenTracker。
+
+独立 CLI 的做法见本节的 [CLI](#cli)（`NODE_USE_SYSTEM_CA=1` 或 `NODE_EXTRA_CA_CERTS`）。
 
 </details>
 
