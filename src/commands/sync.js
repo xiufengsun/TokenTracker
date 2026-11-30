@@ -4920,7 +4920,28 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, 
         if (offset === through) completedRepairs.push(hourly.key);
         continue;
       }
-      if (replay && record.start >= replay.from && offset <= replay.end && replay.superseded.has(localHourlyKey(bucket))) continue;
+      if (replay && record.start >= replay.from && offset <= replay.end && replay.superseded.has(localHourlyKey(bucket))) {
+        if (!replay.delivered) replay.delivered = new Set();
+        const winner = replay.winners?.get(hourly.key);
+        if (winner && !bucketMap.has(hourly.key) && !replay.delivered.has(hourly.key) && winner.end <= replay.end) {
+          let hoisted;
+          for await (const line of iterateQueueLines(handle, winner.start, winner.end)) {
+            if (!line.complete || line.bytes.length !== winner.end - winner.start) break;
+            const row = JSON.parse(line.bytes);
+            if (hourlyUploadIdentity(row)?.key === hourly.key) hoisted = row;
+          }
+          if (hoisted) {
+            hoisted.source = hourly.source;
+            hoisted.model = hourly.model;
+            bucketMap.set(hourly.key, normalizeUploadBucket(hoisted));
+            replay.delivered.add(hourly.key);
+            linesRead += 1;
+            if (linesRead >= maxBuckets) break;
+          }
+        }
+        continue;
+      }
+      if (replay?.delivered?.has(hourly.key) && record.start >= replay.from && offset <= replay.end) continue;
       bucket.source = hourly.source;
       bucket.model = hourly.model;
       bucketMap.set(hourly.key, normalizeUploadBucket(bucket));

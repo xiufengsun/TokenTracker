@@ -1376,7 +1376,11 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
     const ordinaryLatest = hourly("2026-11-29T08:00:00", 32, "other");
     const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
     const prefixOffset = Buffer.byteLength(prefix);
-    await fs.writeFile(queue, prefix + JSON.stringify(obsolete) + "\n" + backlog);
+    // Same UTC day as the ordinary 70/32 pair, so equal-day file order would
+    // otherwise defer 32 until after the 30,000-row community cap.
+    const sameDay = Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly("2026-11-29T08:00:00Z", 1, "p" + i)) + "\n").join("");
+    await fs.writeFile(queue, prefix + JSON.stringify(obsolete) + "\n" + sameDay);
     await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
     await sync();
     let state = await stateOf();
@@ -1398,6 +1402,7 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
       }
     }
     assert.deepEqual(sent[0], [40], "the finishing window sends the repair first");
+    assert.ok(sent.length <= 10, "the finishing community window keeps the ten-request cap");
     assert.ok(sent.slice(1).some(batch => batch.includes(32)), "the same window must deliver the ordinary correction");
     assert.equal(sent.some(batch => batch.includes(70)), false, "the obsolete 70 must not reach ingest");
   });

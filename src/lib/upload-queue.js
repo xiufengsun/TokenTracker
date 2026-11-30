@@ -139,6 +139,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     // A recovery window can end between two local spellings of one worker
     // key. Keep both on disk and omit the losing spelling from this replay.
     const replayWinners = recentFirst ? new Map() : null;
+    const winnerRanges = recentFirst ? new Map() : null;
     const superseded = new Set();
     let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
@@ -156,6 +157,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
           superseded.delete(snapshot.key);
         }
         replayWinners.set(snapshot.uploadKey, snapshot.key);
+        winnerRanges.set(snapshot.uploadKey, { start: line.start, end: line.start + line.bytes.length });
       }
       const previous = latest.get(snapshot.key);
       // Keep a referenced repair line even when a newer snapshot has the
@@ -169,7 +171,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
     if (!removedRecords && !reorder) {
-      if (recentFirst) unchanged.replay = { superseded, from: offset, end: before.size };
+      if (recentFirst) unchanged.replay = { superseded, winners: winnerRanges, from: offset, end: before.size };
       return unchanged;
     }
 
@@ -193,6 +195,11 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
           const start = offset + pendingBytesAfter;
           repairPositions.set(end, { start, end: start + line.bytes.length });
         } else if (snapshot != null && latest.get(snapshot.key).end !== end) continue;
+        const writtenStart = offset + pendingBytesAfter;
+        if (winnerRanges && snapshot?.uploadKey && replayWinners.get(snapshot.uploadKey) === snapshot.key
+            && latest.get(snapshot.key)?.end === end) {
+          winnerRanges.set(snapshot.uploadKey, { start: writtenStart, end: writtenStart + line.bytes.length });
+        }
         await output.writeFile(line.bytes);
         pendingBytesAfter += line.bytes.length;
       }
@@ -212,7 +219,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     temporary = null;
     return {
       compacted: true, removedRecords, pendingBytesBefore, pendingBytesAfter,
-      ...(recentFirst ? { repairPositions, replay: { superseded, from: offset, end: offset + pendingBytesAfter } } : {}),
+      ...(recentFirst ? { repairPositions, replay: { superseded, winners: winnerRanges, from: offset, end: offset + pendingBytesAfter } } : {}),
     };
   } catch (error) {
     if (error.code === "ENOENT" && !input && !temporary) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
@@ -357,9 +364,10 @@ async function clearStaleHourlyRepairPositions(queuePath, state, identity, size)
     // Older acknowledgments identify only the bucket. After replacement the
     // same boundary can hold a different value, so rediscover its latest row.
     const unverifiedAck = !sameFile && entry.uploadedThrough != null && !entry.fingerprint;
+    // An unchanged inode is already verified. Re-reading every fingerprint
+    // would exhaust a short drain window when thousands of acks sit ahead.
     if (positionLooksStale(entry, size) || unverifiedAck ||
-        (end != null && (!sameFile || entry.fingerprint) &&
-         !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
+        (end != null && !sameFile && !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
       repairs[key] = "uploaded";
       stale = true;
     }

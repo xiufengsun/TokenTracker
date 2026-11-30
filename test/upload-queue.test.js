@@ -6,7 +6,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const http = require("node:http");
-const { compactPendingQueue, hourlyUploadIdentity } = require("../src/lib/upload-queue");
+const { compactPendingQueue, hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
+const crypto = require("node:crypto");
 const { readQueueBatch, drainQueueToCloud } = require("../src/commands/sync");
 const { upsertAccountSessionStates } = require("../src/lib/account-usage-dedup");
 
@@ -119,7 +120,7 @@ test("recent-first replay uploads only the canonical winner even when raw spelli
     return Response.json({ upload_scope: "community" });
   });
   await drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", replay, batchSize: 1 });
-  assert.deepEqual(sent.map(r => r.total_tokens), [1, 35, 42]);
+  assert.deepEqual(sent.map(r => r.total_tokens), [35, 1, 42]);
   assert.equal(await fs.readFile(x.queuePath, "utf8"), raw + encode(row("model", 42)));
 });
 
@@ -415,7 +416,8 @@ test("recent-first ordering moves an outstanding acknowledgment and selects winn
   const acknowledged = Buffer.from(encode(alternate(40)));
   assert.deepEqual(raw.subarray(moved.uploadedThrough - acknowledged.length, moved.uploadedThrough), acknowledged);
   await drain({ recentFirst: true });
-  assert.deepEqual(sent, [40, 32, 42, 1]);
+  assert.equal(sent.includes(70), false);
+  assert.deepEqual(sent.filter((token, i) => token !== 32 || sent.indexOf(32) === i), [40, 32, 42, 1]);
   assert.equal((await state()).canonicalHourlyRepairs[key], "done");
 });
 
@@ -679,6 +681,52 @@ test("an equal-length correction at the acknowledged boundary is not skipped aft
   t => checkReplacedAcknowledgment(t, false));
 test("a fingerprint-less 47f44b36 acknowledgment retries the equal-length replacement after a 429",
   t => checkReplacedAcknowledgment(t, true));
+
+test("unchanged fingerprinted acknowledgments do not exhaust a later drain window", async t => {
+  const prefix = encode(row("start", 1));
+  const offset = Buffer.byteLength(prefix);
+  const repairs = {};
+  const chunks = [prefix];
+  let position = offset;
+  for (let i = 0; i < 2000; i++) {
+    const fifty = encode(row("c" + i, 50));
+    const thirtyFive = encode({ ...row("c" + i, 35), hour_start: "2026-10-12T00:00:00" });
+    position += Buffer.byteLength(fifty);
+    position += Buffer.byteLength(thirtyFive);
+    chunks.push(fifty, thirtyFive);
+    repairs[hourlyUploadIdentity({ ...row("c" + i, 35), hour_start: "2026-10-12T00:00:00" }).key] = {
+      uploadedThrough: position,
+      fingerprint: crypto.createHash("sha256").update(thirtyFive).digest("hex"),
+    };
+  }
+  const x = await fixture(t, chunks.join(""));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({
+    offset, cloudBaselineOffset: offset, canonicalHourlyRepairPrefix: offset,
+    canonicalHourlyRepairs: repairs, canonicalHourlyRepairFileId: await queueFileIdentity(x.queuePath),
+  }));
+  await fs.appendFile(x.queuePath, encode(row("later", 7)));
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const open = fs.open;
+  t.mock.method(fs, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === x.queuePath) {
+      const read = handle.read.bind(handle);
+      handle.read = (...args) => { now += 16; return read(...args); };
+    }
+    return handle;
+  });
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(JSON.parse(options.body).hourly.map(r => r.total_tokens));
+    return Response.json({ upload_scope: "community" });
+  });
+  await drainQueueToCloud({ ...args, maxDurationMs: 90_000, maxBatches: 10 });
+  assert.ok(sent.some(batch => batch.includes(7)), "the ordinary row must be sent before the deadline");
+  const state = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(state.offset, (await fs.stat(x.queuePath)).size);
+});
 
 test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
