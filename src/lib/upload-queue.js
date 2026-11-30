@@ -294,9 +294,15 @@ function positionLooksStale(entry, size) {
     (entry?.start != null && entry?.end != null && entry.end <= entry.start);
 }
 
-async function lineStillMatches(queuePath, key, end) {
+function hourlyRepairLineFingerprint(bytes) {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+async function lineStillMatches(queuePath, key, end, fingerprint) {
   const line = await readCompleteLineEndingAt(queuePath, end);
-  return line != null && parseHourlyLine(line.bytes)?.key === key;
+  if (line == null || parseHourlyLine(line.bytes)?.key !== key) return false;
+  if (fingerprint) return hourlyRepairLineFingerprint(line.bytes) === fingerprint;
+  return true;
 }
 
 async function clearStaleHourlyRepairPositions(queuePath, state, identity, size) {
@@ -306,8 +312,16 @@ async function clearStaleHourlyRepairPositions(queuePath, state, identity, size)
   for (const [key, entry] of Object.entries(repairs || {})) {
     if (!entry || typeof entry !== "object") continue;
     const end = entry.uploadedThrough ?? entry.end;
-    if (positionLooksStale(entry, size) || ((identityChanged || state.canonicalHourlyRepairFileId == null) &&
-        end != null && !await lineStillMatches(queuePath, key, end))) {
+    const acknowledged = entry.uploadedThrough != null;
+    // A replacement can put a newer snapshot of the same key at the old
+    // boundary. Key identity is not enough; the acknowledged bytes must match.
+    const mustMatchSnapshot = acknowledged && (identityChanged || entry.fingerprint || state.canonicalHourlyRepairFileId == null);
+    if (positionLooksStale(entry, size) || (end != null && mustMatchSnapshot &&
+        !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
+      repairs[key] = "uploaded";
+      stale = true;
+    } else if (end != null && !acknowledged && (identityChanged || state.canonicalHourlyRepairFileId == null) &&
+        !await lineStillMatches(queuePath, key, end)) {
       repairs[key] = "uploaded";
       stale = true;
     }
@@ -432,7 +446,10 @@ async function readHourlyRepairBatch(queuePath, ranges) {
         if (!line.complete || line.bytes.length !== end - start || hourly?.key !== key) {
           throw new Error("Queue changed while reading an hourly repair");
         }
-        rows.push({ ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart });
+        rows.push({
+          ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart,
+          fingerprint: hourlyRepairLineFingerprint(line.bytes),
+        });
       }
     }
   } finally {

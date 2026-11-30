@@ -576,6 +576,68 @@ test("a rejected upload after legacy compaction still sends the newer correction
   assert.equal(cloud.get(alternate(45).model), 45);
 });
 
+test("an equal-length correction at the acknowledged boundary is not skipped after a rejected compact", async t => {
+  const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
+  const prefix = encode(row("model", 50)) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const gap = encode(row("gap", 1));
+  const forty = encode(alternate(40));
+  const x = await fixture(t, prefix + gap.repeat(10) + forty);
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const sent = [];
+  const cloud = new Map();
+  let rejectFortyTwo = false;
+  t.mock.method(global, "fetch", async (_url, options) => {
+    const rows = JSON.parse(options.body).hourly;
+    const tokens = rows.map(r => r.total_tokens);
+    if (rejectFortyTwo && tokens.includes(42)) {
+      return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
+    }
+    sent.push(tokens);
+    for (const r of rows) cloud.set(r.model, r.total_tokens);
+    return Response.json({ upload_scope: "community" });
+  });
+  const args = { ...x, baseUrl: "https://fixture.test", deviceToken: "fixture" };
+  await drainQueueToCloud({ ...args, maxBatches: 1 });
+  assert.deepEqual(sent, [[40]]);
+  const checkpoint = JSON.parse(await fs.readFile(x.queueStatePath));
+  const through = checkpoint.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(40)).key].uploadedThrough;
+  assert.ok(checkpoint.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(40)).key].fingerprint);
+  const fortyTwo = encode(alternate(42));
+  assert.equal(Buffer.byteLength(fortyTwo), Buffer.byteLength(forty), "40 and 42 must occupy the same byte range");
+  // Replace the file so 42 ends at 40's old boundary, as a legacy compact can.
+  const replacement = prefix + gap.repeat(10) + fortyTwo;
+  assert.equal(Buffer.byteLength(replacement), through);
+  const temporary = x.queuePath + ".legacy-compact";
+  await fs.writeFile(temporary, replacement);
+  await fs.rename(temporary, x.queuePath);
+  await fs.writeFile(x.queueStatePath, JSON.stringify({
+    ...checkpoint,
+    offset,
+    cloudBaselineOffset: offset,
+    canonicalHourlyRepairPrefix: offset,
+  }));
+  rejectFortyTwo = true;
+  await assert.rejects(() => drainQueueToCloud({ ...args, maxBatches: 1 }), err => err.status === 429);
+  assert.deepEqual(sent, [[40]], "a rejected 42 must not advance or complete the repair");
+  const afterReject = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(afterReject.offset, offset);
+  assert.equal(afterReject.canonicalHourlyRepairPrefix, offset);
+  rejectFortyTwo = false;
+  await drainQueueToCloud(args);
+  assert.ok(sent.some(batch => batch.includes(42)), "the equal-length 42 must be sent after the rejected attempt");
+  assert.equal(cloud.get(alternate(42).model), 42);
+  await fs.appendFile(x.queuePath, encode(alternate(45)));
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  const { delta } = await createPendingUploadReader().read(x.queuePath);
+  const local = rows => rows?.find(r => r.model === alternate(45).model)?.total_tokens ?? 0;
+  const view = (cloud.get(alternate(45).model) ?? 0) + local(delta?.after) - local(delta?.before);
+  assert.notEqual(view, 43);
+  await drainQueueToCloud(args);
+  assert.ok(sent.some(batch => batch.includes(45)));
+  assert.equal(cloud.get(alternate(45).model), 45);
+});
+
 test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
   const prefix = encode(row("model", 50)) + encode(alternate(35));

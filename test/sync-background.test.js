@@ -1339,9 +1339,12 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
     process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
     const first = hourly("2026-11-30T10:00:00Z", 50);
     const correction = hourly("2026-11-30T10:00:00", 35);
+    const obsolete = hourly("2026-11-29T08:00:00Z", 70, "other");
+    const ordinaryLatest = hourly("2026-11-29T08:00:00", 32, "other");
     const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
-    const pending = Array.from({ length: 30_000 }, (_, i) =>
-      JSON.stringify(hourly(new Date(Date.UTC(2026, 0, 1, i)).toISOString(), 1, "p" + i)) + "\n").join("");
+    const pending = JSON.stringify(obsolete) + "\n" + Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("") +
+      JSON.stringify(ordinaryLatest) + "\n";
     const queue = path.join(tracker, "queue.jsonl");
     await fs.writeFile(queue, prefix + pending);
     const prefixOffset = Buffer.byteLength(prefix);
@@ -1389,8 +1392,11 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
       }
     }
     assert.ok(sent.some(batch => batch.includes(40)), "a later window must send the latest complete snapshot");
-    assert.equal(sent.some(batch => batch.includes(35) && !batch.includes(40) && !batch.includes(50)) ||
-      sent.flat().includes(40), true);
+    for (let window = 0; window < 20 && !sent.flat().includes(32) && !sent.flat().includes(70); window++) {
+      await sync();
+    }
+    assert.ok(sent.some(batch => batch.includes(32)), "ordinary upload must send the latest spelling, not the superseded 70");
+    assert.equal(sent.some(batch => batch.includes(70)), false, "the obsolete 70 must not reach ingest");
   });
 });
 

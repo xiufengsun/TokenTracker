@@ -3799,6 +3799,7 @@ async function cmdSync(argv, context = {}) {
             mirrorUsageToCloudflare,
             canUpload,
             replay,
+            recentFirst,
           });
         try {
           uploadResult = await drainWithToken(successfulDeviceToken);
@@ -4584,7 +4585,7 @@ async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
   await writeJson(queueStatePath, state);
 }
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay }) {
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
@@ -4601,7 +4602,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let requestSignal = null;
   const resultSoFar = () => ({ inserted, skipped, batches, ...(cloudAccess?.next_allowed_at ? { cloudAccess } : {}) });
 
-  const queueSize = await safeStatSize(queuePath);
+  let queueSize = await safeStatSize(queuePath);
   const limit = Math.min(Math.max(1, Math.floor(Number(batchSize || 200))), MAX_INGEST_BUCKETS);
 
   // The account view adds the rows past the cursor to the cloud aggregate
@@ -4656,8 +4657,13 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       const repairBatch = send.slice(sentRepairs, sentRepairs + limit);
       if (repairBatch.length) {
         const rows = await readHourlyRepairBatch(queuePath, repairBatch);
-        const buckets = rows.map(normalizeUploadBucket);
-        result = { buckets, sessionStates: [], nextOffset: offset };
+        const repairFingerprints = {};
+        const buckets = rows.map((row, i) => {
+          const { fingerprint, ...rest } = row;
+          repairFingerprints[repairBatch[i].key] = fingerprint;
+          return normalizeUploadBucket(rest);
+        });
+        result = { buckets, sessionStates: [], nextOffset: offset, repairFingerprints };
       } else if (offset >= queueSize) {
         if (!baselineKnown) {
           baselineKnown = true;
@@ -4666,6 +4672,12 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
         }
         break;
       } else {
+        if (recentFirst && !replay) {
+          ({ replay } = await compactPendingQueue({ queuePath, offset, repairs, recentFirst: true }));
+          queueSize = await safeStatSize(queuePath);
+          const compactedId = await queueFileIdentity(queuePath);
+          if (compactedId) state.canonicalHourlyRepairFileId = compactedId;
+        }
         result = await readQueueBatch(queuePath, offset, limit, repairs, replay);
         // A states-only tail (e.g. a retry batch whose bucket rows already
         // uploaded) is still a meaningful upload: it advances the canonical
@@ -4762,7 +4774,9 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       // The acknowledged winner, its suppression boundary and the ordinary
       // cursor become visible to the overlay/restart in one atomic write.
       for (const { key, end } of repairBatch) {
-        repairs[key] = end > offset ? { uploadedThrough: end } : "done";
+        repairs[key] = end > offset
+          ? { uploadedThrough: end, fingerprint: result.repairFingerprints?.[key] }
+          : "done";
       }
       for (const key of result.completedRepairs || []) repairs[key] = "done";
       sentRepairs += repairBatch.length;
