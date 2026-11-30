@@ -185,16 +185,6 @@ actor APIClient {
         }
     }
 
-    /// True only when the loopback server speaks the TokenTracker local-auth
-    /// protocol. A generic HTTP 200 is not enough to adopt an unexpected listener.
-    func isHealthyTokenTrackerServer() async -> Bool {
-        do {
-            _ = try await fetchLocalAuthToken()
-            return true
-        } catch {
-            return false
-        }
-    }
 
     // MARK: - Private Helpers
 

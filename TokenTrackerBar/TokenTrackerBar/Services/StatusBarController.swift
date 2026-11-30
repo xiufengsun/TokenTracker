@@ -1532,11 +1532,10 @@ final class StatusBarController: NSObject {
         // The menu is rebuilt on every open, so the checkmark updates then.
         // Enabling requires an explicit confirmation because it expands trust
         // to eligible Keychain roots and can expose provider credentials to a
-        // trusted inspection proxy. The bundled server is restarted so the
-        // environment change takes effect immediately.
+        // trusted inspection proxy. The environment is applied the next time
+        // the app launches the bundled server, avoiding mid-session port races.
         if SystemCATrustPreference.isEnabled() {
             SystemCATrustPreference.setEnabled(false)
-            restartLocalServerForSystemCAChange()
             return
         }
 
@@ -1550,19 +1549,6 @@ final class StatusBarController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         SystemCATrustPreference.setEnabled(true)
-        restartLocalServerForSystemCAChange()
-    }
-
-    private func restartLocalServerForSystemCAChange() {
-        guard !NativeQAProfile.isQABuild else { return }
-        Task {
-            let restarted = await serverManager.restartEmbeddedServerForSystemCATrustChange()
-            guard restarted else { return }
-            // A new local auth token is issued on restart; reload the open
-            // dashboard and refresh the popover the same way Retry does.
-            DashboardWindowController.shared.reload()
-            await viewModel.loadAll()
-        }
     }
 
     @objc private func toggleDesktopPet() {

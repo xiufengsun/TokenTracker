@@ -419,7 +419,7 @@ tokentracker uninstall
 
 <br/>
 
-macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。确认提示后会重启本地服务器。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
+macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。请退出并重新打开 TokenTracker 后生效。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
 
 该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。在 Node 22.19–22.x，或 Node 24.6 及以上（以及自行启动 CLI 时应用内置的 22.22.2）可用：
 
@@ -493,7 +493,7 @@ xattr -cr /Applications/TokenTracker.app
 
 1. 打开 TokenTracker 菜单，开启 **使用系统证书**（默认关闭）。
 2. 阅读确认说明：证书和主机名校验仍然开启，但已信任的检查代理可以读取它拦截到的服务商凭据和响应。
-3. 确认后本地服务器会重启。
+3. 确认后请退出并重新打开 TokenTracker。
 
 独立 CLI 的做法见本节的 [CLI](#cli)（`NODE_USE_SYSTEM_CA=1` 或 `NODE_EXTRA_CA_CERTS`）。
 

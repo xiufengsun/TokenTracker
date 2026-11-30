@@ -33,15 +33,6 @@ final class ServerManager: ObservableObject {
 
     private var serverProcess: Process?
     private var healthCheckTask: Task<Void, Never>?
-    private var launchKind: LaunchKind?
-    private var systemCARestartGeneration = 0
-    private var systemCARestartRunning = false
-
-    private enum LaunchKind {
-        case embedded
-        case fallback
-        case external
-    }
 
     // MARK: - Lifecycle
 
@@ -57,11 +48,6 @@ final class ServerManager: ObservableObject {
         }
         // A system-CA restart may have adopted a standalone CLI. Revalidate it
         // on wake instead of running stale-server cleanup against that process.
-        if launchKind == .external, await APIClient.shared.isHealthyTokenTrackerServer() {
-            status = .running
-            return
-        }
-
         status = .starting
 
         // Try embedded server first
@@ -101,162 +87,6 @@ final class ServerManager: ObservableObject {
             process.terminate()
             serverProcess = nil
         }
-        launchKind = nil
-    }
-
-    /// Restart only an app-owned embedded Node server so a system-CA
-    /// preference change can take effect. Leaves a system-CLI fallback or
-    /// an external listener alone, because this setting does not apply to them.
-    /// Unlike retry(), this path never evicts another TokenTracker listener.
-    func restartEmbeddedServerForSystemCATrustChange() async -> Bool {
-        systemCARestartGeneration += 1
-        let generation = systemCARestartGeneration
-        while systemCARestartRunning {
-            if generation != systemCARestartGeneration { return isServerRunning }
-            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
-        }
-        if generation != systemCARestartGeneration { return isServerRunning }
-        systemCARestartRunning = true
-        defer { systemCARestartRunning = false }
-
-        // Require a still-live embedded child. A crashed process can leave
-        // launchKind == .embedded while a standalone CLI has taken the port.
-        guard let embedded = findEmbeddedServer(),
-              launchKind == .embedded,
-              let process = serverProcess,
-              process.isRunning else { return false }
-
-        let ownedPid = process.processIdentifier
-        // Snapshot before SIGTERM: a proxy child may be reparented after the
-        // parent exits, so later ppid walks would no longer reach ownedPid.
-        let ownedListeners = Set(
-            listeningLoopbackPids(on: Constants.serverPort).filter { isProcess($0, ownedBy: ownedPid) } + [ownedPid]
-        )
-        healthCheckTask?.cancel()
-        healthCheckTask = nil
-        process.terminate()
-        await waitForProcessToExit(process, timeout: 5)
-        if process.isRunning {
-            kill(ownedPid, SIGKILL)
-            await waitForProcessToExit(process, timeout: 1)
-        }
-        if serverProcess === process {
-            serverProcess = nil
-            launchKind = nil
-        }
-
-        // Stop only the listeners we already owned; never a standalone CLI
-        // that bound the port while the old server was draining.
-        await terminateRecordedListeners(ownedListeners, on: Constants.serverPort)
-        if listeningLoopbackPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
-            // SIGTERM was not enough; do not keep serving with the old CA setting.
-            for pid in listeningLoopbackPids(on: Constants.serverPort) where ownedListeners.contains(pid) {
-                kill(pid, SIGKILL)
-            }
-            await waitForRecordedListenersToExit(ownedListeners, on: Constants.serverPort, timeout: 1)
-        }
-        if listeningLoopbackPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
-            status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
-            return false
-        }
-
-        // Do not preflight lsof across all interfaces: a LAN-only listener
-        // can coexist with 127.0.0.1. Let the loopback --no-replace bind decide.
-        status = .starting
-        launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath, replaceExisting: false)
-        let launchedPid = serverProcess?.processIdentifier
-        let healthy = await waitForHealthyTokenTracker(timeout: 15)
-        let listenerIsOurs = launchedPid.map { owned in
-            serverProcess?.isRunning == true
-                && listeningLoopbackPids(on: Constants.serverPort).contains(where: { isProcess($0, ownedBy: owned) })
-        } ?? false
-        guard generation == systemCARestartGeneration else { return isServerRunning }
-        if healthy, listenerIsOurs {
-            status = .running
-            startHealthCheckLoop(ownership: .ownedProcess)
-            return true
-        }
-        if await attachToExternalTokenTrackerIfHealthy() {
-            return true
-        }
-        status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
-        return false
-    }
-
-    private func attachToExternalTokenTrackerIfHealthy() async -> Bool {
-        guard await APIClient.shared.isHealthyTokenTrackerServer() else { return false }
-        if let process = serverProcess {
-            // Detach first so the losing replacement's exit cannot clear
-            // launchKind or mark the adopted server failed.
-            serverProcess = nil
-            if process.isRunning { process.terminate() }
-        }
-        launchKind = .external
-        status = .running
-        startHealthCheckLoop(ownership: .externalProcess)
-        return true
-    }
-
-    private func waitForHealthyTokenTracker(timeout: TimeInterval) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if await APIClient.shared.isHealthyTokenTrackerServer() { return true }
-            try? await Task.sleep(nanoseconds: 200 * 1_000_000)
-        }
-        return false
-    }
-
-    private func waitForProcessToExit(_ process: Process, timeout: TimeInterval) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline {
-            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
-        }
-    }
-
-    /// SIGTERM leftover children of the app-owned server that still listen
-    /// on the dashboard port. Unrelated TokenTracker processes are ignored.
-    private func terminateRecordedListeners(_ ownedPids: Set<Int32>, on port: Int) async {
-        var signalled = false
-        for pid in listeningLoopbackPids(on: port) where ownedPids.contains(pid) {
-            if kill(pid, SIGTERM) == 0 { signalled = true }
-        }
-        if signalled {
-            await waitForRecordedListenersToExit(ownedPids, on: port, timeout: 3)
-        }
-    }
-
-    private func waitForRecordedListenersToExit(_ ownedPids: Set<Int32>, on port: Int, timeout: TimeInterval) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline, listeningLoopbackPids(on: port).contains(where: { ownedPids.contains($0) }) {
-            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
-        }
-    }
-
-
-    private func listeningLoopbackPids(on port: Int) -> [Int32] {
-        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp@127.0.0.1:\(port)", "-sTCP:LISTEN"]) else {
-            return []
-        }
-        let ownPid = ProcessInfo.processInfo.processIdentifier
-        return output
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n")
-            .compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-            .filter { $0 != ownPid }
-    }
-
-    /// True when `pid` is `ownedPid` or a descendant of it.
-    private func isProcess(_ pid: Int32, ownedBy ownedPid: Int32) -> Bool {
-        var current = pid
-        for _ in 0..<16 {
-            if current == ownedPid { return true }
-            if current <= 1 { return false }
-            guard let output = shellOutput("/bin/ps", args: ["-p", "\(current)", "-o", "ppid="]),
-                  let parent = Int32(output.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  parent != current else { return false }
-            current = parent
-        }
-        return false
     }
 
     /// Retry starting the server (e.g. from a Retry button).
@@ -385,14 +215,10 @@ final class ServerManager: ObservableObject {
     // MARK: - Launch Server
 
     /// Launch using the embedded Node.js binary — no login shell needed.
-    private func launchServer(nodePath: String, entryPath: String, replaceExisting: Bool = true) {
+    private func launchServer(nodePath: String, entryPath: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: nodePath)
-        var arguments = [entryPath, "serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
-        if !replaceExisting {
-            arguments.append("--no-replace")
-        }
-        process.arguments = arguments
+        process.arguments = [entryPath, "serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -414,7 +240,6 @@ final class ServerManager: ObservableObject {
         do {
             try process.run()
             serverProcess = process
-            launchKind = .embedded
         } catch {
             status = .failed(Strings.embeddedServerLaunchFailed(error.localizedDescription))
         }
@@ -437,7 +262,6 @@ final class ServerManager: ObservableObject {
         do {
             try process.run()
             serverProcess = process
-            launchKind = .fallback
         } catch {
             status = .failed(Strings.serverLaunchFailed(error.localizedDescription))
         }
@@ -454,7 +278,6 @@ final class ServerManager: ObservableObject {
                 guard let self else { return }
                 guard terminated === self.serverProcess else { return }
                 self.serverProcess = nil
-                self.launchKind = nil
                 if self.status == .running {
                     self.status = .failed(Strings.serverExitedUnexpectedly)
                 }

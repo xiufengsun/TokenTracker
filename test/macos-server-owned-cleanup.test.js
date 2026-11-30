@@ -71,7 +71,6 @@ test("macOS embedded startup leaves an unrelated listener alive", { skip: proces
     @MainActor final class APIClient {
       static let shared = APIClient()
       func checkServerHealth() async -> Bool { true }
-      func isHealthyTokenTrackerServer() async -> Bool { true }
     }
     @main struct Probe {
       @MainActor static func main() async {

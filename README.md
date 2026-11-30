@@ -554,7 +554,7 @@ This removes every hook TokenTracker installed across all detected AI tools, plu
 
 <br/>
 
-On the macOS app, the bundled Node runtime does not use the Keychain trust store unless you enable **Use System Certificates** in the TokenTracker menu (off by default). Confirming the prompt restarts the local server. Certificate and hostname checks stay enabled. A trusted inspection proxy can then read provider credentials and responses for traffic it intercepts.
+On the macOS app, the bundled Node runtime does not use the Keychain trust store unless you enable **Use System Certificates** in the TokenTracker menu (off by default). Quit and reopen TokenTracker for the change to take effect. Certificate and hostname checks stay enabled. A trusted inspection proxy can then read provider credentials and responses for traffic it intercepts.
 
 The standalone CLI and a system-installed `tokentracker` fallback are not changed by that menu item. On Node 22.19–22.x, or Node 24.6 and later (including the app's bundled 22.22.2 when you start the CLI yourself):
 
@@ -628,7 +628,7 @@ If `curl` works but the macOS app's Limits page fails with `fetch failed` or `SE
 
 1. Open the TokenTracker menu and enable **Use System Certificates** (off by default).
 2. Read the confirmation: certificate and hostname checks stay on, but a trusted inspection proxy can read provider credentials and responses it intercepts.
-3. Confirm to restart the local server.
+3. Confirm, then quit and reopen TokenTracker.
 
 Standalone CLI instructions are under [CLI](#cli) in this section (`NODE_USE_SYSTEM_CA=1` or `NODE_EXTRA_CA_CERTS`).
 
