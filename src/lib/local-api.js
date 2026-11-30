@@ -4337,7 +4337,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           allowCustomCredits: localAuthorized,
           hiddenProviders,
         });
-        json(res, data);
+        const { publicUsageLimitsSnapshot } = require("./usage-limits");
+        json(res, publicUsageLimitsSnapshot(data));
       } catch (e) {
         json(res, { error: e?.message || "Unknown error" }, 500);
       }
