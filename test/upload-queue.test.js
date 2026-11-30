@@ -92,7 +92,7 @@ test("recent-first replay preserves acknowledged bytes, winning session correcti
   assert.equal(await fs.readFile(x.queuePath, "utf8"), opaque);
 });
 
-test("batching and compaction keep the last hourly correction for each UTC microsecond", async t => {
+test("upload selects the last correction per UTC microsecond while compaction keeps distinct local rows", async t => {
   const first = { ...row("model", 50), hour_start: "2026-10-12T00:00:00.000001Z" };
   const distinct = { ...first, hour_start: "2026-10-12T00:00:00.000002Z" };
   const last = { ...row("model", 35), hour_start: "2026-10-12T02:00:00.000001+02:00" };
@@ -100,7 +100,24 @@ test("batching and compaction keep the last hourly correction for each UTC micro
   const batch = await readQueueBatch(x.queuePath, 0, 200);
   assert.deepEqual(batch.buckets, [last, distinct]);
   await compactPendingQueue({ ...x, recentFirst: true });
-  assert.equal(await fs.readFile(x.queuePath, "utf8"), [distinct, last].map(encode).join(""));
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), [first, distinct, last].map(encode).join(""));
+});
+
+test("recent-first replay uploads only the canonical winner even when raw spellings span batches", async t => {
+  const first = row("model", 50);
+  const winner = { ...row("model", 35), hour_start: "2026-10-12T00:00:00" };
+  const raw = [first, row("gap", 1), winner].map(encode).join("");
+  const x = await fixture(t, raw);
+  const { replay } = await compactPendingQueue({ ...x, recentFirst: true });
+  await fs.appendFile(x.queuePath, encode(row("model", 42)));
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(...JSON.parse(options.body).hourly);
+    return Response.json({ upload_scope: "community" });
+  });
+  await drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", replay, batchSize: 1 });
+  assert.deepEqual(sent.map(r => r.total_tokens), [1, 35, 42]);
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), raw + encode(row("model", 42)));
 });
 
 test("session compaction and batching keep the newer microsecond and the first observation on a tie", async t => {
@@ -134,7 +151,7 @@ test("offsetless queue timestamps use the worker's UTC clock on a Singapore host
   assert.deepEqual(batch.sessionStates.map(r => r.total_tokens), [35]);
   assert.deepEqual(batch.buckets, [correction]);
   await compactPendingQueue({ ...x, recentFirst: true });
-  assert.equal(await fs.readFile(x.queuePath, "utf8"), [newer, correction].map(encode).join(""));
+  assert.equal(await fs.readFile(x.queuePath, "utf8"), [newer, hourly, correction].map(encode).join(""));
 });
 
 test("array-valued session timestamps preserve file order and cannot displace a valid observation", async t => {
@@ -339,6 +356,95 @@ test("real HTTP response-body stall obeys the drain deadline without advancing t
   assert.equal(result.cloudAccess.next_allowed_at, "2026-10-12T01:00:00Z");
   assert.equal(JSON.parse(await fs.readFile(x.queueStatePath, "utf8")).offset, Buffer.byteLength(encode(row("a", 100))));
   assert.ok(Date.now() - started < 10_000);
+});
+
+test("compaction after a repair acknowledgment keeps the boundary and allows a newer append", async t => {
+  const first = row("model", 50);
+  const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
+  const prefix = encode(first) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const x = await fixture(t, prefix + [row("model", 60), row("gap", 1), alternate(40)].map(encode).join(""));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, options) => {
+    sent.push(...JSON.parse(options.body).hourly);
+    return Response.json({ upload_scope: "community" });
+  });
+  const drain = maxBatches => drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", maxBatches });
+  await drain(1);
+  assert.deepEqual(sent.map(r => r.total_tokens), [40]);
+  const state = JSON.parse(await fs.readFile(x.queueStatePath));
+  await fs.appendFile(x.queuePath, [alternate(41), alternate(42)].map(encode).join(""));
+  const compacted = await compactPendingQueue({ ...x, offset, repairs: state.canonicalHourlyRepairs, minPendingBytes: 0 });
+  assert.equal(compacted.removedRecords, 1);
+  await drain(10);
+  assert.deepEqual(sent.map(r => r.total_tokens), [40, 1, 42]);
+  const endState = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(endState.canonicalHourlyRepairs[hourlyUploadIdentity(first).key], "done");
+  assert.equal(endState.offset, (await fs.stat(x.queuePath)).size);
+});
+
+for (const [count, batchSize] of [[201, 200], [501, 200], [501, 800]]) {
+  test(`${count} conflicting keys resume across windows with batchSize ${batchSize}`, async t => {
+    const prefix = Array.from({ length: count }, (_, i) =>
+      encode(row(i, 50)) + encode({ ...row(i, 35), hour_start: "2026-10-12T00:00:00" })).join("");
+    const offset = Buffer.byteLength(prefix);
+    const x = await fixture(t, prefix + encode(row("unrelated", 1)));
+    await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+    const bodies = [];
+    t.mock.method(global, "fetch", async (_url, options) => {
+      const { hourly } = JSON.parse(options.body);
+      bodies.push(hourly);
+      return hourly.length > 500 ? new Response("Too many usage records", { status: 400 })
+        : Response.json({ inserted: hourly.length, upload_scope: "community" });
+    });
+    const drain = maxBatches => drainQueueToCloud({ ...x, baseUrl: "https://fixture.test",
+      deviceToken: "fixture", maxBatches, batchSize });
+    const limit = Math.min(batchSize, 500);
+    await drain(1);
+    assert.deepEqual(bodies.map(rows => rows.length), [limit]);
+    assert.equal(JSON.parse(await fs.readFile(x.queueStatePath)).offset, offset);
+    await drain(10);
+    const repairs = bodies.slice(0, -1);
+    assert.deepEqual(repairs.map(rows => rows.length), Array.from({ length: Math.ceil(count / limit) },
+      (_, i) => Math.min(limit, count - i * limit)));
+    assert.equal(new Set(repairs.flat().map(r => r.model)).size, count);
+    assert.ok(repairs.flat().every(r => r.total_tokens === 35));
+    assert.deepEqual(bodies.at(-1), [row("unrelated", 1)]);
+    assert.equal(JSON.parse(await fs.readFile(x.queueStatePath)).offset, (await fs.stat(x.queuePath)).size);
+    assert.equal((await drain(10)).batches, 0);
+  });
+}
+
+test("conflict-free discovery reads the legacy prefix once and records no ordinary repair keys", async t => {
+  const rows = Array.from({ length: 2001 }, (_, i) => encode({ ...row(i, 1), padding: "x".repeat(1100) }));
+  const offset = Buffer.byteLength(rows[0]);
+  const x = await fixture(t, rows.join(""));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const open = fs.open;
+  let bytes = 0;
+  t.mock.method(fs, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === x.queuePath) {
+      const read = handle.read.bind(handle);
+      handle.read = async (...args) => {
+        const result = await read(...args);
+        bytes += result.bytesRead;
+        return result;
+      };
+    }
+    return handle;
+  });
+  t.mock.method(global, "fetch", async () => Response.json({ upload_scope: "community" }));
+  const drain = () => drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", maxBatches: 10 });
+  assert.equal((await drain()).batches, 10);
+  const state = JSON.parse(await fs.readFile(x.queueStatePath));
+  assert.equal(state.offset, (await fs.stat(x.queuePath)).size);
+  assert.deepEqual(state.canonicalHourlyRepairs, {});
+  assert.ok(bytes <= state.offset + 10 * 65536, "at most one read-ahead chunk per batch");
+  bytes = 0;
+  assert.equal((await drain()).batches, 0);
+  assert.equal(bytes, 0, "an idle run does not reopen history for repair discovery");
 });
 
 test("the upload window has a hard 100-batch cap even when a caller requests more", async (t) => {

@@ -1093,7 +1093,7 @@ test("official cutover does not overlay an ambiguous legacy hourly winner as 55"
   });
 });
 
-test("a capped community window still withholds 55 until the colliding bucket is acknowledged", async (t) => {
+async function checkCappedRepair(t, superseded) {
   const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
   await withTempSyncEnv(async (home) => {
     process.env.TZ = "Asia/Singapore";
@@ -1111,15 +1111,15 @@ test("a capped community window still withholds 55 until the colliding bucket is
     process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
     const first = hourly("2026-11-30T10:00:00Z", 50);
     const correction = hourly("2026-11-30T10:00:00", 35);
-    const backlog = Array.from({ length: 2000 }, (_, i) =>
+    const backlog = Array.from({ length: superseded ? 2020 : 2000 }, (_, i) =>
       hourly(new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(), 1, "backlog-" + i));
     const queue = path.join(tracker, "queue.jsonl");
     const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
     const prefixOffset = Buffer.byteLength(prefix);
+    if (superseded) backlog.unshift(hourly("2026-11-30T10:00:00", 60));
     await fs.writeFile(queue, prefix + backlog.map(r => JSON.stringify(r) + "\n").join(""));
     await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
     const cloud = new Map([[bucketKey(first), 50]]);
-    const views = [];
     const viewFor = (delta) => {
       const key = bucketKey(first);
       const after = delta?.after?.find(r => bucketKey(r) === key);
@@ -1137,34 +1137,41 @@ test("a capped community window still withholds 55 until the colliding bucket is
       return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
     });
     await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
-    const more = Array.from({ length: 3000 }, (_, i) =>
-      hourly(new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString(), 1, "later-" + i));
-    await fs.appendFile(queue, more.map(r => JSON.stringify(r) + "\n").join(""));
+    if (!superseded) {
+      const more = Array.from({ length: 3000 }, (_, i) =>
+        hourly(new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString(), 1, "later-" + i));
+      await fs.appendFile(queue, more.map(r => JSON.stringify(r) + "\n").join(""));
+    }
     const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
     await write("upload.throttle.json", {});
     await cmdSync(opts, context);
     const mid = await createPendingUploadReader().read(queue);
-    views.push(viewFor(mid.delta));
     assert.ok(calls[0].some(r => r.total_tokens === 40), "the first window must send the latest colliding snapshot");
     assert.ok(calls.length <= 10);
     const midState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
     assert.ok(midState.offset < (await fs.stat(queue)).size, "the community cap leaves a pending tail");
-    assert.notEqual(views[0], 55);
+    assert.equal(viewFor(mid.delta), 40);
     assert.equal(cloud.get(bucketKey(first)), 40);
-    await write("upload.throttle.json", {});
-    await cmdSync(opts, context);
-    await write("upload.throttle.json", {});
-    await cmdSync(opts, context);
-    const after = await createPendingUploadReader().read(queue);
-    views.push(viewFor(after.delta));
-    assert.ok(views.every(v => v !== 55));
-    const endState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
-    if (endState.offset === (await fs.stat(queue)).size) {
-      assert.equal(views.at(-1), 40);
+    for (let window = 2; window <= (superseded ? 2 : 3); window++) {
+      await write("upload.throttle.json", {});
+      await cmdSync(opts, context);
+      const after = await createPendingUploadReader().read(queue);
+      assert.equal(viewFor(after.delta), 40, `account view after window ${window}`);
+      assert.equal(cloud.get(bucketKey(first)), 40, `cloud after window ${window}`);
     }
-    assert.equal(cloud.get(bucketKey(first)), 40);
+    assert.deepEqual(calls.flat().filter(r => bucketKey(r) === bucketKey(first)).map(r => r.total_tokens), [40]);
+    const endState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(endState.offset, (await fs.stat(queue)).size);
+    await fs.appendFile(queue, JSON.stringify(hourly(first.hour_start, 42)) + "\n");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(cloud.get(bucketKey(first)), 42, "a snapshot appended after the repair is eligible");
   });
-});
+}
+test("a capped community window still withholds 55 until the colliding bucket is acknowledged",
+  t => checkCappedRepair(t, false));
+test("a capped window cannot overwrite its acknowledged 40 with a superseded queued 60",
+  t => checkCappedRepair(t, true));
 
 test("hourly repairs do not eat an incomplete queue tail or skip it as acknowledged", async (t) => {
   const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
@@ -1223,7 +1230,7 @@ test("hourly repairs do not eat an incomplete queue tail or skip it as acknowled
   });
 });
 
-test("official cutover reconciles an EOF 50/35 prefix without a pending tail", async (t) => {
+async function checkEofHourlyRepair(t, checkpoint) {
   const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
   await withTempSyncEnv(async (home) => {
     const tracker = path.join(home, ".tokentracker", "tracker");
@@ -1244,8 +1251,12 @@ test("official cutover reconciles an EOF 50/35 prefix without a pending tail", a
     const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
     await fs.writeFile(queue, prefix);
     const prefixOffset = Buffer.byteLength(prefix);
-    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset });
-    const cloud = new Map([[bucketKey(first), 50]]);
+    const repairKey = require("../src/lib/upload-queue").hourlyUploadIdentity(first).key;
+    await write("queue.state.json", checkpoint === "erased" ? { offset: 0 } : {
+      offset: prefixOffset, cloudBaselineOffset: prefixOffset,
+      ...(checkpoint === "uploaded" ? { canonicalHourlyRepairs: { [repairKey]: "uploaded" } } : {}),
+    });
+    const cloud = new Map([[bucketKey(first), checkpoint === "uploaded" ? 35 : 50]]);
     const calls = [];
     t.mock.method(global, "fetch", async (url, init) => {
       const { hourly: rows } = JSON.parse(init.body);
@@ -1258,14 +1269,58 @@ test("official cutover reconciles an EOF 50/35 prefix without a pending tail", a
     await cmdSync(opts, context);
     await write("upload.throttle.json", {});
     await cmdSync(opts, context);
-    assert.equal(calls.length, 1, "the second eligible drain has nothing left to send");
-    assert.deepEqual(calls[0].map(r => r.total_tokens), [35]);
+    assert.deepEqual(calls.map(rows => rows.map(r => r.total_tokens)), checkpoint === "uploaded" ? [] : [[35]]);
     assert.equal(cloud.get(bucketKey(first)), 35);
     const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    if (checkpoint === "uploaded") assert.equal(state.canonicalHourlyRepairs[repairKey], "done");
     assert.equal(state.offset, prefixOffset);
     assert.equal(state.cloudBaselineOffset, prefixOffset);
     assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
     assert.equal((await fs.readFile(queue, "utf8")), prefix, "the acknowledged prefix is not rewritten");
+  });
+}
+test("official cutover reconciles an EOF 50/35 prefix without a pending tail", t => checkEofHourlyRepair(t, "legacy"));
+test("erased-cursor replay preserves the local daily 85 and uploads only the canonical 35", t => checkEofHourlyRepair(t, "erased"));
+test("restart releases an already uploaded EOF repair without another ingest", t => checkEofHourlyRepair(t, "uploaded"));
+
+test("an eligible window resumes unsent repairs even when the ordinary cursor is already at EOF", async t => {
+  const { CLOUDFLARE_API_URL, hourly } = officialCutoverFixture();
+  await withTempSyncEnv(async home => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const write = (file, value) => fs.writeFile(path.join(tracker, file), JSON.stringify(value));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const prefix = Array.from({ length: 2001 }, (_, i) => [
+      hourly("2026-11-30T10:00:00Z", 50, String(i)), hourly("2026-11-30T10:00:00", 35, String(i)),
+    ].map(row => JSON.stringify(row) + "\n").join("")).join("");
+    await fs.writeFile(path.join(tracker, "queue.jsonl"), prefix);
+    const eof = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: eof, cloudBaselineOffset: eof });
+    const calls = [];
+    t.mock.method(global, "fetch", async (_url, init) => {
+      const { hourly } = JSON.parse(init.body);
+      calls.push(hourly);
+      return Response.json({ upload_scope: "community" });
+    });
+    const sync = async () => {
+      await write("upload.throttle.json", {});
+      await cmdSync(["--auto", "--background", "--publish-account", "--drain"], { home, trackerDataDir: tracker, scanSources: [] });
+    };
+    await sync();
+    assert.deepEqual(calls.map(rows => rows.length), Array(10).fill(200));
+    await sync();
+    await sync();
+    assert.deepEqual(calls.map(rows => rows.length), [...Array(10).fill(200), 1]);
+    assert.equal(new Set(calls.flat().map(r => r.model)).size, 2001);
+    assert.ok(calls.flat().every(r => r.total_tokens === 35));
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, eof);
+    assert.ok(Object.values(state.canonicalHourlyRepairs).every(entry => entry === "done"));
   });
 });
 

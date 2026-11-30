@@ -177,7 +177,11 @@ const {
   recordUploadSuccess,
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
-const { compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, mergeCanonicalHourlyRepairs, openCanonicalHourlyRepairs, planCanonicalHourlyRepairs, releaseCanonicalHourlyRepairs, sessionVerificationStamp } = require("../lib/upload-queue");
+const {
+  compactPendingQueue, discoverCanonicalHourlyRepairs, hasOpenCanonicalHourlyRepairs,
+  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
+  readHourlyRepairBatch, sessionVerificationStamp,
+} = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
   batchSize: 200,
@@ -3619,7 +3623,8 @@ async function cmdSync(argv, context = {}) {
     }
     if (cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction) {
       const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), minPendingBytes: 0 });
+      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
+        repairs: state.canonicalHourlyRepairs, minPendingBytes: 0 });
       cursors.migrations[KIMI_MODEL_REPAIR_KEY].pendingCompaction = false;
       await cursorStore.commit(cursors);
     }
@@ -3699,29 +3704,16 @@ async function cmdSync(argv, context = {}) {
     let uploadAttempted = false;
     let autoUploadDecision = null;
 
+    const uploadStateBefore = uploadEnabled ? (await readJson(queueStatePath)) || { offset: 0 } : null;
     if (uploadEnabled && (opts.auto || opts.publishAccount)) {
-      const uploadStateBefore = (await readJson(queueStatePath)) || { offset: 0 };
       const queueSizeBefore = await safeStatSize(queuePath);
-      let pendingBytesBefore = Math.max(
-        0,
+      // An undiscovered legacy prefix may need a repair even at EOF. Defer
+      // discovery until the window opens so a cooldown preserves its cursor.
+      const needsDiscovery = uploadStateBefore.offset > 0 && needsHourlyRepairDiscovery(uploadStateBefore);
+      const pendingBytesBefore = Math.max(
+        needsDiscovery || hasOpenCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs) ? 1 : 0,
         queueSizeBefore - Number(uploadStateBefore.offset || 0),
       );
-      const plannedRepairs = await planCanonicalHourlyRepairs({
-        queuePath,
-        offset: Number(uploadStateBefore.offset || 0),
-      });
-      if (plannedRepairs.keys.length) {
-        uploadStateBefore.canonicalHourlyRepairs = mergeCanonicalHourlyRepairs(
-          uploadStateBefore.canonicalHourlyRepairs,
-          plannedRepairs.keys,
-        );
-        uploadStateBefore.updatedAt = new Date().toISOString();
-        await writeJson(queueStatePath, uploadStateBefore);
-        // Outstanding repairs are upload work even when the cursor is at EOF.
-        if (openCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs).length) {
-          pendingBytesBefore = Math.max(pendingBytesBefore, 1);
-        }
-      }
       // Automatic producers honor success and failure deadlines. A verified
       // manual recheck may probe changed membership; the server decides access.
       const bypassSuccessInterval = (!opts.auto && opts.drain) || legacyBaseUrlMigration;
@@ -3746,39 +3738,32 @@ async function cmdSync(argv, context = {}) {
         config: AUTO_UPLOAD_CONFIG,
       });
       if (opts.drain && autoUploadDecision.reason === "throttled") {
-        throw Object.assign(new Error("Cloud upload is backed off; retry after the current upload cooldown"), {
-          code: "SYNC_UPLOAD_BACKOFF",
-          retryAfterMs: Math.max(0, autoUploadDecision.blockedUntilMs - Date.now()),
-        });
+        // At EOF a readiness check can finish during cooldown if it confirms
+        // the legacy prefix needs no repair.
+        if (needsDiscovery && queueSizeBefore === uploadStateBefore.offset) {
+          await ensureHourlyRepairDiscovery(queuePath, queueStatePath, uploadStateBefore);
+        }
+        if (queueSizeBefore !== uploadStateBefore.offset || hasOpenCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs)) {
+          throw Object.assign(new Error("Cloud upload is backed off; retry after the current upload cooldown"), {
+            code: "SYNC_UPLOAD_BACKOFF",
+            retryAfterMs: Math.max(0, autoUploadDecision.blockedUntilMs - Date.now()),
+          });
+        }
       }
     }
 
     if (uploadEnabled && canUpload() && (!autoUploadDecision || autoUploadDecision.allowed)) {
       // Decide the window budget from the original backlog. Compact only once
       // upload is allowed so a cooldown run cannot shrink away that budget.
-      const state = (await readJson(queueStatePath)) || {};
+      const state = uploadStateBefore;
       const uploadOrigin = dataBaseUrlFor(runtime.baseUrl);
       // Old local servers erased the byte offset and baseline on cutover. A
       // matching binding permits replay to this account, but proves no bytes
       // were uploaded. Spend its normal window on recent snapshots first.
       const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), recentFirst });
-      const plannedRepairs = await planCanonicalHourlyRepairs({
-        queuePath,
-        offset: Number(state.offset || 0),
-      });
-      if (plannedRepairs.keys.length) {
-        state.canonicalHourlyRepairs = mergeCanonicalHourlyRepairs(
-          state.canonicalHourlyRepairs,
-          plannedRepairs.keys,
-        );
-        state.updatedAt = new Date().toISOString();
-        await writeJson(queueStatePath, state);
-      }
-      const sendableRepairs = plannedRepairs.repairs.filter(
-        (repair) => state.canonicalHourlyRepairs?.[repair.key] === "pending",
-      );
+      const { replay } = await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
+        repairs: state.canonicalHourlyRepairs, recentFirst });
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device
@@ -3808,7 +3793,7 @@ async function cmdSync(argv, context = {}) {
             maxDurationMs: UPLOAD_BUDGET_MS,
             mirrorUsageToCloudflare,
             canUpload,
-            hourlyRepairs: sendableRepairs,
+            replay,
           });
         try {
           uploadResult = await drainWithToken(successfulDeviceToken);
@@ -3918,7 +3903,8 @@ async function cmdSync(argv, context = {}) {
     // is local project-usage state, so counting it here creates false backlog
     // and can keep auto retry alive even after cloud sync has drained.
     const pendingBytes = Math.max(0, queueSize - Number(afterState.offset || 0));
-    const pendingHourlyRepairs = openCanonicalHourlyRepairs(afterState.canonicalHourlyRepairs).length > 0;
+    const pendingHourlyRepairs = hasOpenCanonicalHourlyRepairs(afterState.canonicalHourlyRepairs) ||
+      (afterState.offset > 0 && needsHourlyRepairDiscovery(afterState));
 
     if (pendingBytes === 0 && !pendingHourlyRepairs && uploadEnabled && canUpload()) {
       await finishCloudDeviceUsageReset({ trackerDir, ownerId: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
@@ -4586,8 +4572,27 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, hourlyRepairs = [] }) {
+// A zero-length discovery is still a checkpoint. Do not rediscover conflicts
+// in rows that this uploader has since sent using canonical bucket identity.
+function needsHourlyRepairDiscovery(state) {
+  const prefix = state.canonicalHourlyRepairPrefix;
+  const repairs = state.canonicalHourlyRepairs;
+  return !Number.isSafeInteger(prefix) || prefix < 0 || prefix > Number(state.offset || 0) ||
+    !repairs || typeof repairs !== "object" || Array.isArray(repairs);
+}
+
+async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
+  if (!needsHourlyRepairDiscovery(state)) return;
+  const offset = Number(state.offset || 0);
+  const previous = state.canonicalHourlyRepairPrefix == null ? state.canonicalHourlyRepairs : null;
+  state.canonicalHourlyRepairs = await discoverCanonicalHourlyRepairs(queuePath, offset, previous);
+  state.canonicalHourlyRepairPrefix = offset;
+  await writeJson(queueStatePath, state);
+}
+
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
+  await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
   let inserted = 0;
   let skipped = 0;
@@ -4632,30 +4637,22 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     await writeJson(queueStatePath, state);
   };
 
-  const remainingRepairs = [...(Array.isArray(hourlyRepairs) ? hourlyRepairs : [])];
-  const normalizeRepair = (row) => {
-    const hourly = hourlyUploadIdentity(row);
-    if (!hourly) return null;
-    let bucket = { ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart };
-    bucket = require("../lib/local-api").normalizeQueueRow(bucket);
-    if (bucket.backend_usage) {
-      bucket = { ...bucket };
-      delete bucket.backend_usage;
-    }
-    return { key: hourly.key, bucket };
-  };
+  const repairs = state.canonicalHourlyRepairs;
+  const { send, completed } = await planCanonicalHourlyRepairs(queuePath, offset, queueSize, repairs);
+  if (completed.length) {
+    for (const key of completed) repairs[key] = "done";
+    await commitOffset(offset);
+  }
+  let sentRepairs = 0;
 
   try {
     for (let batch = 0; batch < batchBudget; batch++) {
       if (Date.now() >= deadline) break;
       let result;
-      if (remainingRepairs.length) {
-        const buckets = [];
-        for (const repair of remainingRepairs) {
-          const normalized = normalizeRepair(repair.row || repair);
-          if (normalized) buckets.push(normalized.bucket);
-        }
-        remainingRepairs.length = 0;
+      const repairBatch = send.slice(sentRepairs, sentRepairs + limit);
+      if (repairBatch.length) {
+        const rows = await readHourlyRepairBatch(queuePath, repairBatch);
+        const buckets = rows.map(normalizeUploadBucket);
         result = { buckets, sessionStates: [], nextOffset: offset };
       } else if (offset >= queueSize) {
         if (!baselineKnown) {
@@ -4665,14 +4662,17 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
         }
         break;
       } else {
-        result = await readQueueBatch(queuePath, offset, limit);
+        result = await readQueueBatch(queuePath, offset, limit, repairs, replay);
         // A states-only tail (e.g. a retry batch whose bucket rows already
         // uploaded) is still a meaningful upload: it advances the canonical
         // session corrections cloud-side.
         if (result.buckets.length === 0 && result.sessionStates.length === 0) {
           // Complete ignored control/malformed rows need no cloud request, but
           // must not leave a permanent pending tail. Incomplete bytes stay put.
-          if (result.nextOffset > offset) await commitOffset(result.nextOffset);
+          if (result.nextOffset > offset) {
+            for (const key of result.completedRepairs || []) repairs[key] = "done";
+            await commitOffset(result.nextOffset);
+          }
           break;
         }
       }
@@ -4755,16 +4755,14 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       skipped += Number(data?.skipped || 0);
       batches += 1;
 
-      const ackedKeys = result.buckets.map((bucket) => hourlyUploadIdentity(bucket)?.key).filter(Boolean);
-      await commitOffset(result.nextOffset);
-      if (state.canonicalHourlyRepairs || ackedKeys.length) {
-        const planned = await planCanonicalHourlyRepairs({ queuePath, offset });
-        state.canonicalHourlyRepairs = releaseCanonicalHourlyRepairs(state.canonicalHourlyRepairs, {
-          ackedKeys,
-          pendingKeys: planned.pendingKeys,
-        });
-        await writeJson(queueStatePath, state);
+      // The acknowledged winner, its suppression boundary and the ordinary
+      // cursor become visible to the overlay/restart in one atomic write.
+      for (const { key, end } of repairBatch) {
+        repairs[key] = end > offset ? { uploadedThrough: end } : "done";
       }
+      for (const key of result.completedRepairs || []) repairs[key] = "done";
+      sentRepairs += repairBatch.length;
+      await commitOffset(result.nextOffset);
     }
   } catch (error) {
     if (state.uploadingSince) {
@@ -4806,7 +4804,15 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   return resultSoFar();
 }
 
-async function readQueueBatch(queuePath, startOffset, maxBuckets) {
+function normalizeUploadBucket(bucket) {
+  // Apply legacy token corrections exactly as the local reader does. Backend
+  // origins are local provenance and have no dimension in cloud accounting.
+  bucket = require("../lib/local-api").normalizeQueueRow(bucket);
+  delete bucket.backend_usage;
+  return bucket;
+}
+
+async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay) {
   const st = await fs.stat(queuePath).catch(() => null);
   if (!st || !st.isFile()) return { buckets: [], sessionStates: [], nextOffset: startOffset };
   if (startOffset >= st.size) return { buckets: [], sessionStates: [], nextOffset: startOffset };
@@ -4814,6 +4820,7 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
   const handle = await fs.open(queuePath, "r");
 
   const bucketMap = new Map();
+  const completedRepairs = [];
   // Account session states (kind: "account_session_state") are queue
   // control records, not usage rows: collect them separately so they ride
   // the same upload (after the bucket rows in file order) without entering
@@ -4890,22 +4897,15 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
       if (bucket?.kind === "account_sync_watermark") continue;
       const hourly = hourlyUploadIdentity(bucket);
       if (!hourly) continue;
-      const { key, source, model } = hourly;
-      bucket.source = source;
-      bucket.model = model;
-      // Apply the same legacy-row corrections every local reader applies
-      // (local-api readQueueData / project queue / wrapped aggregator). Without
-      // this the cloud permanently kept the RAW legacy values — e.g. old Codex
-      // rows whose input_tokens still include cached tokens (6-7x inflated) —
-      // while the local dashboard showed corrected numbers.
-      bucket = require("../lib/local-api").normalizeQueueRow(bucket);
-      // Backend origins are local provenance; the current cloud accounting
-      // schema has no backend dimension. Do not disclose gateway hosts there.
-      if (bucket.backend_usage) {
-        bucket = { ...bucket };
-        delete bucket.backend_usage;
+      const through = repairs[hourly.key]?.uploadedThrough;
+      if (offset <= through) {
+        if (offset === through) completedRepairs.push(hourly.key);
+        continue;
       }
-      bucketMap.set(key, bucket);
+      if (replay && record.start >= replay.from && offset <= replay.end && replay.superseded.has(localHourlyKey(bucket))) continue;
+      bucket.source = hourly.source;
+      bucket.model = hourly.model;
+      bucketMap.set(hourly.key, normalizeUploadBucket(bucket));
       linesRead += 1;
       if (linesRead >= maxBuckets) break;
     }
@@ -4916,6 +4916,7 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
   return {
     buckets: Array.from(bucketMap.values()),
     sessionStates: Array.from(sessionStateMap.values()),
+    ...(completedRepairs.length ? { completedRepairs } : {}),
     nextOffset: offset,
   };
 }
@@ -8134,6 +8135,9 @@ async function relabelClaudeMemQueueRows(queuePath, queueStatePath = null) {
       state = {};
     }
     state.offset = nextOffset;
+    // Relabeling can shift a pending repair's byte range and change its key.
+    delete state.canonicalHourlyRepairPrefix;
+    delete state.canonicalHourlyRepairs;
     state.updatedAt = new Date().toISOString();
     await fs.writeFile(queueStatePath, JSON.stringify(state), "utf8");
   }

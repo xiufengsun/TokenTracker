@@ -74,6 +74,10 @@ async function* iterateQueueLines(handle, start, end) {
   if (carry.length) yield { bytes: carry, start: lineStart, complete: false };
 }
 
+function localHourlyKey(row) {
+  return JSON.stringify(["hourly", row.source || "", row.model || "", row.hour_start]);
+}
+
 function snapshotKey(bytes) {
   if (!isUtf8(bytes)) return null;
   let row;
@@ -87,7 +91,14 @@ function snapshotKey(bytes) {
   // Preserve unknown control records even when they happen to carry a bucket.
   if (Object.hasOwn(row, "kind")) return null;
   const hourly = hourlyUploadIdentity(row);
-  return hourly?.hourStart ? { key: hourly.key, verifiedAt: null, bucketStart: hourly.hourStart } : null;
+  // Local daily usage retains one row per raw source/model/hour_start.
+  // The upload reader separately picks the winner per worker identity.
+  return hourly?.hourStart ? {
+    key: localHourlyKey(row),
+    uploadKey: hourly.key,
+    verifiedAt: null,
+    bucketStart: hourly.hourStart,
+  } : null;
 }
 
 // A recovery replay groups complete snapshots by UTC day. Equal-day records
@@ -102,7 +113,12 @@ function addReplayRange(ranges, line, snapshot) {
 
 // Caller holds sync.lock. Only rewrite pending snapshots; uploaded history and
 // queue.state.json stay byte-for-byte unchanged across an atomic replacement.
-async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
+async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
+  // An out-of-order repair can already cover rows beyond the ordinary
+  // cursor. Preserve those byte positions until the cursor catches up.
+  for (const entry of Object.values(repairs || {})) {
+    if (entry?.uploadedThrough > offset) offset = entry.uploadedThrough;
+  }
   let input;
   let output;
   let temporary;
@@ -118,6 +134,10 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
       if (boundary[0] !== 10) return unchanged;
     }
     const latest = new Map();
+    // A recovery window can end between two local spellings of one worker
+    // key. Keep both on disk and omit the losing spelling from this replay.
+    const replayWinners = recentFirst ? new Map() : null;
+    const superseded = new Set();
     let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
     for await (const line of iterateQueueLines(input, offset, before.size)) {
@@ -127,6 +147,14 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
       if (ranges && line.complete && !snapshot) ranges = null;
       if (ranges) addReplayRange(ranges, line, snapshot);
       if (snapshot == null) continue;
+      if (replayWinners && snapshot.uploadKey) {
+        const priorKey = replayWinners.get(snapshot.uploadKey);
+        if (priorKey && priorKey !== snapshot.key) {
+          superseded.add(priorKey);
+          superseded.delete(snapshot.key);
+        }
+        replayWinners.set(snapshot.uploadKey, snapshot.key);
+      }
       const previous = latest.get(snapshot.key);
       if (previous) removedRecords += 1;
       // Account truth uses a strictly newer fetch stamp; equal stamps retain
@@ -136,7 +164,10 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
       }
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
-    if (!removedRecords && !reorder) return unchanged;
+    if (!removedRecords && !reorder) {
+      if (superseded.size) unchanged.replay = { superseded, from: offset, end: before.size };
+      return unchanged;
+    }
 
     temporary = `${queuePath}.compact.${crypto.randomUUID()}`;
     output = await fs.open(temporary, "wx", before.mode & 0o777);
@@ -170,7 +201,10 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
     }
     await fs.rename(temporary, queuePath);
     temporary = null;
-    return { compacted: true, removedRecords, pendingBytesBefore, pendingBytesAfter };
+    return {
+      compacted: true, removedRecords, pendingBytesBefore, pendingBytesAfter,
+      ...(superseded.size ? { replay: { superseded, from: offset, end: offset + pendingBytesAfter } } : {}),
+    };
   } catch (error) {
     if (error.code === "ENOENT" && !input && !temporary) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
     throw error;
@@ -181,120 +215,107 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
   }
 }
 
-
-// Prefix rows that share a worker bucket but used different hour_start spellings
-// may have been sent in one pre-canonical request. The worker kept the larger
-// total; the overlay's last row may be a downward correction. Callers must not
-// treat that last row as the stored cloud winner until a later snapshot for
-// the canonical key has been acknowledged.
-async function findConflictingHourlySpellings(queuePath, offset) {
-  const groups = new Map();
-  if (!Number.isSafeInteger(offset) || offset <= 0) return [];
-  let handle;
-  try {
-    handle = await fs.open(queuePath, "r");
-  } catch (error) {
-    if (error?.code === "ENOENT") return [];
-    throw error;
-  }
-  try {
-    const size = (await handle.stat()).size;
-    const end = Math.min(offset, size);
-    if (end <= 0) return [];
-    for await (const line of iterateQueueLines(handle, 0, end)) {
-      if (!line.complete) break;
-      const text = line.bytes.toString("utf8").replace(/\r?\n$/, "");
-      if (!text.trim()) continue;
-      let row;
-      try { row = JSON.parse(text); } catch { continue; }
-      if (!row || typeof row !== "object" || row.kind) continue;
-      const hourly = hourlyUploadIdentity(row);
-      if (!hourly?.hourStart || typeof row.hour_start !== "string") continue;
-      const rec = groups.get(hourly.key) || { key: hourly.key, spellings: new Set(), lastRow: null, lastEnd: 0, hourStart: hourly.hourStart };
-      rec.spellings.add(row.hour_start);
-      rec.lastRow = row;
-      rec.lastEnd = line.start + line.bytes.length;
-      rec.hourStart = hourly.hourStart;
-      groups.set(hourly.key, rec);
-    }
-  } finally {
-    await handle.close();
-  }
-  return [...groups.values()].filter((rec) => rec.spellings.size > 1);
+function parseHourlyLine(bytes) {
+  let row;
+  try { row = JSON.parse(bytes); } catch { return null; }
+  if (row?.kind) return null;
+  const hourly = hourlyUploadIdentity(row);
+  return hourly?.hourStart ? { key: hourly.key, rawHour: row.hour_start } : null;
 }
 
-// Latest canonical snapshot for each conflicting prefix bucket, plus whether
-// a later queue row for that key is still sitting after the cursor. Repairs
-// are sent in the upload request; they are never appended to the local queue.
-async function planCanonicalHourlyRepairs({ queuePath, offset = 0 } = {}) {
-  const conflicts = await findConflictingHourlySpellings(queuePath, offset);
-  if (conflicts.length === 0) return { keys: [], repairs: [], pendingKeys: [] };
-  const wanted = new Map(conflicts.map((rec) => [rec.key, rec]));
-  const pendingLatest = new Map();
-  let size = 0;
+// Only the already-acknowledged legacy prefix can have an unknown cloud
+// winner. Store its last line's { start, end } until the repair is sent.
+// After acknowledgment, { uploadedThrough } holds back covered queue rows.
+// "done" releases the key for ordinary uploads and the account overlay.
+async function discoverCanonicalHourlyRepairs(queuePath, offset, previous) {
+  const repairs = {};
+  if (!Number.isSafeInteger(offset) || offset <= 0) return repairs;
+  const firstSpelling = new Map();
+  let file;
   try {
-    size = (await fs.stat(queuePath)).size;
+    file = await fs.open(queuePath, "r");
+    for await (const line of iterateQueueLines(file, 0, Math.min(offset, (await file.stat()).size))) {
+      if (!line.complete) break;
+      const entry = parseHourlyLine(line.bytes);
+      if (!entry) continue;
+      const { key, rawHour } = entry;
+      if (!firstSpelling.has(key)) firstSpelling.set(key, rawHour);
+      if (!Object.hasOwn(repairs, key) && firstSpelling.get(key) === rawHour) continue;
+      // Older checkpoints also contained ordinary keys. Import only genuine
+      // conflicts. An old "uploaded" marker has no corresponding byte range.
+      repairs[key] = previous?.[key] === "done" || previous?.[key] === "uploaded"
+        ? previous[key] : { start: line.start, end: line.start + line.bytes.length };
+    }
   } catch (error) {
-    if (error?.code === "ENOENT") return { keys: [], repairs: [], pendingKeys: [] };
-    throw error;
+    if (error.code !== "ENOENT") throw error;
+  } finally {
+    await file?.close();
   }
-  if (size > offset) {
-    const handle = await fs.open(queuePath, "r");
+  return repairs;
+}
+
+function hasOpenCanonicalHourlyRepairs(repairs) {
+  return Object.values(repairs || {}).some(entry => entry !== "done");
+}
+
+// Pending entries point into the immutable prefix. Choose their latest
+// complete snapshot after compaction, once per eligible window. Only persist
+// a tail position once the corresponding repair has actually been accepted.
+async function planCanonicalHourlyRepairs(queuePath, offset, size, repairs) {
+  const pending = new Map();
+  const completed = [];
+  for (const [key, entry] of Object.entries(repairs)) {
+    if (entry === "uploaded") pending.set(key, null);
+    else if (entry?.uploadedThrough <= offset) completed.push(key);
+    else if (entry?.start != null) pending.set(key, entry);
+  }
+  if (pending.size && offset < size) {
+    const file = await fs.open(queuePath, "r");
     try {
-      for await (const line of iterateQueueLines(handle, offset, size)) {
+      for await (const line of iterateQueueLines(file, offset, size)) {
         if (!line.complete) break;
-        const text = line.bytes.toString("utf8").replace(/\r?\n$/, "");
-        if (!text.trim()) continue;
-        let row;
-        try { row = JSON.parse(text); } catch { continue; }
-        const hourly = hourlyUploadIdentity(row);
-        if (!hourly || !wanted.has(hourly.key)) continue;
-        pendingLatest.set(hourly.key, row);
+        const entry = parseHourlyLine(line.bytes);
+        if (entry && pending.has(entry.key)) {
+          pending.set(entry.key, { start: line.start, end: line.start + line.bytes.length });
+        }
       }
     } finally {
-      await handle.close();
+      await file.close();
     }
   }
-  const repairs = [];
-  const pendingKeys = [];
-  for (const rec of conflicts) {
-    const pending = pendingLatest.get(rec.key);
-    const sourceRow = pending || rec.lastRow;
-    repairs.push({
-      key: rec.key,
-      row: { ...sourceRow, hour_start: rec.hourStart },
-    });
-    if (pending) pendingKeys.push(rec.key);
+  const send = [];
+  for (const [key, range] of pending) {
+    if (range) send.push({ key, ...range });
+    // Restart between an old cursor write and its separate release write.
+    // An uploaded key with no remaining row needs no additional ingest.
+    else completed.push(key);
   }
-  return { keys: conflicts.map((rec) => rec.key), repairs, pendingKeys };
+  return { send, completed };
 }
 
-function mergeCanonicalHourlyRepairs(existing, keys) {
-  const next = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
-  for (const key of keys) {
-    if (!Object.hasOwn(next, key)) next[key] = "pending";
+// Read just the selected batch. Later windows may choose newer snapshots for
+// repairs that have yet to fit in the request budget.
+async function readHourlyRepairBatch(queuePath, ranges) {
+  const file = await fs.open(queuePath, "r");
+  const rows = [];
+  try {
+    for (const { key, start, end } of ranges) {
+      for await (const line of iterateQueueLines(file, start, end)) {
+        const row = JSON.parse(line.bytes);
+        const hourly = hourlyUploadIdentity(row);
+        if (!line.complete || line.bytes.length !== end - start || hourly?.key !== key) {
+          throw new Error("Queue changed while reading an hourly repair");
+        }
+        rows.push({ ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart });
+      }
+    }
+  } finally {
+    await file.close();
   }
-  return next;
+  return rows;
 }
 
-function releaseCanonicalHourlyRepairs(existing, { ackedKeys = [], pendingKeys = [] } = {}) {
-  const next = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
-  const pending = new Set(pendingKeys);
-  for (const key of ackedKeys) {
-    if (next[key] === "done") continue;
-    next[key] = pending.has(key) ? "uploaded" : "done";
-  }
-  for (const key of Object.keys(next)) {
-    if (next[key] === "uploaded" && !pending.has(key)) next[key] = "done";
-  }
-  return next;
-}
-
-function openCanonicalHourlyRepairs(existing) {
-  if (!existing || typeof existing !== "object" || Array.isArray(existing)) return [];
-  return Object.entries(existing)
-    .filter(([, status]) => status === "pending" || status === "uploaded")
-    .map(([key]) => key);
-}
-
-module.exports = { BACKLOG_BYTES, compactPendingQueue, findConflictingHourlySpellings, hourlyUploadIdentity, iterateQueueLines, mergeCanonicalHourlyRepairs, openCanonicalHourlyRepairs, planCanonicalHourlyRepairs, releaseCanonicalHourlyRepairs, sessionVerificationStamp };
+module.exports = {
+  BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasOpenCanonicalHourlyRepairs,
+  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, readHourlyRepairBatch, sessionVerificationStamp,
+};
