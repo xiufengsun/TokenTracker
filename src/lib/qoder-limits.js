@@ -700,12 +700,27 @@ function parseQoderAccountUsageLog(text, { fallbackObservedAtMs = null } = {}) {
         isQuotaExceeded: usage.isQuotaExceeded,
         totalUsagePercentage: usage.totalUsagePercentage,
         userQuota: usage.userQuota,
-        addOnQuota: usage.addOnQuota,
+        addOnQuota: usage.addOnQuota === "missing" ? null : usage.addOnQuota,
       });
     } catch (_error) {
       continue;
     }
     if (!limits) continue;
+    const plan = limits.primary_window;
+    const org = usage.orgResourcePackage;
+    // Teams logs can have an empty plan bucket and a member cap for shared
+    // credits. Use that cap in the Credits row without borrowing plan expiry.
+    if (usage.userType === "teams" && plan?.limit_credits === 0
+      && plan.used_credits === 0 && plan.remaining_credits === 0
+      && org?.available === true && [org.cap, org.used, org.remaining].every(Number.isFinite)
+      && org.cap > 0 && org.used >= 0 && org.remaining >= 0) {
+      limits.primary_window = normalizeQoderAddOnQuota({
+        total: org.cap,
+        used: org.used,
+        remaining: org.remaining,
+        unit: org.unit,
+      });
+    }
     limits.source = "local-log";
     const timestampMatch = /^\[([^\]]+)\]/.exec(line);
     const lineObservedAtMs = timestampMatch ? Date.parse(timestampMatch[1]) : NaN;

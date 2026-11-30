@@ -305,6 +305,25 @@ test("parseQoderAccountUsageLog maps the 0.4.x desktop account usage summary", (
   assert.equal(parsed.observedAtMs, Date.parse("2026-10-27T23:50:41.656Z"));
 });
 
+test("Qoder Teams log only uses shared credits for an empty plan with a usable member cap", () => {
+  const emptyPlan = { total: 0, used: 0, remaining: 0 };
+  const sharedCredits = { cap: 100, used: 25, remaining: 75, available: true };
+  const parse = (userQuota, orgResourcePackage) => parseQoderAccountUsageLog(JSON.stringify({
+    qoderUsage: { userType: "teams", userQuota, addOnQuota: "missing", orgResourcePackage },
+  })).limits;
+
+  const plan = parse({ total: 200, used: 80, remaining: 120 }, sharedCredits);
+  assert.equal(plan.primary_window.limit_credits, 200);
+  assert.equal(plan.primary_window.remaining_credits, 120);
+
+  for (const org of ["missing", { ...sharedCredits, cap: "missing" },
+    { ...sharedCredits, remaining: null }, { ...sharedCredits, available: false }]) {
+    const result = parse(emptyPlan, org);
+    assert.equal(result.primary_window.limit_credits, 0);
+    assert.equal(result.tertiary_window, undefined);
+  }
+});
+
 test("readQoderLocalQuota reads the modern desktop main.log per edition", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-modern-log-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -577,6 +596,52 @@ test("fetchQoderLimits falls back to a modern desktop main.log", async (t) => {
   assert.equal(result.source, "local-log");
   assert.equal(result.primary_window.remaining_credits, 75);
   assert.equal(readQoderLimitsCache({ home }).primary_window.remaining_credits, 75);
+});
+
+test("fetchQoderLimits reads the Teams member credit cap from main.log (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-teams-log-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const logDir = path.join(home, "Library", "Application Support", "com.qoder.app.stable", "logs", "session");
+  fs.mkdirSync(logDir, { recursive: true });
+  const observedAt = "2026-11-29T10:00:00.000Z";
+  const summary = {
+    qoderUsage: {
+      userType: "teams",
+      usageType: "credits",
+      expiresAt: 1797955200000,
+      totalUsagePercentage: 0,
+      isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: "missing",
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  };
+  fs.writeFileSync(path.join(logDir, "main.log"), `[${observedAt}] [INFO] [AccountUsage] ${JSON.stringify(summary)}\n`);
+
+  const nowMs = Date.parse(observedAt) + 1;
+  const fetchImpl = t.mock.fn(async () => { throw new Error("Unexpected network request."); });
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: {},
+    nowMs,
+    fetchImpl,
+  });
+
+  assert.equal(result.configured, true);
+  assert.equal(result.source, "local-log");
+  assert.equal(result.plan_label, "teams");
+  assert.deepEqual(result.primary_window, {
+    used_percent: (10416 / 50000) * 100,
+    reset_at: null,
+    used_credits: 10416,
+    limit_credits: 50000,
+    remaining_credits: 39584,
+    unit: "credits",
+  });
+  assert.equal(result.tertiary_window, undefined);
+  assert.deepEqual(readQoderLimitsCache({ home, nowMs }).primary_window, result.primary_window);
+  assert.equal(fetchImpl.mock.callCount(), 0);
 });
 
 test("normalizeQoderRpcUsage keeps Qoder's quota-exceeded 0/0 Credits bucket at 0%", () => {
