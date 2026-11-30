@@ -143,12 +143,13 @@ test("reader withholds the delta for a prefix whose timestamp spellings collide 
   assert.equal(delta.before.length, 0, "the colliding 10:00 bucket is not subtracted as 35");
 
   const prefixOffset = JSON.parse(fs.readFileSync(path.join(dir, "queue.state.json"), "utf8")).offset;
-  writeState({ offset: prefixOffset, canonicalHourlyReconcileThrough: fs.statSync(queuePath).size });
+  const collidingKey = require("../src/lib/upload-queue").hourlyUploadIdentity(row("m", "2026-11-30T10:00:00", 40)).key;
+  writeState({ offset: prefixOffset, canonicalHourlyRepairs: { [collidingKey]: "uploaded" } });
   const beforeAck = await readDelta(createPendingUploadReader(), queuePath);
   assert.deepEqual(beforeAck.after.map((r) => [r.model, r.total_tokens]), [["n", 7]]);
-  assert.equal(beforeAck.before.length, 0, "watermark without an ack still withholds the colliding bucket");
+  assert.equal(beforeAck.before.length, 0, "an uploaded repair still withholds the bucket while 40 is pending");
 
-  writeState({ offset: fs.statSync(queuePath).size, canonicalHourlyReconcileThrough: fs.statSync(queuePath).size });
+  writeState({ offset: fs.statSync(queuePath).size, canonicalHourlyRepairs: {} });
   assert.equal(await readDelta(createPendingUploadReader(), queuePath), null);
   fs.appendFileSync(queuePath, JSON.stringify(row("m", "2026-11-30T10:00:00.000000Z", 41)) + "\n");
   const next = await readDelta(createPendingUploadReader(), queuePath);

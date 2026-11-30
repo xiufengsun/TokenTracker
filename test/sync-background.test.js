@@ -975,12 +975,54 @@ test("already-reset official replay publishes recent buckets in its first commun
   });
 });
 
-test("official cutover does not overlay an ambiguous legacy hourly winner as 55", async (t) => {
+
+async function localDailyTotal(tracker, queue, day) {
+  delete require.cache[require.resolve("../src/lib/local-api")];
+  const { createLocalApiHandler } = require("../src/lib/local-api");
+  const { Readable } = require("node:stream");
+  const handler = createLocalApiHandler({ queuePath: queue, trackerDataDir: tracker });
+  const req = Readable.from([]);
+  req.method = "GET";
+  req.url = `/functions/tokentracker-usage-daily?from=${day}&to=${day}&tz=UTC`;
+  req.headers = { host: "localhost" };
+  const chunks = [];
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    writeHead(status) { this.statusCode = status; },
+    end(body) { if (body) chunks.push(body); },
+  };
+  await handler(req, res, new URL(req.url, "http://localhost"));
+  const payload = JSON.parse(chunks.join("") || "{}");
+  const row = (payload.data || []).find((d) => d.day === day);
+  return row?.total_tokens ?? 0;
+}
+
+function officialCutoverFixture() {
   const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  const hourly = (hour_start, total_tokens, model = "m") => ({
+    source: "claude", model, hour_start, input_tokens: total_tokens, total_tokens,
+  });
+  const bucketKey = (r) => {
+    const identity = require("../src/lib/upload-queue").hourlyUploadIdentity(r);
+    return JSON.stringify([identity.hourStart, r.source, r.model]);
+  };
+  const seedOfficialFingerprint = async (tracker) => {
+    const crypto = require("node:crypto");
+    const anon = process.env.TOKENTRACKER_INSFORGE_ANON_KEY || "";
+    const fingerprint = crypto.createHash("sha256").update(`${DEFAULT_BASE_URL}\0${anon}`).digest("hex");
+    await fs.writeFile(path.join(tracker, "runtime-instance.json"), JSON.stringify({ fingerprint }));
+  };
+  return { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint };
+}
+
+test("official cutover does not overlay an ambiguous legacy hourly winner as 55", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
   await withTempSyncEnv(async (home) => {
     process.env.TZ = "Asia/Singapore";
     const tracker = path.join(home, ".tokentracker", "tracker");
     await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
     const opts = ["--auto", "--background", "--publish-account", "--drain"];
     const context = { home, trackerDataDir: tracker, scanSources: [] };
     const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
@@ -990,8 +1032,7 @@ test("official cutover does not overlay an ambiguous legacy hourly winner as 55"
     process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
     process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
     process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
-    const hourly = (hour_start, total_tokens) => ({ source: "claude", model: "m", hour_start, input_tokens: total_tokens, total_tokens });
-    const prior = hourly("2026-11-30T09:00:00.000Z", 100);
+    const prior = hourly("2026-11-29T09:00:00.000Z", 100);
     const first = hourly("2026-11-30T10:00:00Z", 50);
     const correction = hourly("2026-11-30T10:00:00", 35);
     const queue = path.join(tracker, "queue.jsonl");
@@ -1000,12 +1041,6 @@ test("official cutover does not overlay an ambiguous legacy hourly winner as 55"
     const prefixOffset = Buffer.byteLength(prefix);
     await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
 
-    const bucketKey = r => {
-      const identity = require("../src/lib/upload-queue").hourlyUploadIdentity(r);
-      return JSON.stringify([identity.hourStart, r.source, r.model]);
-    };
-    // The old uploader sent 50@Z and 35@offsetless in one request; the worker
-    // kept 50. The 09:00 bucket is an unrelated acknowledged row.
     const cloud = new Map([[bucketKey(prior), 100], [bucketKey(first), 50]]);
     const views = [];
     const viewFor = (delta) => {
@@ -1025,12 +1060,13 @@ test("official cutover does not overlay an ambiguous legacy hourly winner as 55"
         const key = bucketKey(row);
         batch.set(key, Math.max(batch.get(key) ?? 0, row.total_tokens));
       }
-      // Later requests replace the stored row; a single request keeps the max.
       for (const [key, total] of batch) cloud.set(key, total);
       return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
     });
 
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
     await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 90);
     const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
     const before = await createPendingUploadReader().read(queue);
     views.push(viewFor(before.delta));
@@ -1053,6 +1089,183 @@ test("official cutover does not overlay an ambiguous legacy hourly winner as 55"
     assert.equal(cloud.get(bucketKey(first)), 40);
     assert.equal(views.at(-1), 40);
     assert.equal(cloud.get(bucketKey(prior)), 100);
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 90, "repair must not add a locally counted usage row");
+  });
+});
+
+test("a capped community window still withholds 55 until the colliding bucket is acknowledged", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const backlog = Array.from({ length: 2000 }, (_, i) =>
+      hourly(new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(), 1, "backlog-" + i));
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const prefixOffset = Buffer.byteLength(prefix);
+    await fs.writeFile(queue, prefix + backlog.map(r => JSON.stringify(r) + "\n").join(""));
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+    const cloud = new Map([[bucketKey(first), 50]]);
+    const views = [];
+    const viewFor = (delta) => {
+      const key = bucketKey(first);
+      const after = delta?.after?.find(r => bucketKey(r) === key);
+      const before = delta?.before?.find(r => bucketKey(r) === key);
+      if (!after && !before) return cloud.get(key);
+      return (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    };
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      const batch = new Map();
+      for (const row of rows) batch.set(bucketKey(row), Math.max(batch.get(bucketKey(row)) ?? 0, row.total_tokens));
+      for (const [key, total] of batch) cloud.set(key, total);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    const more = Array.from({ length: 3000 }, (_, i) =>
+      hourly(new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString(), 1, "later-" + i));
+    await fs.appendFile(queue, more.map(r => JSON.stringify(r) + "\n").join(""));
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    const mid = await createPendingUploadReader().read(queue);
+    views.push(viewFor(mid.delta));
+    assert.ok(calls[0].some(r => r.total_tokens === 40), "the first window must send the latest colliding snapshot");
+    assert.ok(calls.length <= 10);
+    const midState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.ok(midState.offset < (await fs.stat(queue)).size, "the community cap leaves a pending tail");
+    assert.notEqual(views[0], 55);
+    assert.equal(cloud.get(bucketKey(first)), 40);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    const after = await createPendingUploadReader().read(queue);
+    views.push(viewFor(after.delta));
+    assert.ok(views.every(v => v !== 55));
+    const endState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    if (endState.offset === (await fs.stat(queue)).size) {
+      assert.equal(views.at(-1), 40);
+    }
+    assert.equal(cloud.get(bucketKey(first)), 40);
+  });
+});
+
+test("hourly repairs do not eat an incomplete queue tail or skip it as acknowledged", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const torn = '{"source":"claude","model":"m","hour_start":"2026-11-30T11:00:00Z","total_tok';
+    await fs.writeFile(queue, prefix + torn);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset });
+    const cloud = new Map([[bucketKey(first), 50]]);
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      for (const row of rows) cloud.set(bucketKey(row), row.total_tokens);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    const raw = await fs.readFile(queue, "utf8");
+    assert.ok(raw.endsWith(torn), "the incomplete tail must be preserved");
+    assert.ok(calls.some(batch => batch.some(r => r.total_tokens === 35)));
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, prefixOffset, "the cursor must not advance past a torn line");
+    assert.equal(state.cloudBaselineOffset, prefixOffset);
+    const rest = JSON.stringify(hourly("2026-11-30T11:00:00Z", 9)).slice(torn.length) + "\n" +
+      JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n";
+    await fs.appendFile(queue, rest);
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const mid = await createPendingUploadReader().read(queue);
+    const key = bucketKey(first);
+    const after = mid.delta?.after?.find(r => bucketKey(r) === key);
+    const before = mid.delta?.before?.find(r => bucketKey(r) === key);
+    const view = (!after && !before) ? cloud.get(key) : (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    assert.notEqual(view, 55);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(cloud.get(key), 40);
+    const end = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(end.offset, (await fs.stat(queue)).size);
+  });
+});
+
+test("official cutover reconciles an EOF 50/35 prefix without a pending tail", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    await fs.writeFile(queue, prefix);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset });
+    const cloud = new Map([[bucketKey(first), 50]]);
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      for (const row of rows) cloud.set(bucketKey(row), row.total_tokens);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(calls.length, 1, "the second eligible drain has nothing left to send");
+    assert.deepEqual(calls[0].map(r => r.total_tokens), [35]);
+    assert.equal(cloud.get(bucketKey(first)), 35);
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, prefixOffset);
+    assert.equal(state.cloudBaselineOffset, prefixOffset);
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
+    assert.equal((await fs.readFile(queue, "utf8")), prefix, "the acknowledged prefix is not rewritten");
   });
 });
 

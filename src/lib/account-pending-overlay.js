@@ -57,17 +57,19 @@ function describeUploadState(text) {
   const offset = Number(state?.offset);
   if (!Number.isSafeInteger(offset) || offset < 0) return null;
   const uploadingMs = Date.parse(state.uploadingSince);
-  const reconcileThrough = Number(state.canonicalHourlyReconcileThrough);
+  const repairs = state.canonicalHourlyRepairs && typeof state.canonicalHourlyRepairs === "object" &&
+    !Array.isArray(state.canonicalHourlyRepairs) ? state.canonicalHourlyRepairs : null;
   return {
     offset,
     // A request in flight (or one a dead sync left behind) may have stored
     // rows past the cursor.
     baselineKnown: state.cloudBaselineOffset === offset && !state.uploadingSince,
     uploading: Number.isFinite(uploadingMs) && Date.now() - uploadingMs < UPLOAD_IN_FLIGHT_STALE_MS,
-    // Until a drain passes this watermark, prefix rows that collided under
-    // the worker's canonical key cannot be used as the uploaded "before".
-    canonicalHourlyReconcileThrough: Number.isSafeInteger(reconcileThrough) && reconcileThrough > 0 ? reconcileThrough : null,
-    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null, Number.isSafeInteger(reconcileThrough) ? reconcileThrough : null]),
+    // Null means conflicts have not been discovered yet: withhold every
+    // ambiguous prefix bucket. A present map withholds only the keys still
+    // waiting for a canonical snapshot to leave the pending tail.
+    canonicalHourlyRepairs: repairs,
+    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null, repairs]),
   };
 }
 
@@ -210,16 +212,15 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     if (state.changed?.version !== state.version) {
       const after = [];
       const before = [];
-      const unresolvedSpellings = !Number.isSafeInteger(uploadState.canonicalHourlyReconcileThrough) ||
-        uploadState.offset < uploadState.canonicalHourlyReconcileThrough;
+      const discovered = uploadState.canonicalHourlyRepairs != null;
       for (const [key, entry] of state.pending) {
         if (entry.accountLevel) continue;
         const previous = state.uploaded.get(key);
         // Conflicting pre-canonical spellings make the stored winner
         // unreadable from the last prefix row (the worker kept the max in
-        // one request). Hold the delta until a later canonical snapshot is
-        // acknowledged; the uploader re-sends that snapshot in-window.
-        if (previous?.ambiguousSpellings && unresolvedSpellings) continue;
+        // one request). Hold the delta until a later canonical snapshot has
+        // been ingested and no pending row for that key remains.
+        if (previous?.ambiguousSpellings && (!discovered || (uploadState.canonicalHourlyRepairs[key] && uploadState.canonicalHourlyRepairs[key] !== "done"))) continue;
         if (previous && sameRow(previous.row, entry.row)) continue;
         after.push(entry.row);
         if (previous) before.push(previous.row);

@@ -198,7 +198,10 @@ async function findConflictingHourlySpellings(queuePath, offset) {
     throw error;
   }
   try {
-    for await (const line of iterateQueueLines(handle, 0, offset)) {
+    const size = (await handle.stat()).size;
+    const end = Math.min(offset, size);
+    if (end <= 0) return [];
+    for await (const line of iterateQueueLines(handle, 0, end)) {
       if (!line.complete) break;
       const text = line.bytes.toString("utf8").replace(/\r?\n$/, "");
       if (!text.trim()) continue;
@@ -220,22 +223,19 @@ async function findConflictingHourlySpellings(queuePath, offset) {
   return [...groups.values()].filter((rec) => rec.spellings.size > 1);
 }
 
-// Append a canonical copy of each conflicting prefix bucket that does not
-// already have a pending snapshot, and return the byte offset the drain must
-// pass before the overlay can trust last-write again.
-async function ensureCanonicalHourlyReconcile({ queuePath, offset = 0, existingThrough = null } = {}) {
-  const through = Number(existingThrough);
-  if (Number.isSafeInteger(through) && through > offset) return { appended: 0, through };
-  if (Number.isSafeInteger(through) && through > 0 && offset >= through) return { appended: 0, through };
+// Latest canonical snapshot for each conflicting prefix bucket, plus whether
+// a later queue row for that key is still sitting after the cursor. Repairs
+// are sent in the upload request; they are never appended to the local queue.
+async function planCanonicalHourlyRepairs({ queuePath, offset = 0 } = {}) {
   const conflicts = await findConflictingHourlySpellings(queuePath, offset);
-  if (conflicts.length === 0) return { appended: 0, through: 0 };
+  if (conflicts.length === 0) return { keys: [], repairs: [], pendingKeys: [] };
   const wanted = new Map(conflicts.map((rec) => [rec.key, rec]));
-  let pendingEnd = new Map();
+  const pendingLatest = new Map();
   let size = 0;
   try {
     size = (await fs.stat(queuePath)).size;
   } catch (error) {
-    if (error?.code === "ENOENT") return { appended: 0, through: 0 };
+    if (error?.code === "ENOENT") return { keys: [], repairs: [], pendingKeys: [] };
     throw error;
   }
   if (size > offset) {
@@ -249,28 +249,52 @@ async function ensureCanonicalHourlyReconcile({ queuePath, offset = 0, existingT
         try { row = JSON.parse(text); } catch { continue; }
         const hourly = hourlyUploadIdentity(row);
         if (!hourly || !wanted.has(hourly.key)) continue;
-        pendingEnd.set(hourly.key, line.start + line.bytes.length);
+        pendingLatest.set(hourly.key, row);
       }
     } finally {
       await handle.close();
     }
   }
-  const appends = [];
-  let nextThrough = offset;
+  const repairs = [];
+  const pendingKeys = [];
   for (const rec of conflicts) {
-    const end = pendingEnd.get(rec.key);
-    if (end) {
-      nextThrough = Math.max(nextThrough, end);
-      continue;
-    }
-    appends.push({ ...rec.lastRow, hour_start: rec.hourStart });
+    const pending = pendingLatest.get(rec.key);
+    const sourceRow = pending || rec.lastRow;
+    repairs.push({
+      key: rec.key,
+      row: { ...sourceRow, hour_start: rec.hourStart },
+    });
+    if (pending) pendingKeys.push(rec.key);
   }
-  if (appends.length) {
-    const buf = Buffer.from(appends.map((row) => `${JSON.stringify(row)}\n`).join(""));
-    await fs.appendFile(queuePath, buf);
-    nextThrough = (await fs.stat(queuePath)).size;
-  }
-  return { appended: appends.length, through: nextThrough };
+  return { keys: conflicts.map((rec) => rec.key), repairs, pendingKeys };
 }
 
-module.exports = { BACKLOG_BYTES, compactPendingQueue, ensureCanonicalHourlyReconcile, findConflictingHourlySpellings, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp };
+function mergeCanonicalHourlyRepairs(existing, keys) {
+  const next = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
+  for (const key of keys) {
+    if (!Object.hasOwn(next, key)) next[key] = "pending";
+  }
+  return next;
+}
+
+function releaseCanonicalHourlyRepairs(existing, { ackedKeys = [], pendingKeys = [] } = {}) {
+  const next = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
+  const pending = new Set(pendingKeys);
+  for (const key of ackedKeys) {
+    if (next[key] === "done") continue;
+    next[key] = pending.has(key) ? "uploaded" : "done";
+  }
+  for (const key of Object.keys(next)) {
+    if (next[key] === "uploaded" && !pending.has(key)) next[key] = "done";
+  }
+  return next;
+}
+
+function openCanonicalHourlyRepairs(existing) {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) return [];
+  return Object.entries(existing)
+    .filter(([, status]) => status === "pending" || status === "uploaded")
+    .map(([key]) => key);
+}
+
+module.exports = { BACKLOG_BYTES, compactPendingQueue, findConflictingHourlySpellings, hourlyUploadIdentity, iterateQueueLines, mergeCanonicalHourlyRepairs, openCanonicalHourlyRepairs, planCanonicalHourlyRepairs, releaseCanonicalHourlyRepairs, sessionVerificationStamp };

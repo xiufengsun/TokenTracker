@@ -177,7 +177,7 @@ const {
   recordUploadSuccess,
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
-const { compactPendingQueue, ensureCanonicalHourlyReconcile, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp } = require("../lib/upload-queue");
+const { compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, mergeCanonicalHourlyRepairs, openCanonicalHourlyRepairs, planCanonicalHourlyRepairs, releaseCanonicalHourlyRepairs, sessionVerificationStamp } = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
   batchSize: 200,
@@ -3702,10 +3702,26 @@ async function cmdSync(argv, context = {}) {
     if (uploadEnabled && (opts.auto || opts.publishAccount)) {
       const uploadStateBefore = (await readJson(queueStatePath)) || { offset: 0 };
       const queueSizeBefore = await safeStatSize(queuePath);
-      const pendingBytesBefore = Math.max(
+      let pendingBytesBefore = Math.max(
         0,
         queueSizeBefore - Number(uploadStateBefore.offset || 0),
       );
+      const plannedRepairs = await planCanonicalHourlyRepairs({
+        queuePath,
+        offset: Number(uploadStateBefore.offset || 0),
+      });
+      if (plannedRepairs.keys.length) {
+        uploadStateBefore.canonicalHourlyRepairs = mergeCanonicalHourlyRepairs(
+          uploadStateBefore.canonicalHourlyRepairs,
+          plannedRepairs.keys,
+        );
+        uploadStateBefore.updatedAt = new Date().toISOString();
+        await writeJson(queueStatePath, uploadStateBefore);
+        // Outstanding repairs are upload work even when the cursor is at EOF.
+        if (openCanonicalHourlyRepairs(uploadStateBefore.canonicalHourlyRepairs).length) {
+          pendingBytesBefore = Math.max(pendingBytesBefore, 1);
+        }
+      }
       // Automatic producers honor success and failure deadlines. A verified
       // manual recheck may probe changed membership; the server decides access.
       const bypassSuccessInterval = (!opts.auto && opts.drain) || legacyBaseUrlMigration;
@@ -3748,16 +3764,21 @@ async function cmdSync(argv, context = {}) {
       const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
       await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), recentFirst });
-      const reconcile = await ensureCanonicalHourlyReconcile({
+      const plannedRepairs = await planCanonicalHourlyRepairs({
         queuePath,
         offset: Number(state.offset || 0),
-        existingThrough: state.canonicalHourlyReconcileThrough,
       });
-      if (reconcile.through > 0 && state.canonicalHourlyReconcileThrough !== reconcile.through) {
-        state.canonicalHourlyReconcileThrough = reconcile.through;
+      if (plannedRepairs.keys.length) {
+        state.canonicalHourlyRepairs = mergeCanonicalHourlyRepairs(
+          state.canonicalHourlyRepairs,
+          plannedRepairs.keys,
+        );
         state.updatedAt = new Date().toISOString();
         await writeJson(queueStatePath, state);
       }
+      const sendableRepairs = plannedRepairs.repairs.filter(
+        (repair) => state.canonicalHourlyRepairs?.[repair.key] === "pending",
+      );
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device
@@ -3787,6 +3808,7 @@ async function cmdSync(argv, context = {}) {
             maxDurationMs: UPLOAD_BUDGET_MS,
             mirrorUsageToCloudflare,
             canUpload,
+            hourlyRepairs: sendableRepairs,
           });
         try {
           uploadResult = await drainWithToken(successfulDeviceToken);
@@ -3896,14 +3918,15 @@ async function cmdSync(argv, context = {}) {
     // is local project-usage state, so counting it here creates false backlog
     // and can keep auto retry alive even after cloud sync has drained.
     const pendingBytes = Math.max(0, queueSize - Number(afterState.offset || 0));
+    const pendingHourlyRepairs = openCanonicalHourlyRepairs(afterState.canonicalHourlyRepairs).length > 0;
 
-    if (pendingBytes === 0 && uploadEnabled && canUpload()) {
+    if (pendingBytes === 0 && !pendingHourlyRepairs && uploadEnabled && canUpload()) {
       await finishCloudDeviceUsageReset({ trackerDir, ownerId: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
         baseUrl: runtime.baseUrl, anonKey: runtime.anonKey, deviceToken: runtime.deviceToken,
         deviceId: process.env.TOKENTRACKER_CLOUD_DEVICE_ID });
     }
 
-    if (pendingBytes <= 0 || !canUpload()) {
+    if ((pendingBytes <= 0 && !pendingHourlyRepairs) || !canUpload()) {
       await clearAutoRetry(trackerDir);
     } else if (opts.auto && uploadAttempted && !opts.publishAccount) {
       const retryAtMs = Number(uploadThrottleState?.nextAllowedAtMs || 0);
@@ -4563,7 +4586,7 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true }) {
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, hourlyRepairs = [] }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   let offset = Number(state.offset || 0);
   let inserted = 0;
@@ -4609,26 +4632,49 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     await writeJson(queueStatePath, state);
   };
 
+  const remainingRepairs = [...(Array.isArray(hourlyRepairs) ? hourlyRepairs : [])];
+  const normalizeRepair = (row) => {
+    const hourly = hourlyUploadIdentity(row);
+    if (!hourly) return null;
+    let bucket = { ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart };
+    bucket = require("../lib/local-api").normalizeQueueRow(bucket);
+    if (bucket.backend_usage) {
+      bucket = { ...bucket };
+      delete bucket.backend_usage;
+    }
+    return { key: hourly.key, bucket };
+  };
+
   try {
     for (let batch = 0; batch < batchBudget; batch++) {
       if (Date.now() >= deadline) break;
-      if (offset >= queueSize) {
+      let result;
+      if (remainingRepairs.length) {
+        const buckets = [];
+        for (const repair of remainingRepairs) {
+          const normalized = normalizeRepair(repair.row || repair);
+          if (normalized) buckets.push(normalized.bucket);
+        }
+        remainingRepairs.length = 0;
+        result = { buckets, sessionStates: [], nextOffset: offset };
+      } else if (offset >= queueSize) {
         if (!baselineKnown) {
           baselineKnown = true;
           state.cloudBaselineOffset = offset;
           await writeJson(queueStatePath, state);
         }
         break;
-      }
-      const result = await readQueueBatch(queuePath, offset, limit);
-      // A states-only tail (e.g. a retry batch whose bucket rows already
-      // uploaded) is still a meaningful upload: it advances the canonical
-      // session corrections cloud-side.
-      if (result.buckets.length === 0 && result.sessionStates.length === 0) {
-        // Complete ignored control/malformed rows need no cloud request, but
-        // must not leave a permanent pending tail. Incomplete bytes stay put.
-        if (result.nextOffset > offset) await commitOffset(result.nextOffset);
-        break;
+      } else {
+        result = await readQueueBatch(queuePath, offset, limit);
+        // A states-only tail (e.g. a retry batch whose bucket rows already
+        // uploaded) is still a meaningful upload: it advances the canonical
+        // session corrections cloud-side.
+        if (result.buckets.length === 0 && result.sessionStates.length === 0) {
+          // Complete ignored control/malformed rows need no cloud request, but
+          // must not leave a permanent pending tail. Incomplete bytes stay put.
+          if (result.nextOffset > offset) await commitOffset(result.nextOffset);
+          break;
+        }
       }
 
       const root = baseUrl.replace(/\/$/, "");
@@ -4709,7 +4755,16 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       skipped += Number(data?.skipped || 0);
       batches += 1;
 
+      const ackedKeys = result.buckets.map((bucket) => hourlyUploadIdentity(bucket)?.key).filter(Boolean);
       await commitOffset(result.nextOffset);
+      if (state.canonicalHourlyRepairs || ackedKeys.length) {
+        const planned = await planCanonicalHourlyRepairs({ queuePath, offset });
+        state.canonicalHourlyRepairs = releaseCanonicalHourlyRepairs(state.canonicalHourlyRepairs, {
+          ackedKeys,
+          pendingKeys: planned.pendingKeys,
+        });
+        await writeJson(queueStatePath, state);
+      }
     }
   } catch (error) {
     if (state.uploadingSince) {
