@@ -38,6 +38,7 @@ final class ServerManager: ObservableObject {
     private enum LaunchKind {
         case embedded
         case fallback
+        case external
     }
 
     // MARK: - Lifecycle
@@ -49,6 +50,12 @@ final class ServerManager: ObservableObject {
         guard !NativeQAProfile.isQABuild else { fatalError("Native QA cannot launch or replace a server") }
         if let process = serverProcess, process.isRunning,
            await APIClient.shared.checkServerHealth() {
+            status = .running
+            return
+        }
+        // A system-CA restart may have adopted a standalone CLI. Revalidate it
+        // on wake instead of running stale-server cleanup against that process.
+        if launchKind == .external, await APIClient.shared.isHealthyTokenTrackerServer() {
             status = .running
             return
         }
@@ -111,7 +118,7 @@ final class ServerManager: ObservableObject {
         // Snapshot before SIGTERM: a proxy child may be reparented after the
         // parent exits, so later ppid walks would no longer reach ownedPid.
         let ownedListeners = Set(
-            listeningPids(on: Constants.serverPort).filter { isProcess($0, ownedBy: ownedPid) } + [ownedPid]
+            listeningLoopbackPids(on: Constants.serverPort).filter { isProcess($0, ownedBy: ownedPid) } + [ownedPid]
         )
         healthCheckTask?.cancel()
         healthCheckTask = nil
@@ -129,32 +136,33 @@ final class ServerManager: ObservableObject {
         // Stop only the listeners we already owned; never a standalone CLI
         // that bound the port while the old server was draining.
         await terminateRecordedListeners(ownedListeners, on: Constants.serverPort)
-        if listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
+        if listeningLoopbackPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
             // SIGTERM was not enough; do not keep serving with the old CA setting.
-            for pid in listeningPids(on: Constants.serverPort) where ownedListeners.contains(pid) {
+            for pid in listeningLoopbackPids(on: Constants.serverPort) where ownedListeners.contains(pid) {
                 kill(pid, SIGKILL)
             }
             await waitForRecordedListenersToExit(ownedListeners, on: Constants.serverPort, timeout: 1)
         }
-        if listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
+        if listeningLoopbackPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
             status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
             return false
         }
 
-        if hasListener(on: Constants.serverPort) {
-            return await attachToExternalTokenTrackerIfHealthy()
-        }
-
+        // Do not preflight lsof across all interfaces: a LAN-only listener
+        // can coexist with 127.0.0.1. Let the loopback --no-replace bind decide.
         status = .starting
         launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath, replaceExisting: false)
-        let started = await waitForServer(timeout: 15)
-        if started, !listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
+        let launchedPid = serverProcess?.processIdentifier
+        let healthy = await waitForHealthyTokenTracker(timeout: 15)
+        let listenerIsOurs = launchedPid.map { owned in
+            serverProcess?.isRunning == true
+                && listeningLoopbackPids(on: Constants.serverPort).contains(where: { isProcess($0, ownedBy: owned) })
+        } ?? false
+        if healthy, listenerIsOurs {
             status = .running
             startHealthCheckLoop(ownership: .ownedProcess)
             return true
         }
-        // The replacement may have exited on EADDRINUSE after a standalone
-        // CLI bound the port; attach to that CLI if it is a healthy TokenTracker.
         if await attachToExternalTokenTrackerIfHealthy() {
             return true
         }
@@ -163,11 +171,20 @@ final class ServerManager: ObservableObject {
     }
 
     private func attachToExternalTokenTrackerIfHealthy() async -> Bool {
-        guard hasListener(on: Constants.serverPort),
-              await APIClient.shared.isHealthyTokenTrackerServer() else { return false }
+        guard await APIClient.shared.isHealthyTokenTrackerServer() else { return false }
         status = .running
+        launchKind = .external
         startHealthCheckLoop(ownership: .externalProcess)
         return true
+    }
+
+    private func waitForHealthyTokenTracker(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await APIClient.shared.isHealthyTokenTrackerServer() { return true }
+            try? await Task.sleep(nanoseconds: 200 * 1_000_000)
+        }
+        return false
     }
 
     private func waitForProcessToExit(_ process: Process, timeout: TimeInterval) async {
@@ -181,7 +198,7 @@ final class ServerManager: ObservableObject {
     /// on the dashboard port. Unrelated TokenTracker processes are ignored.
     private func terminateRecordedListeners(_ ownedPids: Set<Int32>, on port: Int) async {
         var signalled = false
-        for pid in listeningPids(on: port) where ownedPids.contains(pid) {
+        for pid in listeningLoopbackPids(on: port) where ownedPids.contains(pid) {
             if kill(pid, SIGTERM) == 0 { signalled = true }
         }
         if signalled {
@@ -191,17 +208,14 @@ final class ServerManager: ObservableObject {
 
     private func waitForRecordedListenersToExit(_ ownedPids: Set<Int32>, on port: Int, timeout: TimeInterval) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline, listeningPids(on: port).contains(where: { ownedPids.contains($0) }) {
+        while Date() < deadline, listeningLoopbackPids(on: port).contains(where: { ownedPids.contains($0) }) {
             try? await Task.sleep(nanoseconds: 50 * 1_000_000)
         }
     }
 
-    private func hasListener(on port: Int) -> Bool {
-        !listeningPids(on: port).isEmpty
-    }
 
-    private func listeningPids(on port: Int) -> [Int32] {
-        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp:\(port)", "-sTCP:LISTEN"]) else {
+    private func listeningLoopbackPids(on port: Int) -> [Int32] {
+        guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp:127.0.0.1:\(port)", "-sTCP:LISTEN"]) else {
             return []
         }
         let ownPid = ProcessInfo.processInfo.processIdentifier

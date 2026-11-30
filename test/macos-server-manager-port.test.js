@@ -125,6 +125,26 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   );
   assert.match(
     restart,
+    /waitForHealthyTokenTracker/,
+    "owned restart success must wait for local-auth, not a generic HTTP 200",
+  );
+  assert.match(
+    restart,
+    /listenerIsOurs/,
+    "owned status is only assigned when the replacement holds the loopback socket",
+  );
+  assert.match(
+    source,
+    /launchKind == \.external, await APIClient\.shared\.isHealthyTokenTrackerServer/,
+    "wake must revalidate an adopted CLI instead of evicting it",
+  );
+  assert.match(
+    source,
+    /tcp:127\.0\.0\.1:\\\(port\)/,
+    "restart listener checks are limited to the loopback address TokenTracker binds",
+  );
+  assert.match(
+    restart,
     /kill\(pid, SIGKILL\)/,
     "a surviving owned listener must be killed rather than kept with the old CA setting",
   );
