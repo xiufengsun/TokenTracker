@@ -176,6 +176,8 @@ async function withTempSyncEnv(fn) {
     CODE_HOME: process.env.CODE_HOME,
     TOKENTRACKER_ACODE_HOME: process.env.TOKENTRACKER_ACODE_HOME,
     GEMINI_HOME: process.env.GEMINI_HOME,
+    KIMI_HOME: process.env.KIMI_HOME,
+    KIMI_CODE_HOME: process.env.KIMI_CODE_HOME,
     OPENCODE_HOME: process.env.OPENCODE_HOME,
     XDG_DATA_HOME: process.env.XDG_DATA_HOME,
     TOKENTRACKER_REASONIX_HOME: process.env.TOKENTRACKER_REASONIX_HOME,
@@ -204,6 +206,8 @@ async function withTempSyncEnv(fn) {
     process.env.CODE_HOME = path.join(home, ".code");
     process.env.TOKENTRACKER_ACODE_HOME = path.join(home, ".acode");
     process.env.GEMINI_HOME = path.join(home, ".gemini");
+    process.env.KIMI_HOME = path.join(home, ".kimi");
+    process.env.KIMI_CODE_HOME = path.join(home, ".kimi-code");
     process.env.OPENCODE_HOME = path.join(home, ".opencode");
     process.env.XDG_DATA_HOME = path.join(home, ".local", "share");
     process.env.TOKENTRACKER_OPENCLAW_HOME = path.join(home, ".openclaw");
@@ -1355,11 +1359,12 @@ async function withSlowRecovery(t, msPerRead, run) {
       }
       return handle;
     });
-    const sync = async () => {
+    const sync = async (fullScanSources) => {
       now = realNow();
       await write("upload.throttle.json", {});
-      await cmdSync(["--auto", "--background", "--publish-account", "--drain"],
-        { home, trackerDataDir: tracker, scanSources: [] });
+      const flags = fullScanSources ? [] : ["--auto", "--background"];
+      await cmdSync([...flags, "--publish-account", "--drain"],
+        { home, trackerDataDir: tracker, scanSources: fullScanSources || [] });
     };
     const stateOf = async () => JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
     await run({ hourly, queue, write, sent, sync, stateOf });
@@ -1417,8 +1422,11 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
 test("recent-first recovery delivers an alternate spelling across a backlog of unique models",
   t => checkSameDayRecovery(t, false));
 
-async function replayAfterRejectedCompact(t, resumeAfterPrefix) {
+async function replayAfterRejectedCompact(t, resumeAfterPrefix, repairKimi = false) {
   await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    // This installation already ran the older full-scan migrations, including
+    // the Claude rebuild and the conversation-count cursor reset.
+    if (repairKimi) await sync([]);
     const line = row => JSON.stringify(row) + "\n";
     const repair = total => hourly("2026-11-30T10:00:00", total);
     const ordinary = (total, zone = "Z") => hourly("2026-11-29T08:00:00" + zone, total, "other");
@@ -1443,7 +1451,23 @@ async function replayAfterRejectedCompact(t, resumeAfterPrefix) {
     // An erased cursor can replay from zero or have already advanced over
     // the legacy 50/35 prefix. In both cases the acknowledged 70 is pending.
     await write("queue.state.json", { offset: resumeAfterPrefix ? Buffer.byteLength(history) : 0 });
-    await sync();
+    if (repairKimi) {
+      const wire = path.join(process.env.KIMI_CODE_HOME, "sessions", "workspace", "session", "agents", "main", "wire.jsonl");
+      const time = Date.UTC(2026, 9, 15);
+      await fs.mkdir(path.dirname(wire), { recursive: true });
+      await fs.writeFile(wire, [
+        { type: "profile.bind", modelAlias: "kimi-code/k3-256k", time },
+        { type: "context.append_loop_event", time, event: { type: "step.end", uuid: "first",
+          usage: { inputOther: 100, inputCacheRead: 80, inputCacheCreation: 0, output: 20 } } },
+      ].map(line).join(""));
+      await fs.appendFile(queue, line({ source: "kimi", model: "kimi-for-coding", hour_start: new Date(time).toISOString(),
+        input_tokens: 100, cached_input_tokens: 80, output_tokens: 20, total_tokens: 200 }));
+      await sync(["kimi", "kimi-code"]);
+      const kimi = (await fs.readFile(queue, "utf8")).trimEnd().split("\n").map(JSON.parse).filter(row => row.source === "kimi");
+      assert.deepEqual(kimi.map(row => [row.model, row.total_tokens]), [["kimi-for-coding", 0], ["k3-256k", 200]]);
+    } else {
+      await sync();
+    }
     assert.equal(sent.length, 10);
     if (resumeAfterPrefix) {
       assert.deepEqual(sent[0], [40]);
@@ -1462,6 +1486,10 @@ test("an erased cursor replays the first upload slot discarded by a retained wat
   t => replayAfterRejectedCompact(t, false));
 test("a resumed erased cursor sends its repair then the winner displaced by a retained watermark",
   t => replayAfterRejectedCompact(t, true));
+test("a full sync with a Kimi correction preserves the first upload slot at offset zero",
+  t => replayAfterRejectedCompact(t, false, true));
+test("a full sync with a Kimi correction preserves the first upload slot after the 50/35 prefix",
+  t => replayAfterRejectedCompact(t, true, true));
 
 test("recent-first recovery replans a queue replaced between repair validation and compact-open", async t => {
   const crypto = require("node:crypto");
@@ -1522,6 +1550,85 @@ test("recent-first recovery replans a queue replaced between repair validation a
     assert.equal(cloud + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
   });
 });
+
+async function replaceAcknowledgedQueueAtBatchRead(t, duringScan) {
+  const { hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const key = hourlyUploadIdentity(repair(40)).key;
+    const prefix = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const offset = Buffer.byteLength(prefix);
+    const gap = line(hourly("2026-12-01T08:00:00Z", 1, "gap"));
+    const tail = line(hourly("2026-11-29T08:00:00Z", 2, "end"));
+    const ordered = total => prefix + gap + line(repair(total)) + tail;
+    const beforeForty = duringScan ? prefix + gap : prefix + tail + gap;
+    await fs.writeFile(queue, beforeForty + line(repair(40)) + (duringScan ? tail : ""));
+    const replacement = queue + ".replacement";
+    await fs.writeFile(replacement, ordered(42));
+    assert.equal(Buffer.byteLength(prefix + gap + line(repair(42))), 414);
+    assert.equal((await fs.stat(queue)).size, 518);
+    assert.equal((await fs.stat(replacement)).size, 518);
+    const fingerprint = require("node:crypto").createHash("sha256").update(line(repair(40))).digest("hex");
+    await write("queue.state.json", { offset, canonicalHourlyRepairPrefix: offset,
+      canonicalHourlyRepairs: { [key]: { uploadedThrough: Buffer.byteLength(beforeForty + line(repair(40))), fingerprint } } });
+
+    const initialId = await queueFileIdentity(queue);
+    const replacementId = await queueFileIdentity(replacement);
+    const rename = fs.rename;
+    let verified = false;
+    let compacted = false;
+    let replaced = false;
+    t.mock.method(fs, "rename", async (from, to) => {
+      await rename(from, to);
+      if (to === queue) compacted = true;
+      if (to === path.join(path.dirname(queue), "queue.state.json")) {
+        const state = await stateOf();
+        if (state.canonicalHourlyRepairs[key]?.fingerprint === fingerprint) {
+          assert.notEqual(state.canonicalHourlyRepairFileId, replacementId);
+          if (state.canonicalHourlyRepairFileId === initialId) verified = true;
+        }
+      }
+    });
+    const replace = async () => {
+      assert.equal(await fs.readFile(queue, "utf8"), ordered(40));
+      await rename(replacement, queue);
+      replaced = true;
+    };
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      if (file === queue && compacted && !replaced) await replace();
+      const handle = await open(file, ...args);
+      if (file === queue && duringScan && verified && !replaced) {
+        const read = handle.read.bind(handle);
+        handle.read = async (...args) => {
+          if (args[3] === offset && !replaced) await replace();
+          return read(...args);
+        };
+      }
+      return handle;
+    });
+
+    await sync();
+    assert.ok(replaced);
+    assert.equal(compacted, !duringScan);
+    assert.deepEqual(sent, [[42], [1, 2]]);
+    const state = await stateOf();
+    assert.equal(state.canonicalHourlyRepairs[key], "done");
+    assert.equal(state.canonicalHourlyRepairFileId, replacementId);
+    assert.equal(state.offset, 518);
+    assert.equal(state.cloudBaselineOffset, state.offset);
+    await fs.appendFile(queue, line(repair(45)));
+    const { delta } = await createPendingUploadReader().read(queue);
+    assert.equal(sent[0][0] + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
+  });
+}
+
+test("a replacement just before the batch reader opens the compacted queue sends 42 and displays 45",
+  t => replaceAcknowledgedQueueAtBatchRead(t, false));
+test("a replacement during a compact scan with no rewrite sends 42 and displays 45",
+  t => replaceAcknowledgedQueueAtBatchRead(t, true));
 
 test("local daily usage keeps both raw spellings after compaction moves their upload winner", async () => {
   const { hourly } = officialCutoverFixture();

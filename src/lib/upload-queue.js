@@ -132,7 +132,8 @@ function addReplayRange(ranges, line, snapshot) {
 // Caller holds sync.lock. Recent-first recovery reorders the full pending
 // range and receives the new positions of its repair lines. Other callers
 // preserve the bytes through the last outstanding acknowledgment.
-async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepairs = [], expectedFileId, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
+async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepairs = [], expectedFileId,
+  recentFirst = false, preserveFirstUploadSlot = recentFirst, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
   let input;
   let output;
   let temporary;
@@ -161,9 +162,9 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     const latest = new Map();
     // A recovery window can end between two local spellings of one worker
     // key. Keep both on disk and omit the losing spelling from this replay.
-    const replayWinners = recentFirst ? new Map() : null;
-    const winnerRanges = recentFirst ? new Map() : null;
-    const firstUploadSlot = recentFirst ? new Map() : null;
+    const replayWinners = preserveFirstUploadSlot ? new Map() : null;
+    const winnerRanges = preserveFirstUploadSlot ? new Map() : null;
+    const firstUploadSlot = preserveFirstUploadSlot ? new Map() : null;
     const superseded = new Set();
     let ranges = recentFirst ? [] : null;
     let removedRecords = 0;
@@ -202,7 +203,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
     if (!removedRecords && !reorder) {
-      if (recentFirst) unchanged.replay = { superseded, winners: winnerRanges, from: offset, end: size };
+      if (recentFirst) unchanged.replay = { fileId: previousFileId, superseded, winners: winnerRanges, from: offset, end: size };
       return unchanged;
     }
     // A later raw row or a retained local-only watermark can discard the
@@ -271,7 +272,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepa
     temporary = null;
     return {
       compacted: true, previousFileId, fileId, removedRecords, pendingBytesBefore, pendingBytesAfter,
-      ...(recentFirst ? { repairPositions, replay: { superseded, winners: winnerRanges, from: offset, end: offset + pendingBytesAfter } } : {}),
+      ...(recentFirst ? { repairPositions, replay: { fileId, superseded, winners: winnerRanges, from: offset, end: offset + pendingBytesAfter } } : {}),
     };
   } catch (error) {
     if (error.code === "ENOENT" && !input && !temporary && expectedFileId == null) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
@@ -460,10 +461,9 @@ async function discoverCanonicalHourlyRepairs(queuePath, state) {
   return repairs;
 }
 
-// Keep scan progress separate from the acknowledged cursor and repair map.
-// Appends extend the scan. An atomic queue replacement invalidates tail
-// positions, so start again from the immutable acknowledged prefix.
-async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
+// The identity, size and bytes must all come from the same opened file,
+// including when another writer replaces the path between planning and upload.
+async function withQueueFile(queuePath, read) {
   let file;
   try {
     file = await fs.open(queuePath, "r");
@@ -471,14 +471,19 @@ async function planCanonicalHourlyRepairs(queuePath, state, size, deadline) {
     if (error.code !== "ENOENT") throw error;
   }
   try {
-    // Fingerprints, saved positions and the winner scan all refer to this
-    // opened file even if another writer replaces the path during planning.
     const stat = await file?.stat({ bigint: true });
     const identity = stat ? queueFileIdentityFromStat(stat) : null;
-    return await planHourlyRepairsForFile(file, state, identity, Math.min(size, Number(stat?.size ?? 0)), deadline);
+    return await read(file, identity, stat?.isFile() ? Number(stat.size) : 0);
   } finally {
     await file?.close();
   }
+}
+
+// Appends extend the scan. After replacement, plan from the acknowledged
+// cursor and verify outstanding repair positions against the opened file.
+function planCanonicalHourlyRepairs(queuePath, state, deadline) {
+  return withQueueFile(queuePath, (file, identity, size) =>
+    planHourlyRepairsForFile(file, state, identity, size, deadline));
 }
 
 async function planHourlyRepairsForFile(file, state, identity, size, deadline) {
@@ -525,30 +530,22 @@ async function planHourlyRepairsForFile(file, state, identity, size, deadline) {
     // An uploaded key with no remaining row needs no additional ingest.
     else completed.push(key);
   }
-  return { send, completed, checkpoint, fileId: identity };
+  return { send, completed, checkpoint, fileId: identity, size };
 }
 
 // Read just the selected batch. Later windows may choose newer snapshots for
 // repairs that have yet to fit in the request budget.
-async function readHourlyRepairBatch(queuePath, ranges) {
-  const file = await fs.open(queuePath, "r");
+async function readHourlyRepairBatch(file, ranges) {
   const rows = [];
-  try {
-    for (const { key, start, end } of ranges) {
-      for await (const line of iterateQueueLines(file, start, end)) {
-        const row = JSON.parse(line.bytes);
-        const hourly = hourlyUploadIdentity(row);
-        if (!line.complete || line.bytes.length !== end - start || hourly?.key !== key) {
-          throw new Error("Queue changed while reading an hourly repair");
-        }
-        rows.push({
-          ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart,
-          fingerprint: hourlyRepairLineFingerprint(line.bytes),
-        });
-      }
-    }
-  } finally {
-    await file.close();
+  for (const range of ranges) {
+    const bytes = await readQueueLine(file, range);
+    const row = JSON.parse(bytes);
+    const hourly = hourlyUploadIdentity(row);
+    if (hourly?.key !== range.key) throw new Error("Queue changed while reading an hourly repair");
+    rows.push({
+      ...row, source: hourly.source, model: hourly.model, hour_start: hourly.hourStart,
+      fingerprint: hourlyRepairLineFingerprint(bytes),
+    });
   }
   return rows;
 }
@@ -556,5 +553,5 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   hourlyUploadIdentity, isSupersededHourlySnapshot, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
-  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, withQueueFile,
 };

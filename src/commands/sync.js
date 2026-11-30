@@ -181,7 +181,7 @@ const {
   compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   prepareRecentFirstQueue,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
-  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, withQueueFile,
 } = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
@@ -3624,7 +3624,9 @@ async function cmdSync(argv, context = {}) {
     }
     if (cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction) {
       const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactQueuePreservingRepairs(queuePath, queueStatePath, state, 0);
+      // A recent-first drain may follow. Keep its earliest eligible slot
+      // when a Kimi correction or a retained watermark discards a snapshot.
+      await compactQueuePreservingRepairs(queuePath, queueStatePath, state, { minPendingBytes: 0, preserveFirstUploadSlot: true });
       cursors.migrations[KIMI_MODEL_REPAIR_KEY].pendingCompaction = false;
       await cursorStore.commit(cursors);
     }
@@ -4572,9 +4574,9 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
-async function compactQueuePreservingRepairs(queuePath, queueStatePath, state, minPendingBytes) {
+async function compactQueuePreservingRepairs(queuePath, queueStatePath, state, options) {
   const compact = await compactPendingQueue({
-    queuePath, offset: Number(state.offset || 0), repairs: state.canonicalHourlyRepairs, minPendingBytes,
+    queuePath, offset: Number(state.offset || 0), repairs: state.canonicalHourlyRepairs, ...options,
   });
   // The prefix through the last repair was copied byte-for-byte. Carry its
   // verification forward only if the input itself was the verified file.
@@ -4608,7 +4610,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let requestSignal = null;
   const resultSoFar = () => ({ inserted, skipped, batches, ...(cloudAccess?.next_allowed_at ? { cloudAccess } : {}) });
 
-  let queueSize = await safeStatSize(queuePath);
+  let queueSize;
   const limit = Math.min(Math.max(1, Math.floor(Number(batchSize || 200))), MAX_INGEST_BUCKETS);
 
   // The account view adds the rows past the cursor to the cloud aggregate
@@ -4641,78 +4643,65 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   };
 
   const repairs = state.canonicalHourlyRepairs;
-  let plan;
-  for (;;) {
-    const previousFileId = state.canonicalHourlyRepairFileId;
-    plan = await planCanonicalHourlyRepairs(queuePath, state, queueSize, deadline);
-    if (plan.checkpoint) state.canonicalHourlyRepairScan = plan.checkpoint;
-    // Verifying a replacement may consume the entire window, including when
-    // every fingerprint matched and there was no repair scan to checkpoint.
-    if (plan.checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
-      await writeJson(queueStatePath, state);
-    }
-    if (plan.paused) return resultSoFar();
-    if (!plan.send.length) delete state.canonicalHourlyRepairScan;
-    if (!recentFirst || replay || offset >= queueSize) break;
+  const useRecentFirst = recentFirst || Boolean(replay);
+  const preparePlan = async () => {
+    while (Date.now() < deadline) {
+      const previousFileId = state.canonicalHourlyRepairFileId;
+      const plan = await planCanonicalHourlyRepairs(queuePath, state, deadline);
+      if (plan.checkpoint) state.canonicalHourlyRepairScan = plan.checkpoint;
+      // Verification can consume the window even when all fingerprints match.
+      if (plan.checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
+        await writeJson(queueStatePath, state);
+      }
+      if (plan.paused) return;
+      if (!plan.send.length) delete state.canonicalHourlyRepairScan;
+      queueSize = plan.size;
+      if (replay && replay.fileId !== plan.fileId) replay = null;
+      if (!useRecentFirst || replay || offset >= queueSize) return plan;
 
-    const preparationStart = Date.now();
-    const compact = await prepareRecentFirstQueue(queuePath, state, plan.send, plan.fileId);
-    if (compact.inputChanged) {
-      // Keep the old identity on its fingerprints. Replan against the new
-      // file before relocating any rows or acting on a completed repair.
-      if (Date.now() >= deadline) return resultSoFar();
-      queueSize = await safeStatSize(queuePath);
-      continue;
+      const preparationStart = Date.now();
+      const compact = await prepareRecentFirstQueue(queuePath, state, plan.send, plan.fileId);
+      if (compact.inputChanged) continue;
+      replay = compact.replay;
+      if (replay) queueSize = replay.end;
+      if (compact.compacted) {
+        plan.fileId = compact.fileId;
+        await writeJson(queueStatePath, state);
+      }
+      // Rewriting the pending queue consumes no upload budget.
+      deadline += Date.now() - preparationStart;
+      return plan;
     }
-    replay = compact.replay;
-    if (replay) queueSize = replay.end;
-    if (compact.compacted) await writeJson(queueStatePath, state);
-    // Rewriting the pending queue consumes no upload budget.
-    deadline += Date.now() - preparationStart;
-    break;
-  }
-  const { send, completed } = plan;
-  if (completed.length) {
-    for (const key of completed) repairs[key] = "done";
-    await commitOffset(offset);
-  }
+  };
+  let plan = await preparePlan();
   let sentRepairs = 0;
 
   try {
-    for (let batch = 0; batch < batchBudget; batch++) {
-      if (Date.now() >= deadline) break;
-      let result;
-      const repairBatch = send.slice(sentRepairs, sentRepairs + limit);
-      if (repairBatch.length) {
-        const rows = await readHourlyRepairBatch(queuePath, repairBatch);
-        const repairFingerprints = {};
-        const buckets = rows.map((row, i) => {
-          const { fingerprint, ...rest } = row;
-          repairFingerprints[repairBatch[i].key] = fingerprint;
-          return normalizeUploadBucket(rest);
-        });
-        result = { buckets, sessionStates: [], nextOffset: offset, repairFingerprints };
-      } else if (offset >= queueSize) {
-        if (!baselineKnown) {
-          baselineKnown = true;
-          state.cloudBaselineOffset = offset;
-          await writeJson(queueStatePath, state);
+    while (plan && batches < batchBudget && Date.now() < deadline) {
+      const repairBatch = plan.send.slice(sentRepairs, sentRepairs + limit);
+      const result = await readQueueBatch(queuePath, offset, limit, repairs, replay, {
+        expectedFileId: plan.fileId, repairBatch, end: queueSize,
+      });
+      if (result.inputChanged) {
+        // Only the planner can verify fingerprints against a replacement.
+        // Restart at the committed cursor with the remaining request budget.
+        replay = null;
+        sentRepairs = 0;
+        plan = await preparePlan();
+        continue;
+      }
+      if (plan.completed.length) {
+        for (const key of plan.completed) repairs[key] = "done";
+        plan.completed = [];
+        await commitOffset(offset);
+      }
+      if (result.buckets.length === 0 && result.sessionStates.length === 0) {
+        // Complete ignored rows can advance locally. Incomplete bytes stay put.
+        if (result.nextOffset > offset || (!baselineKnown && offset >= queueSize)) {
+          for (const key of result.completedRepairs || []) repairs[key] = "done";
+          await commitOffset(result.nextOffset);
         }
         break;
-      } else {
-        result = await readQueueBatch(queuePath, offset, limit, repairs, replay);
-        // A states-only tail (e.g. a retry batch whose bucket rows already
-        // uploaded) is still a meaningful upload: it advances the canonical
-        // session corrections cloud-side.
-        if (result.buckets.length === 0 && result.sessionStates.length === 0) {
-          // Complete ignored control/malformed rows need no cloud request, but
-          // must not leave a permanent pending tail. Incomplete bytes stay put.
-          if (result.nextOffset > offset) {
-            for (const key of result.completedRepairs || []) repairs[key] = "done";
-            await commitOffset(result.nextOffset);
-          }
-          break;
-        }
       }
 
       const root = baseUrl.replace(/\/$/, "");
@@ -4802,7 +4791,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       }
       for (const key of result.completedRepairs || []) repairs[key] = "done";
       sentRepairs += repairBatch.length;
-      if (sentRepairs === send.length) delete state.canonicalHourlyRepairScan;
+      if (sentRepairs === plan.send.length) delete state.canonicalHourlyRepairScan;
       await commitOffset(result.nextOffset);
     }
   } catch (error) {
@@ -4853,40 +4842,46 @@ function normalizeUploadBucket(bucket) {
   return bucket;
 }
 
-async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay) {
-  const st = await fs.stat(queuePath).catch(() => null);
-  if (!st || !st.isFile()) return { buckets: [], sessionStates: [], nextOffset: startOffset };
-  if (startOffset >= st.size) return { buckets: [], sessionStates: [], nextOffset: startOffset };
+function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay,
+  { expectedFileId = replay?.fileId, repairBatch, end = Infinity } = {}) {
+  return withQueueFile(queuePath, async (handle, fileId, size) => {
+    if (expectedFileId !== undefined && expectedFileId !== fileId) return { inputChanged: true };
+    if (repairBatch?.length) {
+      const rows = await readHourlyRepairBatch(handle, repairBatch);
+      const repairFingerprints = {};
+      const buckets = rows.map(({ fingerprint, ...row }, i) => {
+        repairFingerprints[repairBatch[i].key] = fingerprint;
+        return normalizeUploadBucket(row);
+      });
+      return { buckets, sessionStates: [], nextOffset: startOffset, repairFingerprints };
+    }
 
-  const handle = await fs.open(queuePath, "r");
-
-  const bucketMap = new Map();
-  const completedRepairs = [];
-  // Account session states (kind: "account_session_state") are queue
-  // control records, not usage rows: collect them separately so they ride
-  // the same upload (after the bucket rows in file order) without entering
-  // the bucket stream. Keyed by (source, session_id), use the strictly newer
-  // snapshot_verified_at and retain the first row on ties, matching account
-  // truth even after a clock rollback. Only one observation per session may
-  // reach the ingest batch (duplicates would affect one ON CONFLICT row twice).
-  // snapshot_verified_at rides along verbatim from the ORIGINAL fetch, so a
-  // transport retry never fakes logical freshness.
-  //
-  // Batching: session-state records count toward the SAME per-batch record
-  // cap (maxBuckets) as bucket rows. The ingest edge rejects a request with
-  // more than 500 states (HTTP 400); before they counted, a states-heavy
-  // queue (a fresh device's first 30-day TRAE sync appends one record per
-  // observed session) was read in ONE uncapped batch - the 400 left the
-  // queue offset untouched and every retry re-read the identical oversized
-  // request, a permanent upload failure. With the default batchSize of 200
-  // (and the MAX_INGEST_BUCKETS=500 clamp above), every request stays under
-  // the edge cap while batching follows the existing design.
-  const sessionStateMap = new Map();
-  const sessionStateStamps = new Map();
-  let offset = startOffset;
-  let linesRead = 0;
-  try {
-    for await (const record of iterateQueueLines(handle, startOffset, st.size)) {
+    const bucketMap = new Map();
+    const completedRepairs = [];
+    // Account session states (kind: "account_session_state") are queue
+    // control records, not usage rows: collect them separately so they ride
+    // the same upload (after the bucket rows in file order) without entering
+    // the bucket stream. Keyed by (source, session_id), use the strictly newer
+    // snapshot_verified_at and retain the first row on ties, matching account
+    // truth even after a clock rollback. Only one observation per session may
+    // reach the ingest batch (duplicates would affect one ON CONFLICT row twice).
+    // snapshot_verified_at rides along verbatim from the ORIGINAL fetch, so a
+    // transport retry never fakes logical freshness.
+    //
+    // Batching: session-state records count toward the SAME per-batch record
+    // cap (maxBuckets) as bucket rows. The ingest edge rejects a request with
+    // more than 500 states (HTTP 400); before they counted, a states-heavy
+    // queue (a fresh device's first 30-day TRAE sync appends one record per
+    // observed session) was read in ONE uncapped batch - the 400 left the
+    // queue offset untouched and every retry re-read the identical oversized
+    // request, a permanent upload failure. With the default batchSize of 200
+    // (and the MAX_INGEST_BUCKETS=500 clamp above), every request stays under
+    // the edge cap while batching follows the existing design.
+    const sessionStateMap = new Map();
+    const sessionStateStamps = new Map();
+    let offset = startOffset;
+    let linesRead = 0;
+    for await (const record of iterateQueueLines(handle, startOffset, Math.min(end, size))) {
       // A producer may still be writing the last row; retry it once complete.
       if (!record.complete) break;
       const line = record.bytes.toString("utf8");
@@ -4964,16 +4959,13 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, 
       linesRead += 1;
       if (linesRead >= maxBuckets) break;
     }
-
-  } finally {
-    await handle.close();
-  }
-  return {
-    buckets: Array.from(bucketMap.values()),
-    sessionStates: Array.from(sessionStateMap.values()),
-    ...(completedRepairs.length ? { completedRepairs } : {}),
-    nextOffset: offset,
-  };
+    return {
+      buckets: Array.from(bucketMap.values()),
+      sessionStates: Array.from(sessionStateMap.values()),
+      ...(completedRepairs.length ? { completedRepairs } : {}),
+      nextOffset: offset,
+    };
+  });
 }
 
 function normalizeGrokRepairSource(value) {
