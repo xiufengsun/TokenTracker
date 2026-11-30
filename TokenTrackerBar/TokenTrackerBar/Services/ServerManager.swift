@@ -99,9 +99,13 @@ final class ServerManager: ObservableObject {
     /// preference change can take effect. Leaves a system-CLI fallback or
     /// an external listener alone, because this setting does not apply to them.
     func restartEmbeddedServerForSystemCATrustChange() async -> Bool {
-        guard findEmbeddedServer() != nil else { return false }
-        if launchKind == .fallback { return false }
-        if serverProcess == nil, status == .running { return false }
+        // Require a still-live embedded child. A crashed process can leave
+        // launchKind == .embedded while a standalone CLI has taken the port;
+        // retry() would otherwise identity-match and terminate that CLI.
+        guard findEmbeddedServer() != nil,
+              launchKind == .embedded,
+              let process = serverProcess,
+              process.isRunning else { return false }
         await retry()
         return isServerRunning
     }
@@ -295,8 +299,12 @@ final class ServerManager: ObservableObject {
         process.terminationHandler = { [weak self] terminated in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard terminated === self.serverProcess, self.status == .running else { return }
-                self.status = .failed(Strings.serverExitedUnexpectedly)
+                guard terminated === self.serverProcess else { return }
+                self.serverProcess = nil
+                self.launchKind = nil
+                if self.status == .running {
+                    self.status = .failed(Strings.serverExitedUnexpectedly)
+                }
             }
         }
     }

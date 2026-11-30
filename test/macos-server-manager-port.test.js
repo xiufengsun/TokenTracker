@@ -81,13 +81,23 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   );
   assert.match(
     source,
-    /if launchKind == \.fallback \{ return false \}/,
-    "toggling the setting must not restart an app-launched system CLI",
+    /launchKind == \.embedded/,
+    "toggling the setting must not restart a fallback or stale launch",
   );
   assert.match(
     source,
-    /guard terminated === self\.serverProcess, self\.status == \.running else \{ return \}/,
+    /process\.isRunning else \{ return false \}/,
+    "a dead embedded process must not authorize retry() after an external CLI takes the port",
+  );
+  assert.match(
+    source,
+    /guard terminated === self\.serverProcess else \{ return \}/,
     "an outgoing child's exit must not mark the replacement server failed",
+  );
+  assert.match(
+    source,
+    /self\.serverProcess = nil\s*self\.launchKind = nil/s,
+    "an unexpected embedded exit should drop stale ownership before a later toggle",
   );
 
   assert.match(statusBar, /Strings\.menuUseSystemCertificates/);
