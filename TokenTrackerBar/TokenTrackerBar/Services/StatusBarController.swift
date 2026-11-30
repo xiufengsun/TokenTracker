@@ -1555,7 +1555,14 @@ final class StatusBarController: NSObject {
 
     private func restartLocalServerForSystemCAChange() {
         guard !NativeQAProfile.isQABuild else { return }
-        Task { await serverManager.retry() }
+        Task {
+            let restarted = await serverManager.restartEmbeddedServerForSystemCATrustChange()
+            guard restarted else { return }
+            // A new local auth token is issued on restart; reload the open
+            // dashboard and refresh the popover the same way Retry does.
+            DashboardWindowController.shared.reload()
+            await viewModel.loadAll()
+        }
     }
 
     @objc private func toggleDesktopPet() {

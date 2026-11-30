@@ -421,13 +421,13 @@ tokentracker uninstall
 
 macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。确认提示后会重启本地服务器。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
 
-该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。Node 22.19+（以及自行启动 CLI 时应用内置的 22.22.2）可用：
+该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。在 Node 22.19–22.x，或 Node 24.6 及以上（以及自行启动 CLI 时应用内置的 22.22.2）可用：
 
 ```bash
 NODE_USE_SYSTEM_CA=1 tokentracker serve
 ```
 
-在更早但仍受支持的 Node 20+ 上，改为指定已批准的 PEM 根证书：
+在其他仍受支持的 Node 20+ 运行时（包括 Node 23 和 Node 24.0–24.5）上，改为指定已批准的 PEM 根证书：
 
 ```bash
 NODE_EXTRA_CA_CERTS=/path/to/approved-root.pem tokentracker serve

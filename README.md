@@ -556,13 +556,13 @@ This removes every hook TokenTracker installed across all detected AI tools, plu
 
 On the macOS app, the bundled Node runtime does not use the Keychain trust store unless you enable **Use System Certificates** in the TokenTracker menu (off by default). Confirming the prompt restarts the local server. Certificate and hostname checks stay enabled. A trusted inspection proxy can then read provider credentials and responses for traffic it intercepts.
 
-The standalone CLI and a system-installed `tokentracker` fallback are not changed by that menu item. On Node 22.19+ (including the app's bundled 22.22.2 when you start the CLI yourself):
+The standalone CLI and a system-installed `tokentracker` fallback are not changed by that menu item. On Node 22.19–22.x, or Node 24.6 and later (including the app's bundled 22.22.2 when you start the CLI yourself):
 
 ```bash
 NODE_USE_SYSTEM_CA=1 tokentracker serve
 ```
 
-On older supported Node 20+, point at an approved PEM root instead:
+On other supported Node 20+ runtimes (including Node 23 and Node 24.0–24.5), point at an approved PEM root instead:
 
 ```bash
 NODE_EXTRA_CA_CERTS=/path/to/approved-root.pem tokentracker serve

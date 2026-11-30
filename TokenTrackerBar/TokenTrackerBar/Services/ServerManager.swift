@@ -33,6 +33,12 @@ final class ServerManager: ObservableObject {
 
     private var serverProcess: Process?
     private var healthCheckTask: Task<Void, Never>?
+    private var launchKind: LaunchKind?
+
+    private enum LaunchKind {
+        case embedded
+        case fallback
+    }
 
     // MARK: - Lifecycle
 
@@ -86,6 +92,18 @@ final class ServerManager: ObservableObject {
             process.terminate()
             serverProcess = nil
         }
+        launchKind = nil
+    }
+
+    /// Restart only an app-owned embedded Node server so a system-CA
+    /// preference change can take effect. Leaves a system-CLI fallback or
+    /// an external listener alone, because this setting does not apply to them.
+    func restartEmbeddedServerForSystemCATrustChange() async -> Bool {
+        guard findEmbeddedServer() != nil else { return false }
+        if launchKind == .fallback { return false }
+        if serverProcess == nil, status == .running { return false }
+        await retry()
+        return isServerRunning
     }
 
     /// Retry starting the server (e.g. from a Retry button).
@@ -230,21 +248,16 @@ final class ServerManager: ObservableObject {
         // leaves the process command line recognizable to serve.js.
         if SystemCATrustPreference.isEnabled() {
             env["NODE_USE_SYSTEM_CA"] = "1"
+        } else {
+            env.removeValue(forKey: "NODE_USE_SYSTEM_CA")
         }
         process.environment = env
-
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.status == .running {
-                    self.status = .failed(Strings.serverExitedUnexpectedly)
-                }
-            }
-        }
+        attachTerminationHandler(process)
 
         do {
             try process.run()
             serverProcess = process
+            launchKind = .embedded
         } catch {
             status = .failed(Strings.embeddedServerLaunchFailed(error.localizedDescription))
         }
@@ -262,26 +275,31 @@ final class ServerManager: ObservableObject {
         var fallbackEnv = ProcessInfo.processInfo.environment
         fallbackEnv["TOKENTRACKER_APP_SHELL"] = "macos"
         process.environment = fallbackEnv
-
-        // Clean up if process dies unexpectedly
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.status == .running {
-                    self.status = .failed(Strings.serverExitedUnexpectedly)
-                }
-            }
-        }
+        attachTerminationHandler(process)
 
         do {
             try process.run()
             serverProcess = process
+            launchKind = .fallback
         } catch {
             status = .failed(Strings.serverLaunchFailed(error.localizedDescription))
         }
     }
 
     // MARK: - Wait for Server (with exponential backoff)
+
+
+    /// Only the still-current child may flip status to failed. An outgoing
+    /// process can exit after retry() has already launched its replacement.
+    private func attachTerminationHandler(_ process: Process) {
+        process.terminationHandler = { [weak self] terminated in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard terminated === self.serverProcess, self.status == .running else { return }
+                self.status = .failed(Strings.serverExitedUnexpectedly)
+            }
+        }
+    }
 
     private func waitForServer(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)

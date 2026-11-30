@@ -54,6 +54,11 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
     /if SystemCATrustPreference\.isEnabled\(\) \{\s*env\["NODE_USE_SYSTEM_CA"\]\s*=\s*"1"/s,
     "enabling the preference should set NODE_USE_SYSTEM_CA=1 on the embedded Node process",
   );
+  assert.match(
+    source,
+    /else \{\s*env\.removeValue\(forKey: "NODE_USE_SYSTEM_CA"\)/s,
+    "disabling the preference should drop an inherited NODE_USE_SYSTEM_CA from the embedded child",
+  );
   assert.doesNotMatch(
     source,
     /"--use-system-ca"/,
@@ -65,12 +70,29 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   const fallbackStart = source.indexOf("private func launchServer(at binaryPath: String)");
   assert.ok(fallbackStart > 0, "system CLI fallback launcher should exist");
   assert.equal(
-    source.slice(fallbackStart).includes('env["NODE_USE_SYSTEM_CA"]'),
+    /NODE_USE_SYSTEM_CA/.test(source.slice(fallbackStart)),
     false,
-    "the system CLI fallback should not force NODE_USE_SYSTEM_CA; document it instead",
+    "the system CLI fallback should not set or clear NODE_USE_SYSTEM_CA; document it instead",
+  );
+
+  assert.match(
+    source,
+    /func restartEmbeddedServerForSystemCATrustChange\(\) async -> Bool/,
+  );
+  assert.match(
+    source,
+    /if launchKind == \.fallback \{ return false \}/,
+    "toggling the setting must not restart an app-launched system CLI",
+  );
+  assert.match(
+    source,
+    /guard terminated === self\.serverProcess, self\.status == \.running else \{ return \}/,
+    "an outgoing child's exit must not mark the replacement server failed",
   );
 
   assert.match(statusBar, /Strings\.menuUseSystemCertificates/);
   assert.match(statusBar, /#selector\(toggleUseSystemCertificates\)/);
   assert.match(statusBar, /alertUseSystemCAMessage/);
+  assert.match(statusBar, /restartEmbeddedServerForSystemCATrustChange\(\)/);
+  assert.match(statusBar, /DashboardWindowController\.shared\.reload\(\)/);
 });
