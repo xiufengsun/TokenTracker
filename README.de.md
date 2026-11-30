@@ -302,7 +302,7 @@ Die meisten Nutzer brauchen das nie – die Standardwerte sind sinnvoll. Für fo
 | `TOKENTRACKER_GROK_HOME` | Grok Build-Verzeichnis für Grok-Integration und Skills-Manager | `~/.grok` |
 | `GROK_HOME` | Legacy-Grok-Build-Verzeichnis, falls `TOKENTRACKER_GROK_HOME` nicht gesetzt | `~/.grok` |
 | `TOKENTRACKER_ANTIGRAVITY_HOME` | Einzelnes Antigravity-Skills-Verzeichnis erzwingen (sonst Auto-Erkennung von `~/.gemini/antigravity` + `~/.gemini/antigravity-ide`) | auto |
-| `TOKENTRACKER_T3_HOME` | T3-Code-Zustandsverzeichnis überschreiben, in dem Antigravity-(`agy`)-Profile automatisch entdeckt werden | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | T3-Code-Zustandsverzeichnis überschreiben, in dem Antigravity-(`agy`)-Profile automatisch entdeckt werden. Ohne diese Einstellung gilt T3 Codes eigenes `T3CODE_HOME` | `~/.t3`, oder `$T3CODE_HOME` |
 
 ### 🐧 WSL-Erkennung unter Windows (WSL Auto-Discovery)
 

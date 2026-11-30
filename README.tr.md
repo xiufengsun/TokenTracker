@@ -382,7 +382,7 @@ TokenTracker kullanım verilerinizi yerel olarak işler. Asla istemleri, kodu ve
 | `TOKENTRACKER_GROK_HOME` | Grok entegrasyonu ve Beceriler Yöneticisi için Grok Build dizinini geçersiz kıl | `~/.grok` |
 | `GROK_HOME` | `TOKENTRACKER_GROK_HOME` ayarlanmadığında kullanılan eski Grok Build dizini geçersiz kılması | `~/.grok` |
 | `TOKENTRACKER_ANTIGRAVITY_HOME` | Tek bir Antigravity Skills dizini zorla (aksi halde `~/.gemini/antigravity` + `~/.gemini/antigravity-ide` otomatik algılanır) | auto |
-| `TOKENTRACKER_T3_HOME` | Antigravity (`agy`) profillerini otomatik keşfetmek için kullanılan T3 Code durum dizinini geçersiz kıl | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | Antigravity (`agy`) profillerini otomatik keşfetmek için kullanılan T3 Code durum dizinini geçersiz kıl. Ayarlanmadığında T3 Code'un kendi `T3CODE_HOME` değeri kullanılır | `~/.t3` veya `$T3CODE_HOME` |
 | `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA` | Tüm Antigravity kimlik bilgisi okumalarını ve uzak kota aramalarını atlamak için `1` olarak ayarlayın | unset |
 | `TOKENTRACKER_LMSTUDIO_HOME` | Pasif sunucu günlüğü okuyucusu tarafından kullanılan LM Studio veri dizinini geçersiz kıl | `~/.lmstudio` |
 | `TOKENTRACKER_UNSLOTH_DB` | Pasif kullanım okuyucusu tarafından kullanılan Unsloth Studio veritabanı dosyasını geçersiz kıl | `$UNSLOTH_STUDIO_HOME/studio.db` |
