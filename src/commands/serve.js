@@ -182,7 +182,7 @@ async function cmdServe(argv) {
   try {
     port = await listenOnAvailablePort(server, opts.port, {
       allowFallback: !opts.portExplicit,
-      ensurePortFreeFn: opts.portExplicit ? ensurePortFree : null,
+      ensurePortFreeFn: opts.portExplicit && opts.replace !== false ? ensurePortFree : null,
       onRetry: (failedPort) => {
         process.stdout.write(`Port ${failedPort} unavailable, trying ${failedPort + 1}...\n`);
       },
@@ -784,6 +784,7 @@ function parseArgs(argv, env = process.env) {
     wslDefaultPort: !envPort && defaultPort === WSL_DEFAULT_PORT,
     open: !["macos", "windows", "linux"].includes(env.TOKENTRACKER_APP_SHELL),
     sync: true,
+    replace: true,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -798,6 +799,8 @@ function parseArgs(argv, env = process.env) {
       opts.open = false;
     } else if (arg === "--no-sync") {
       opts.sync = false;
+    } else if (arg === "--no-replace") {
+      opts.replace = false;
     }
   }
   return opts;

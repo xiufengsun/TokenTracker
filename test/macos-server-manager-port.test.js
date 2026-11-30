@@ -21,8 +21,13 @@ test("macOS app launches local CLI on the same fixed port that WKWebView loads",
 
   assert.match(
     source,
-    /process\.arguments\s*=\s*\[entryPath,\s*"serve",\s*"--port",\s*"\\\(Constants\.serverPort\)",\s*"--no-sync",\s*"--no-open"\]/,
+    /var arguments = \[entryPath,\s*"serve",\s*"--port",\s*"\\\(Constants\.serverPort\)",\s*"--no-sync",\s*"--no-open"\]/,
     "embedded server launch should explicitly bind Constants.serverPort",
+  );
+  assert.match(
+    source,
+    /if !replaceExisting \{\s*arguments\.append\("--no-replace"\)/s,
+    "--no-replace is only for the system-CA restart, not ordinary app startup",
   );
   assert.match(
     source,
@@ -110,8 +115,18 @@ test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a N
   );
   assert.match(
     restart,
-    /hasListener\(on: Constants\.serverPort\)/,
-    "if another process binds during drain, the restart should attach or fail without evicting it",
+    /launchServer\(nodePath: embedded\.nodePath, entryPath: embedded\.entryPath, replaceExisting: false\)/,
+    "the replacement serve must not run ensurePortFree against a late-binding standalone CLI",
+  );
+  assert.match(
+    restart,
+    /isHealthyTokenTrackerServer\(\)/,
+    "attaching to a leftover listener requires a TokenTracker local-auth response, not a generic HTTP 200",
+  );
+  assert.match(
+    restart,
+    /kill\(pid, SIGKILL\)/,
+    "a surviving owned listener must be killed rather than kept with the old CA setting",
   );
   assert.match(
     source,

@@ -129,29 +129,45 @@ final class ServerManager: ObservableObject {
         // Stop only the listeners we already owned; never a standalone CLI
         // that bound the port while the old server was draining.
         await terminateRecordedListeners(ownedListeners, on: Constants.serverPort)
-
-        if hasListener(on: Constants.serverPort) {
-            // Someone else bound the port during drain. Leave that listener
-            // untouched and attach to it if it is already healthy.
-            if await APIClient.shared.checkServerHealth() {
-                status = .running
-                startHealthCheckLoop(ownership: .externalProcess)
-                return true
+        if listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
+            // SIGTERM was not enough; do not keep serving with the old CA setting.
+            for pid in listeningPids(on: Constants.serverPort) where ownedListeners.contains(pid) {
+                kill(pid, SIGKILL)
             }
+            await waitForRecordedListenersToExit(ownedListeners, on: Constants.serverPort, timeout: 1)
+        }
+        if listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
             status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
             return false
         }
 
+        if hasListener(on: Constants.serverPort) {
+            return await attachToExternalTokenTrackerIfHealthy()
+        }
+
         status = .starting
-        launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath)
+        launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath, replaceExisting: false)
         let started = await waitForServer(timeout: 15)
-        if started {
+        if started, !listeningPids(on: Constants.serverPort).contains(where: { ownedListeners.contains($0) }) {
             status = .running
             startHealthCheckLoop(ownership: .ownedProcess)
             return true
         }
+        // The replacement may have exited on EADDRINUSE after a standalone
+        // CLI bound the port; attach to that CLI if it is a healthy TokenTracker.
+        if await attachToExternalTokenTrackerIfHealthy() {
+            return true
+        }
         status = .failed(Strings.serverNotResponding(port: Constants.serverPort))
         return false
+    }
+
+    private func attachToExternalTokenTrackerIfHealthy() async -> Bool {
+        guard hasListener(on: Constants.serverPort),
+              await APIClient.shared.isHealthyTokenTrackerServer() else { return false }
+        status = .running
+        startHealthCheckLoop(ownership: .externalProcess)
+        return true
     }
 
     private func waitForProcessToExit(_ process: Process, timeout: TimeInterval) async {
@@ -169,10 +185,14 @@ final class ServerManager: ObservableObject {
             if kill(pid, SIGTERM) == 0 { signalled = true }
         }
         if signalled {
-            let deadline = Date().addingTimeInterval(3)
-            while Date() < deadline, listeningPids(on: port).contains(where: { ownedPids.contains($0) }) {
-                try? await Task.sleep(nanoseconds: 50 * 1_000_000)
-            }
+            await waitForRecordedListenersToExit(ownedPids, on: port, timeout: 3)
+        }
+    }
+
+    private func waitForRecordedListenersToExit(_ ownedPids: Set<Int32>, on port: Int, timeout: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, listeningPids(on: port).contains(where: { ownedPids.contains($0) }) {
+            try? await Task.sleep(nanoseconds: 50 * 1_000_000)
         }
     }
 
@@ -332,10 +352,14 @@ final class ServerManager: ObservableObject {
     // MARK: - Launch Server
 
     /// Launch using the embedded Node.js binary — no login shell needed.
-    private func launchServer(nodePath: String, entryPath: String) {
+    private func launchServer(nodePath: String, entryPath: String, replaceExisting: Bool = true) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: nodePath)
-        process.arguments = [entryPath, "serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
+        var arguments = [entryPath, "serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
+        if !replaceExisting {
+            arguments.append("--no-replace")
+        }
+        process.arguments = arguments
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

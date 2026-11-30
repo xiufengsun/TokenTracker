@@ -112,6 +112,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true,
   });
   assert.deepEqual(parseArgs(["--port", "7701", "--no-open", "--no-sync"], { PORT: "7700" }), {
     port: 7701,
@@ -119,6 +120,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: false,
     sync: false,
+    replace: true,
   });
   assert.deepEqual(parseArgs([], {}), {
     port: 7680,
@@ -126,6 +128,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true,
   });
 });
 
@@ -136,6 +139,17 @@ test("serve does not open a browser when started by a native app", () => {
   assert.equal(parseArgs([], {}).open, true);
   assert.equal(parseArgs([], { TOKENTRACKER_APP_SHELL: "cli" }).open, true);
   assert.equal(parseArgs(["--no-open"], {}).open, false);
+});
+
+test("serve --no-replace skips evicting a listener on an explicit port", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "commands", "serve.js"), "utf8");
+  assert.equal(parseArgs(["--port", "7680", "--no-replace"]).replace, false);
+  assert.equal(parseArgs(["--port", "7680"]).replace, true);
+  assert.match(
+    source,
+    /ensurePortFreeFn:\s*opts\.portExplicit && opts\.replace !== false \? ensurePortFree : null/,
+    "an explicit port still evicts by default, but --no-replace must bind or fail without cleanup",
+  );
 });
 
 // #267: Windows Delivery Optimization (DoSvc) holds 0.0.0.0:7680 on the host,
