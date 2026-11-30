@@ -30,3 +30,47 @@ test("macOS app launches local CLI on the same fixed port that WKWebView loads",
     "system CLI fallback should bind the dashboard port without opening a browser",
   );
 });
+
+test("macOS embedded server opts into system CAs via NODE_USE_SYSTEM_CA, not a Node argv flag", () => {
+  const source = readServerManager();
+  const statusBar = fs.readFileSync(
+    path.join(__dirname, "..", "TokenTrackerBar", "TokenTrackerBar", "Services", "StatusBarController.swift"),
+    "utf8",
+  );
+
+  assert.match(
+    source,
+    /enum SystemCATrustPreference/,
+    "the preference should live next to the launcher that applies it",
+  );
+  assert.match(source, /static let defaultsKey = "UseSystemCACertificates"/);
+  assert.match(
+    source,
+    /defaults\.bool\(forKey: defaultsKey\)/,
+    "missing UserDefaults keys must stay off (UserDefaults.bool defaults to false)",
+  );
+  assert.match(
+    source,
+    /if SystemCATrustPreference\.isEnabled\(\) \{\s*env\["NODE_USE_SYSTEM_CA"\]\s*=\s*"1"/s,
+    "enabling the preference should set NODE_USE_SYSTEM_CA=1 on the embedded Node process",
+  );
+  assert.doesNotMatch(
+    source,
+    /"--use-system-ca"/,
+    "a Node argv flag would break stale-listener ownership and is dropped on proxy relaunch",
+  );
+  assert.doesNotMatch(source, /NODE_TLS_REJECT_UNAUTHORIZED/);
+  assert.doesNotMatch(source, /rejectUnauthorized/);
+
+  const fallbackStart = source.indexOf("private func launchServer(at binaryPath: String)");
+  assert.ok(fallbackStart > 0, "system CLI fallback launcher should exist");
+  assert.equal(
+    source.slice(fallbackStart).includes('env["NODE_USE_SYSTEM_CA"]'),
+    false,
+    "the system CLI fallback should not force NODE_USE_SYSTEM_CA; document it instead",
+  );
+
+  assert.match(statusBar, /Strings\.menuUseSystemCertificates/);
+  assert.match(statusBar, /#selector\(toggleUseSystemCertificates\)/);
+  assert.match(statusBar, /alertUseSystemCAMessage/);
+});

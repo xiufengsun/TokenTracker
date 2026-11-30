@@ -1,6 +1,22 @@
 import Foundation
 import Combine
 
+/// Opt-in macOS preference: trust eligible Keychain CAs in the bundled Node
+/// process via NODE_USE_SYSTEM_CA. Off by default (`UserDefaults.bool`).
+/// An argv flag such as --use-system-ca would break stale-listener
+/// ownership checks and is dropped when serve relaunches for a proxy.
+enum SystemCATrustPreference {
+    static let defaultsKey = "UseSystemCACertificates"
+
+    static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
+}
+
 @MainActor
 final class ServerManager: ObservableObject {
 
@@ -210,6 +226,11 @@ final class ServerManager: ObservableObject {
         env["NODE_ENV"] = "production"
         env["HOME"] = NSHomeDirectory()
         env["TOKENTRACKER_APP_SHELL"] = "macos"
+        // Env var, not a Node argv flag: it survives proxy relaunch and
+        // leaves the process command line recognizable to serve.js.
+        if SystemCATrustPreference.isEnabled() {
+            env["NODE_USE_SYSTEM_CA"] = "1"
+        }
         process.environment = env
 
         process.terminationHandler = { [weak self] _ in

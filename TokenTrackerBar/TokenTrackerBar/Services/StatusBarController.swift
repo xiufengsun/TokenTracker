@@ -1325,6 +1325,11 @@ final class StatusBarController: NSObject {
         confettiItem.state = WeeklyLimitResetDetector.confettiEnabled() ? .on : .off
         menu.addItem(confettiItem)
 
+        let systemCAItem = NSMenuItem(title: Strings.menuUseSystemCertificates, action: #selector(toggleUseSystemCertificates), keyEquivalent: "")
+        systemCAItem.target = self
+        systemCAItem.state = SystemCATrustPreference.isEnabled() ? .on : .off
+        menu.addItem(systemCAItem)
+
         menu.addItem(.separator())
 
         // ── Group 4: System & App Info ──
@@ -1521,6 +1526,36 @@ final class StatusBarController: NSObject {
         // renders the same toggle (spec §5.3); it no-ops with no webview alive.
         Self.setSilentStart(!UserDefaults.standard.bool(forKey: Self.launchSilentlyKey))
         NativeBridge.shared.pushSettings()
+    }
+
+    @objc private func toggleUseSystemCertificates() {
+        // The menu is rebuilt on every open, so the checkmark updates then.
+        // Enabling requires an explicit confirmation because it expands trust
+        // to eligible Keychain roots and can expose provider credentials to a
+        // trusted inspection proxy. The bundled server is restarted so the
+        // environment change takes effect immediately.
+        if SystemCATrustPreference.isEnabled() {
+            SystemCATrustPreference.setEnabled(false)
+            restartLocalServerForSystemCAChange()
+            return
+        }
+
+        StatusBarController.prepareForSystemAlert()
+        let alert = NSAlert()
+        alert.messageText = Strings.alertUseSystemCATitle
+        alert.informativeText = Strings.alertUseSystemCAMessage
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: Strings.alertUseSystemCAConfirm)
+        alert.addButton(withTitle: Strings.alertUseSystemCACancel)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        SystemCATrustPreference.setEnabled(true)
+        restartLocalServerForSystemCAChange()
+    }
+
+    private func restartLocalServerForSystemCAChange() {
+        guard !NativeQAProfile.isQABuild else { return }
+        Task { await serverManager.retry() }
     }
 
     @objc private func toggleDesktopPet() {
