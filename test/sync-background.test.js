@@ -1324,7 +1324,7 @@ test("an eligible window resumes unsent repairs even when the ordinary cursor is
   });
 });
 
-test("recent-first recovery lets an active repair scan finish across ordinary appends", async t => {
+async function withSlowRecovery(t, msPerRead, run) {
   const { CLOUDFLARE_API_URL, hourly, seedOfficialFingerprint } = officialCutoverFixture();
   await withTempSyncEnv(async home => {
     const tracker = path.join(home, ".tokentracker", "tracker");
@@ -1337,18 +1337,9 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
     process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
     process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
     process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
-    const first = hourly("2026-11-30T10:00:00Z", 50);
-    const correction = hourly("2026-11-30T10:00:00", 35);
-    const obsolete = hourly("2026-11-29T08:00:00Z", 70, "other");
-    const ordinaryLatest = hourly("2026-11-29T08:00:00", 32, "other");
-    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
-    const pending = JSON.stringify(obsolete) + "\n" + Array.from({ length: 30_000 }, (_, i) =>
-      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("") +
-      JSON.stringify(ordinaryLatest) + "\n";
+    const backlog = Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("");
     const queue = path.join(tracker, "queue.jsonl");
-    await fs.writeFile(queue, prefix + pending);
-    const prefixOffset = Buffer.byteLength(prefix);
-    await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
     const sent = [];
     t.mock.method(global, "fetch", async (_url, init) => {
       sent.push(JSON.parse(init.body).hourly.map(r => r.total_tokens));
@@ -1362,7 +1353,7 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
       const handle = await open(file, ...args);
       if (file === queue) {
         const read = handle.read.bind(handle);
-        handle.read = (...args) => { now += 20_000; return read(...args); };
+        handle.read = (...args) => { now += msPerRead; return read(...args); };
       }
       return handle;
     });
@@ -1373,13 +1364,28 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
         { home, trackerDataDir: tracker, scanSources: [] });
     };
     const stateOf = async () => JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    await run({ hourly, backlog, queue, write, sent, sync, stateOf });
+  });
+}
+
+test("recent-first recovery lets an active repair scan finish across ordinary appends", async t => {
+  await withSlowRecovery(t, 20_000, async ({ hourly, backlog, queue, write, sent, sync, stateOf }) => {
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const obsolete = hourly("2026-11-29T08:00:00Z", 70, "other");
+    const ordinaryLatest = hourly("2026-11-29T08:00:00", 32, "other");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const prefixOffset = Buffer.byteLength(prefix);
+    await fs.writeFile(queue, prefix + JSON.stringify(obsolete) + "\n" + backlog);
+    await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
     await sync();
     let state = await stateOf();
     assert.equal(state.offset, prefixOffset, "planning must not advance the upload cursor");
     assert.equal(Object.hasOwn(state, "cloudBaselineOffset"), false);
     assert.ok(state.canonicalHourlyRepairScan, "the first short window must checkpoint the scan");
     const firstThrough = state.canonicalHourlyRepairScan.through;
-    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    const appends = [hourly("2026-11-30T10:00:00", 40), ordinaryLatest];
+    await fs.appendFile(queue, appends.map(row => JSON.stringify(row) + "\n").join(""));
     let through = firstThrough;
     for (let window = 0; window < 40 && !sent.some(batch => batch.includes(40)); window++) {
       await sync();
@@ -1391,12 +1397,24 @@ test("recent-first recovery lets an active repair scan finish across ordinary ap
         through = state.canonicalHourlyRepairScan.through;
       }
     }
-    assert.ok(sent.some(batch => batch.includes(40)), "a later window must send the latest complete snapshot");
-    for (let window = 0; window < 20 && !sent.flat().includes(32) && !sent.flat().includes(70); window++) {
-      await sync();
-    }
-    assert.ok(sent.some(batch => batch.includes(32)), "ordinary upload must send the latest spelling, not the superseded 70");
+    assert.deepEqual(sent[0], [40], "the finishing window sends the repair first");
+    assert.ok(sent.slice(1).some(batch => batch.includes(32)), "the same window must deliver the ordinary correction");
     assert.equal(sent.some(batch => batch.includes(70)), false, "the obsolete 70 must not reach ingest");
+  });
+});
+
+test("conflict-free recent-first recovery advances each slow-read community window", async t => {
+  await withSlowRecovery(t, 2_000, async ({ backlog, queue, write, sent, sync, stateOf }) => {
+    await fs.writeFile(queue, backlog);
+    await write("queue.state.json", { offset: 0 });
+    let offset = 0;
+    for (let window = 1; window <= 3; window++) {
+      await sync();
+      const state = await stateOf();
+      assert.equal(sent.length, 10 * window);
+      assert.ok(state.offset > offset && state.offset < Buffer.byteLength(backlog));
+      offset = state.offset;
+    }
   });
 });
 

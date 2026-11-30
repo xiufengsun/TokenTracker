@@ -111,13 +111,15 @@ function addReplayRange(ranges, line, snapshot) {
   else ranges.push({ start: line.start, end, day });
 }
 
-// Caller holds sync.lock. Only rewrite pending snapshots; uploaded history and
-// queue.state.json stay byte-for-byte unchanged across an atomic replacement.
-async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
-  // An out-of-order repair can already cover rows beyond the ordinary
-  // cursor. Preserve those byte positions until the cursor catches up.
-  for (const entry of Object.values(repairs || {})) {
-    if (entry?.uploadedThrough > offset) offset = entry.uploadedThrough;
+// Caller holds sync.lock. Recent-first recovery reorders the full pending
+// range and receives the new positions of its repair lines. Other callers
+// preserve the bytes through the last outstanding acknowledgment.
+async function compactPendingQueue({ queuePath, offset = 0, repairs, plannedRepairs = [], recentFirst = false, minPendingBytes = recentFirst ? 0 : BACKLOG_BYTES }) {
+  const repairPositions = new Map();
+  for (const entry of [...Object.values(repairs || {}), ...plannedRepairs]) {
+    const end = entry?.uploadedThrough ?? entry?.end;
+    if (recentFirst && end > offset) repairPositions.set(end, null);
+    else if (!recentFirst && entry?.uploadedThrough > offset) offset = entry.uploadedThrough;
   }
   let input;
   let output;
@@ -156,16 +158,18 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst
         replayWinners.set(snapshot.uploadKey, snapshot.key);
       }
       const previous = latest.get(snapshot.key);
-      if (previous) removedRecords += 1;
+      // Keep a referenced repair line even when a newer snapshot has the
+      // same local spelling. Its acknowledged boundary moves with that line.
+      if (previous && !repairPositions.has(previous.end)) removedRecords += 1;
       // Account truth uses a strictly newer fetch stamp; equal stamps retain
       // the first observation, even after a replay or local clock rollback.
       if (!previous || snapshot.verifiedAt === null || snapshot.verifiedAt > previous.verifiedAt) {
-        latest.set(snapshot.key, { start: line.start, verifiedAt: snapshot.verifiedAt });
+        latest.set(snapshot.key, { end: line.start + line.bytes.length, verifiedAt: snapshot.verifiedAt });
       }
     }
     const reorder = ranges?.some((range, i) => i > 0 && range.day > ranges[i - 1].day);
     if (!removedRecords && !reorder) {
-      if (superseded.size) unchanged.replay = { superseded, from: offset, end: before.size };
+      if (recentFirst) unchanged.replay = { superseded, from: offset, end: before.size };
       return unchanged;
     }
 
@@ -184,11 +188,16 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst
     for (const range of ordered) {
       for await (const line of iterateQueueLines(input, range.start, range.end)) {
         const snapshot = line.complete ? snapshotKey(line.bytes) : null;
-        if (snapshot != null && latest.get(snapshot.key).start !== line.start) continue;
+        const end = line.start + line.bytes.length;
+        if (repairPositions.has(end)) {
+          const start = offset + pendingBytesAfter;
+          repairPositions.set(end, { start, end: start + line.bytes.length });
+        } else if (snapshot != null && latest.get(snapshot.key).end !== end) continue;
         await output.writeFile(line.bytes);
         pendingBytesAfter += line.bytes.length;
       }
     }
+    if ([...repairPositions.values()].includes(null)) throw new Error("Queue changed while relocating hourly repairs");
     await output.sync();
     await output.close();
     output = null;
@@ -203,7 +212,7 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst
     temporary = null;
     return {
       compacted: true, removedRecords, pendingBytesBefore, pendingBytesAfter,
-      ...(superseded.size ? { replay: { superseded, from: offset, end: offset + pendingBytesAfter } } : {}),
+      ...(recentFirst ? { repairPositions, replay: { superseded, from: offset, end: offset + pendingBytesAfter } } : {}),
     };
   } catch (error) {
     if (error.code === "ENOENT" && !input && !temporary) return { compacted: false, removedRecords: 0, pendingBytesBefore: 0, pendingBytesAfter: 0 };
@@ -213,6 +222,39 @@ async function compactPendingQueue({ queuePath, offset = 0, repairs, recentFirst
     await output?.close();
     if (temporary) await fs.unlink(temporary).catch(() => {});
   }
+}
+
+// Called with a finished repair plan under sync.lock. Translate all positions
+// before the next state write. A restart between rename and checkpoint sees
+// the old file identity and revalidates its saved acknowledgments.
+async function prepareRecentFirstQueue(queuePath, state, send) {
+  const offset = Number(state.offset || 0);
+  const repairs = state.canonicalHourlyRepairs;
+  const compact = await compactPendingQueue({ queuePath, offset, repairs, plannedRepairs: send, recentFirst: true });
+  if (!compact.compacted) return compact;
+
+  for (const entry of [...Object.values(repairs), ...send]) {
+    const range = compact.repairPositions.get(entry?.uploadedThrough ?? entry?.end);
+    if (!range) continue; // Positions in the acknowledged prefix did not move.
+    if (entry.uploadedThrough != null) entry.uploadedThrough = range.end;
+    else Object.assign(entry, range);
+  }
+  state.canonicalHourlyRepairFileId = await queueFileIdentity(queuePath);
+  const scan = state.canonicalHourlyRepairScan;
+  if (scan) {
+    // The torn tail stays last. A retry can resume at the first incomplete
+    // byte even if the upload deadline interrupted the finished plan.
+    scan.identity = state.canonicalHourlyRepairFileId;
+    scan.through -= compact.pendingBytesBefore - compact.pendingBytesAfter;
+    const size = offset + compact.pendingBytesAfter;
+    if (scan.through < size) scan.partialEnd = size;
+    else delete scan.partialEnd;
+    scan.latest = {};
+    for (const { key, start, end } of send) {
+      if (end > offset) scan.latest[key] = { start, end };
+    }
+  }
+  return compact;
 }
 
 function parseHourlyLine(bytes) {
@@ -307,21 +349,17 @@ async function lineStillMatches(queuePath, key, end, fingerprint) {
 
 async function clearStaleHourlyRepairPositions(queuePath, state, identity, size) {
   const repairs = state.canonicalHourlyRepairs;
-  const identityChanged = Boolean(identity && state.canonicalHourlyRepairFileId && state.canonicalHourlyRepairFileId !== identity);
+  const sameFile = identity && state.canonicalHourlyRepairFileId === identity;
   let stale = false;
   for (const [key, entry] of Object.entries(repairs || {})) {
     if (!entry || typeof entry !== "object") continue;
     const end = entry.uploadedThrough ?? entry.end;
-    const acknowledged = entry.uploadedThrough != null;
-    // A replacement can put a newer snapshot of the same key at the old
-    // boundary. Key identity is not enough; the acknowledged bytes must match.
-    const mustMatchSnapshot = acknowledged && (identityChanged || entry.fingerprint || state.canonicalHourlyRepairFileId == null);
-    if (positionLooksStale(entry, size) || (end != null && mustMatchSnapshot &&
-        !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
-      repairs[key] = "uploaded";
-      stale = true;
-    } else if (end != null && !acknowledged && (identityChanged || state.canonicalHourlyRepairFileId == null) &&
-        !await lineStillMatches(queuePath, key, end)) {
+    // Older acknowledgments identify only the bucket. After replacement the
+    // same boundary can hold a different value, so rediscover its latest row.
+    const unverifiedAck = !sameFile && entry.uploadedThrough != null && !entry.fingerprint;
+    if (positionLooksStale(entry, size) || unverifiedAck ||
+        (end != null && (!sameFile || entry.fingerprint) &&
+         !await lineStillMatches(queuePath, key, end, entry.fingerprint))) {
       repairs[key] = "uploaded";
       stale = true;
     }
@@ -460,6 +498,6 @@ async function readHourlyRepairBatch(queuePath, ranges) {
 
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
-  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, queueFileIdentity,
+  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
   readHourlyRepairBatch, sessionVerificationStamp,
 };

@@ -82,9 +82,12 @@ test("recent-first replay preserves acknowledged bytes, winning session correcti
   const tail = '{"partial":';
   const x = await fixture(t, prefix + old + encode(session(80)) + recent + encode(corrected) + tail);
   const options = { ...x, offset: Buffer.byteLength(prefix), recentFirst: true };
-  await compactPendingQueue(options);
+  const reordered = await compactPendingQueue(options);
+  assert.equal(reordered.replay.superseded.size, 0);
   assert.equal(await fs.readFile(x.queuePath, "utf8"), prefix + recent + encode(corrected) + old + tail);
-  assert.equal((await compactPendingQueue(options)).compacted, false);
+  const unchanged = await compactPendingQueue(options);
+  assert.equal(unchanged.compacted, false);
+  assert.deepEqual(unchanged.replay, reordered.replay);
   // Unknown controls could carry ordering semantics. Retain their context.
   const opaque = old + encode({ kind: "future_control" }) + recent;
   await fs.writeFile(x.queuePath, opaque);
@@ -384,6 +387,38 @@ test("compaction after a repair acknowledgment keeps the boundary and allows a n
   assert.equal(endState.offset, (await fs.stat(x.queuePath)).size);
 });
 
+test("recent-first ordering moves an outstanding acknowledgment and selects winners on both sides", async t => {
+  const alternate = total => ({ ...row("repair", total), hour_start: "2026-10-12T00:00:00" });
+  const ordinary = { ...row("ordinary", 70), hour_start: "2026-11-29T08:00:00Z" };
+  const older = { ...row("old", 1), hour_start: "2026-01-01T00:00:00Z" };
+  const prefix = encode(row("repair", 50)) + encode(alternate(35));
+  const offset = Buffer.byteLength(prefix);
+  const x = await fixture(t, prefix + [ordinary, older, alternate(40)].map(encode).join(""));
+  await fs.writeFile(x.queueStatePath, JSON.stringify({ offset }));
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, init) => {
+    sent.push(...JSON.parse(init.body).hourly.map(r => r.total_tokens));
+    return Response.json({ upload_scope: "community" });
+  });
+  const drain = options => drainQueueToCloud({ ...x, baseUrl: "https://fixture.test", deviceToken: "fixture", batchSize: 1, ...options });
+  await drain({ maxBatches: 1 });
+  const key = hourlyUploadIdentity(alternate(40)).key;
+  const state = async () => JSON.parse(await fs.readFile(x.queueStatePath));
+  const original = (await state()).canonicalHourlyRepairs[key];
+  await fs.appendFile(x.queuePath, encode({ ...row("ordinary", 32), hour_start: "2026-11-29T08:00:00" }) + encode(alternate(42)));
+  await drain({ recentFirst: true, maxBatches: 1 });
+  assert.deepEqual(sent, [40, 32]);
+  const moved = (await state()).canonicalHourlyRepairs[key];
+  assert.notEqual(moved.uploadedThrough, original.uploadedThrough);
+  assert.equal(moved.fingerprint, original.fingerprint);
+  const raw = await fs.readFile(x.queuePath);
+  const acknowledged = Buffer.from(encode(alternate(40)));
+  assert.deepEqual(raw.subarray(moved.uploadedThrough - acknowledged.length, moved.uploadedThrough), acknowledged);
+  await drain({ recentFirst: true });
+  assert.deepEqual(sent, [40, 32, 42, 1]);
+  assert.equal((await state()).canonicalHourlyRepairs[key], "done");
+});
+
 for (const [count, batchSize] of [[201, 200], [501, 200], [501, 800]]) {
   test(`${count} conflicting keys resume across windows with batchSize ${batchSize}`, async t => {
     const prefix = Array.from({ length: count }, (_, i) =>
@@ -576,7 +611,7 @@ test("a rejected upload after legacy compaction still sends the newer correction
   assert.equal(cloud.get(alternate(45).model), 45);
 });
 
-test("an equal-length correction at the acknowledged boundary is not skipped after a rejected compact", async t => {
+async function checkReplacedAcknowledgment(t, legacy) {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });
   const prefix = encode(row("model", 50)) + encode(alternate(35));
   const offset = Buffer.byteLength(prefix);
@@ -601,8 +636,15 @@ test("an equal-length correction at the acknowledged boundary is not skipped aft
   await drainQueueToCloud({ ...args, maxBatches: 1 });
   assert.deepEqual(sent, [[40]]);
   const checkpoint = JSON.parse(await fs.readFile(x.queueStatePath));
-  const through = checkpoint.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(40)).key].uploadedThrough;
-  assert.ok(checkpoint.canonicalHourlyRepairs[hourlyUploadIdentity(alternate(40)).key].fingerprint);
+  const key = hourlyUploadIdentity(alternate(40)).key;
+  const through = checkpoint.canonicalHourlyRepairs[key].uploadedThrough;
+  assert.ok(checkpoint.canonicalHourlyRepairs[key].fingerprint);
+  if (legacy) {
+    checkpoint.canonicalHourlyRepairs[key] = { uploadedThrough: through };
+    await fs.writeFile(x.queueStatePath, JSON.stringify(checkpoint));
+  }
+  assert.equal(checkpoint.offset, offset);
+  assert.equal(checkpoint.canonicalHourlyRepairPrefix, offset);
   const fortyTwo = encode(alternate(42));
   assert.equal(Buffer.byteLength(fortyTwo), Buffer.byteLength(forty), "40 and 42 must occupy the same byte range");
   // Replace the file so 42 ends at 40's old boundary, as a legacy compact can.
@@ -611,32 +653,32 @@ test("an equal-length correction at the acknowledged boundary is not skipped aft
   const temporary = x.queuePath + ".legacy-compact";
   await fs.writeFile(temporary, replacement);
   await fs.rename(temporary, x.queuePath);
-  await fs.writeFile(x.queueStatePath, JSON.stringify({
-    ...checkpoint,
-    offset,
-    cloudBaselineOffset: offset,
-    canonicalHourlyRepairPrefix: offset,
-  }));
   rejectFortyTwo = true;
   await assert.rejects(() => drainQueueToCloud({ ...args, maxBatches: 1 }), err => err.status === 429);
   assert.deepEqual(sent, [[40]], "a rejected 42 must not advance or complete the repair");
   const afterReject = JSON.parse(await fs.readFile(x.queueStatePath));
   assert.equal(afterReject.offset, offset);
   assert.equal(afterReject.canonicalHourlyRepairPrefix, offset);
+  assert.notEqual(afterReject.canonicalHourlyRepairs[key], "done");
   rejectFortyTwo = false;
   await drainQueueToCloud(args);
-  assert.ok(sent.some(batch => batch.includes(42)), "the equal-length 42 must be sent after the rejected attempt");
+  assert.deepEqual(sent[1], [42], "the next drain retries the equal-length correction first");
   assert.equal(cloud.get(alternate(42).model), 42);
   await fs.appendFile(x.queuePath, encode(alternate(45)));
   const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
   const { delta } = await createPendingUploadReader().read(x.queuePath);
   const local = rows => rows?.find(r => r.model === alternate(45).model)?.total_tokens ?? 0;
   const view = (cloud.get(alternate(45).model) ?? 0) + local(delta?.after) - local(delta?.before);
-  assert.notEqual(view, 43);
+  assert.equal(view, 45);
   await drainQueueToCloud(args);
   assert.ok(sent.some(batch => batch.includes(45)));
   assert.equal(cloud.get(alternate(45).model), 45);
-});
+}
+
+test("an equal-length correction at the acknowledged boundary is not skipped after a rejected compact",
+  t => checkReplacedAcknowledgment(t, false));
+test("a fingerprint-less 47f44b36 acknowledgment retries the equal-length replacement after a 429",
+  t => checkReplacedAcknowledgment(t, true));
 
 test("short drain windows resume repair planning and send the latest complete snapshot", async t => {
   const alternate = total => ({ ...row("model", total), hour_start: "2026-10-12T00:00:00" });

@@ -179,7 +179,7 @@ const {
 } = require("../lib/upload-throttle");
 const {
   compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
-  queueFileIdentity,
+  prepareRecentFirstQueue,
   hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
   readHourlyRepairBatch, sessionVerificationStamp,
 } = require("../lib/upload-queue");
@@ -3762,12 +3762,10 @@ async function cmdSync(argv, context = {}) {
       // were uploaded. Spend its normal window on recent snapshots first.
       const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
-      // Resume the scan on the same queue even if more duplicates have been
-      // appended. Recovery replays still need their ordered upload filter.
-      let replay;
-      if (!state.canonicalHourlyRepairScan) {
-        ({ replay } = await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
-          repairs: state.canonicalHourlyRepairs, recentFirst }));
+      // Recent-first ordering needs the latest repair positions from planning.
+      if (!recentFirst && !state.canonicalHourlyRepairScan) {
+        await compactPendingQueue({ queuePath, offset: Number(state.offset || 0),
+          repairs: state.canonicalHourlyRepairs });
       }
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
@@ -3798,7 +3796,6 @@ async function cmdSync(argv, context = {}) {
             maxDurationMs: UPLOAD_BUDGET_MS,
             mirrorUsageToCloudflare,
             canUpload,
-            replay,
             recentFirst,
           });
         try {
@@ -4589,7 +4586,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
-  const fileId = await queueFileIdentity(queuePath);
   let inserted = 0;
   let skipped = 0;
   let batches = 0;
@@ -4597,7 +4593,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let coverageSupported = false;
   let cloudflareMirrorReady = false;
   const uploadId = crypto.randomUUID();
-  const deadline = Date.now() + maxDurationMs;
+  let deadline = Date.now() + maxDurationMs;
   let batchBudget = Math.min(maxBatches, 100);
   let requestSignal = null;
   const resultSoFar = () => ({ inserted, skipped, batches, ...(cloudAccess?.next_allowed_at ? { cloudAccess } : {}) });
@@ -4623,7 +4619,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     offset = nextOffset;
     state.offset = offset;
     state.canonicalHourlyRepairPrefix = offset;
-    if (fileId) state.canonicalHourlyRepairFileId = fileId;
     if (baselineKnown || offset >= queueSize) {
       baselineKnown = true;
       state.cloudBaselineOffset = offset;
@@ -4644,6 +4639,16 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   }
   if (paused) return resultSoFar();
   if (!send.length) delete state.canonicalHourlyRepairScan;
+  // Order ordinary uploads once, after a resumed scan has seen all appends.
+  // As with pre-drain compaction, queue rewriting consumes no request budget.
+  if (recentFirst && !replay && offset < queueSize) {
+    const preparationStart = Date.now();
+    const compact = await prepareRecentFirstQueue(queuePath, state, send);
+    replay = compact.replay;
+    if (replay) queueSize = replay.end;
+    if (compact.compacted) await writeJson(queueStatePath, state);
+    deadline += Date.now() - preparationStart;
+  }
   if (completed.length) {
     for (const key of completed) repairs[key] = "done";
     await commitOffset(offset);
@@ -4672,12 +4677,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
         }
         break;
       } else {
-        if (recentFirst && !replay) {
-          ({ replay } = await compactPendingQueue({ queuePath, offset, repairs, recentFirst: true }));
-          queueSize = await safeStatSize(queuePath);
-          const compactedId = await queueFileIdentity(queuePath);
-          if (compactedId) state.canonicalHourlyRepairFileId = compactedId;
-        }
         result = await readQueueBatch(queuePath, offset, limit, repairs, replay);
         // A states-only tail (e.g. a retry batch whose bucket rows already
         // uploaded) is still a meaningful upload: it advances the canonical
