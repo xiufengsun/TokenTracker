@@ -126,6 +126,36 @@ test("reader skips account-level sources and drops provider-reported cost", asyn
   assert.equal("total_cost_usd" in delta.after[0], false);
 });
 
+test("reader withholds the delta for a prefix whose timestamp spellings collide under one worker bucket", async () => {
+  const queuePath = writeQueue(
+    [
+      row("m", "2026-11-30T09:00:00.000Z", 100),
+      row("m", "2026-11-30T10:00:00Z", 50),
+      row("m", "2026-11-30T10:00:00", 35),
+    ],
+    [
+      row("m", "2026-11-30T10:00:00", 40),
+      row("n", "2026-11-30T11:00:00.000Z", 7),
+    ],
+  );
+  const delta = await readDelta(createPendingUploadReader(), queuePath);
+  assert.deepEqual(delta.after.map((r) => [r.model, r.total_tokens]), [["n", 7]]);
+  assert.equal(delta.before.length, 0, "the colliding 10:00 bucket is not subtracted as 35");
+
+  const prefixOffset = JSON.parse(fs.readFileSync(path.join(dir, "queue.state.json"), "utf8")).offset;
+  writeState({ offset: prefixOffset, canonicalHourlyReconcileThrough: fs.statSync(queuePath).size });
+  const beforeAck = await readDelta(createPendingUploadReader(), queuePath);
+  assert.deepEqual(beforeAck.after.map((r) => [r.model, r.total_tokens]), [["n", 7]]);
+  assert.equal(beforeAck.before.length, 0, "watermark without an ack still withholds the colliding bucket");
+
+  writeState({ offset: fs.statSync(queuePath).size, canonicalHourlyReconcileThrough: fs.statSync(queuePath).size });
+  assert.equal(await readDelta(createPendingUploadReader(), queuePath), null);
+  fs.appendFileSync(queuePath, JSON.stringify(row("m", "2026-11-30T10:00:00.000000Z", 41)) + "\n");
+  const next = await readDelta(createPendingUploadReader(), queuePath);
+  assert.deepEqual(next.after.map((r) => [r.model, r.total_tokens]), [["m", 41]]);
+  assert.deepEqual(next.before.map((r) => [r.model, r.total_tokens]), [["m", 40]]);
+});
+
 test("daily merge adds the delta to existing days and inserts days the cloud lacks", () => {
   const cloud = { from: "2026-11-17", to: "2026-11-18", data: [
     { day: "2026-11-17", total_tokens: 100, billable_total_tokens: 100, total_cost_usd: 1, conversation_count: 2, models: { a: 100 } },

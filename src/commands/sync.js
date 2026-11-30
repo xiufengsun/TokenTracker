@@ -177,7 +177,7 @@ const {
   recordUploadSuccess,
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
-const { compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp } = require("../lib/upload-queue");
+const { compactPendingQueue, ensureCanonicalHourlyReconcile, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp } = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
   batchSize: 200,
@@ -3748,6 +3748,16 @@ async function cmdSync(argv, context = {}) {
       const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
         Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
       await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), recentFirst });
+      const reconcile = await ensureCanonicalHourlyReconcile({
+        queuePath,
+        offset: Number(state.offset || 0),
+        existingThrough: state.canonicalHourlyReconcileThrough,
+      });
+      if (reconcile.through > 0 && state.canonicalHourlyReconcileThrough !== reconcile.through) {
+        state.canonicalHourlyReconcileThrough = reconcile.through;
+        state.updatedAt = new Date().toISOString();
+        await writeJson(queueStatePath, state);
+      }
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device

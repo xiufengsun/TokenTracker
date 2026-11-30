@@ -181,4 +181,96 @@ async function compactPendingQueue({ queuePath, offset = 0, recentFirst = false,
   }
 }
 
-module.exports = { BACKLOG_BYTES, compactPendingQueue, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp };
+
+// Prefix rows that share a worker bucket but used different hour_start spellings
+// may have been sent in one pre-canonical request. The worker kept the larger
+// total; the overlay's last row may be a downward correction. Callers must not
+// treat that last row as the stored cloud winner until a later snapshot for
+// the canonical key has been acknowledged.
+async function findConflictingHourlySpellings(queuePath, offset) {
+  const groups = new Map();
+  if (!Number.isSafeInteger(offset) || offset <= 0) return [];
+  let handle;
+  try {
+    handle = await fs.open(queuePath, "r");
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+  try {
+    for await (const line of iterateQueueLines(handle, 0, offset)) {
+      if (!line.complete) break;
+      const text = line.bytes.toString("utf8").replace(/\r?\n$/, "");
+      if (!text.trim()) continue;
+      let row;
+      try { row = JSON.parse(text); } catch { continue; }
+      if (!row || typeof row !== "object" || row.kind) continue;
+      const hourly = hourlyUploadIdentity(row);
+      if (!hourly?.hourStart || typeof row.hour_start !== "string") continue;
+      const rec = groups.get(hourly.key) || { key: hourly.key, spellings: new Set(), lastRow: null, lastEnd: 0, hourStart: hourly.hourStart };
+      rec.spellings.add(row.hour_start);
+      rec.lastRow = row;
+      rec.lastEnd = line.start + line.bytes.length;
+      rec.hourStart = hourly.hourStart;
+      groups.set(hourly.key, rec);
+    }
+  } finally {
+    await handle.close();
+  }
+  return [...groups.values()].filter((rec) => rec.spellings.size > 1);
+}
+
+// Append a canonical copy of each conflicting prefix bucket that does not
+// already have a pending snapshot, and return the byte offset the drain must
+// pass before the overlay can trust last-write again.
+async function ensureCanonicalHourlyReconcile({ queuePath, offset = 0, existingThrough = null } = {}) {
+  const through = Number(existingThrough);
+  if (Number.isSafeInteger(through) && through > offset) return { appended: 0, through };
+  if (Number.isSafeInteger(through) && through > 0 && offset >= through) return { appended: 0, through };
+  const conflicts = await findConflictingHourlySpellings(queuePath, offset);
+  if (conflicts.length === 0) return { appended: 0, through: 0 };
+  const wanted = new Map(conflicts.map((rec) => [rec.key, rec]));
+  let pendingEnd = new Map();
+  let size = 0;
+  try {
+    size = (await fs.stat(queuePath)).size;
+  } catch (error) {
+    if (error?.code === "ENOENT") return { appended: 0, through: 0 };
+    throw error;
+  }
+  if (size > offset) {
+    const handle = await fs.open(queuePath, "r");
+    try {
+      for await (const line of iterateQueueLines(handle, offset, size)) {
+        if (!line.complete) break;
+        const text = line.bytes.toString("utf8").replace(/\r?\n$/, "");
+        if (!text.trim()) continue;
+        let row;
+        try { row = JSON.parse(text); } catch { continue; }
+        const hourly = hourlyUploadIdentity(row);
+        if (!hourly || !wanted.has(hourly.key)) continue;
+        pendingEnd.set(hourly.key, line.start + line.bytes.length);
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+  const appends = [];
+  let nextThrough = offset;
+  for (const rec of conflicts) {
+    const end = pendingEnd.get(rec.key);
+    if (end) {
+      nextThrough = Math.max(nextThrough, end);
+      continue;
+    }
+    appends.push({ ...rec.lastRow, hour_start: rec.hourStart });
+  }
+  if (appends.length) {
+    const buf = Buffer.from(appends.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    await fs.appendFile(queuePath, buf);
+    nextThrough = (await fs.stat(queuePath)).size;
+  }
+  return { appended: appends.length, through: nextThrough };
+}
+
+module.exports = { BACKLOG_BYTES, compactPendingQueue, ensureCanonicalHourlyReconcile, findConflictingHourlySpellings, hourlyUploadIdentity, iterateQueueLines, sessionVerificationStamp };

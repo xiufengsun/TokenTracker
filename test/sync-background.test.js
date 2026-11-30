@@ -975,6 +975,87 @@ test("already-reset official replay publishes recent buckets in its first commun
   });
 });
 
+test("official cutover does not overlay an ambiguous legacy hourly winner as 55", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const hourly = (hour_start, total_tokens) => ({ source: "claude", model: "m", hour_start, input_tokens: total_tokens, total_tokens });
+    const prior = hourly("2026-11-30T09:00:00.000Z", 100);
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [prior, first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    await fs.writeFile(queue, prefix);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+
+    const bucketKey = r => {
+      const identity = require("../src/lib/upload-queue").hourlyUploadIdentity(r);
+      return JSON.stringify([identity.hourStart, r.source, r.model]);
+    };
+    // The old uploader sent 50@Z and 35@offsetless in one request; the worker
+    // kept 50. The 09:00 bucket is an unrelated acknowledged row.
+    const cloud = new Map([[bucketKey(prior), 100], [bucketKey(first), 50]]);
+    const views = [];
+    const viewFor = (delta) => {
+      const key = bucketKey(first);
+      const after = delta?.after?.find(r => bucketKey(r) === key);
+      const before = delta?.before?.find(r => bucketKey(r) === key);
+      if (!after && !before) return cloud.get(key);
+      return (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    };
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      assert.equal(String(url), CLOUDFLARE_API_URL + "/functions/tokentracker-ingest");
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      const batch = new Map();
+      for (const row of rows) {
+        const key = bucketKey(row);
+        batch.set(key, Math.max(batch.get(key) ?? 0, row.total_tokens));
+      }
+      // Later requests replace the stored row; a single request keeps the max.
+      for (const [key, total] of batch) cloud.set(key, total);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+
+    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const before = await createPendingUploadReader().read(queue);
+    views.push(viewFor(before.delta));
+    assert.notEqual(views[0], 55);
+    assert.equal(views[0], 50, "the view holds the stored 50 until the canonical 40 is acknowledged");
+    assert.equal(cloud.get(bucketKey(prior)), 100);
+
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.ok(calls.some(batch => batch.some(r => r.total_tokens === 40)));
+    assert.equal(calls.some(batch => batch.some(r => bucketKey(r) === bucketKey(prior) && r.total_tokens === 100)), false,
+      "unaffected acknowledged history is not replayed");
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, (await fs.stat(queue)).size);
+    assert.equal(state.cloudBaselineOffset, state.offset);
+    assert.ok(state.offset > prefixOffset);
+    const after = await createPendingUploadReader().read(queue);
+    views.push(viewFor(after.delta));
+    assert.ok(views.every(v => v !== 55));
+    assert.equal(cloud.get(bucketKey(first)), 40);
+    assert.equal(views.at(-1), 40);
+    assert.equal(cloud.get(bucketKey(prior)), 100);
+  });
+});
+
 test("explicit account publication uploads after bounded background parsing", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;

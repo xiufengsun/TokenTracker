@@ -57,13 +57,17 @@ function describeUploadState(text) {
   const offset = Number(state?.offset);
   if (!Number.isSafeInteger(offset) || offset < 0) return null;
   const uploadingMs = Date.parse(state.uploadingSince);
+  const reconcileThrough = Number(state.canonicalHourlyReconcileThrough);
   return {
     offset,
     // A request in flight (or one a dead sync left behind) may have stored
     // rows past the cursor.
     baselineKnown: state.cloudBaselineOffset === offset && !state.uploadingSince,
     uploading: Number.isFinite(uploadingMs) && Date.now() - uploadingMs < UPLOAD_IN_FLIGHT_STALE_MS,
-    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null]),
+    // Until a drain passes this watermark, prefix rows that collided under
+    // the worker's canonical key cannot be used as the uploaded "before".
+    canonicalHourlyReconcileThrough: Number.isSafeInteger(reconcileThrough) && reconcileThrough > 0 ? reconcileThrough : null,
+    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null, Number.isSafeInteger(reconcileThrough) ? reconcileThrough : null]),
   };
 }
 
@@ -99,6 +103,7 @@ function parseUploadRow(line, normalizeRow) {
   return {
     key,
     row: normalized,
+    rawHourStart: row.hour_start,
     // Account-level sources (Cursor, TRAE CN) are the same account seen from
     // every device; the cloud keeps one canonical row per key (and reads TRAE
     // CN from session states), so adding this device's copy would double it.
@@ -124,7 +129,14 @@ async function readLines(file, start, end, target, normalizeRow) {
       const line = chunk.toString("utf8", lineStart, newline);
       if (line.trim()) {
         const entry = parseUploadRow(line, normalizeRow);
-        if (entry) target.set(entry.key, entry);
+        if (entry) {
+          const previous = target.get(entry.key);
+          if (previous) {
+            entry.ambiguousSpellings = Boolean(previous.ambiguousSpellings) ||
+              previous.rawHourStart !== entry.rawHourStart;
+          }
+          target.set(entry.key, entry);
+        }
       }
       lineStart = newline + 1;
     }
@@ -198,9 +210,16 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     if (state.changed?.version !== state.version) {
       const after = [];
       const before = [];
+      const unresolvedSpellings = !Number.isSafeInteger(uploadState.canonicalHourlyReconcileThrough) ||
+        uploadState.offset < uploadState.canonicalHourlyReconcileThrough;
       for (const [key, entry] of state.pending) {
         if (entry.accountLevel) continue;
         const previous = state.uploaded.get(key);
+        // Conflicting pre-canonical spellings make the stored winner
+        // unreadable from the last prefix row (the worker kept the max in
+        // one request). Hold the delta until a later canonical snapshot is
+        // acknowledged; the uploader re-sends that snapshot in-window.
+        if (previous?.ambiguousSpellings && unresolvedSpellings) continue;
         if (previous && sameRow(previous.row, entry.row)) continue;
         after.push(entry.row);
         if (previous) before.push(previous.row);
