@@ -111,6 +111,16 @@ const {
 // GitHub Copilot bills each part by its own rate. Older pi rows carry no
 // backend and must be rescanned to get one.
 const SIDECAR_VERSION = 33;
+// The version before this one, whose rows this version still reads: v33 only
+// added to the row. A rescan after a bump can end incomplete — an unreadable
+// sessions directory, one unreadable transcript — and the fallbacks below
+// then serve what the last complete scan left on disk. Between the bump and
+// the first complete scan those rows are the previous version's, and they
+// are served as they are: the whole inventory at its historical prices beats
+// none, and the rescan is retried until it replaces them. Rows older than
+// that are not read.
+const PREVIOUS_SIDECAR_VERSION = 32;
+const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
@@ -309,6 +319,29 @@ function serializeSessionRecord(row) {
   return JSON.stringify({ ...row, model_usage: row.model_usage.map(serializeModelUsageRow) });
 }
 
+// What one minute of a session costs. A router agent's minute names the
+// backend that took it and carries its own time, and is priced by both, as
+// the hourly queue prices that same minute by its own hour: a time-priced
+// model's off-peak hours would otherwise be lost on the model row, which has
+// no hour of its own. Every other bucket takes the record's source, as before.
+function sessionBucketCost(record, bucket) {
+  const routed = typeof bucket.source === "string" && bucket.source;
+  return computeRowCost({ source: record.source, ...bucket,
+    ...(routed ? { hour_start: bucket.hour_start || bucket.timestamp } : {}) });
+}
+
+// A routed model row's cost from its minutes, when they account for the whole
+// row; null when they do not, and the row is priced as one lump as before.
+function routedSessionModelCost(record, row) {
+  const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
+    bucket.model === row.model && Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp)));
+  const complete = buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
+    .filter((field) => field.endsWith("_tokens"))
+    .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
+  if (!complete) return null;
+  return buckets.reduce((sum, bucket) => sum + sessionBucketCost(record, bucket), 0);
+}
+
 // GPT-6.2's dated Ultrafast promotion must use usage time, never the date
 // a session is opened. Preserve all other models' existing pricing behavior.
 function sessionModelCost(record, row) {
@@ -317,6 +350,10 @@ function sessionModelCost(record, row) {
     if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
       return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
     }
+  }
+  if (routedBackendParts(row).length > 0) {
+    const fromBuckets = routedSessionModelCost(record, row);
+    if (fromBuckets !== null) return fromBuckets;
   }
   if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
     return computeRowCost({ source: record.source, ...row });
@@ -332,26 +369,38 @@ function sessionModelCost(record, row) {
     hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
 }
 
-// The rate card shown beside a model row is its record's, unless a router
-// agent routed the whole row through named backends: then it is the backend's
-// that carries the most tokens, so a Copilot-only row reads as the free
-// subscription it was rather than as an API rate beside a zero cost.
-function sessionModelPricing(record, row) {
-  const at = record.started_at || record.ended_at;
-  const routed = routedBackendParts(row);
-  if (routed.length > 0 && routed.reduce((sum, part) => sum + finite(part.total_tokens), 0) >= finite(row.total_tokens)) {
-    const largest = routed.reduce((a, b) => (finite(b.total_tokens) > finite(a.total_tokens) ? b : a));
-    return getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source: largest.source, at });
-  }
-  return getModelPricingInfo(row.model, { ...row, source: record.source, at });
+// What makes two rate cards one card to a reader: the status, where the price
+// comes from, and the rates.
+function rateCardKey(card) {
+  return [card.status, card.source, card.input, card.output, card.cache_read, card.cache_write].join("\0");
 }
 
-// Whether tokens of a model row went unpriced. The rate card above speaks for
-// the largest share only; the cost is complete only if every share has a
-// price, each judged by its own source — a few tokens of an unknown model on
-// the API beside a Copilot bulk are still a gap in the estimate. This follows
-// computeRowCost: a share by its own source, what the shares leave over by the
-// record's, and a row without shares as a whole, gateway parts included.
+// The rate card shown beside a model row is its record's, unless a router
+// agent routed the whole row through named backends. Then it is the backends'
+// when they share one — a Copilot-only row reads as the free subscription it
+// was, rather than as an API rate beside a zero cost — and none when they do
+// not: an API rate beside a free subscription describes neither share, and
+// shown for the row it would read as the whole model's.
+function sessionModelPricing(record, row) {
+  const at = record.started_at || record.ended_at;
+  const card = (source) => getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source, at });
+  const routed = routedBackendParts(row);
+  if (routed.length === 0 || routed.reduce((sum, part) => sum + finite(part.total_tokens), 0) < finite(row.total_tokens)) {
+    // The row as a whole, gateway parts included: a custom one of those has a
+    // cost nobody knows, and the card says so.
+    return getModelPricingInfo(row.model, { ...row, source: record.source, at });
+  }
+  const carrying = routed.filter((part) => finite(part.total_tokens) > 0);
+  const cards = (carrying.length > 0 ? carrying : routed).map((part) => card(part.source));
+  return cards.some((other) => rateCardKey(other) !== rateCardKey(cards[0])) ? null : cards[0];
+}
+
+// Whether tokens of a model row went unpriced. The cost is complete only if
+// every share has a price, each judged by its own source — a few tokens of an
+// unknown model on the API beside a Copilot bulk are still a gap in the
+// estimate. This follows computeRowCost: a share by its own source, what the
+// shares leave over by the record's, and a row without shares as a whole,
+// gateway parts included.
 function sessionRowHasUnpricedUsage(record, row) {
   if (finite(row.total_tokens) <= 0) return false;
   const routed = routedBackendParts(row);
@@ -368,7 +417,7 @@ function repriceSessionRecord(record) {
     // A router agent's bucket names the backend its minute went through, which
     // is the source that prices it; every other bucket takes the record's.
     record.usage_buckets = record.usage_buckets.map((bucket) => ({
-      ...bucket, cost_usd: computeRowCost({ source: record.source, ...bucket }),
+      ...bucket, cost_usd: sessionBucketCost(record, bucket),
     }));
   }
   const modelUsage = normalizeModelUsageRows(record?.model_usage);
@@ -2518,12 +2567,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const discovered = await discoverSessionFiles(home);
   // Incomplete discovery (an unreadable projects/ or sessions/ dir): never let
   // a partial inventory replace a complete snapshot. Serve the last complete
-  // sidecar when there is one; otherwise build from what is readable but do
-  // not persist it, so the next refresh tries again.
+  // sidecar when there is one — the previous version's too, right after a
+  // version bump and until a complete scan of this one replaces it; otherwise
+  // build from what is readable but do not persist it, so the next refresh
+  // tries again.
   const incompleteDirs = Array.isArray(discovered.incomplete) ? discovered.incomplete : [];
   if (incompleteDirs.length > 0) {
     warnIncompleteDiscovery(incompleteDirs);
-    if (!force && previousMeta?.version === SIDECAR_VERSION) {
+    if (!force && SERVABLE_VERSIONS.has(previousMeta?.version)) {
       const cached = readSidecarWithMeta(sidecarPath, previousMeta);
       Object.defineProperty(cached, "incompleteDirs", { value: incompleteDirs, enumerable: false });
       return cached;
@@ -2687,20 +2738,20 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // complete rows even on a forced refresh; skippedFiles still reports that
     // these rows could not be refreshed. Older cache schemas must be rebuilt.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "zcode" && row.version === SIDECAR_VERSION));
+      row.source === "zcode" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteOpencodeScan) {
     await writeAtomic(incompleteOpencodePath, "1\n");
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "opencode" && row.version === SIDECAR_VERSION));
+      row.source === "opencode" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteKimiScan) {
     await writeAtomic(incompleteKimiPath, "1\n");
-    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "kimi" && row.version === SIDECAR_VERSION));
+    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "kimi" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteOmpScan) {
     await writeAtomic(incompleteOmpPath, "1\n");
-    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && row.version === SIDECAR_VERSION));
+    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompletePiScan) {
     await writeAtomic(incompletePiPath, "1\n");
@@ -2708,7 +2759,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // whole inventory: keep the last complete batch rather than mixing partial
     // re-attribution with cached rows.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "pi" && row.version === SIDECAR_VERSION));
+      row.source === "pi" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteDshScan) {
     await writeAtomic(incompleteDshPath, "1\n");
@@ -2716,7 +2767,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // claim an unreadable parent's events, so retain the complete batch rather
     // than combining newly attributed rows with the parent's cached usage.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "dsh" && row.version === SIDECAR_VERSION));
+      row.source === "dsh" && SERVABLE_VERSIONS.has(row.version)));
   }
   sessions.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
   // A failed database scan is an incomplete inventory. Keep the last complete
