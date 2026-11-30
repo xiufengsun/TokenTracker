@@ -3383,6 +3383,11 @@ describe("normalizeCursorSandUsageStatus", () => {
   });
 });
 
+const kiro371UsageOutput = `Estimated Usage | resets on 2026-12-01 | KIRO PRO
+Bonus credits
+Trial credits: 0.00/500 credits used, expires in 347 days
+Credits (375.70 of 618 covered in plan), 60.8%`;
+
 describe("parseKiroUsageOutput", () => {
   const now = new Date("2026-04-03T00:00:00.000Z");
 
@@ -3420,6 +3425,20 @@ Usage is managed by organization admin.
     assert.equal(result.primary_window.reset_at, null);
     assert.equal(result.secondary_window, null);
   });
+
+  it("parses the 3.7.1 V2 panel with wrapped bonus credits and no progress bar", () => {
+    const result = parseKiroUsageOutput(kiro371UsageOutput, {
+      now: new Date("2026-11-30T00:00:00.000Z"),
+    });
+
+    assert.equal(result.plan_name, "KIRO PRO");
+    assert.equal(result.primary_window.used_percent.toFixed(1), "60.8");
+    assert.equal(result.primary_window.reset_at, "2026-12-01T00:00:00.000Z");
+    assert.deepEqual(result.secondary_window, {
+      used_percent: 0,
+      reset_at: "2027-11-12T00:00:00.000Z",
+    });
+  });
 });
 
 describe("fetchKiroLimits", () => {
@@ -3429,6 +3448,61 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
 ████████████ 25%
 (25 of 100 covered in plan)
 `;
+  const darwinPtyUsage = [
+    "/usr/bin/script", "-q", "/dev/null", "/opt/kiro-cli", "chat", "--no-interactive", "/usage",
+  ];
+
+  async function fetchKiro3(version, ...usageResults) {
+    const calls = [];
+    const result = await fetchKiroLimits({
+      now,
+      platform: "darwin",
+      commandRunner(command, args) {
+        if (command === binaryProbe) return { status: 0, stdout: "/opt/kiro-cli\n" };
+        if (command === "/opt/kiro-cli" && args[0] === "--version") {
+          return { status: 0, stdout: `kiro-cli ${version}\n` };
+        }
+        calls.push([command, ...args]);
+        return usageResults.shift();
+      },
+    });
+    return { calls, result };
+  }
+
+  it("requests the V2 usage panel in a single PTY on kiro-cli 3.7.1", async () => {
+    const { calls, result } = await fetchKiro3("3.7.1", { status: 0, stdout: kiro371UsageOutput });
+
+    assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
+    assert.equal(result.error, null);
+    assert.equal(result.plan_name, "KIRO PRO");
+  });
+
+  for (const rejection of [
+    { status: 2, stderr: "error: unexpected argument '--v2' found" },
+    { status: 0, stdout: "error: unknown option: --v2" },
+    { status: 1, stderr: "unrecognized option '--v2'" },
+    { status: 1, stderr: "Found argument '--v2' which wasn't expected" },
+  ]) {
+    it(`retries once in the same PTY after ${rejection.stderr || rejection.stdout}`, async () => {
+      const { calls, result } = await fetchKiro3("3.0.0", rejection, { status: 0, stdout: usageOutput });
+
+      assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"], darwinPtyUsage]);
+      assert.equal(result.error, null);
+      assert.equal(result.primary_window.used_percent, 25);
+    });
+  }
+
+  it("returns a 3.x parse error without retrying when the CLI did not reject --v2", async () => {
+    for (const response of [
+      { status: 0, stdout: "What would you like to work on?" },
+      { status: 2, stderr: "unknown option '--v2-preview'\nUsage: kiro-cli chat /usage --v2" },
+    ]) {
+      const { calls, result } = await fetchKiro3("3.7.1", response);
+
+      assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
+      assert.match(result.error, /usage output format may have changed/);
+    }
+  });
 
   it("uses a PTY first for kiro-cli 2.13 so /usage is not sent as a model prompt", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-credits-"));
@@ -3540,17 +3614,12 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
 
     assert.equal(result.error, null);
     assert.equal(result.plan_name, "KIRO PRO");
-    assert.equal(
-      calls.filter(
-        ({ command, args }) =>
-          command === "/opt/kiro-cli" && args[0] === "chat",
-      ).length,
-      1,
-    );
-    assert.equal(
-      calls.filter(({ command }) => command === "/usr/bin/script").length,
-      1,
-    );
+    assert.deepEqual(calls.map(({ command, args }) => [command, ...args]), [
+      [binaryProbe, "kiro-cli"],
+      ["/opt/kiro-cli", "--version"],
+      ["/opt/kiro-cli", "chat", "--no-interactive", "/usage"],
+      darwinPtyUsage,
+    ]);
   });
 
   it("keeps local usage_summary credits visible when kiro-cli is unavailable", async () => {
