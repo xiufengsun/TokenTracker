@@ -1671,8 +1671,11 @@ function combineKiroCommandOutput(result) {
 function kiroV2FlagRejected(result) {
   // The PTY wrapper can exit successfully even when kiro-cli rejects a flag.
   const output = stripAnsi(combineKiroCommandOutput(result));
-  return /\b(?:unknown|unexpected|unrecognized|unsupported|invalid|no such) (?:option|argument|flag)s?:?[ \t]+['"`]?--v2(?=$|[\s'"`])/i.test(output)
-    || /\bfound argument ['"`]--v2['"`] which wasn't expected/i.test(output);
+  return output.split(/\r\n?|\n/).some((line) => {
+    const diagnostic = line.trim().replace(/^error:[ \t]*/i, "");
+    return /^(?:unknown|unexpected|unrecognized|unsupported|invalid|no such) (?:option|argument|flag)s?:?[ \t]+(['"`]?)--v2\1(?: found)?$/i.test(diagnostic)
+      || /^found argument (['"`])--v2\1 which wasn't expected$/i.test(diagnostic);
+  });
 }
 
 function parseKiroCommandResult(result, { now = new Date() } = {}) {
@@ -2454,7 +2457,9 @@ async function fetchKiroLimits({
         };
       } catch (error) {
         // Retrying without --v2 can start a V3 session on every refresh.
-        if (attempt === v2Pty && !kiroV2FlagRejected(result)) throw error;
+        if (attempt === v2Pty && (version.major !== 3 || !kiroV2FlagRejected(result))) {
+          throw error;
+        }
         lastError = error;
       }
     }

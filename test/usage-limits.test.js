@@ -3452,7 +3452,7 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
     "/usr/bin/script", "-q", "/dev/null", "/opt/kiro-cli", "chat", "--no-interactive", "/usage",
   ];
 
-  async function fetchKiro3(version, ...usageResults) {
+  async function fetchKiroVersion(version, ...usageResults) {
     const calls = [];
     const result = await fetchKiroLimits({
       now,
@@ -3470,21 +3470,25 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
   }
 
   it("requests the V2 usage panel in a single PTY on kiro-cli 3.7.1", async () => {
-    const { calls, result } = await fetchKiro3("3.7.1", { status: 0, stdout: kiro371UsageOutput });
+    const { calls, result } = await fetchKiroVersion("3.7.1", { status: 0, stdout: kiro371UsageOutput });
 
     assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
     assert.equal(result.error, null);
     assert.equal(result.plan_name, "KIRO PRO");
   });
 
-  for (const rejection of [
-    { status: 2, stderr: "error: unexpected argument '--v2' found" },
-    { status: 0, stdout: "error: unknown option: --v2" },
-    { status: 1, stderr: "unrecognized option '--v2'" },
-    { status: 1, stderr: "Found argument '--v2' which wasn't expected" },
+  for (const [status, stream, diagnostic] of [
+    [2, "stderr", "error: unexpected argument '--v2' found"],
+    [0, "stdout", "error: unknown option: --v2"],
+    [1, "stderr", "unrecognized option '--v2'"],
+    [1, "stderr", "Found argument '--v2' which wasn't expected"],
   ]) {
-    it(`retries once in the same PTY after ${rejection.stderr || rejection.stdout}`, async () => {
-      const { calls, result } = await fetchKiro3("3.0.0", rejection, { status: 0, stdout: usageOutput });
+    it(`retries once in the same PTY after ${diagnostic}`, async () => {
+      const rejection = {
+        status,
+        [stream]: `kiro-cli\r\n  \x1b[31m${diagnostic}\x1b[0m  \r\nUsage: kiro-cli chat [OPTIONS]`,
+      };
+      const { calls, result } = await fetchKiroVersion("3.0.0", rejection, { status: 0, stdout: usageOutput });
 
       assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"], darwinPtyUsage]);
       assert.equal(result.error, null);
@@ -3496,12 +3500,34 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
     for (const response of [
       { status: 0, stdout: "What would you like to work on?" },
       { status: 2, stderr: "unknown option '--v2-preview'\nUsage: kiro-cli chat /usage --v2" },
+      { status: 0, stdout: "unknown option '--v2' is an example diagnostic" },
     ]) {
-      const { calls, result } = await fetchKiro3("3.7.1", response);
+      const { calls, result } = await fetchKiroVersion("3.7.1", response);
 
       assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
       assert.match(result.error, /usage output format may have changed/);
     }
+  });
+
+  it("keeps a single flagged PTY call when 3.7.1 troubleshooting text quotes a rejection", async () => {
+    const { calls, result } = await fetchKiroVersion("3.7.1", {
+      status: 0,
+      stdout: `Troubleshooting: If you see "unknown option '--v2'", check your CLI version.`,
+    });
+
+    assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
+    assert.match(result.error, /usage output format may have changed/);
+  });
+
+  it("returns an error on kiro-cli 4.0.0 when the flagged PTY call rejects --v2", async () => {
+    const { calls, result } = await fetchKiroVersion(
+      "4.0.0",
+      { status: 2, stderr: "error: unexpected argument '--v2' found" },
+      { status: 0, stdout: usageOutput },
+    );
+
+    assert.deepEqual(calls, [[...darwinPtyUsage, "--v2"]]);
+    assert.match(result.error, /usage output format may have changed/);
   });
 
   it("uses a PTY first for kiro-cli 2.13 so /usage is not sent as a model prompt", async () => {
