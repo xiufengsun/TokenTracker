@@ -299,6 +299,7 @@ let lastSnapshot;
 let configRevision = 0;
 const samplesBySnapshot = new WeakMap();
 const authorityByReading = new WeakMap();
+const retainedWindowsByReading = new WeakMap();
 const UNAVAILABLE_ERROR = "Gateway credit usage is unavailable. Check the connection, key, and model credit data.";
 const CREDIT_CACHE_MAX_AGE_MS = 12 * 3_600_000;
 
@@ -417,42 +418,80 @@ function assembleCreditPeriods(config, nowMs, results, billedDays, windows) {
 }
 
 function retainCreditWindows(limits, results, windows, unpricedDates, nowMs) {
-  let oldestCachedAt = Infinity;
+  const retained = new Map();
   const modelDaysUnavailable = results.slice(1).every((result) => result.reason?.transient);
   for (const [index, { slot, window }] of PERIODS.entries()) {
     const { value, reason } = results[index];
-    if (limits[slot]) {
-      windows.set(slot, { capturedAt: nowMs, usage: limits[slot], fromModelDays: !value?.usage });
+    const period = billingPeriod(window, nowMs);
+    const previous = windows.get(slot);
+    // An unpriced day disqualifies even a successful by-model total from
+    // becoming the fallback for a later poll.
+    if ([...unpricedDates].some((date) => date >= period.firstDate && date <= period.today)) {
+      if (previous) previous.authority.invalidated = true;
+      windows.delete(slot);
       continue;
     }
-    const previous = windows.get(slot);
+    if (limits[slot]) {
+      // Older aggregate selections can still hold a fallback for this same
+      // billing period after a newer successful reading replaces it here.
+      const usage = limits[slot];
+      const authority = previous?.usage.reset_at === usage.reset_at ? previous.authority : {};
+      windows.set(slot, { capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority });
+      continue;
+    }
     if (!previous) continue;
-    const period = billingPeriod(window, nowMs);
-    // An explicit unknown price supersedes earlier billed data. A daily total
-    // reconstructed from model-days also needs fresh complete coverage whenever
-    // those endpoints respond; an estimate cannot validate the prior reading.
-    const unknownPrice = [...unpricedDates].some((date) => date >= period.firstDate && date <= period.today);
+    // A daily total reconstructed from model-days needs complete coverage
+    // whenever those endpoints respond.
     const age = nowMs - previous.capturedAt;
-    if (!reason?.transient || unknownPrice || (previous.fromModelDays && !modelDaysUnavailable) ||
+    if (!reason?.transient || (previous.fromModelDays && !modelDaysUnavailable) ||
         age < 0 || age >= CREDIT_CACHE_MAX_AGE_MS || Date.parse(previous.usage.reset_at) <= nowMs) {
+      previous.authority.invalidated = true;
       windows.delete(slot);
       continue;
     }
     limits[slot] = previous.usage;
-    oldestCachedAt = Math.min(oldestCachedAt, previous.capturedAt);
+    retained.set(slot, previous);
   }
-  if (Number.isFinite(oldestCachedAt)) {
+  if (retained.size) {
+    retainedWindowsByReading.set(limits, retained);
+    const oldestCachedAt = Math.min(...Array.from(retained.values(), (reading) => reading.capturedAt));
     limits.stale = true;
     limits.source = "memory-cache";
     limits.cached_at = new Date(oldestCachedAt).toISOString();
   }
 }
 
-// Aggregate selections can retain a reading after another selection observes a
-// rejection. Include queued results from rounds still waiting on other providers.
-function withoutRevokedCreditReading(data) {
-  const unavailable = authorityByReading.get(data.customCredits)?.unavailable;
-  return unavailable ? { ...data, customCredits: unavailable } : data;
+// A slow sibling provider can hold an aggregate across a reset, an outage
+// deadline or an authoritative correction observed by a different selection.
+function currentCreditReading(limits, nowMs) {
+  const unavailable = authorityByReading.get(limits)?.unavailable;
+  if (unavailable) return unavailable;
+  if (!limits?.configured) return limits;
+  const retained = retainedWindowsByReading.get(limits);
+  let current;
+  let oldestCachedAt = Infinity;
+  for (const { slot } of PERIODS) {
+    const window = limits[slot];
+    if (!window) continue;
+    const previous = retained?.get(slot);
+    if (Date.parse(window.reset_at) <= nowMs || previous?.authority?.invalidated ||
+        (previous && (nowMs < previous.capturedAt || nowMs - previous.capturedAt >= CREDIT_CACHE_MAX_AGE_MS))) {
+      current ??= { ...limits, partial: true };
+      current[slot] = null;
+    } else if (previous) {
+      oldestCachedAt = Math.min(oldestCachedAt, previous.capturedAt);
+    }
+  }
+  if (!current) return limits;
+  if (Number.isFinite(oldestCachedAt)) {
+    current.cached_at = new Date(oldestCachedAt).toISOString();
+  } else {
+    delete current.cached_at;
+    delete current.source;
+    delete current.stale;
+  }
+  if (!PERIODS.some(({ slot }) => current[slot])) current.error = UNAVAILABLE_ERROR;
+  return current;
 }
 
 // The aggregate cache normally allows a five-second minimum lifetime. A
@@ -466,4 +505,4 @@ function creditCacheExpiresAtMs(limits) {
   return expiry;
 }
 
-module.exports = { creditCacheExpiresAtMs, withoutRevokedCreditReading, ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };
+module.exports = { creditCacheExpiresAtMs, currentCreditReading, ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };

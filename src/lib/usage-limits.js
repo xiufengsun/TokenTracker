@@ -43,7 +43,7 @@ const { fetchQoderLimits, fetchQoderCnLimits } = require("./qoder-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
-const { creditCacheExpiresAtMs, withoutRevokedCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { resolveKimiProfile } = require("./kimi-profile");
@@ -4714,6 +4714,33 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   return Math.min(ttlExpiry, Math.max(Math.min(...upcoming), fetchedAtMs + CACHE_MIN_TTL_MS));
 }
 
+function providerProvenance(provider, fetchedAt, nowMs) {
+  const capturedAt = provider.cached_at || fetchedAt;
+  const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
+  const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
+  const explicitSource = typeof provider.source === "string" ? provider.source : "";
+  const source = explicitSource || (stale ? "disk-cache" : "provider-api");
+  const confidence = /estimate|inferred/i.test(source)
+    ? "inferred"
+    : /local|database|sqlite|cache/i.test(source)
+      ? "observed"
+      : "official";
+  return {
+    source,
+    confidence,
+    captured_at: capturedAt,
+    stale,
+    age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
+  };
+}
+
+function currentUsageLimits(data, injectedNowMs) {
+  const nowMs = Number.isFinite(injectedNowMs) ? injectedNowMs : Date.now();
+  const credits = currentCreditReading(data.customCredits, nowMs);
+  if (credits === data.customCredits) return data;
+  return { ...data, customCredits: { ...credits, provenance: providerProvenance(credits, data.fetched_at, nowMs) } };
+}
+
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
 async function getUsageLimits(options = {}) {
   // Resolve current routing before any aggregate cache or in-flight selection.
@@ -4736,10 +4763,10 @@ async function getUsageLimits(options = {}) {
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
   if (cache?.data && nowMs < cache.expiresAtMs) {
-    return withoutRevokedCreditReading(cache.data);
+    return currentUsageLimits(cache.data, options.nowMs);
   }
   if (inFlightBySelection[selection]) {
-    return withoutRevokedCreditReading(await inFlightBySelection[selection]);
+    return currentUsageLimits(await inFlightBySelection[selection], options.nowMs);
   }
   const cacheGeneration = usageLimitsCacheGeneration;
   const promise = fetchUsageLimitsUncached({
@@ -4752,7 +4779,7 @@ async function getUsageLimits(options = {}) {
     if (inFlightBySelection[selection] === promise) inFlightBySelection[selection] = null;
   });
   inFlightBySelection[selection] = promise;
-  return withoutRevokedCreditReading(await promise);
+  return currentUsageLimits(await promise, options.nowMs);
 }
 
 /**
@@ -5564,23 +5591,7 @@ async function fetchUsageLimitsUncached({
     // A custom-backend state is local routing information, not an official
     // provider API reading with a capture time or quota freshness.
     if (provider.limits_status === "not_applicable") continue;
-    const capturedAt = provider.cached_at || data.fetched_at;
-    const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
-    const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
-    const explicitSource = typeof provider.source === "string" ? provider.source : "";
-    const source = explicitSource || (stale ? "disk-cache" : "provider-api");
-    const confidence = /estimate|inferred/i.test(source)
-      ? "inferred"
-      : /local|database|sqlite|cache/i.test(source)
-        ? "observed"
-        : "official";
-    provider.provenance = {
-      source,
-      confidence,
-      captured_at: capturedAt,
-      stale,
-      age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
-    };
+    provider.provenance = providerProvenance(provider, data.fetched_at, nowMs);
   }
 
   if (cacheGeneration === usageLimitsCacheGeneration) {
