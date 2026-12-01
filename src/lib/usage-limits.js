@@ -135,11 +135,18 @@ const ANTIGRAVITY_OAUTH_CLIENT_SECRET = Object.freeze([
 const ANTIGRAVITY_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const ANTIGRAVITY_LOAD_CODE_ASSIST_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
 // The daily- host is what the Antigravity app uses. The unprefixed host often
-// returns remainingFraction=1 for Gemini buckets (looks like 100% free).
+// returns remainingFraction=1 for Gemini buckets (looks like 100% free), so a
+// complete daily summary is used on its own. As of 2026-12-01 the daily
+// summary can omit the Gemini group while still returning HTTP 200; then the
+// unprefixed summary is merged in, and a leftover 1.0 placeholder is filled
+// from daily retrieveUserQuota rather than shown as 100% (#1210).
 const ANTIGRAVITY_QUOTA_SUMMARY_URLS = Object.freeze([
   "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
   "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
 ]);
+const ANTIGRAVITY_DAILY_USER_QUOTA_URL =
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
+const ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS = Object.freeze(["gemini-weekly", "gemini-5h"]);
 const ANTIGRAVITY_AVAILABLE_MODELS_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 const ANTIGRAVITY_USER_AGENT = "antigravity/2.9.1";
 const ANTIGRAVITY_TOKEN_REFRESH_SKEW_MS = 60 * 1000;
@@ -4234,34 +4241,166 @@ function postAntigravityCloudCode(fetchImpl, url, accessToken, body, signal) {
   });
 }
 
+function isDailyAntigravityCloudCodeUrl(url) {
+  try {
+    return new URL(String(url)).hostname === "daily-cloudcode-pa.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
+function collectAntigravityQuotaSummaryBuckets(payload) {
+  const groups = Array.isArray(payload?.response?.groups)
+    ? payload.response.groups
+    : Array.isArray(payload?.groups)
+      ? payload.groups
+      : [];
+  const buckets = {};
+  for (const group of groups) {
+    if (!Array.isArray(group?.buckets)) continue;
+    for (const bucket of group.buckets) {
+      if (bucket && typeof bucket.bucketId === "string" && bucket.bucketId) {
+        buckets[bucket.bucketId] = bucket;
+      }
+    }
+  }
+  if (Array.isArray(payload?.buckets)) {
+    for (const bucket of payload.buckets) {
+      if (bucket && typeof bucket.bucketId === "string" && bucket.bucketId && !buckets[bucket.bucketId]) {
+        buckets[bucket.bucketId] = bucket;
+      }
+    }
+  }
+  return buckets;
+}
+
+function antigravityQuotaSummaryHasGeminiBuckets(payload) {
+  const buckets = collectAntigravityQuotaSummaryBuckets(payload);
+  return ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.some(
+    (id) => buckets[id] && typeof buckets[id].remainingFraction === "number",
+  );
+}
+
+function pickLowerAntigravityQuotaBucket(current, next) {
+  if (!current) return next;
+  if (!next) return current;
+  const currentRemaining = current.remainingFraction;
+  const nextRemaining = next.remainingFraction;
+  if (typeof currentRemaining !== "number") return next;
+  if (typeof nextRemaining !== "number") return current;
+  return nextRemaining < currentRemaining ? next : current;
+}
+
+function mergeAntigravityQuotaSummaryPayloads(entries) {
+  const merged = {};
+  const dailyBuckets = {};
+  for (const entry of entries) {
+    if (!entry?.json) continue;
+    const buckets = collectAntigravityQuotaSummaryBuckets(entry.json);
+    const fromDaily = isDailyAntigravityCloudCodeUrl(entry.url);
+    for (const [id, bucket] of Object.entries(buckets)) {
+      if (fromDaily) dailyBuckets[id] = bucket;
+      merged[id] = pickLowerAntigravityQuotaBucket(merged[id], bucket);
+    }
+  }
+  // A Gemini bucket that appears only on the unprefixed host at 1.0 is the
+  // known placeholder, not a measured pool. Drop it so the caller can fill
+  // from daily retrieveUserQuota instead of showing a permanent 100%.
+  for (const id of ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS) {
+    if (!dailyBuckets[id] && merged[id] && merged[id].remainingFraction === 1) {
+      delete merged[id];
+    }
+  }
+  return {
+    groups: [{
+      displayName: "merged",
+      buckets: Object.entries(merged).map(([bucketId, bucket]) => ({ ...bucket, bucketId })),
+    }],
+  };
+}
+
+async function readAntigravityQuotaJson(res) {
+  if (res.status === 403 && await isAntigravitySubscriptionRequired(res)) {
+    const err = new Error("Antigravity quota summary requires a subscription.");
+    err.code = "SUBSCRIPTION_REQUIRED";
+    throw err;
+  }
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(ANTIGRAVITY_AUTH_EXPIRED_MESSAGE);
+    err.code = "AUTH_EXPIRED";
+    err.status = res.status;
+    throw err;
+  }
+  if (!res.ok) {
+    const err = new Error(`Antigravity API error: HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+function antigravityGeminiBucketsFromUserQuota(payload) {
+  const direct = collectAntigravityQuotaSummaryBuckets(payload);
+  const hasDirect = ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.some(
+    (id) => direct[id] && typeof direct[id].remainingFraction === "number",
+  );
+  if (hasDirect) {
+    return Object.fromEntries(
+      ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS
+        .filter((id) => direct[id])
+        .map((id) => [id, direct[id]]),
+    );
+  }
+  return null;
+}
+
 /** Try the quota hosts in order; surface auth failures so the caller can refresh once. */
 async function fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal) {
+  const payloads = [];
   let lastError = null;
   for (const url of ANTIGRAVITY_QUOTA_SUMMARY_URLS) {
     try {
       const res = await postAntigravityCloudCode(fetchImpl, url, accessToken, {}, signal);
-      if (res.status === 403 && await isAntigravitySubscriptionRequired(res)) {
-        const err = new Error("Antigravity quota summary requires a subscription.");
-        err.code = "SUBSCRIPTION_REQUIRED";
-        throw err;
+      const json = await readAntigravityQuotaJson(res);
+      payloads.push({ url, json });
+      // A complete daily summary already carries real Gemini buckets. Stop
+      // there so a later unprefixed 1.0 cannot replace them, and so a typical
+      // refresh does not spend the budget on the second host.
+      if (isDailyAntigravityCloudCodeUrl(url) && antigravityQuotaSummaryHasGeminiBuckets(json)) {
+        break;
       }
-      if (res.status === 401 || res.status === 403) {
-        const err = new Error(ANTIGRAVITY_AUTH_EXPIRED_MESSAGE);
-        err.code = "AUTH_EXPIRED";
-        err.status = res.status;
-        throw err;
-      }
-      if (!res.ok) {
-        lastError = new Error(`Antigravity API error: HTTP ${res.status}`);
-        continue;
-      }
-      return await res.json();
     } catch (error) {
       if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") throw error;
       lastError = error;
     }
   }
-  throw lastError || new Error("Antigravity quota request failed.");
+  if (payloads.length === 0) {
+    throw lastError || new Error("Antigravity quota request failed.");
+  }
+  let merged = mergeAntigravityQuotaSummaryPayloads(payloads);
+  if (!antigravityQuotaSummaryHasGeminiBuckets(merged)) {
+    try {
+      const res = await postAntigravityCloudCode(
+        fetchImpl,
+        ANTIGRAVITY_DAILY_USER_QUOTA_URL,
+        accessToken,
+        {},
+        signal,
+      );
+      const json = await readAntigravityQuotaJson(res);
+      const gemini = antigravityGeminiBucketsFromUserQuota(json);
+      if (gemini && Object.keys(gemini).length) {
+        merged = mergeAntigravityQuotaSummaryPayloads([
+          { url: payloads[0].url, json: merged },
+          { url: ANTIGRAVITY_DAILY_USER_QUOTA_URL, json: { buckets: Object.values(gemini) } },
+        ]);
+      }
+    } catch (error) {
+      if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") throw error;
+      // Keep the Claude rows we already have rather than failing the card.
+    }
+  }
+  return merged;
 }
 
 // Free-tier ("Starter Quota") accounts get 403 SUBSCRIPTION_REQUIRED from
