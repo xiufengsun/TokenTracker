@@ -4249,65 +4249,82 @@ function isDailyAntigravityCloudCodeUrl(url) {
   }
 }
 
+function antigravityQuotaBodyIsOk(body) {
+  if (body == null || typeof body !== "object" || Array.isArray(body)) return false;
+  return antigravityCodeIsOk(body.code);
+}
+
+function remainingFractionOfQuotaBucket(bucket) {
+  const value = bucket?.remainingFraction;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function isUsableAntigravityQuotaBucket(bucket) {
+  return Boolean(bucket && typeof bucket.bucketId === "string" && bucket.bucketId
+    && remainingFractionOfQuotaBucket(bucket) != null);
+}
+
 function collectAntigravityQuotaSummaryBuckets(payload) {
   const groups = Array.isArray(payload?.response?.groups)
     ? payload.response.groups
     : Array.isArray(payload?.groups)
       ? payload.groups
       : [];
-  const buckets = {};
+  const collected = [];
   for (const group of groups) {
     if (!Array.isArray(group?.buckets)) continue;
-    for (const bucket of group.buckets) {
-      if (bucket && typeof bucket.bucketId === "string" && bucket.bucketId) {
-        buckets[bucket.bucketId] = bucket;
-      }
-    }
+    collected.push(...group.buckets);
   }
-  if (Array.isArray(payload?.buckets)) {
-    for (const bucket of payload.buckets) {
-      if (bucket && typeof bucket.bucketId === "string" && bucket.bucketId && !buckets[bucket.bucketId]) {
-        buckets[bucket.bucketId] = bucket;
-      }
-    }
+  if (Array.isArray(payload?.buckets)) collected.push(...payload.buckets);
+  const buckets = {};
+  for (const bucket of collected) {
+    if (!bucket || typeof bucket.bucketId !== "string" || !bucket.bucketId) continue;
+    buckets[bucket.bucketId] = pickLowerAntigravityQuotaBucket(buckets[bucket.bucketId], bucket);
   }
   return buckets;
-}
-
-function antigravityQuotaSummaryHasGeminiBuckets(payload) {
-  const buckets = collectAntigravityQuotaSummaryBuckets(payload);
-  return ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.some(
-    (id) => buckets[id] && typeof buckets[id].remainingFraction === "number",
-  );
 }
 
 function pickLowerAntigravityQuotaBucket(current, next) {
   if (!current) return next;
   if (!next) return current;
-  const currentRemaining = current.remainingFraction;
-  const nextRemaining = next.remainingFraction;
-  if (typeof currentRemaining !== "number") return next;
-  if (typeof nextRemaining !== "number") return current;
+  const currentRemaining = remainingFractionOfQuotaBucket(current);
+  const nextRemaining = remainingFractionOfQuotaBucket(next);
+  if (currentRemaining == null) return next;
+  if (nextRemaining == null) return current;
   return nextRemaining < currentRemaining ? next : current;
+}
+
+function hasUsableAntigravityGeminiBucket(buckets, id) {
+  return isUsableAntigravityQuotaBucket(buckets?.[id])
+    && ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.includes(id);
+}
+
+function antigravityQuotaSummaryHasAllGeminiBuckets(payload) {
+  const buckets = collectAntigravityQuotaSummaryBuckets(payload);
+  return ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.every((id) => hasUsableAntigravityGeminiBucket(buckets, id));
+}
+
+function missingAntigravityGeminiBucketIds(buckets) {
+  return ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.filter((id) => !hasUsableAntigravityGeminiBucket(buckets, id));
 }
 
 function mergeAntigravityQuotaSummaryPayloads(entries) {
   const merged = {};
-  const dailyBuckets = {};
+  const dailyUsable = {};
   for (const entry of entries) {
-    if (!entry?.json) continue;
+    if (!entry?.json || !antigravityQuotaBodyIsOk(entry.json)) continue;
     const buckets = collectAntigravityQuotaSummaryBuckets(entry.json);
     const fromDaily = isDailyAntigravityCloudCodeUrl(entry.url);
     for (const [id, bucket] of Object.entries(buckets)) {
-      if (fromDaily) dailyBuckets[id] = bucket;
+      if (fromDaily && remainingFractionOfQuotaBucket(bucket) != null) dailyUsable[id] = true;
       merged[id] = pickLowerAntigravityQuotaBucket(merged[id], bucket);
     }
   }
   // A Gemini bucket that appears only on the unprefixed host at 1.0 is the
-  // known placeholder, not a measured pool. Drop it so the caller can fill
-  // from daily retrieveUserQuota instead of showing a permanent 100%.
+  // known placeholder, not a measured pool. Drop each such id independently
+  // so a real sibling window does not vouch for it.
   for (const id of ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS) {
-    if (!dailyBuckets[id] && merged[id] && merged[id].remainingFraction === 1) {
+    if (!dailyUsable[id] && merged[id] && remainingFractionOfQuotaBucket(merged[id]) === 1) {
       delete merged[id];
     }
   }
@@ -4317,6 +4334,106 @@ function mergeAntigravityQuotaSummaryPayloads(entries) {
       buckets: Object.entries(merged).map(([bucketId, bucket]) => ({ ...bucket, bucketId })),
     }],
   };
+}
+
+function isAntigravityGeminiModelId(modelId) {
+  const lower = String(modelId || "").toLowerCase();
+  return lower.includes("gemini") && !lower.includes("tab_");
+}
+
+function antigravityResetTimeMs(resetTime) {
+  const iso = parseAntigravityDate(resetTime);
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// Cloud Code retrieveUserQuota returns per-model buckets (modelId), not the
+// summary family's gemini-5h / gemini-weekly ids. Two dated buckets for the
+// same model map earlier reset → 5h and later reset → weekly. A single
+// measurement is applied with the same min/max heuristic as the language-server
+// path: the most-used Gemini fraction is weekly, the least-used is 5h.
+function antigravityGeminiBucketsFromUserQuota(payload) {
+  if (!antigravityQuotaBodyIsOk(payload)) return {};
+  const direct = collectAntigravityQuotaSummaryBuckets(payload);
+  const fromIds = {};
+  for (const id of ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS) {
+    if (hasUsableAntigravityGeminiBucket(direct, id)) fromIds[id] = direct[id];
+  }
+  if (ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.every((id) => fromIds[id])) return fromIds;
+
+  const rawBuckets = [
+    ...(Array.isArray(payload?.buckets) ? payload.buckets : []),
+    ...(Array.isArray(payload?.groups) ? payload.groups.flatMap((group) => group?.buckets || []) : []),
+  ];
+  const byModel = new Map();
+  for (const bucket of rawBuckets) {
+    const modelId = typeof bucket?.modelId === "string" ? bucket.modelId : null;
+    if (!modelId || !isAntigravityGeminiModelId(modelId)) continue;
+    if (remainingFractionOfQuotaBucket(bucket) == null) continue;
+    const list = byModel.get(modelId) || [];
+    list.push(bucket);
+    byModel.set(modelId, list);
+  }
+  if (byModel.size === 0) return fromIds;
+
+  const fives = [];
+  const weeks = [];
+  const singles = [];
+  for (const list of byModel.values()) {
+    const dated = list
+      .map((bucket) => ({ bucket, at: antigravityResetTimeMs(bucket.resetTime) }))
+      .filter((entry) => entry.at != null)
+      .sort((a, b) => a.at - b.at);
+    if (dated.length >= 2) {
+      fives.push(dated[0].bucket);
+      weeks.push(dated[dated.length - 1].bucket);
+    } else {
+      singles.push((dated[0] && dated[0].bucket) || list[0]);
+    }
+  }
+  const pickMin = (list) => list.reduce((best, bucket) => pickLowerAntigravityQuotaBucket(best, bucket), null);
+  const pickMax = (list) => list.reduce((best, bucket) => {
+    if (!best) return bucket;
+    const bestRemaining = remainingFractionOfQuotaBucket(best);
+    const nextRemaining = remainingFractionOfQuotaBucket(bucket);
+    if (bestRemaining == null) return bucket;
+    if (nextRemaining == null) return best;
+    return nextRemaining > bestRemaining ? bucket : best;
+  }, null);
+
+  if (!fromIds["gemini-5h"]) {
+    const five = pickMin(fives) || (singles.length ? pickMax(singles) : null) || pickMin(singles);
+    if (five) fromIds["gemini-5h"] = { ...five, bucketId: "gemini-5h" };
+  }
+  if (!fromIds["gemini-weekly"]) {
+    const week = pickMin(weeks) || (singles.length ? pickMin(singles) : null);
+    if (week) fromIds["gemini-weekly"] = { ...week, bucketId: "gemini-weekly" };
+  }
+  return fromIds;
+}
+
+function optionalAntigravityQuotaSignal(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(0, timeoutMs));
+  const onAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) controller.abort();
+    else parentSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    dispose() {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener?.("abort", onAbort);
+    },
+  };
+}
+
+function optionalAntigravityQuotaBudgetMs(startedAtMs, budgetMs) {
+  const remaining = budgetMs - (performance.now() - startedAtMs);
+  if (!Number.isFinite(remaining) || remaining < 400) return 0;
+  return Math.min(2000, Math.floor(remaining - 200));
 }
 
 async function readAntigravityQuotaJson(res) {
@@ -4336,41 +4453,85 @@ async function readAntigravityQuotaJson(res) {
     err.status = res.status;
     throw err;
   }
-  return res.json();
+  const json = await res.json();
+  if (!antigravityQuotaBodyIsOk(json)) {
+    throw new Error(`Antigravity API error: ${json?.code ?? "invalid quota body"}`);
+  }
+  return json;
 }
 
-function antigravityGeminiBucketsFromUserQuota(payload) {
-  const direct = collectAntigravityQuotaSummaryBuckets(payload);
-  const hasDirect = ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS.some(
-    (id) => direct[id] && typeof direct[id].remainingFraction === "number",
-  );
-  if (hasDirect) {
-    return Object.fromEntries(
-      ANTIGRAVITY_GEMINI_SUMMARY_BUCKET_IDS
-        .filter((id) => direct[id])
-        .map((id) => [id, direct[id]]),
+function rejectWhenAborted(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error("Antigravity quota lookup timed out.");
+      err.name = "AbortError";
+      reject(err);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
     );
+  });
+}
+
+async function fetchOptionalAntigravityQuotaJson(fetchImpl, url, accessToken, signal, timeoutMs) {
+  if (!timeoutMs || timeoutMs <= 0) return null;
+  const scoped = optionalAntigravityQuotaSignal(signal, timeoutMs);
+  try {
+    const res = await rejectWhenAborted(
+      postAntigravityCloudCode(fetchImpl, url, accessToken, {}, scoped.signal),
+      scoped.signal,
+    );
+    return await readAntigravityQuotaJson(res);
+  } catch (error) {
+    if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") throw error;
+    return null;
+  } finally {
+    scoped.dispose();
   }
-  return null;
 }
 
 /** Try the quota hosts in order; surface auth failures so the caller can refresh once. */
-async function fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal) {
+async function fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal, { startedAtMs = performance.now(), budgetMs = ANTIGRAVITY_REMOTE_TIMEOUT_MS } = {}) {
   const payloads = [];
   let lastError = null;
+  let optionalDeadlineMs = null;
+  const nextOptionalTimeoutMs = () => {
+    const now = performance.now();
+    const hardRemaining = optionalAntigravityQuotaBudgetMs(startedAtMs, budgetMs);
+    if (hardRemaining <= 0) return 0;
+    if (optionalDeadlineMs == null) optionalDeadlineMs = now + hardRemaining;
+    return Math.max(0, Math.min(hardRemaining, Math.floor(optionalDeadlineMs - now)));
+  };
   for (const url of ANTIGRAVITY_QUOTA_SUMMARY_URLS) {
+    const isDaily = isDailyAntigravityCloudCodeUrl(url);
     try {
+      if (!isDaily) {
+        const timeoutMs = nextOptionalTimeoutMs();
+        const json = await fetchOptionalAntigravityQuotaJson(fetchImpl, url, accessToken, signal, timeoutMs);
+        if (json) payloads.push({ url, json });
+        continue;
+      }
       const res = await postAntigravityCloudCode(fetchImpl, url, accessToken, {}, signal);
       const json = await readAntigravityQuotaJson(res);
       payloads.push({ url, json });
-      // A complete daily summary already carries real Gemini buckets. Stop
-      // there so a later unprefixed 1.0 cannot replace them, and so a typical
-      // refresh does not spend the budget on the second host.
-      if (isDailyAntigravityCloudCodeUrl(url) && antigravityQuotaSummaryHasGeminiBuckets(json)) {
-        break;
-      }
+      if (antigravityQuotaSummaryHasAllGeminiBuckets(json)) break;
     } catch (error) {
-      if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") throw error;
+      // Optional-host auth or subscription errors must not drop a usable daily
+      // summary. Only the daily host may surface those to the caller.
+      if (isDaily && (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED")) throw error;
       lastError = error;
     }
   }
@@ -4378,30 +4539,34 @@ async function fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal) 
     throw lastError || new Error("Antigravity quota request failed.");
   }
   let merged = mergeAntigravityQuotaSummaryPayloads(payloads);
-  if (!antigravityQuotaSummaryHasGeminiBuckets(merged)) {
+  const missing = missingAntigravityGeminiBucketIds(collectAntigravityQuotaSummaryBuckets(merged));
+  if (missing.length > 0) {
     try {
-      const res = await postAntigravityCloudCode(
+      const timeoutMs = nextOptionalTimeoutMs();
+      const json = await fetchOptionalAntigravityQuotaJson(
         fetchImpl,
         ANTIGRAVITY_DAILY_USER_QUOTA_URL,
         accessToken,
-        {},
         signal,
+        timeoutMs,
       );
-      const json = await readAntigravityQuotaJson(res);
-      const gemini = antigravityGeminiBucketsFromUserQuota(json);
-      if (gemini && Object.keys(gemini).length) {
+      const gemini = json ? antigravityGeminiBucketsFromUserQuota(json) : {};
+      const fill = Object.fromEntries(Object.entries(gemini).filter(([id]) => missing.includes(id)));
+      if (Object.keys(fill).length) {
         merged = mergeAntigravityQuotaSummaryPayloads([
-          { url: payloads[0].url, json: merged },
-          { url: ANTIGRAVITY_DAILY_USER_QUOTA_URL, json: { buckets: Object.values(gemini) } },
+          { url: ANTIGRAVITY_DAILY_USER_QUOTA_URL, json: merged },
+          { url: ANTIGRAVITY_DAILY_USER_QUOTA_URL, json: { buckets: Object.values(fill) } },
         ]);
       }
     } catch (error) {
-      if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") throw error;
-      // Keep the Claude rows we already have rather than failing the card.
+      if (error?.code === "AUTH_EXPIRED" || error?.code === "SUBSCRIPTION_REQUIRED") {
+        // Already have a daily summary; keep those rows.
+      }
     }
   }
   return merged;
 }
+
 
 // Free-tier ("Starter Quota") accounts get 403 SUBSCRIPTION_REQUIRED from
 // retrieveUserQuotaSummary even with a valid token — that is not an auth failure.
@@ -4415,8 +4580,6 @@ async function isAntigravitySubscriptionRequired(res) {
   }
 }
 
-// Per-model quotaInfo, available to every tier. Reshaped into the language
-// server's clientModelConfigs so normalizeAntigravityResponse can pick windows.
 async function fetchAntigravityAvailableModelsLimits(fetchImpl, accessToken, signal) {
   const res = await postAntigravityCloudCode(fetchImpl, ANTIGRAVITY_AVAILABLE_MODELS_URL, accessToken, {}, signal);
   if (res.status === 401 || res.status === 403) {
@@ -4467,6 +4630,7 @@ async function fetchAntigravityRemoteLimits({
   signal,
   creds,
 } = {}) {
+  const remoteStartedAtMs = performance.now();
   if (isAntigravityQuotaDisabled()) return null;
   const resolvedCreds = creds !== undefined
     ? creds
@@ -4476,7 +4640,10 @@ async function fetchAntigravityRemoteLimits({
   const loadWithToken = async (accessToken) => {
     let windows;
     try {
-      const payload = await fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal);
+      const payload = await fetchAntigravityQuotaSummaryJson(fetchImpl, accessToken, signal, {
+        startedAtMs: remoteStartedAtMs,
+        budgetMs: ANTIGRAVITY_REMOTE_TIMEOUT_MS,
+      });
       windows = normalizeAntigravityQuotaSummary(payload);
     } catch (error) {
       if (error?.code !== "SUBSCRIPTION_REQUIRED") throw error;

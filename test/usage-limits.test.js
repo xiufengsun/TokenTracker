@@ -5352,10 +5352,13 @@ describe("fetchAntigravityLimits remote OAuth", () => {
               ok: true,
               status: 200,
               async json() {
+                // Cloud Code shape: per-model buckets, not summary family ids.
                 return {
                   buckets: [
-                    { bucketId: "gemini-weekly", remainingFraction: 0.825, resetTime: "2026-12-08T00:00:00Z" },
-                    { bucketId: "gemini-5h", remainingFraction: 0.825, resetTime: "2026-12-01T15:00:00Z" },
+                    { modelId: "gemini-3-pro", remainingFraction: 0.825, resetTime: "2026-12-01T15:00:00Z" },
+                    { modelId: "gemini-3-pro", remainingFraction: 0.6, resetTime: "2026-12-08T00:00:00Z" },
+                    { modelId: "gemini-3-flash", remainingFraction: 0.9, resetTime: "2026-12-01T15:00:00Z" },
+                    { modelId: "gemini-3-flash", remainingFraction: 0.6, resetTime: "2026-12-08T00:00:00Z" },
                   ],
                 };
               },
@@ -5369,8 +5372,10 @@ describe("fetchAntigravityLimits remote OAuth", () => {
       assert.equal(result.error, null);
       assert.equal(result.primary_window.used_percent, 0);
       assert.equal(result.secondary_window.used_percent, 0);
-      assert.equal(result.tertiary_window.used_percent, 18);
+      assert.equal(result.tertiary_window.used_percent, 40);
       assert.equal(result.quaternary_window.used_percent, 18);
+      assert.equal(result.tertiary_window.reset_at, "2026-12-08T00:00:00.000Z");
+      assert.equal(result.quaternary_window.reset_at, "2026-12-01T15:00:00.000Z");
       assert.equal(result.account_plan, "Google AI Pro");
       assert.ok(calls.includes("https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"));
       assert.ok(calls.includes("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"));
@@ -5438,6 +5443,269 @@ describe("fetchAntigravityLimits remote OAuth", () => {
       assert.equal(result.tertiary_window.used_percent, 60);
       assert.equal(result.quaternary_window.used_percent, 10);
       assert.ok(!calls.includes("https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("fills only the missing Gemini window when the other already has a measured fraction", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-gemini-partial-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const calls = [];
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner() { return { status: 1, stdout: "" }; },
+        async fetchImpl(url) {
+          const href = String(url);
+          calls.push(href);
+          if (href.includes("loadCodeAssist")) {
+            return { ok: true, status: 200, async json() { return { paidTier: { name: "Google AI Pro" } }; } };
+          }
+          if (href === "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  groups: [{
+                    displayName: "Claude and GPT models",
+                    buckets: [
+                      { bucketId: "3p-weekly", remainingFraction: 0.65, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "3p-5h", remainingFraction: 0.8, resetTime: "2026-12-01T15:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          if (href === "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  groups: [{
+                    displayName: "Gemini Models",
+                    buckets: [
+                      { bucketId: "gemini-weekly", remainingFraction: 0.3, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "gemini-5h", remainingFraction: 1, resetTime: "2026-12-01T15:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          if (href === "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  buckets: [
+                    { modelId: "gemini-3-pro", remainingFraction: 0.825, resetTime: "2026-12-01T15:00:00Z" },
+                    { modelId: "gemini-3-pro", remainingFraction: 0.5, resetTime: "2026-12-08T00:00:00Z" },
+                  ],
+                };
+              },
+            };
+          }
+          return { ok: false, status: 404, async json() { return {}; } };
+        },
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z"),
+      });
+      assert.equal(result.primary_window.used_percent, 35);
+      assert.equal(result.tertiary_window.used_percent, 70);
+      assert.equal(result.quaternary_window.used_percent, 18);
+      assert.ok(calls.includes("https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps daily Claude rows when an optional quota host hangs", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-quota-hang-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const started = Date.now();
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner() { return { status: 1, stdout: "" }; },
+        async fetchImpl(url) {
+          const href = String(url);
+          if (href.includes("loadCodeAssist")) {
+            return { ok: true, status: 200, async json() { return { paidTier: { name: "Google AI Pro" } }; } };
+          }
+          if (href === "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  groups: [{
+                    displayName: "Claude and GPT models",
+                    buckets: [
+                      { bucketId: "3p-weekly", remainingFraction: 0.65, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "3p-5h", remainingFraction: 0.8, resetTime: "2026-12-01T15:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          // Unprefixed summary and daily retrieveUserQuota never complete.
+          return new Promise(() => {});
+        },
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z"),
+      });
+      const elapsedMs = Date.now() - started;
+      assert.ok(elapsedMs < 4000, `optional hang should not consume the full remote budget, took ${elapsedMs}ms`);
+      assert.equal(result.configured, true);
+      assert.equal(result.error, null);
+      assert.equal(result.primary_window.used_percent, 35);
+      assert.equal(result.secondary_window.used_percent, 20);
+      assert.equal(result.tertiary_window, null);
+      assert.equal(result.quaternary_window, null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the lowest remainingFraction when a summary repeats a bucket id", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-dup-bucket-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner() { return { status: 1, stdout: "" }; },
+        async fetchImpl(url) {
+          const href = String(url);
+          if (href.includes("loadCodeAssist")) {
+            return { ok: true, status: 200, async json() { return { paidTier: { name: "Google AI Pro" } }; } };
+          }
+          if (href.includes("retrieveUserQuotaSummary")) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  groups: [{
+                    displayName: "mixed",
+                    buckets: [
+                      { bucketId: "3p-weekly", remainingFraction: 0.9, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "3p-weekly", remainingFraction: 0.3, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "3p-5h", remainingFraction: 0.8, resetTime: "2026-12-01T15:00:00Z" },
+                      { bucketId: "gemini-weekly", remainingFraction: 0.4, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "gemini-5h", remainingFraction: 0.9, resetTime: "2026-12-01T15:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          return { ok: false, status: 404, async json() { return {}; } };
+        },
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z"),
+      });
+      assert.equal(result.primary_window.used_percent, 70);
+      assert.equal(result.secondary_window.used_percent, 20);
+      assert.equal(result.tertiary_window.used_percent, 60);
+      assert.equal(result.quaternary_window.used_percent, 10);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores an HTTP 200 quota body whose code is not ok", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-code-7-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner() { return { status: 1, stdout: "" }; },
+        async fetchImpl(url) {
+          const href = String(url);
+          if (href.includes("loadCodeAssist")) {
+            return { ok: true, status: 200, async json() { return {}; } };
+          }
+          if (href === "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  code: 7,
+                  groups: [{
+                    buckets: [
+                      { bucketId: "3p-weekly", remainingFraction: 0.65, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "gemini-weekly", remainingFraction: 0.4, resetTime: "2026-12-08T00:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          return { ok: false, status: 503, async json() { return {}; } };
+        },
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z"),
+      });
+      assert.equal(result.configured, true);
+      assert.notEqual(result.primary_window?.used_percent, 35);
+      assert.ok(result.error || result.cached || result.primary_window == null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let a later SUBSCRIPTION_REQUIRED response replace measured Claude windows", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-late-sub-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner() { return { status: 1, stdout: "" }; },
+        async fetchImpl(url) {
+          const href = String(url);
+          if (href.includes("loadCodeAssist")) {
+            return { ok: true, status: 200, async json() { return { paidTier: { name: "Google AI Pro" } }; } };
+          }
+          if (href === "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  groups: [{
+                    buckets: [
+                      { bucketId: "3p-weekly", remainingFraction: 0.65, resetTime: "2026-12-08T00:00:00Z" },
+                      { bucketId: "3p-5h", remainingFraction: 0.8, resetTime: "2026-12-01T15:00:00Z" },
+                    ],
+                  }],
+                };
+              },
+            };
+          }
+          if (href.includes("retrieveUserQuotaSummary") || href.includes("retrieveUserQuota") || href.includes("fetchAvailableModels")) {
+            return {
+              ok: false,
+              status: 403,
+              async json() {
+                return { error: { code: 403, details: [{ reason: "SUBSCRIPTION_REQUIRED" }] } };
+              },
+            };
+          }
+          return { ok: false, status: 404, async json() { return {}; } };
+        },
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z"),
+      });
+      assert.equal(result.error, null);
+      assert.equal(result.primary_window.used_percent, 35);
+      assert.equal(result.secondary_window.used_percent, 20);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
