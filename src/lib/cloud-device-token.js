@@ -119,7 +119,13 @@ function resolveDeviceTokenPresence({
     (typeof resolved?.baseUrl === "string" ? resolved.baseUrl.trim() : "") ||
     normalizeInstanceBaseUrl(config.baseUrl) ||
     (typeof config.baseUrl === "string" ? config.baseUrl.trim() : "");
-  if (expectedBase && entry.baseUrl !== expectedBase) {
+  const migratedFromBase =
+    normalizeInstanceBaseUrl(resolved?.sessionMigrationFrom) ||
+    (typeof resolved?.sessionMigrationFrom === "string"
+      ? resolved.sessionMigrationFrom.trim()
+      : "");
+  const acceptedBases = [expectedBase, migratedFromBase].filter(Boolean);
+  if (acceptedBases.length > 0 && !acceptedBases.includes(entry.baseUrl)) {
     return { set: false, source: null };
   }
 
