@@ -1668,6 +1668,16 @@ function combineKiroCommandOutput(result) {
   return [stdout, stderr].filter(Boolean).join("\n");
 }
 
+function kiroV2FlagRejected(result) {
+  // The PTY wrapper can exit successfully even when kiro-cli rejects a flag.
+  const output = stripAnsi(combineKiroCommandOutput(result));
+  return output.split(/\r\n?|\n/).some((line) => {
+    const diagnostic = line.trim().replace(/^error:[ \t]*/i, "");
+    return /^(?:unknown|unexpected|unrecognized|unsupported|invalid|no such) (?:option|argument|flag)s?:?[ \t]+(['"`]?)--v2\1(?: found)?$/i.test(diagnostic)
+      || /^found argument (['"`])--v2\1 which wasn't expected$/i.test(diagnostic);
+  });
+}
+
 function parseKiroCommandResult(result, { now = new Date() } = {}) {
   const output = combineKiroCommandOutput(result);
   if (
@@ -1752,7 +1762,7 @@ function parseKiroUsageOutput(output, { now = new Date() } = {}) {
   }
 
   let bonusWindow = null;
-  const bonusMatch = stripped.match(/Bonus credits:[\s\S]*?(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)/i);
+  const bonusMatch = stripped.match(/Bonus credits(?::[\s\S]*?|\s+Trial credits:\s*)(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)/i);
   const expiryMatch = stripped.match(/expires in (\d+) days?/i);
   if (bonusMatch?.[1] && bonusMatch?.[2]) {
     const bonusUsed = Number(bonusMatch[1]);
@@ -2400,6 +2410,9 @@ async function fetchKiroLimits({
   );
   const args = ["chat", "--no-interactive", "/usage"];
   const pty = kiroPtyInvocation(binaryPath, args, platform);
+  const v2Pty = version?.major >= 3
+    ? kiroPtyInvocation(binaryPath, [...args, "--v2"], platform)
+    : null;
 
   // Kiro CLI 2.13 changed pipe behavior: /usage is treated as a normal model
   // prompt without a terminal. Go straight to a PTY so a refresh does not
@@ -2407,12 +2420,11 @@ async function fetchKiroLimits({
   // retain the existing pipe-first behavior, with a bounded PTY fallback if
   // the output is not a recognizable usage panel.
   const attempts = [];
-  if (kiroCliRequiresPty(version)) {
-    if (pty) attempts.push(pty);
-  } else {
+  if (!kiroCliRequiresPty(version)) {
     attempts.push({ command: binaryPath, args });
-    if (pty) attempts.push(pty);
   }
+  if (v2Pty) attempts.push(v2Pty);
+  if (pty) attempts.push(pty);
 
   let lastError = null;
   try {
@@ -2444,6 +2456,10 @@ async function fetchKiroLimits({
           ...(trackedCredits || {}),
         };
       } catch (error) {
+        // Retrying without --v2 can start a V3 session on every refresh.
+        if (attempt === v2Pty && (version.major !== 3 || !kiroV2FlagRejected(result))) {
+          throw error;
+        }
         lastError = error;
       }
     }
