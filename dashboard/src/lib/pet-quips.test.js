@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getCopyLocale, setCopyLocale } from "./copy";
 import { ZH_CN_LOCALE } from "./locale";
 import {
+  agentActivityLabel,
   formatCompactTokens,
   buildPetLimitSummary,
   buildPetLimitSummaries,
@@ -185,5 +186,14 @@ describe("French pet copy", () => {
     expect(petLabels("fr").today).toBe("Aujourd'hui");
     expect(buildQuipPool("fr", { tokens: 0 }).some((line) => line.includes("tokens"))).toBe(true);
   });
+});
 
+describe("agent activity bubble", () => {
+  it("names the kind of tool a working agent uses, never more", () => {
+    expect(agentActivityLabel("en", { activeSessions: 0, latestTool: "Bash" })).toBeNull();
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: null })).toBe("Claude is thinking…");
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: "Edit" })).toBe("Writing code ✍️");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "Bash", waitingSessions: 1 })).toBe("Claude is waiting for you 👋");
+  });
 });

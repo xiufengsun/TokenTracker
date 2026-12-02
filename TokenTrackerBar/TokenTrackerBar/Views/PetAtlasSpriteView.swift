@@ -37,7 +37,7 @@ struct PetAtlasSpriteView: View {
             return AnimationSpec(row: 8, durations: [150, 150, 150, 150, 150, 280])
         case .sleeping, .idleDoze, .miniSleep, .yawning:
             return AnimationSpec(row: 6, durations: [150, 150, 150, 150, 150, 260])
-        case .miniPeek:
+        case .miniPeek, .attention:
             return AnimationSpec(row: 3, durations: [140, 140, 140, 280])
         case .idleLiving, .idleLook, .miniIdle, .miniAlert:
             return AnimationSpec(row: 0, durations: [280, 110, 110, 140, 140, 320])

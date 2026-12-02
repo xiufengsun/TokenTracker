@@ -401,6 +401,8 @@
   "pet.state.streak": "連続記録",
   "pet.state.celebrate": "新しい利用",
   "pet.state.rest": "休憩",
+  "pet.state.agent_working": "エージェント作業中",
+  "pet.state.agent_waiting": "あなたを待っています",
   "pet.size.small": "小",
   "pet.size.medium": "中",
   "pet.size.large": "大",

@@ -417,6 +417,8 @@
   "pet.state.streak": "Serie",
   "pet.state.celebrate": "Neue Nutzung",
   "pet.state.rest": "Pause",
+  "pet.state.agent_working": "Agent bei der Arbeit",
+  "pet.state.agent_waiting": "Wartet auf dich",
   "pet.size.small": "Klein",
   "pet.size.medium": "Mittel",
   "pet.size.large": "Groß",
