@@ -7,6 +7,7 @@ import {
   buildPetLimitSummaries,
   buildQuipPool,
   formatPetLimitSummary,
+  normalizePetLocale,
   petLabels,
 } from "./pet-quips.js";
 
@@ -176,4 +177,13 @@ describe("formatCompactTokens unit system", () => {
     expect(pool.some((line) => line.includes("1.2亿"))).toBe(true);
     expect(pool.some((line) => line.includes("123.5M"))).toBe(false);
   });
+});
+
+describe("French pet copy", () => {
+  it("speaks French for fr locales", () => {
+    expect(normalizePetLocale("fr-FR")).toBe("fr");
+    expect(petLabels("fr").today).toBe("Aujourd'hui");
+    expect(buildQuipPool("fr", { tokens: 0 }).some((line) => line.includes("tokens"))).toBe(true);
+  });
+
 });

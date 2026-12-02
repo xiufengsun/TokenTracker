@@ -84,6 +84,18 @@ const QUIPS = {
     massive: ["🤯 폭발적인 하루!", "🔥 토큰 카운터 불났어요!"],
     personality: ["👆 더 보려면 탭하세요!", "📋 세는 건 제가 할게요", "✨ 모든 토큰엔 이야기가 있죠", "🤝 당신의 AI 지출 친구", "👋 안녕하세요~"],
   },
+  "fr": {
+    empty: [
+      "😴 Pas encore de tokens aujourd'hui", "💬 Lance une conversation pour me réveiller !", "🌙 Journée calme pour l'instant...",
+      "⌨️ J'attends ton premier prompt", "💤 Zzz... rien à compter", "🌅 Le calme avant la tempête ?", "✨ Prêt quand tu veux !",
+    ],
+    warmup: ["☕ Échauffement en cours !", "🌱 Un démarrage tout en douceur"],
+    flow: ["🎯 Tu entres dans le flow !", "💪 Belle progression aujourd'hui"],
+    busy: ["🔥 Grosse journée !", "⚡ Tu es lancé !"],
+    heavy: ["🚀 Forte utilisation aujourd'hui !", "🖨️ La machine à tokens tourne à fond"],
+    massive: ["🤯 Journée ÉNORME !", "🔥 Le compteur de tokens prend feu !"],
+    personality: ["👆 Touche-moi pour en voir plus !", "📋 Je compte pour toi", "✨ Chaque token a son histoire", "🤝 Ton copain des dépenses IA", "👋 Coucou~"],
+  },
 };
 
 // Usage-aware "today data" quips — ported 1:1 from the macOS companion's quipPool
@@ -135,6 +147,15 @@ const TODAY_QUIPS = {
       "💰 지금까지 AI 투자: {cost}",
       "🧾 오늘 청구: {cost}, {tokens} tokens",
       "💳 오늘 AI 비용: {cost}",
+    ],
+  },
+  "fr": {
+    tokens: ["📊 Aujourd'hui : {tokens} tokens"],
+    cost: [
+      "📈 {tokens} tokens — {cost} dépensés aujourd'hui",
+      "💰 {cost} investis dans l'IA jusqu'ici",
+      "🧾 Facture du jour : {cost} pour {tokens} tokens",
+      "💳 Note IA du jour : {cost}",
     ],
   },
 };
@@ -223,6 +244,21 @@ const STATS_QUIPS = {
     conversationsToday: "💬 오늘 대화 {n}건",
     busyTalker: "🗣️ 채팅 {n}회! 오늘 수다스럽네요",
   },
+  "fr": {
+    sevenDayTotal: "📅 Total sur 7 jours : {tokens} tokens",
+    activeDaysThisWeek: "{n} jours actifs cette semaine",
+    perfectStreak: "🏆 7/7 jours actifs — série parfaite !",
+    thirtyDayTotal: "📆 Total sur 30 jours : {tokens} tokens",
+    averagingPerDay: "📊 Environ {tokens}/jour en moyenne ce mois-ci",
+    streakDays: "🔥 Série de {n} jours ! Continue",
+    activeDaysAllTime: "📈 {n} jours actifs au total !",
+    topModel: "🥇 Modèle préféré : {name} ({percent})",
+    runnerUp: "🥈 Deuxième : {name} à {percent}",
+    modelCount: "🧰 {n} modèles différents utilisés",
+    multiToolSetup: "🔀 Plusieurs outils : {names}",
+    conversationsToday: "💬 {n} conversation{s} aujourd'hui",
+    busyTalker: "🗣️ {n} discussions ! Grosse journée de bavardage",
+  },
 };
 
 // Shown (and used for tap quips) while a sync is in progress — ported from the
@@ -233,6 +269,7 @@ const SYNCING_QUIPS = {
   "zh-TW": ["⏳ 正在計算資料...", "📡 正在獲取最新資料！", "🔄 稍等，正在同步...", "🧮 正在統計 tokens~"],
   "ja": ["⏳ 計算中...", "📡 最新データを取得中！", "🔄 少々お待ちを、同期中...", "🧮 トークンを数えています~"],
   "ko": ["⏳ 계산 중...", "📡 최신 데이터 가져오는 중!", "🔄 잠시만요, 동기화 중...", "🧮 토큰을 세는 중~"],
+  "fr": ["⏳ Calcul en cours...", "📡 Récupération des dernières données !", "🔄 Un instant, synchronisation...", "🧮 Je compte tes tokens~"],
 };
 
 // Hover-bubble labels (the dynamic usage line is composed in pet.jsx).
@@ -242,12 +279,14 @@ const PET_LABELS = {
   "zh-TW": { today: "今日", newUsage: "新增用量", noUsage: "今天還沒有用量", offline: "離線 · 連不上服務", syncing: "正在同步…" },
   "ja": { today: "今日", newUsage: "新しい使用量", noUsage: "今日はまだ使用なし", offline: "オフライン · サーバーに接続できません", syncing: "同期中…" },
   "ko": { today: "오늘", newUsage: "새 사용량", noUsage: "오늘 사용 없음", offline: "오프라인 · 서버에 연결할 수 없음", syncing: "동기화 중…" },
+  "fr": { today: "Aujourd'hui", newUsage: "Nouvelle utilisation", noUsage: "Aucune utilisation aujourd'hui", offline: "Hors ligne · serveur injoignable", syncing: "Synchronisation…" },
 };
 
 /** Localized hover-bubble labels for the given locale. */
 export function petLabels(locale) {
   return PET_LABELS[normalizePetLocale(locale)] || PET_LABELS.en;
 }
+
 
 function tierFor(tokens) {
   if (tokens <= 0) return "empty";
@@ -267,6 +306,7 @@ export function normalizePetLocale(raw) {
   }
   if (tag.startsWith("ja")) return "ja";
   if (tag.startsWith("ko")) return "ko";
+  if (tag.startsWith("fr")) return "fr";
   return "en";
 }
 
@@ -531,6 +571,10 @@ export function getPetLimitDisplay(locale, reading, displayMode = "used") {
       atLimit: "한도 도달", nearLimit: "한도 임박", watch: "주의", available: "여유 있음",
       depleted: "소진됨", low: "얼마 안 남음", someLeft: "남아 있음",
     },
+    fr: {
+      atLimit: "limite atteinte", nearLimit: "proche de la limite", watch: "à surveiller", available: "disponible",
+      depleted: "épuisé", low: "presque épuisé", someLeft: "il en reste",
+    },
   }[loc] || null;
   const labels = copy || {
     atLimit: "at limit", nearLimit: "near limit", watch: "watch", available: "available",
@@ -590,6 +634,7 @@ export function formatPetLimitSummary(locale, reading, displayMode = "used") {
     "zh-TW": (value) => ` · ${value}後重置`,
     ja: (value) => ` · ${value}でリセット`,
     ko: (value) => ` · ${value} 후 초기화`,
+    fr: (value) => ` · dans ${value}`,
   }[loc] || ((value) => ` · in ${value}`);
   let text = `${reading.provider} ${reading.window} · ${display.label}`;
   if (reset) text += resetSuffix(reset);

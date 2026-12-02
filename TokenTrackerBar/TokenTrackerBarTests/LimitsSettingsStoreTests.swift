@@ -40,8 +40,10 @@ final class LimitsSettingsStoreTests: XCTestCase {
         XCTAssertEqual(window.limitCredits, 500)
         XCTAssertEqual(window.usedCredits, 252.93)
         XCTAssertEqual(window.remainingCredits, 247.07)
-        XCTAssertTrue(window.creditsDetail?.contains("252.93") == true)
-        XCTAssertTrue(window.creditsDetail?.contains("247.07") == true)
+        // Decimal separator follows the UI locale (French renders 252,93).
+        let detail = window.creditsDetail?.replacingOccurrences(of: ",", with: ".")
+        XCTAssertTrue(detail?.contains("252.93") == true)
+        XCTAssertTrue(detail?.contains("247.07") == true)
         let old = try JSONDecoder().decode(GenericLimitWindow.self, from: Data(#"{"used_percent":20}"#.utf8))
         XCTAssertNil(old.creditsDetail)
     }

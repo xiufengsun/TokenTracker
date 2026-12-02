@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DE_LOCALE,
+  FR_LOCALE,
   EN_LOCALE,
   JA_LOCALE,
   KO_LOCALE,
@@ -44,10 +45,11 @@ describe("resolvePreferredLocale (system / Default)", () => {
     expect(resolvePreferredLocale(SYSTEM_LOCALE, ["de-DE", "en-US"])).toBe(DE_LOCALE);
     expect(resolvePreferredLocale(SYSTEM_LOCALE, ["de"])).toBe(DE_LOCALE);
     expect(resolvePreferredLocale(SYSTEM_LOCALE, ["de-AT"])).toBe(DE_LOCALE);
+    expect(resolvePreferredLocale(SYSTEM_LOCALE, ["fr-FR", "en-US"])).toBe(FR_LOCALE);
   });
 
   it("uses English for any other unsupported primary language", () => {
-    expect(resolvePreferredLocale(SYSTEM_LOCALE, ["fr-FR"])).toBe(EN_LOCALE);
+    expect(resolvePreferredLocale(SYSTEM_LOCALE, ["es-ES"])).toBe(EN_LOCALE);
     expect(resolvePreferredLocale(SYSTEM_LOCALE, ["it-IT"])).toBe(EN_LOCALE);
   });
 
@@ -73,6 +75,8 @@ describe("normalizeResolvedLocale", () => {
     expect(normalizeResolvedLocale("ko")).toBe(KO_LOCALE);
     expect(normalizeResolvedLocale("de-DE")).toBe(DE_LOCALE);
     expect(normalizeResolvedLocale("de")).toBe(DE_LOCALE);
+    expect(normalizeResolvedLocale("fr-FR")).toBe(FR_LOCALE);
+    expect(normalizeResolvedLocale("fr-CA")).toBe(FR_LOCALE);
     expect(normalizeResolvedLocale("en")).toBe(EN_LOCALE);
     expect(normalizeResolvedLocale(null)).toBe(EN_LOCALE);
   });
