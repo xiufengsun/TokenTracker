@@ -110,7 +110,8 @@ test("CN CLI keeps add-on credits separate from plan credits for both API shapes
     { displayMode: "qoder", qoderUsage: { userType: "personal_pro", userQuota: USAGE.user_quota,
       addOnQuota: { total: 500, used: 35, remaining: 465, percentage: 0.07 } } },
   ]) {
-    const result = await fetchQoderCnLimits({ home, env: {}, rpcRequest: unavailableRpc,
+    const nowMs = Date.parse(USAGE.expires_at) - 60_000;
+    const result = await fetchQoderCnLimits({ home, env: {}, rpcRequest: unavailableRpc, nowMs,
       fetchImpl: async () => response(payload) });
     assert.equal(result.primary_window.limit_credits, 100);
     assert.equal(result.primary_window.used_credits, 25);
@@ -122,7 +123,7 @@ test("CN CLI keeps add-on credits separate from plan credits for both API shapes
     assert.equal(result.tertiary_window.reset_at, null);
     // Fresh TTL inherits the written cli-api source (#955); last-good still
     // preserves add-on credits when the live CLI call expires.
-    const cached = await fetchQoderCnLimits({ home, env: {}, rpcRequest: unavailableRpc,
+    const cached = await fetchQoderCnLimits({ home, env: {}, rpcRequest: unavailableRpc, nowMs,
       fetchImpl: async () => ({ ok: false, status: 401 }) });
     assert.equal(cached.source, "cli-api");
     assert.equal(cached.stale, false);
@@ -159,7 +160,7 @@ test("CN CLI rejects malformed quotas and ignores damaged encrypted credentials"
 
 test("CN CLI unauthorized responses prompt reauthentication and preserve a bounded last-good cache", async (t) => {
   const home = fixtureHome(t);
-  const options = { home, env: {}, rpcRequest: unavailableRpc };
+  const options = { home, env: {}, rpcRequest: unavailableRpc, nowMs: Date.parse(USAGE.expires_at) - 60_000 };
   const expired = async () => ({ ok: false, status: 401 });
   const result = await fetchQoderCnLimits({ ...options, fetchImpl: expired });
   assert.equal(result.configured, true);
