@@ -78,6 +78,13 @@ test("with a known baseline every committed batch moves it with the cursor", asy
   assert.equal(state.cloudBaselineOffset, state.offset);
 });
 
+test("a null baseline on a reset cursor stays unknown after a partial replay", async (t) => {
+  const { readState, drain } = setup(t, 3, { offset: 0, cloudBaselineOffset: null });
+  mockIngest(t);
+  await drain({ maxBatches: 1 });
+  assert.equal(Object.hasOwn(readState(), "cloudBaselineOffset"), false);
+});
+
 test("an ambiguous failure forgets the baseline; a rejection keeps it", async (t) => {
   const { readState, queueStatePath, drain } = setup(t, 3, { offset: 0, cloudBaselineOffset: 0 });
   let status = 503;
