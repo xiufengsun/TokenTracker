@@ -4,7 +4,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { createOllamaProxyServer, startOllamaProxy } = require("../src/lib/ollama-proxy");
+const { createOllamaProxyServer, createUsageSniffer, startOllamaProxy } = require("../src/lib/ollama-proxy");
 const { parseOllamaIncremental } = require("../src/lib/rollout");
 
 function listen(server) {
@@ -218,4 +218,56 @@ test("Ollama proxy writes a single-line, bounded model id", async (t) => {
   const { model } = JSON.parse(lines[0]);
   assert.ok(model.startsWith("evilmodel"));
   assert.equal(model.length, 200);
+});
+
+test("a disabled proxy binds nothing until its config enables it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-ollama-"));
+  const port = await freePort();
+  let enabled = false;
+  const proxy = startOllamaProxy({
+    trackerDir: dir, upstream: "http://127.0.0.1:9", listenPort: port, reconcileMs: 50,
+    probe: async () => false, isEnabled: () => enabled,
+  });
+  t.after(() => {
+    proxy.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await proxy.ready;
+  assert.deepEqual(proxy.addresses(), []);
+  enabled = true;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(proxy.addresses().includes("127.0.0.1"));
+  enabled = false;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(proxy.addresses(), []);
+});
+
+test("usage sniffer keeps a multi-byte model id split across chunks", () => {
+  const sniffer = createUsageSniffer();
+  const bytes = Buffer.from(JSON.stringify({ model: "modèle", done: true, prompt_eval_count: 1, eval_count: 2 }) + "\n");
+  const cut = bytes.indexOf(Buffer.from("è")) + 1;
+  sniffer.write(bytes.subarray(0, cut));
+  sniffer.write(bytes.subarray(cut));
+  assert.equal(sniffer.end().model, "modèle");
+});
+
+test("oversized OpenAI request bodies are relayed unchanged", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-ollama-"));
+  let received = 0;
+  const upstream = http.createServer((req, res) => {
+    req.on("data", (c) => (received += c.length));
+    req.on("end", () => res.end("{}"));
+  });
+  const upstreamPort = await listen(upstream);
+  const proxy = createOllamaProxyServer({ upstream: `http://127.0.0.1:${upstreamPort}`, ledgerPath: path.join(dir, "l.jsonl") });
+  const port = await listen(proxy);
+  t.after(() => {
+    proxy.close();
+    upstream.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const big = { model: "m", stream: true, messages: [{ role: "user", content: "x".repeat(9 * 1024 * 1024) }] };
+  const res = await post(port, "/v1/chat/completions", big);
+  assert.equal(res.status, 200);
+  assert.equal(received, Buffer.byteLength(JSON.stringify(big)));
 });

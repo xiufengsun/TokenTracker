@@ -85,8 +85,8 @@ async function cmdOllamaProxy(argv = []) {
   if (process.platform !== "darwin") {
     writeOllamaProxyConfig(trackerDir, { ...config, enabled: enable });
     out(enable
-      ? `Proxy enabled. Start Ollama with OLLAMA_HOST=${upstreamHost}, then restart TokenTracker.`
-      : "Proxy disabled. Start Ollama without OLLAMA_HOST, then restart TokenTracker.");
+      ? `Proxy enabled. Start Ollama with OLLAMA_HOST=${upstreamHost}; a running TokenTracker picks it up within 15 s.`
+      : "Proxy disabled. Start Ollama without OLLAMA_HOST once TokenTracker has released :11434 (within 15 s).");
     return;
   }
 
@@ -97,17 +97,36 @@ async function cmdOllamaProxy(argv = []) {
   if (enable) {
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     fs.writeFileSync(agent, buildLaunchAgentPlist(upstreamHost), "utf8");
-    run("/bin/launchctl", ["setenv", "OLLAMA_HOST", upstreamHost]);
+    if (!run("/bin/launchctl", ["setenv", "OLLAMA_HOST", upstreamHost])) {
+      throw new Error(`launchctl setenv OLLAMA_HOST failed; Ollama would stay on :11434`);
+    }
   } else {
     fs.rmSync(agent, { force: true });
-    run("/bin/launchctl", ["unsetenv", "OLLAMA_HOST"]);
+    if (!run("/bin/launchctl", ["unsetenv", "OLLAMA_HOST"])) {
+      throw new Error("launchctl unsetenv OLLAMA_HOST failed; run `launchctl unsetenv OLLAMA_HOST` and restart Ollama");
+    }
+    // A running TokenTracker releases :11434 on its next reconcile; relaunching
+    // Ollama before that would leave it without its port.
+    if (wasRunning && !(await waitForPortFree(11434, 20_000))) {
+      out("TokenTracker still holds :11434; start Ollama again in a few seconds.");
+      return;
+    }
   }
   const restarted = wasRunning && run("/usr/bin/open", ["-a", "Ollama"]);
   out(enable
-    ? `Proxy enabled: TokenTracker listens on :11434 (Ollama on ${upstreamHost}, or kept on *:11434 when exposed to the network).`
+    ? `Proxy enabled: TokenTracker listens on :11434 within 15 s (Ollama on ${upstreamHost}, or kept on *:11434 when exposed to the network).`
     : "Proxy disabled: Ollama is back on :11434.");
   out(restarted ? "Ollama app restarted." : "Restart Ollama for the change to apply.");
-  out("Restart TokenTracker (or `tracker serve`) so the proxy starts or stops.");
+}
+
+async function waitForPortFree(port, timeoutMs) {
+  const { probeTcp } = require("../lib/ollama-proxy");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await probeTcp("127.0.0.1", port))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
 }
 
 module.exports = { cmdOllamaProxy, buildLaunchAgentPlist };

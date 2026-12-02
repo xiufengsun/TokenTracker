@@ -32,6 +32,9 @@ _LEDGER = os.environ.get("TOKENTRACKER_MLX_LEDGER") or os.path.join(
     os.path.expanduser("~"), ".tokentracker", "tracker", "mlx-usage.jsonl"
 )
 _names = {}
+# Set once mlx_lm.server actually serves (run/main), not when it is merely
+# imported: only then do its responses own the recording.
+_server_running = False
 
 
 def _clean(name):
@@ -94,7 +97,7 @@ def _patch_generate(mod):
                 yield response
         finally:
             # The server records from its responses instead (no double count).
-            if last is not None and "mlx_lm.server" not in sys.modules:
+            if last is not None and not _server_running:
                 _record(_names.get(id(model)) or "mlx-model",
                         getattr(last, "prompt_tokens", 0),
                         getattr(last, "generation_tokens", 0), "stream_generate")
@@ -104,6 +107,17 @@ def _patch_generate(mod):
 
 def _patch_server(mod):
     handler = mod.APIHandler
+
+    def _owned(fn):
+        def wrapper(*args, **kwargs):
+            global _server_running
+            _server_running = True
+            return fn(*args, **kwargs)
+        return wrapper
+
+    for entry in ("run", "main"):
+        if callable(getattr(mod, entry, None)):
+            setattr(mod, entry, _owned(getattr(mod, entry)))
 
     def model_name(self):
         name = getattr(self, "requested_model", None)
@@ -224,15 +238,35 @@ function findMlxSitePackages(options) {
 
 // Hook locations, whether or not mlx_lm is still installed there: uninstall
 // must not leave a hook that a later MLX-LM reinstall would reactivate.
-function findInstalledMlxHooks(options) {
-  return candidateSitePackages(options).filter(
+// Every env init installed into, so uninstall also reaches envs that discovery
+// can no longer see (e.g. a project venv passed once via TOKENTRACKER_MLX_SITE_PACKAGES).
+const INSTALLS_FILE = "mlx-hook-installs.json";
+
+function readRecordedMlxHooks(trackerDir) {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(trackerDir, INSTALLS_FILE), "utf8"));
+    return Array.isArray(list) ? list.filter((p) => typeof p === "string") : [];
+  } catch (_e) {
+    return [];
+  }
+}
+
+function recordMlxHookInstalls(trackerDir, sitePackagesList) {
+  const merged = [...new Set([...readRecordedMlxHooks(trackerDir), ...sitePackagesList])];
+  fs.mkdirSync(trackerDir, { recursive: true });
+  fs.writeFileSync(path.join(trackerDir, INSTALLS_FILE), JSON.stringify(merged, null, 2) + "\n", "utf8");
+}
+
+function findInstalledMlxHooks({ trackerDir, ...options } = {}) {
+  const recorded = trackerDir ? readRecordedMlxHooks(trackerDir) : [];
+  return [...new Set([...candidateSitePackages(options), ...recorded])].filter(
     (dir) => fs.existsSync(path.join(dir, HOOK_MODULE)) || fs.existsSync(path.join(dir, HOOK_PTH)),
   );
 }
 
 function installMlxHook(sitePackages) {
   fs.writeFileSync(path.join(sitePackages, HOOK_MODULE), HOOK_SOURCE, "utf8");
-  fs.writeFileSync(path.join(sitePackages, HOOK_PTH), "import tokentracker_mlx_hook\n", "utf8");
+  fs.writeFileSync(path.join(sitePackages, HOOK_PTH), HOOK_PTH_SOURCE, "utf8");
 }
 
 function removeMlxHook(sitePackages) {
@@ -240,9 +274,13 @@ function removeMlxHook(sitePackages) {
   fs.rmSync(path.join(sitePackages, HOOK_PTH), { force: true });
 }
 
+const HOOK_PTH_SOURCE = "import tokentracker_mlx_hook\n";
+
+// Both files must match: a module without its .pth never loads.
 function isMlxHookCurrent(sitePackages) {
   try {
-    return fs.readFileSync(path.join(sitePackages, HOOK_MODULE), "utf8") === HOOK_SOURCE;
+    return fs.readFileSync(path.join(sitePackages, HOOK_MODULE), "utf8") === HOOK_SOURCE
+      && fs.readFileSync(path.join(sitePackages, HOOK_PTH), "utf8") === HOOK_PTH_SOURCE;
   } catch (_e) {
     return false;
   }
@@ -252,6 +290,7 @@ module.exports = {
   HOOK_SOURCE,
   findInstalledMlxHooks,
   findMlxSitePackages,
+  recordMlxHookInstalls,
   installMlxHook,
   isMlxHookCurrent,
   removeMlxHook,

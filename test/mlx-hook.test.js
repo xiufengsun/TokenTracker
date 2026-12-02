@@ -21,6 +21,7 @@ function writeFakeMlx(sitePackages) {
   const pkg = path.join(sitePackages, "mlx_lm");
   fs.mkdirSync(pkg, { recursive: true });
   fs.writeFileSync(path.join(pkg, "__init__.py"), "from .generate import generate, stream_generate\nfrom .utils import load\n");
+  fs.writeFileSync(path.join(pkg, "server.py"), "class APIHandler:\n    def handle_completion(self): pass\n    def generate_response(self, *a, **k): pass\n    def completion_usage_response(self, *a, **k): pass\ndef run(): pass\n");
   fs.writeFileSync(path.join(pkg, "utils.py"), "class Model: pass\ndef load(path_or_hf_repo):\n    return Model(), 'tok'\n");
   fs.writeFileSync(
     path.join(pkg, "generate.py"),
@@ -44,6 +45,10 @@ test("MLX hook install is discoverable, idempotent and removable", () => {
     assert.deepEqual(findMlxSitePackages({ home, env: {} }), [site]);
     installMlxHook(site);
     assert.ok(isMlxHookCurrent(site));
+    // A module without its .pth never loads, so it is not current.
+    fs.rmSync(path.join(site, "tokentracker_mlx_hook.pth"));
+    assert.equal(isMlxHookCurrent(site), false);
+    installMlxHook(site);
     assert.equal(fs.readFileSync(path.join(site, "tokentracker_mlx_hook.pth"), "utf8"), "import tokentracker_mlx_hook\n");
     // Uninstall finds the hook even after mlx_lm itself was removed.
     fs.rmSync(path.join(site, "mlx_lm"), { recursive: true, force: true });
@@ -66,7 +71,8 @@ test("MLX hook records model and token counts only, then sync buckets them", { s
     const ledgerPath = path.join(dir, "mlx-usage.jsonl");
     cp.execFileSync(
       python,
-      ["-c", "import site,sys; site.addsitedir(sys.argv[1]); from mlx_lm import load, generate; m,t=load('/models/models--mlx-community--Tiny-4bit/snapshots/x'); generate(m,t,'secret prompt',max_tokens=5)", site],
+      // Importing the server module without running it must not silence direct generations.
+      ["-c", "import site,sys; site.addsitedir(sys.argv[1]); import mlx_lm.server; from mlx_lm import load, generate; m,t=load('/models/models--mlx-community--Tiny-4bit/snapshots/x'); generate(m,t,'secret prompt',max_tokens=5)", site],
       { env: { ...process.env, TOKENTRACKER_MLX_LEDGER: ledgerPath }, timeout: 30_000 },
     );
     const text = fs.readFileSync(ledgerPath, "utf8");

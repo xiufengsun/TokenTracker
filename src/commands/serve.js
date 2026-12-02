@@ -262,7 +262,7 @@ async function cmdServe(argv) {
 
   await maybeShowStarCta({ trackerDir });
 
-  // Opt-in Ollama usage proxy (`tracker ollama-proxy enable`).
+  // Opt-in Ollama usage proxy (`tracker ollama-proxy enable`); idle until enabled.
   const ollamaProxy = startConfiguredOllamaProxy(trackerDir);
 
   // The Windows desktop app keeps this server alive even when the dashboard
@@ -660,11 +660,13 @@ async function ensurePortFree(
 function startConfiguredOllamaProxy(trackerDir) {
   const { readOllamaProxyConfig, startOllamaProxy } = require("../lib/ollama-proxy");
   const config = readOllamaProxyConfig(trackerDir);
-  if (!config.enabled) return null;
   try {
+    // Binds nothing while disabled; the config is re-read so enable/disable
+    // apply to this running server without a restart.
     return startOllamaProxy({
       trackerDir,
       upstream: config.upstream,
+      isEnabled: () => readOllamaProxyConfig(trackerDir).enabled,
       log: (line) => process.stdout.write(`${line}\n`),
     });
   } catch (e) {

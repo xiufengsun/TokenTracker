@@ -136,7 +136,7 @@ async function cmdUninstall(argv) {
   const mlxHookLines = [];
   {
     const { findInstalledMlxHooks, removeMlxHook } = require("../lib/mlx-hook");
-    for (const env of findInstalledMlxHooks({ home })) {
+    for (const env of findInstalledMlxHooks({ home, trackerDir })) {
       try {
         removeMlxHook(env);
         mlxHookLines.push(`- MLX-LM usage hook removed: ${env}`);

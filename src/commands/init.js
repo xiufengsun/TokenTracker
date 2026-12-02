@@ -992,22 +992,29 @@ async function applyIntegrationSetup({
   }
 
   // MLX-LM keeps no history: a Python import hook in each environment that
-  // ships mlx_lm records token counts (src/lib/mlx-hook.js).
+  // ships mlx_lm records token counts (src/lib/mlx-hook.js). One env failing
+  // (read-only site-packages) must not stop the others.
   {
-    const { findMlxSitePackages, installMlxHook, isMlxHookCurrent } = require("../lib/mlx-hook");
+    const { findMlxSitePackages, installMlxHook, isMlxHookCurrent, recordMlxHookInstalls } = require("../lib/mlx-hook");
     const envs = findMlxSitePackages({ home });
     if (envs.length > 0) {
       const stale = envs.filter((env) => !isMlxHookCurrent(env));
-      let error = null;
+      const failed = [];
       if (!dryRun) {
-        try {
-          for (const env of stale) installMlxHook(env);
-        } catch (e) {
-          error = e;
+        for (const env of stale) {
+          try {
+            installMlxHook(env);
+          } catch (e) {
+            failed.push(`${env}: ${e?.message || e}`);
+          }
         }
+        try {
+          recordMlxHookInstalls(trackerDir, envs.filter((env) => isMlxHookCurrent(env)));
+        } catch (_e) {}
       }
-      summary.push(error
-        ? { label: "MLX-LM", status: "error", detail: String(error?.message || error) }
+      const installed = envs.length - failed.length;
+      summary.push(failed.length > 0
+        ? { label: "MLX-LM", status: "error", detail: `Usage hook in ${installed}/${envs.length} env(s); failed: ${failed.join("; ")}` }
         : {
           label: "MLX-LM",
           status: stale.length === 0 ? "installed" : dryRun ? "detected" : "installed",

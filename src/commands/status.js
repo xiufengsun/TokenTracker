@@ -864,7 +864,9 @@ async function cmdStatus(argv = []) {
   const unslothDbPath = resolveUnslothDbPath(process.env);
   const unslothInstalled = Boolean(unslothDbPath && fssync.existsSync(unslothDbPath));
   const ollamaProxyConfig = require("../lib/ollama-proxy").readOllamaProxyConfig(trackerDir);
-  const mlxEnvs = require("../lib/mlx-hook").findMlxSitePackages({ home });
+  // Only envs whose hook is actually in place count as tracked.
+  const { findMlxSitePackages, isMlxHookCurrent } = require("../lib/mlx-hook");
+  const mlxEnvs = findMlxSitePackages({ home }).filter((env) => isMlxHookCurrent(env));
 
   // Devin CLI (Cognition) — passive reader of message_nodes usage metrics.
   const devinDbPath = resolveDevinDbPath(process.env);
