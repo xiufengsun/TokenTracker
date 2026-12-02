@@ -991,6 +991,31 @@ async function applyIntegrationSetup({
     }
   }
 
+  // MLX-LM keeps no history: a Python import hook in each environment that
+  // ships mlx_lm records token counts (src/lib/mlx-hook.js).
+  {
+    const { findMlxSitePackages, installMlxHook, isMlxHookCurrent } = require("../lib/mlx-hook");
+    const envs = findMlxSitePackages({ home });
+    if (envs.length > 0) {
+      const stale = envs.filter((env) => !isMlxHookCurrent(env));
+      let error = null;
+      if (!dryRun) {
+        try {
+          for (const env of stale) installMlxHook(env);
+        } catch (e) {
+          error = e;
+        }
+      }
+      summary.push(error
+        ? { label: "MLX-LM", status: "error", detail: String(error?.message || error) }
+        : {
+          label: "MLX-LM",
+          status: stale.length === 0 ? "installed" : dryRun ? "detected" : "installed",
+          detail: `${dryRun && stale.length ? "Will install" : "Usage hook"} · ${envs.length} Python env${envs.length !== 1 ? "s" : ""}`,
+        });
+    }
+  }
+
   // AnythingLLM Desktop: passive SQLite reader — no hook installation needed.
   {
     const anythingllmDbPath = resolveAnythingllmDbPath(process.env);

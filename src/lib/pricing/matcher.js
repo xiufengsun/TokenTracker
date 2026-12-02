@@ -330,6 +330,15 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   if (sourceKey === "workbuddy-ai" && lower.trim() === "auto") {
     return { hit: false, source: "miss", value: null };
   }
+  // Ollama and MLX run models locally (Ollama cloud is a flat subscription), so
+  // no later exact/alias/fuzzy lookup may price a same-named public model.
+  if (sourceKey === "ollama" || sourceKey === "mlx") {
+    return {
+      hit: true,
+      source: "curated:local-runtime",
+      value: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    };
+  }
   if (sourceKey === "cline" && lower.endsWith(":free")) {
     return {
       hit: true,
