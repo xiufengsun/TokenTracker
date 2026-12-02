@@ -1577,6 +1577,7 @@ async function checkAcknowledgedQueueReplacement(t, timing) {
 
     const initialId = await queueFileIdentity(queue);
     const replacementId = await queueFileIdentity(replacement);
+    let publishedId = replacementId;
     const rename = fs.rename;
     let verified = false;
     let compacted = false;
@@ -1603,6 +1604,8 @@ async function checkAcknowledgedQueueReplacement(t, timing) {
         await fs.unlink(queue);
         await rename(replacement, queue);
       }
+      // Windows unlink+rename can assign a new birthtime to the same inode.
+      publishedId = await queueFileIdentity(queue);
       replaced = true;
     };
     const open = fs.open;
@@ -1647,7 +1650,7 @@ async function checkAcknowledgedQueueReplacement(t, timing) {
     assert.deepEqual(sent, timing === "ingest" ? [[1, 2], [42], [1, 2]] : [[42], [1, 2]]);
     const state = await stateOf();
     assert.equal(state.canonicalHourlyRepairs[key], "done");
-    assert.equal(state.canonicalHourlyRepairFileId, replacementId);
+    assert.equal(state.canonicalHourlyRepairFileId, publishedId);
     assert.equal(state.offset, 518);
     assert.equal(state.cloudBaselineOffset, state.offset);
     await fs.appendFile(queue, line(repair(45)));
