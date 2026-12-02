@@ -3261,6 +3261,13 @@ function endExclusivePublish(lockPath, publication) {
   // Retry EBUSY/EPERM/ENOTEMPTY: Windows often reports the dir as busy for a
   // short time after the last handle is closed.
   if (publication?.ownerFd != null) {
+    // Blank the owner record before close. If Windows still cannot remove
+    // the staging path, a leftover live-PID file would look in-progress to
+    // later recovery in this same process.
+    try {
+      fs.ftruncateSync(publication.ownerFd, 0);
+      fs.fsyncSync(publication.ownerFd);
+    } catch (_error) {}
     try { fs.closeSync(publication.ownerFd); } catch (_error) {}
   }
   // Unlink staging names without an inode check. After close, Windows can
