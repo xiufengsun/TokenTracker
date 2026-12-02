@@ -3082,6 +3082,69 @@ function publishingOwnerPath(lockPath) {
   return path.join(publishingDirPath(lockPath), "owner");
 }
 
+
+let lastStaleLockRetireReason = "";
+function lastStaleLockRetireDiagnostic() {
+  return lastStaleLockRetireReason || "";
+}
+function staleLockDiagJson(extra) {
+  try {
+    return JSON.stringify(extra, (_key, value) => (
+      typeof value === "bigint" ? value.toString() : value
+    ));
+  } catch (_error) {
+    return String(extra);
+  }
+}
+function staleLockRetireFail(reason, extra) {
+  lastStaleLockRetireReason = extra === undefined ? reason : `${reason} ${staleLockDiagJson(extra)}`;
+  return false;
+}
+function staleLockClaimFail(reason, extra) {
+  lastStaleLockRetireReason = extra === undefined ? `claim:${reason}` : `claim:${reason} ${staleLockDiagJson(extra)}`;
+  return null;
+}
+function listLockSiblings(lockPath) {
+  try {
+    const dir = path.dirname(lockPath);
+    return fs.readdirSync(dir).map((name) => {
+      const child = path.join(dir, name);
+      try {
+        const st = fs.statSync(child);
+        return {
+          name,
+          isDir: st.isDirectory(),
+          dev: String(st.dev),
+          ino: String(st.ino),
+          size: st.isDirectory() ? null : st.size,
+          mtimeAgeMs: Number.isFinite(st.mtimeMs) ? Date.now() - st.mtimeMs : null,
+        };
+      } catch (error) {
+        return { name, error: error.code || error.message };
+      }
+    });
+  } catch (error) {
+    return { error: error.code || error.message };
+  }
+}
+function publishingDirDiag(lockPath) {
+  const dir = publishingDirPath(lockPath);
+  try {
+    return fs.readdirSync(dir).map((name) => {
+      const child = path.join(dir, name);
+      const info = { name };
+      try { info.size = fs.statSync(child).size; } catch (_error) {}
+      if (name === "owner" || name.startsWith("owner-")) {
+        try { info.alive = fileOwnerAlive(child); } catch (_error) {}
+        try { info.text = fs.readFileSync(child, "utf8").slice(0, 80); } catch (_error) {}
+      }
+      return info;
+    });
+  } catch (error) {
+    return { error: error.code || error.message };
+  }
+}
+
 function exclusivePublishInProgress(lockPath) {
   const dir = publishingDirPath(lockPath);
   let dirStat = null;
@@ -3284,16 +3347,43 @@ function endExclusivePublish(lockPath, publication) {
 }
 
 function lockStillAbandoned(fd, lockPath, st) {
-  if (exclusivePublishInProgress(lockPath)) return false;
+  if (exclusivePublishInProgress(lockPath)) {
+    lastStaleLockRetireReason = `lockStillAbandoned:exclusivePublishInProgress ${staleLockDiagJson({
+      lockPath,
+      publishing: publishingDirDiag(lockPath),
+    })}`;
+    return false;
+  }
   let current;
   try {
     current = fs.fstatSync(fd);
-  } catch (_error) {
+  } catch (error) {
+    lastStaleLockRetireReason = `lockStillAbandoned:fstat ${staleLockDiagJson({
+      code: error && error.code,
+      message: error && error.message,
+    })}`;
     return false;
   }
-  if (st && (current.ino !== st.ino || current.dev !== st.dev)) return false;
-  if (!Number.isFinite(current.mtimeMs) || Date.now() - current.mtimeMs <= 10_000) return false;
-  if (fileOwnerAlive(lockPath)) return false;
+  if (st && (current.ino !== st.ino || current.dev !== st.dev)) {
+    lastStaleLockRetireReason = `lockStillAbandoned:inode-changed ${staleLockDiagJson({
+      expectedDev: String(st.dev),
+      expectedIno: String(st.ino),
+      currentDev: String(current.dev),
+      currentIno: String(current.ino),
+    })}`;
+    return false;
+  }
+  if (!Number.isFinite(current.mtimeMs) || Date.now() - current.mtimeMs <= 10_000) {
+    lastStaleLockRetireReason = `lockStillAbandoned:mtime-fresh ${staleLockDiagJson({
+      mtimeMs: current.mtimeMs,
+      ageMs: Number.isFinite(current.mtimeMs) ? Date.now() - current.mtimeMs : null,
+    })}`;
+    return false;
+  }
+  if (fileOwnerAlive(lockPath)) {
+    lastStaleLockRetireReason = `lockStillAbandoned:owner-alive ${staleLockDiagJson({ lockPath })}`;
+    return false;
+  }
   return true;
 }
 
@@ -3416,7 +3506,7 @@ function claimStaleLockInode(lockPath, rst) {
         return { path: claimPath, dev: st.dev, ino: st.ino };
       }
       releaseOwnedLockPath(claimPath, fd, st);
-      return null;
+      return staleLockClaimFail("publish-no-stat", { claimPath });
     } catch (error) {
       releaseLockOwnerFd(fd);
       throw error;
@@ -3429,24 +3519,63 @@ function claimStaleLockInode(lockPath, rst) {
   try {
     return publish();
   } catch (error) {
-    if (!error || error.code !== "EEXIST") return null;
+    if (!error || error.code !== "EEXIST") {
+      return staleLockClaimFail("publish-error", {
+        code: error && error.code,
+        message: error && error.message,
+        claimPath,
+        siblings: listLockSiblings(lockPath),
+      });
+    }
     retireStalePublishingDir(claimPath);
-    if (exclusivePublishInProgress(claimPath)) return null;
+    if (exclusivePublishInProgress(claimPath)) {
+      return staleLockClaimFail("exclusive-after-exist", {
+        claimPath,
+        publishing: publishingDirDiag(claimPath),
+        siblings: listLockSiblings(lockPath),
+      });
+    }
     try {
       return publish();
     } catch (retryError) {
-      if (!retryError || retryError.code !== "EEXIST") return null;
+      if (!retryError || retryError.code !== "EEXIST") {
+        return staleLockClaimFail("retry-error", {
+          code: retryError && retryError.code,
+          message: retryError && retryError.message,
+          claimPath,
+          siblings: listLockSiblings(lockPath),
+        });
+      }
     }
-    if (exclusivePublishInProgress(claimPath)) return null;
+    if (exclusivePublishInProgress(claimPath)) {
+      return staleLockClaimFail("exclusive-after-retry", {
+        claimPath,
+        publishing: publishingDirDiag(claimPath),
+        siblings: listLockSiblings(lockPath),
+      });
+    }
     let inspectFd = null;
     try {
       inspectFd = fs.openSync(claimPath, "r");
-    } catch (_error) {
-      return null;
+    } catch (error) {
+      return staleLockClaimFail("open-claim-failed", {
+        code: error && error.code,
+        message: error && error.message,
+        claimPath,
+        siblings: listLockSiblings(lockPath),
+      });
     }
     try {
       const existing = fs.fstatSync(inspectFd);
-      if (!Number.isFinite(existing.mtimeMs) || Date.now() - existing.mtimeMs <= 10_000) return null;
+      if (!Number.isFinite(existing.mtimeMs) || Date.now() - existing.mtimeMs <= 10_000) {
+        return staleLockClaimFail("claim-mtime-fresh", {
+          claimPath,
+          dev: String(existing.dev),
+          ino: String(existing.ino),
+          mtimeMs: existing.mtimeMs,
+          ageMs: Number.isFinite(existing.mtimeMs) ? Date.now() - existing.mtimeMs : null,
+        });
+      }
       let ownerText = "";
       try {
         const buf = Buffer.alloc(256);
@@ -3454,10 +3583,23 @@ function claimStaleLockInode(lockPath, rst) {
         ownerText = buf.slice(0, Math.max(0, n)).toString("utf8");
       } catch (_error) {
         // An I/O failure is not an empty/dead owner record.
-        return null;
+        return staleLockClaimFail("read-owner-failed", { claimPath });
       }
-      if (fileOwnerAlive(claimPath) || fileOwnerAliveFromRecord(ownerText)) return null;
-      if (exclusivePublishInProgress(claimPath)) return null;
+      if (fileOwnerAlive(claimPath) || fileOwnerAliveFromRecord(ownerText)) {
+        return staleLockClaimFail("claim-owner-alive", {
+          claimPath,
+          ownerText: String(ownerText).slice(0, 80),
+          alivePath: fileOwnerAlive(claimPath),
+          aliveRecord: fileOwnerAliveFromRecord(ownerText),
+        });
+      }
+      if (exclusivePublishInProgress(claimPath)) {
+        return staleLockClaimFail("exclusive-before-occupy", {
+          claimPath,
+          publishing: publishingDirDiag(claimPath),
+          siblings: listLockSiblings(lockPath),
+        });
+      }
       // mkdir is exclusive. Only the waiter that occupies this token may
       // unlink the abandoned claim pathname, so a later unlink cannot
       // remove another waiter's newly published claim.
@@ -3506,17 +3648,33 @@ function claimStaleLockInode(lockPath, rst) {
       try {
         publishedTakeover = occupy();
       } catch (error) {
-        if (!takeoverRenameIsDestinationCollision(error, tokenDir)) return null;
+        if (!takeoverRenameIsDestinationCollision(error, tokenDir)) {
+          return staleLockClaimFail("occupy-not-collision", {
+            code: error && error.code,
+            message: error && error.message,
+            tokenDir,
+            siblings: listLockSiblings(lockPath),
+          });
+        }
         try {
           const liveOwnerPath = takeoverOwnerPath(tokenDir);
-          if (liveOwnerPath && fileOwnerAlive(liveOwnerPath)) return null;
+          if (liveOwnerPath && fileOwnerAlive(liveOwnerPath)) {
+            return staleLockClaimFail("leftover-live-owner", { liveOwnerPath, tokenDir });
+          }
           const tokenStat = fs.statSync(tokenDir);
           // Ignore mtime when no live owner is present. Leftover residue is
           // only owner.stale-* files, and Windows may not honor utimes() on
           // directories, so a 10s grace would block recovery permanently.
           if (liveOwnerPath && (
             !Number.isFinite(tokenStat.mtimeMs) || Date.now() - tokenStat.mtimeMs <= 10_000
-          )) return null;
+          )) {
+            return staleLockClaimFail("leftover-mtime-fresh", {
+              liveOwnerPath,
+              tokenDir,
+              mtimeMs: tokenStat.mtimeMs,
+              ageMs: Number.isFinite(tokenStat.mtimeMs) ? Date.now() - tokenStat.mtimeMs : null,
+            });
+          }
           // Never rename the live token pathname aside: that can vacate a
           // replacement published after the first stat. Remove only the
           // inspected owner inode, then rmdir if this is still the same
@@ -3525,28 +3683,58 @@ function claimStaleLockInode(lockPath, rst) {
           const ownerPath = takeoverOwnerPath(tokenDir);
           try {
             const ownerStat = fs.statSync(ownerPath);
-            if (fileOwnerAlive(ownerPath)) return null;
+            if (fileOwnerAlive(ownerPath)) {
+              return staleLockClaimFail("leftover-owner-alive-on-retire", { ownerPath, tokenDir });
+            }
             retireFileIfSameInode(ownerPath, ownerStat, path.dirname(tokenDir), tokenStat);
           } catch (_error) {}
           try {
             const current = fs.statSync(tokenDir);
-            if (current.ino !== tokenStat.ino || current.dev !== tokenStat.dev) return null;
+            if (current.ino !== tokenStat.ino || current.dev !== tokenStat.dev) {
+              return staleLockClaimFail("leftover-inode-changed", {
+                tokenDir,
+                expectedDev: String(tokenStat.dev),
+                expectedIno: String(tokenStat.ino),
+                currentDev: String(current.dev),
+                currentIno: String(current.ino),
+              });
+            }
             removeStaleTakeoverResidues(tokenDir);
             try {
               fs.rmdirSync(tokenDir);
             } catch (_error) {
               const still = fs.statSync(tokenDir);
-              if (still.ino !== tokenStat.ino || still.dev !== tokenStat.dev) return null;
+              if (still.ino !== tokenStat.ino || still.dev !== tokenStat.dev) {
+                return staleLockClaimFail("leftover-inode-changed-after-rmdir", {
+                  tokenDir,
+                  expectedDev: String(tokenStat.dev),
+                  expectedIno: String(tokenStat.ino),
+                  currentDev: String(still.dev),
+                  currentIno: String(still.ino),
+                });
+              }
               const liveOwner = takeoverOwnerPath(tokenDir);
-              if (liveOwner && fileOwnerAlive(liveOwner)) return null;
+              if (liveOwner && fileOwnerAlive(liveOwner)) {
+                return staleLockClaimFail("leftover-live-owner-after-rmdir", { liveOwner, tokenDir });
+              }
               fs.rmSync(tokenDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
             }
-          } catch (_error) {
-            return null;
+          } catch (error) {
+            return staleLockClaimFail("leftover-cleanup-error", {
+              code: error && error.code,
+              message: error && error.message,
+              tokenDir,
+              siblings: listLockSiblings(lockPath),
+            });
           }
           publishedTakeover = occupy();
-        } catch (_error) {
-          return null;
+        } catch (error) {
+          return staleLockClaimFail("leftover-reoccupy-error", {
+            code: error && error.code,
+            message: error && error.message,
+            tokenDir,
+            siblings: listLockSiblings(lockPath),
+          });
         }
       }
       let occupied = null;
@@ -3559,14 +3747,27 @@ function claimStaleLockInode(lockPath, rst) {
           try { occupiedOwner = fs.statSync(occupiedOwnerPath); } catch (_error) {}
         }
         try {
-          if (exclusivePublishInProgress(claimPath)) return null;
-          if (fileOwnerAlive(claimPath)) return null;
+          if (exclusivePublishInProgress(claimPath)) {
+            return staleLockClaimFail("exclusive-after-occupy", {
+              claimPath,
+              publishing: publishingDirDiag(claimPath),
+              siblings: listLockSiblings(lockPath),
+            });
+          }
+          if (fileOwnerAlive(claimPath)) {
+            return staleLockClaimFail("claim-alive-after-occupy", { claimPath });
+          }
           const inspectToClose = inspectFd;
           inspectFd = null;
           unlinkPathIfSameInode(claimPath, existing, inspectToClose);
           return publish();
-        } catch (_error) {
-          return null;
+        } catch (error) {
+          return staleLockClaimFail("unlink-or-republish-error", {
+            code: error && error.code,
+            message: error && error.message,
+            claimPath,
+            siblings: listLockSiblings(lockPath),
+          });
         }
       } finally {
         if (publishedTakeover) {
@@ -3587,8 +3788,13 @@ function claimStaleLockInode(lockPath, rst) {
           }
         }
       }
-    } catch (_error) {
-      return null;
+    } catch (error) {
+      return staleLockClaimFail("inspect-path-error", {
+        code: error && error.code,
+        message: error && error.message,
+        claimPath,
+        siblings: listLockSiblings(lockPath),
+      });
     } finally {
       if (inspectFd != null) {
         try { fs.closeSync(inspectFd); } catch (_error) {}
@@ -3722,31 +3928,69 @@ function retireStaleQoderLock(lockPath) {
   // still names that same inode. Never rename the recovery pathname aside
   // before confirming the inode: that would vacate a live owner's path.
   // A live recovery owner is also left alone past the age threshold.
+  lastStaleLockRetireReason = "";
   const recoveryPath = `${lockPath}.recovery`;
   retireStalePublishingDirsForLock(lockPath);
   retireStalePublishingDir(recoveryPath);
   retireStalePublishingDirsForLock(recoveryPath);
-  if (exclusivePublishInProgress(lockPath) || exclusivePublishInProgress(recoveryPath)) return false;
+  if (exclusivePublishInProgress(lockPath) || exclusivePublishInProgress(recoveryPath)) {
+    return staleLockRetireFail("exclusive-at-start", {
+      lockPublishing: exclusivePublishInProgress(lockPath),
+      recoveryPublishing: exclusivePublishInProgress(recoveryPath),
+      lockDir: publishingDirDiag(lockPath),
+      recoveryDir: publishingDirDiag(recoveryPath),
+      siblings: listLockSiblings(lockPath),
+    });
+  }
   let recoveryFd = null;
   try {
     recoveryFd = acquireExclusiveLockFile(recoveryPath);
   } catch (error) {
-    if (!error || error.code !== "EEXIST") return false;
+    if (!error || error.code !== "EEXIST") {
+      return staleLockRetireFail("acquire-recovery-error", {
+        code: error && error.code,
+        message: error && error.message,
+        recoveryPath,
+        siblings: listLockSiblings(lockPath),
+      });
+    }
     try {
       let inspectFd = null;
       try {
         inspectFd = fs.openSync(recoveryPath, "r+");
-      } catch (_error) {
-        return false;
+      } catch (error) {
+        return staleLockRetireFail("open-recovery-failed", {
+          code: error && error.code,
+          message: error && error.message,
+          recoveryPath,
+          siblings: listLockSiblings(lockPath),
+        });
       }
       try {
         const rst = fs.fstatSync(inspectFd);
-        if (!Number.isFinite(rst.mtimeMs) || Date.now() - rst.mtimeMs <= 10_000) return false;
-        if (fileOwnerAlive(recoveryPath)) return false;
+        if (!Number.isFinite(rst.mtimeMs) || Date.now() - rst.mtimeMs <= 10_000) {
+          return staleLockRetireFail("recovery-mtime-fresh", {
+            recoveryPath,
+            dev: String(rst.dev),
+            ino: String(rst.ino),
+            mtimeMs: rst.mtimeMs,
+            ageMs: Number.isFinite(rst.mtimeMs) ? Date.now() - rst.mtimeMs : null,
+            siblings: listLockSiblings(lockPath),
+          });
+        }
+        if (fileOwnerAlive(recoveryPath)) {
+          return staleLockRetireFail("recovery-owner-alive", { recoveryPath });
+        }
         const claim = claimStaleLockInode(recoveryPath, rst);
-        if (!claim) return false;
+        if (!claim) {
+          lastStaleLockRetireReason = `recovery-claim-failed: ${lastStaleLockRetireReason}`;
+          return false;
+        }
         try {
-          if (!lockStillAbandoned(inspectFd, recoveryPath, rst)) return false;
+          if (!lockStillAbandoned(inspectFd, recoveryPath, rst)) {
+            lastStaleLockRetireReason = `recovery-not-abandoned: ${lastStaleLockRetireReason}`;
+            return false;
+          }
           const inspectToClose = inspectFd;
           inspectFd = null;
           unlinkPathIfSameInode(recoveryPath, rst, inspectToClose);
@@ -3758,14 +4002,25 @@ function retireStaleQoderLock(lockPath) {
       }
       try {
         recoveryFd = acquireExclusiveLockFile(recoveryPath);
-      } catch (_error) {
-        return false;
+      } catch (error) {
+        return staleLockRetireFail("reacquire-recovery-failed", {
+          code: error && error.code,
+          message: error && error.message,
+          recoveryPath,
+          siblings: listLockSiblings(lockPath),
+        });
       }
-    } catch (_error) {
-      return false;
+    } catch (error) {
+      return staleLockRetireFail("recover-existing-error", {
+        code: error && error.code,
+        message: error && error.message,
+        recoveryPath,
+        reason: lastStaleLockRetireReason,
+        siblings: listLockSiblings(lockPath),
+      });
     }
   }
-  if (recoveryFd == null) return false;
+  if (recoveryFd == null) return staleLockRetireFail("recovery-fd-null", { recoveryPath });
   let recoveryOwned = null;
   try {
     try { recoveryOwned = fs.fstatSync(recoveryFd); } catch (_error) {
@@ -3774,18 +4029,45 @@ function retireStaleQoderLock(lockPath) {
     let fd = null;
     try {
       fd = fs.openSync(lockPath, "r+");
-    } catch (_error) {
-      return false;
+    } catch (error) {
+      return staleLockRetireFail("open-lock-failed", {
+        code: error && error.code,
+        message: error && error.message,
+        lockPath,
+        siblings: listLockSiblings(lockPath),
+      });
     }
     try {
       const st = fs.fstatSync(fd);
-      if (exclusivePublishInProgress(lockPath)) return false;
-      if (!Number.isFinite(st.mtimeMs) || Date.now() - st.mtimeMs <= 10_000) return false;
-      if (fileOwnerAlive(lockPath)) return false;
+      if (exclusivePublishInProgress(lockPath)) {
+        return staleLockRetireFail("exclusive-before-lock-claim", {
+          lockPath,
+          publishing: publishingDirDiag(lockPath),
+          siblings: listLockSiblings(lockPath),
+        });
+      }
+      if (!Number.isFinite(st.mtimeMs) || Date.now() - st.mtimeMs <= 10_000) {
+        return staleLockRetireFail("lock-mtime-fresh", {
+          lockPath,
+          dev: String(st.dev),
+          ino: String(st.ino),
+          mtimeMs: st.mtimeMs,
+          ageMs: Number.isFinite(st.mtimeMs) ? Date.now() - st.mtimeMs : null,
+        });
+      }
+      if (fileOwnerAlive(lockPath)) {
+        return staleLockRetireFail("lock-owner-alive", { lockPath });
+      }
       const claim = claimStaleLockInode(lockPath, st);
-      if (!claim) return false;
+      if (!claim) {
+        lastStaleLockRetireReason = `lock-claim-failed: ${lastStaleLockRetireReason}`;
+        return false;
+      }
       try {
-        if (!lockStillAbandoned(fd, lockPath, st)) return false;
+        if (!lockStillAbandoned(fd, lockPath, st)) {
+          lastStaleLockRetireReason = `lock-not-abandoned: ${lastStaleLockRetireReason}`;
+          return false;
+        }
         const lockToClose = fd;
         fd = null;
         unlinkPathIfSameInode(lockPath, st, lockToClose);
@@ -8100,6 +8382,7 @@ module.exports = {
   QODER_ACTIVITY_CACHE_MAX_AGE_MS,
   withQoderCacheLock,
   retireStaleQoderLock,
+  lastStaleLockRetireDiagnostic,
   retireFileIfSameInode,
   fileOwnerAlive,
   fileOwnerAliveFromRecord,
