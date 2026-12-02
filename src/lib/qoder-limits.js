@@ -3091,11 +3091,23 @@ function exclusivePublishInProgress(lockPath) {
   } catch (_error) {
     return false;
   }
+  let hasOwnerFile = false;
   try {
     for (const name of fs.readdirSync(dir)) {
       if (name === "owner" || name.startsWith("owner-")) {
+        hasOwnerFile = true;
         if (fileOwnerAlive(path.join(dir, name))) return true;
       }
+    }
+  } catch (_error) {}
+  // A leftover dir whose owner records are already dead must not block
+  // recovery for 10s. The mtime grace only covers the synchronous window
+  // after mkdir and before the owner file exists.
+  if (hasOwnerFile) return false;
+  try {
+    if (fs.readdirSync(dir).length === 0) {
+      fs.rmdirSync(dir);
+      return false;
     }
   } catch (_error) {}
   return Number.isFinite(dirStat.mtimeMs) && Date.now() - dirStat.mtimeMs <= 10_000;
@@ -3250,6 +3262,13 @@ function endExclusivePublish(lockPath, publication) {
   // short time after the last handle is closed.
   if (publication?.ownerFd != null) {
     try { fs.closeSync(publication.ownerFd); } catch (_error) {}
+  }
+  // Unlink staging names without an inode check. After close, Windows can
+  // remove them; a stale inode comparison would leave a live-PID owner file
+  // that blocks recovery.
+  for (const stagingPath of [publication?.publishedPath, publication?.uniquePath]) {
+    if (!stagingPath) continue;
+    try { fs.unlinkSync(stagingPath); } catch (_error) {}
   }
   const dir = publication?.dir || publishingDirPath(lockPath);
   try {

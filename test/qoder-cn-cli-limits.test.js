@@ -18903,6 +18903,20 @@ test("a leftover takeover residue does not permanently block stale-lock recovery
   assert.equal(fs.existsSync(tokenDir), false);
 });
 
+test("a leftover publishing dir with a dead owner does not block stale-lock recovery (#1200)", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-lock-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cachePath = path.join(dir, "cache.json");
+  const lockPath = `${cachePath}.lock`;
+  fs.writeFileSync(lockPath, "2147483647\n");
+  const stale = Date.now() / 1000 - 30;
+  fs.utimesSync(lockPath, stale, stale);
+  const publishing = `${lockPath}.publishing`;
+  fs.mkdirSync(publishing);
+  fs.writeFileSync(path.join(publishing, "owner-1-2"), "2147483647\n");
+  assert.equal(retireStaleQoderLock(lockPath), true);
+});
+
 test("withQoderCacheLock still acquires after a stale retirement that outlasts the wait budget (#1200)", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-lock-"));
   const origNow = Date.now;
