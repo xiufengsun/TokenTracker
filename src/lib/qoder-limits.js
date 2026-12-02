@@ -3504,7 +3504,12 @@ function claimStaleLockInode(lockPath, rst) {
           const liveOwnerPath = takeoverOwnerPath(tokenDir);
           if (liveOwnerPath && fileOwnerAlive(liveOwnerPath)) return null;
           const tokenStat = fs.statSync(tokenDir);
-          if (!Number.isFinite(tokenStat.mtimeMs) || Date.now() - tokenStat.mtimeMs <= 10_000) return null;
+          // Ignore mtime when no live owner is present. Leftover residue is
+          // only owner.stale-* files, and Windows may not honor utimes() on
+          // directories, so a 10s grace would block recovery permanently.
+          if (liveOwnerPath && (
+            !Number.isFinite(tokenStat.mtimeMs) || Date.now() - tokenStat.mtimeMs <= 10_000
+          )) return null;
           // Never rename the live token pathname aside: that can vacate a
           // replacement published after the first stat. Remove only the
           // inspected owner inode, then rmdir if this is still the same

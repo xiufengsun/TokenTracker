@@ -18903,6 +18903,29 @@ test("a leftover takeover residue does not permanently block stale-lock recovery
   assert.equal(fs.existsSync(tokenDir), false);
 });
 
+test("a leftover takeover directory with a fresh mtime does not block stale-lock recovery (#1200)", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-lock-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cachePath = path.join(dir, "cache.json");
+  const lockPath = `${cachePath}.lock`;
+  const recoveryPath = `${lockPath}.recovery`;
+  fs.writeFileSync(lockPath, "2147483647\n");
+  fs.writeFileSync(recoveryPath, "2147483647\n");
+  const stale = Date.now() / 1000 - 30;
+  fs.utimesSync(lockPath, stale, stale);
+  fs.utimesSync(recoveryPath, stale, stale);
+  const rst = fs.statSync(recoveryPath);
+  const claimPath = `${recoveryPath}.retiring-${rst.dev}-${rst.ino}`;
+  fs.writeFileSync(claimPath, "2147483647\n");
+  fs.utimesSync(claimPath, stale, stale);
+  const claimSt = fs.statSync(claimPath);
+  const tokenDir = `${claimPath}.takeover-${claimSt.dev}-${claimSt.ino}`;
+  fs.mkdirSync(tokenDir);
+  fs.writeFileSync(path.join(tokenDir, "owner.stale-1-2-3"), "2147483647\n");
+  assert.equal(retireStaleQoderLock(lockPath), true);
+  assert.equal(fs.existsSync(tokenDir), false);
+});
+
 test("a leftover publishing dir with a dead owner does not block stale-lock recovery (#1200)", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-lock-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
