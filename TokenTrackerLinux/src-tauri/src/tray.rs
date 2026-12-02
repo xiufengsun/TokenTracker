@@ -38,7 +38,7 @@ fn tray_labels(lang: &str) -> [&'static str; 4] {
     if lang.to_ascii_lowercase().starts_with("fr") {
         [
             "Ouvrir le tableau de bord",
-            "Afficher le pet",
+            "Afficher le compagnon",
             "Démarrage silencieux",
             "Quitter",
         ]

@@ -134,7 +134,7 @@ Ajoutez une branche `if (p === "/functions/tokentracker-<nom>")` dans le handler
 
 ### Ajouter une page au tableau de bord
 
-Créez le composant dans `dashboard/src/pages/` et déclarez-le en `React.lazy()` dans `dashboard/src/App.jsx`. Exception : `NativeAuthCallbackPage` doit rester importée de façon statique (elle capture `insforge_code` avant que le SDK ne l'efface de l'URL). Les pages intégrées à `AppLayout` utilisent `flex flex-col flex-1` comme conteneur externe (cf. `LimitsPage.jsx`, `SettingsPage.jsx`). Les composants partagés vont dans `dashboard/src/ui/dashboard/components/`.
+Créez le composant dans `dashboard/src/pages/` et déclarez-le en `React.lazy()` dans `dashboard/src/App.jsx`, puis branchez-y son chemin : un test `isXxxPath` sur `normalizedPath`, ajouté à la condition qui passe `gate` à `"dashboard"`, et l'affectation de `PageComponent`. Exception : `NativeAuthCallbackPage` doit rester importée de façon statique (elle capture `insforge_code` avant que le SDK ne l'efface de l'URL). Les pages intégrées à `AppLayout` utilisent `flex flex-col flex-1` comme conteneur externe (cf. `LimitsPage.jsx`, `SettingsPage.jsx`). Les composants partagés vont dans `dashboard/src/ui/dashboard/components/`.
 
 ### Ajouter un texte d'interface
 
