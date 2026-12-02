@@ -3313,9 +3313,10 @@ function acquireExclusiveLockFile(lockPath) {
           fd = null;
           try {
             const rst = fs.fstatSync(failedFd);
-            unlinkPathIfSameInode(lockPath, rst);
-          } catch (_error) {}
-          releaseLockOwnerFd(failedFd);
+            unlinkPathIfSameInode(lockPath, rst, failedFd);
+          } catch (_error) {
+            try { fs.closeSync(failedFd); } catch (_error2) {}
+          }
           throw publishError;
         }
       } finally {
@@ -3521,7 +3522,9 @@ function claimStaleLockInode(lockPath, rst) {
         try {
           if (exclusivePublishInProgress(claimPath)) return null;
           if (fileOwnerAlive(claimPath)) return null;
-          unlinkPathIfSameInode(claimPath, existing);
+          const inspectToClose = inspectFd;
+          inspectFd = null;
+          unlinkPathIfSameInode(claimPath, existing, inspectToClose);
           return publish();
         } catch (_error) {
           return null;
@@ -3555,14 +3558,26 @@ function claimStaleLockInode(lockPath, rst) {
   }
 }
 
-function unlinkPathIfSameInode(lockPath, rst) {
-  try {
-    const current = fs.statSync(lockPath);
-    if (current.ino === rst.ino && current.dev === rst.dev) {
-      try { fs.unlinkSync(lockPath); } catch (_error) {}
+function unlinkPathIfSameInode(lockPath, rst, fd = null) {
+  const tryUnlink = () => {
+    try {
+      const current = fs.statSync(lockPath);
+      if (rst && current.ino === rst.ino && current.dev === rst.dev) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch (error) {
+      if (error && error.code === "ENOENT") return;
     }
-  } catch (_error) {}
+  };
+  tryUnlink();
   closeHeldLockFd(lockPath);
+  if (fd != null) {
+    try { fs.closeSync(fd); } catch (_error) {}
+  }
+  // Windows cannot unlink a pathname while this process still holds a
+  // descriptor. Retry after those descriptors are closed, and only if
+  // the path still names the same inode.
+  tryUnlink();
 }
 
 // Retire a regular file (for example a takeover-token owner) without
@@ -3693,7 +3708,9 @@ function retireStaleQoderLock(lockPath) {
         if (!claim) return false;
         try {
           if (!lockStillAbandoned(inspectFd, recoveryPath, rst)) return false;
-          unlinkPathIfSameInode(recoveryPath, rst);
+          const inspectToClose = inspectFd;
+          inspectFd = null;
+          unlinkPathIfSameInode(recoveryPath, rst, inspectToClose);
         } finally {
           unlinkPathIfSameInode(claim.path, claim);
         }
@@ -3730,7 +3747,9 @@ function retireStaleQoderLock(lockPath) {
       if (!claim) return false;
       try {
         if (!lockStillAbandoned(fd, lockPath, st)) return false;
-        unlinkPathIfSameInode(lockPath, st);
+        const lockToClose = fd;
+        fd = null;
+        unlinkPathIfSameInode(lockPath, st, lockToClose);
         return true;
       } finally {
         unlinkPathIfSameInode(claim.path, claim);
@@ -3756,6 +3775,20 @@ function releaseOwnedLockPath(lockPath, fd, owned) {
       return Boolean(error && error.code === "ENOENT");
     }
   };
+  if (tryUnlinkIfSame()) {
+    closeHeldLockFd(lockPath);
+    if (fd != null) {
+      try { fs.closeSync(fd); } catch (_error) {}
+    }
+    return;
+  }
+  closeHeldLockFd(lockPath);
+  if (fd != null) {
+    try { fs.closeSync(fd); } catch (_error) {}
+  }
+  // Windows cannot unlink or rename a pathname while this process still
+  // holds the descriptor. Retry after closing, and only if the path still
+  // names this acquisition's inode.
   if (tryUnlinkIfSame()) return;
   if (owned) {
     try {
@@ -3765,17 +3798,6 @@ function releaseOwnedLockPath(lockPath, fd, owned) {
       fs.renameSync(lockPath, aside);
       try { fs.unlinkSync(aside); } catch (_error) {}
       return;
-    } catch (_error) {}
-  }
-  // Terminal action: mark this acquisition's inode reclaimable through the
-  // still-open descriptor. Do not later unlink the pathname; a successor
-  // may already have published a replacement there.
-  if (fd != null) {
-    try {
-      fs.ftruncateSync(fd, 0);
-      const payload = Buffer.from("0\n");
-      fs.writeSync(fd, payload, 0, payload.length, 0);
-      fs.fsyncSync(fd);
     } catch (_error) {}
   }
 }
@@ -3810,7 +3832,6 @@ function withQoderCacheLock(cachePath, fn) {
     return fn();
   } finally {
     releaseOwnedLockPath(lockPath, fd, owned);
-    try { fs.closeSync(fd); } catch (_error) {}
   }
 }
 

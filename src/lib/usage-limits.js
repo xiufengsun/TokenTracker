@@ -6177,6 +6177,11 @@ async function getUsageLimits(options = {}) {
   const promise = fetchUsageLimitsUncached({
     ...options,
     env,
+    // Post-request identity checks use the live env object, not this
+    // start-of-request snapshot. A mid-request XDG or credential-path
+    // change must refuse the previous account's cache. The snapshot
+    // still binds this poll's Qoder cookie/site partition.
+    liveEnv: options.env ?? process.env,
     claudeBackend,
     customCreditsConfig,
     selectionKey: selection,
@@ -6204,6 +6209,7 @@ async function fetchUsageLimitsUncached({
   home,
   trackerDir,
   env,
+  liveEnv = env,
   platform,
   securityRunner,
   secretToolRunner,
@@ -6832,7 +6838,7 @@ async function fetchUsageLimitsUncached({
     && devinObj.auth_action_required !== "reauth"
     && !devinCredentialsInvalid
   ) {
-    const currentIdentity = resolveDevinCacheIdentity({ home, env });
+    const currentIdentity = resolveDevinCacheIdentity({ home, env: liveEnv });
     if (!devinObj.error) {
       // A response belongs to the credentials read before its request. Never
       // write or clear a new login's cache after an in-flight replacement.
@@ -7034,7 +7040,7 @@ async function fetchUsageLimitsUncached({
     // email) cannot be attributed to anyone — never promote it to the
     // account now holding the credentials.
     resolveWriteIdentity: (slot) => {
-      const currentIdentity = resolveGeminiCacheIdentity({ home, env });
+      const currentIdentity = resolveGeminiCacheIdentity({ home, env: liveEnv });
       const snapshotIdentity = typeof slot.cache_identity === "string"
         ? slot.cache_identity
         : null;
@@ -7050,9 +7056,9 @@ async function fetchUsageLimitsUncached({
       // the auth mode too: a mid-flight switch to api-key/vertex-ai never
       // reached the punch-through branch above, but stale OAuth bars would
       // still mislead.
-      const selectedType = loadGeminiSettings({ home, env })?.security?.auth?.selectedType ?? null;
+      const selectedType = loadGeminiSettings({ home, env: liveEnv })?.security?.auth?.selectedType ?? null;
       if (selectedType === "api-key" || selectedType === "vertex-ai") return null;
-      return { identity: resolveGeminiCacheIdentity({ home, env }) };
+      return { identity: resolveGeminiCacheIdentity({ home, env: liveEnv }) };
     },
   });
 
