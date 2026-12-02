@@ -1594,7 +1594,15 @@ async function checkAcknowledgedQueueReplacement(t, timing) {
     });
     const replace = async () => {
       assert.equal(await fs.readFile(queue, "utf8"), ordered(40));
-      await rename(replacement, queue);
+      try {
+        await rename(replacement, queue);
+      } catch (error) {
+        // Windows cannot replace a pathname this process still has open.
+        // Unlink the destination first (FILE_SHARE_DELETE), then publish.
+        if (error?.code !== "EPERM" && error?.code !== "EACCES") throw error;
+        await fs.unlink(queue);
+        await rename(replacement, queue);
+      }
       replaced = true;
     };
     const open = fs.open;
