@@ -1067,6 +1067,12 @@ describe("UsageOverview", () => {
     const notice = screen.getByText(/Active without token data:/);
     expect(notice).toBeVisible();
     expect(notice.textContent).toContain("19 requests");
+    const noticeRow = notice.closest("p");
+    expect(noticeRow).toHaveClass("mt-3");
+    expect(noticeRow).not.toHaveClass("mb-3");
+    expect(noticeRow).toHaveClass("items-center");
+    expect(noticeRow).not.toHaveClass("items-start");
+    expect(noticeRow.querySelector("svg.lucide-info")).not.toBeNull();
   });
 
   it("keeps the All card reachable when only request-only providers exist", () => {
@@ -1094,5 +1100,54 @@ describe("UsageOverview", () => {
 
     expect(screen.getByRole("button", { name: /All tools/ })).toBeTruthy();
     expect(screen.getByText(/Active without token data:/)).toBeVisible();
+  });
+
+  it("keeps the request-only notice under the card grid when All models is expanded", async () => {
+    const user = userEvent.setup();
+    render(
+      <UsageOverview
+        period="day"
+        periods={[]}
+        summaryLabel="Total"
+        summaryValue="0"
+        hasSummary
+        fleetData={[{
+          source: "codex",
+          label: "CODEX",
+          totalPercent: "100.00",
+          totalPercentValue: 100,
+          usage: 100,
+          requests: 0,
+          usd: 0,
+          models: [{ id: "gpt-5", name: "gpt-5", share: 100, usage: 100, requests: 0, cost: 0 }],
+        }, {
+          source: "qoder",
+          label: "QODER",
+          totalPercent: "0.00",
+          totalPercentValue: 0,
+          usage: 0,
+          requests: 19,
+          usd: 0,
+          models: [{ id: "qfmodel", name: "qfmodel", share: 0, usage: 0, requests: 19, cost: null }],
+        }]}
+        from="2026-11-01"
+        to="2026-11-01"
+      />,
+    );
+
+    await act(async () => {
+      await user.click(screen.getByRole("button", { name: /All tools:/i }));
+    });
+
+    const allButton = screen.getByRole("button", { name: /All tools:/i });
+    const grid = allButton.closest(".grid");
+    const noticeRow = screen.getByText(/Active without token data:/).closest("p");
+    const allModels = screen.getByRole("region", { name: copy("usage.overview.all_models") });
+
+    expect(grid).toBeTruthy();
+    expect(grid.contains(noticeRow)).toBe(false);
+    expect(grid.parentElement.contains(noticeRow)).toBe(true);
+    expect(grid.parentElement.contains(allModels)).toBe(false);
+    expect(noticeRow.compareDocumentPosition(allModels) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

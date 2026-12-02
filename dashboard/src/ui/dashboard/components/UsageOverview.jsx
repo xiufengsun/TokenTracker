@@ -618,6 +618,10 @@ export function UsageOverview({
               </div>
             )}
 
+            {/* Wrap the card grid and the request-only notice as one space-y-6
+                child so the notice stays under the grid when a card expands.
+                Do not put the notice in space-y-6 directly — that gap is 24px. */}
+            <div>
             {/* Provider Cards — responsive grid keeps cells equal-width so the
                 last row never stretches when the count doesn't divide evenly. */}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3">
@@ -693,6 +697,10 @@ export function UsageOverview({
                 );
               })}
             </div>
+              {requestOnlyProviders.length > 0 && (
+                <RequestOnlyNotice providers={requestOnlyProviders} />
+              )}
+            </div>
 
             {/* A card toggles its details region; collapsed by default. (Two
                 sibling && guards, not a nested ternary — the ui-hardcode
@@ -748,9 +756,6 @@ export function UsageOverview({
             )}
 
           </div>
-        )}
-        {requestOnlyProviders.length > 0 && (
-          <RequestOnlyNotice providers={requestOnlyProviders} />
         )}
       </div>
       </Card>
@@ -1043,8 +1048,9 @@ function RequestOnlyNotice({ providers }) {
     )
     .join(copy("usage.overview.request_only_separator"));
   return (
-    <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
-      {copy("usage.overview.request_only_note", { items })}
+    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+      <Info size={12} strokeWidth={2} className="shrink-0 -translate-y-[2px] opacity-80" aria-hidden="true" />
+      <span>{copy("usage.overview.request_only_note", { items })}</span>
     </p>
   );
 }
