@@ -18903,6 +18903,29 @@ test("a leftover takeover residue does not permanently block stale-lock recovery
   assert.equal(fs.existsSync(tokenDir), false);
 });
 
+test("withQoderCacheLock still acquires after a stale retirement that outlasts the wait budget (#1200)", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-lock-"));
+  const origNow = Date.now;
+  t.after(() => {
+    Date.now = origNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const cachePath = path.join(dir, "cache.json");
+  const lockPath = `${cachePath}.lock`;
+  fs.writeFileSync(lockPath, "stale");
+  const stale = origNow() / 1000 - 30;
+  fs.utimesSync(lockPath, stale, stale);
+  let calls = 0;
+  Date.now = () => {
+    calls += 1;
+    const real = origNow();
+    return calls > 2 ? real + 600 : real;
+  };
+  const first = withQoderCacheLock(cachePath, () => "held");
+  Date.now = origNow;
+  assert.equal(first, "held");
+});
+
 test("a verified desktop organization can still use its own cached quota when CLI credentials are unresolved (#1200)", async (t) => {
   const home = fixtureHome(t, { access_token: "user-b-token" }, ".qoder");
   const nowMs = Date.parse("2030-07-29T12:00:00.000Z");

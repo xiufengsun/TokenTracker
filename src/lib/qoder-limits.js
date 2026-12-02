@@ -3246,12 +3246,14 @@ function endExclusivePublish(lockPath, publication) {
   // leftover publishing dir younger than 10s blocks stale-lock recovery.
   // Remove the exclusive dir by name after close: inode-checked unlinks can
   // disagree with later stat results on Windows and leave the dir in place.
+  // Retry EBUSY/EPERM/ENOTEMPTY: Windows often reports the dir as busy for a
+  // short time after the last handle is closed.
   if (publication?.ownerFd != null) {
     try { fs.closeSync(publication.ownerFd); } catch (_error) {}
   }
   const dir = publication?.dir || publishingDirPath(lockPath);
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   } catch (_error) {}
 }
 
@@ -3499,7 +3501,15 @@ function claimStaleLockInode(lockPath, rst) {
             const current = fs.statSync(tokenDir);
             if (current.ino !== tokenStat.ino || current.dev !== tokenStat.dev) return null;
             removeStaleTakeoverResidues(tokenDir);
-            fs.rmdirSync(tokenDir);
+            try {
+              fs.rmdirSync(tokenDir);
+            } catch (_error) {
+              const still = fs.statSync(tokenDir);
+              if (still.ino !== tokenStat.ino || still.dev !== tokenStat.dev) return null;
+              const liveOwner = takeoverOwnerPath(tokenDir);
+              if (liveOwner && fileOwnerAlive(liveOwner)) return null;
+              fs.rmSync(tokenDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+            }
           } catch (_error) {
             return null;
           }
@@ -3807,17 +3817,26 @@ function withQoderCacheLock(cachePath, fn) {
   } catch (_error) {
     return undefined;
   }
+  const acquireDeadlineMs = process.platform === "win32" ? 500 : 100;
   const startedAt = Date.now();
   let fd = null;
   let owned = null;
-  while (fd == null && Date.now() - startedAt < 100) {
+  while (fd == null && Date.now() - startedAt < acquireDeadlineMs) {
     try {
       fd = acquireExclusiveLockFile(lockPath);
     } catch (error) {
       if (!error || error.code !== "EEXIST") return undefined;
-      try {
-        if (retireStaleQoderLock(lockPath)) continue;
-      } catch (_error) {}
+      let retired = false;
+      try { retired = retireStaleQoderLock(lockPath); } catch (_error) {}
+      if (retired) {
+        // A successful retirement can outlast the wait budget, especially on
+        // Windows when publication falls back to an exclusive directory.
+        try { fd = acquireExclusiveLockFile(lockPath); } catch (retryError) {
+          if (!retryError || retryError.code !== "EEXIST") return undefined;
+        }
+        if (fd != null) break;
+        continue;
+      }
       const pauseUntil = Date.now() + 5;
       while (Date.now() < pauseUntil) { /* brief retry */ }
     }
