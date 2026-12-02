@@ -3244,7 +3244,13 @@ function endExclusivePublish(lockPath, publication) {
   // Close the owner descriptor before unlinking. Windows cannot remove a
   // pathname this process still has open, and a leftover publishing dir
   // younger than 10s blocks stale-lock recovery.
-  releaseLockOwnerFd(publication?.ownerFd);
+  // Close only: these staging files are unlinked next. Truncating them
+  // through releaseLockOwnerFd is for owner records that may remain on a
+  // stable path; doing it here can leave a fresh publishing directory that
+  // blocks stale-lock recovery on Windows.
+  if (publication?.ownerFd != null) {
+    try { fs.closeSync(publication.ownerFd); } catch (_error) {}
+  }
   if (publication?.publishedStat) {
     unlinkPathIfSameInode(publication.publishedPath, publication.publishedStat);
   }
