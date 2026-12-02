@@ -1133,7 +1133,7 @@ async function handleLocalApi(req, res, url) {
   if (pathname === "/functions/tokentracker-usage-limits") {
     try {
       const esmRequire = createRequire(import.meta.url);
-      const { getUsageLimits, resetUsageLimitsCache } = esmRequire("../src/lib/usage-limits");
+      const { getUsageLimits, resetUsageLimitsCache, publicUsageLimitsSnapshot } = esmRequire("../src/lib/usage-limits");
       const forceRefresh = url.searchParams.get("refresh");
       if (forceRefresh === "1" || forceRefresh === "true") {
         resetUsageLimitsCache();
@@ -1144,7 +1144,7 @@ async function handleLocalApi(req, res, url) {
         platform: process.platform,
       });
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify(data));
+      res.end(JSON.stringify(publicUsageLimitsSnapshot(data)));
     } catch (e) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");

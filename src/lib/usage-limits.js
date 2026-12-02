@@ -39,7 +39,7 @@ const { fetchZcodeLimits } = require("./zcode-limits");
 const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
-const { fetchQoderLimits, fetchQoderCnLimits } = require("./qoder-limits");
+const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
@@ -73,6 +73,1018 @@ for (const key of USAGE_LIMITS_BASE_SELECTION_KEYS) cacheBySelection[key] = { da
 // that started under the old credential cannot repopulate the memory or disk
 // caches after invalidation.
 let usageLimitsCacheGeneration = 0;
+// Bumped when the resolved Qoder account selection changes so a slower
+// in-flight poll for the previous account cannot overwrite the new disk cache.
+let lastQoderIntlAccountKey = "";
+let lastQoderIntlPreviousKey = "";
+let lastQoderCnAccountKey = "";
+let lastQoderCnPreviousKey = "";
+let qoderIntlCacheGeneration = 0;
+let qoderCnCacheGeneration = 0;
+// Persist ownership is tracked per Qoder edition on the fetch that actually
+// requests that edition. Joiners never claim a slot. A later aggregate that
+// hides Qoder must not invalidate an in-flight international write through
+// a shared generation counter. A stale starter that begins its fetch after
+// a newer caller already claimed the edition must not steal that slot.
+// Cache hits also record the selected account so a later in-flight poll
+// for a previous account cannot overwrite disk.
+let usageLimitsStartOrder = 0;
+let qoderIntlFetchSeq = 0;
+let qoderCnFetchSeq = 0;
+let qoderIntlClaimedStartOrder = 0;
+let qoderCnClaimedStartOrder = 0;
+
+function editionAccountKey(edition, account = {}) {
+  const prefix = edition === "intl" ? "QODER" : "QODER_CN";
+  return account.editionKeys?.[prefix] || "";
+}
+
+function noteQoderEditionAccount(edition, key) {
+  if (edition === "intl") {
+    if (key !== lastQoderIntlAccountKey) {
+      lastQoderIntlPreviousKey = lastQoderIntlAccountKey;
+      qoderIntlCacheGeneration += 1;
+    }
+    lastQoderIntlAccountKey = key;
+    return qoderIntlCacheGeneration;
+  }
+  if (key !== lastQoderCnAccountKey) {
+    lastQoderCnPreviousKey = lastQoderCnAccountKey;
+    qoderCnCacheGeneration += 1;
+  }
+  lastQoderCnAccountKey = key;
+  return qoderCnCacheGeneration;
+}
+
+function recordQoderEditionSelection(edition, account, startOrder, { claim = true } = {}) {
+  const key = editionAccountKey(edition, account);
+  // Capture the previous key for this request, including an initialized
+  // empty key, so a later hit cannot reuse an earlier account switch.
+  const previousKey = edition === "intl" ? lastQoderIntlAccountKey : lastQoderCnAccountKey;
+  const selectionChanged = previousKey !== key;
+  const record = (generation, recorded) => ({
+    key, generation, recorded, previousKey, selectionChanged,
+  });
+  // A joiner must not steal the persist slot from a newer in-flight poll.
+  if (!claim) {
+    const generation = edition === "intl" ? qoderIntlCacheGeneration : qoderCnCacheGeneration;
+    return record(generation, false);
+  }
+  // A slower older request must not rewrite the latest account key or
+  // generation after a newer caller has already claimed the slot.
+  if (edition === "intl") {
+    if (startOrder < qoderIntlClaimedStartOrder) {
+      return record(qoderIntlCacheGeneration, false);
+    }
+    const generation = noteQoderEditionAccount(edition, key);
+    qoderIntlClaimedStartOrder = startOrder;
+    return record(generation, true);
+  }
+  if (edition === "cn") {
+    if (startOrder < qoderCnClaimedStartOrder) {
+      return record(qoderCnCacheGeneration, false);
+    }
+    const generation = noteQoderEditionAccount(edition, key);
+    qoderCnClaimedStartOrder = startOrder;
+    return record(generation, true);
+  }
+  return record(0, false);
+}
+
+const approvedQoderIntlWrites = new Map();
+const approvedQoderCnWrites = new Map();
+const approvedQoderIntlActivityWrites = new Map();
+const approvedQoderCnActivityWrites = new Map();
+
+function editionKeyFromResolvedIdentity(edition, identity = {}, env = process.env) {
+  const prefix = edition === "intl" ? "QODER" : "QODER_CN";
+  const parts = [];
+  if (identity.patOwner) parts.push(`${prefix}:${identity.patOwner}`);
+  const userId = identity.userId || "";
+  const organizationId = identity.organizationId || "";
+  const tokenFingerprint = identity.tokenFingerprint || "";
+  if (userId || organizationId || tokenFingerprint) {
+    parts.push(`${prefix}:disk:${userId}:${organizationId}:${tokenFingerprint}`);
+  }
+  const cookieOwner = selectedCookieFingerprint(env, prefix);
+  if (cookieOwner) parts.push(`${prefix}:cookie:${cookieOwner}`);
+  return parts.join("|");
+}
+
+function approvedWriteMaps(edition) {
+  return edition === "intl"
+    ? { limits: approvedQoderIntlWrites, activity: approvedQoderIntlActivityWrites }
+    : { limits: approvedQoderCnWrites, activity: approvedQoderCnActivityWrites };
+}
+
+function rememberApprovedQoderWrite(edition, write) {
+  if (!write?.limits) return;
+  const key = write.accountKey || "";
+  if (String(key).startsWith("unresolved:")) return;
+  // An older poll must not replace a newer snapshot for this account, but it
+  // must still be recorded if a joiner already advanced the claimed start
+  // order for the same in-flight request.
+  const map = approvedWriteMaps(edition).limits;
+  const existing = map.get(key);
+  if (existing && write.startOrder != null && existing.startOrder != null
+    && write.startOrder < existing.startOrder) {
+    return;
+  }
+  map.set(key, { ...write, accountKey: key, limits: { ...write.limits } });
+}
+
+function rememberApprovedActivityWrite(edition, write) {
+  if (!write?.window) return;
+  const key = write.accountKey || "";
+  if (String(key).startsWith("unresolved:")) return;
+  const map = approvedWriteMaps(edition).activity;
+  const existing = map.get(key);
+  if (existing && write.startOrder != null && existing.startOrder != null
+    && write.startOrder < existing.startOrder) {
+    return;
+  }
+  map.set(key, { ...write, accountKey: key });
+}
+
+function snapshotObservedAtMs(limits) {
+  const times = [
+    Date.parse(limits?.primary_window?.observed_at || ""),
+    Date.parse(limits?.tertiary_window?.observed_at || ""),
+    Date.parse(limits?.secondary_window?.observed_at || ""),
+    Date.parse(limits?._cacheWrittenAt || limits?.cached_at || ""),
+  ].filter((value) => Number.isFinite(value));
+  return times.length > 0 ? Math.max(...times) : NaN;
+}
+
+function sameAccountSnapshot(left, right) {
+  if (!left || !right) return false;
+  const leftOrg = left.organization_id || "";
+  const rightOrg = right.organization_id || "";
+  if (leftOrg && rightOrg && leftOrg !== rightOrg) return false;
+  const leftUser = usageUserIdOf(left);
+  const rightUser = usageUserIdOf(right);
+  // A matching token, PAT, or cookie fingerprint is not enough when the rows
+  // already name different users. Check that before any fingerprint match.
+  if (leftUser && rightUser && !activityUsersMatch(leftUser, rightUser)) return false;
+  const leftCookie = left.cookie_owner || "";
+  const rightCookie = right.cookie_owner || "";
+  if (leftCookie && rightCookie && leftCookie !== rightCookie) return false;
+  const leftPat = left.pat_owner || "";
+  const rightPat = right.pat_owner || "";
+  if (leftPat && rightPat && leftPat === rightPat) return true;
+  const leftToken = left.token_owner || "";
+  const rightToken = right.token_owner || "";
+  if (leftToken && rightToken && leftToken === rightToken) return true;
+  if (leftCookie && rightCookie && leftCookie === rightCookie) return true;
+  return Boolean(leftUser && rightUser && activityUsersMatch(leftUser, rightUser) && leftOrg === rightOrg);
+}
+
+function activityObservedAtMs(window, opts) {
+  const times = [
+    Date.parse(window?.observed_at || ""),
+    Date.parse(window?.cached_at || ""),
+    Number(window?._fileObservedAtMs),
+    Number(opts?.nowMs),
+  ].filter((value) => Number.isFinite(value));
+  return times.length > 0 ? Math.max(...times) : NaN;
+}
+
+function sameActivityAccount(pendingWindow, pendingOpts, onDisk) {
+  if (!pendingWindow || !onDisk) return false;
+  const pendingUser = pendingOpts?.userId || pendingWindow.user_id || "";
+  const diskUser = onDisk.user_id || "";
+  const pendingOrg = pendingOpts?.organizationId || pendingWindow.organization_id || "";
+  const diskOrg = onDisk.organization_id || "";
+  if (pendingUser && diskUser) return pendingUser === diskUser;
+  if (pendingUser || diskUser) return false;
+  return Boolean(pendingOrg && diskOrg && pendingOrg === diskOrg);
+}
+
+function anonymousQoderSnapshot(limits) {
+  return Boolean(limits)
+    && !limits.pat_owner
+    && !limits.token_owner
+    && !limits.cookie_owner
+    && !limits.user_id
+    && !limits.organization_id;
+}
+
+function qoderWindowDisplayEquivalent(left, right) {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.limit_credits === right.limit_credits
+    && left.remaining_credits === right.remaining_credits
+    && left.used_credits === right.used_credits
+    && (left.reset_at || "") === (right.reset_at || "")
+    && (left.used_percent ?? null) === (right.used_percent ?? null)
+    && (left.unit || "") === (right.unit || "");
+}
+
+function qoderWindowsEquivalent(left, right) {
+  if (!left || !right) return false;
+  return qoderWindowDisplayEquivalent(left.primary_window, right.primary_window)
+    && qoderWindowDisplayEquivalent(left.secondary_window, right.secondary_window)
+    && qoderWindowDisplayEquivalent(left.tertiary_window, right.tertiary_window)
+    && Boolean(left.organization_quota) === Boolean(right.organization_quota)
+    && Boolean(left.quota_exceeded) === Boolean(right.quota_exceeded)
+    && canonicalQoderPlanLabel(left.plan_label) === canonicalQoderPlanLabel(right.plan_label);
+}
+
+function organizationOwnedSnapshot(limits) {
+  return Boolean(limits)
+    && !limits.pat_owner
+    && !limits.token_owner
+    && !limits.user_id
+    && Boolean(limits.organization_id);
+}
+
+function qoderSnapshotsEquivalent(left, right) {
+  if (!left || !right) return false;
+  if (sameAccountSnapshot(left, right) && qoderWindowsEquivalent(left, right)) return true;
+  if (organizationOwnedSnapshot(left) && organizationOwnedSnapshot(right)
+    && left.organization_id === right.organization_id
+    && qoderWindowsEquivalent(left, right)) {
+    return true;
+  }
+  return anonymousQoderSnapshot(left) && anonymousQoderSnapshot(right) && qoderWindowsEquivalent(left, right);
+}
+
+function comparableQoderDiskSnapshot(memory, onDisk, selectedUser = "", selectedCookieOwner = "", credentialSelected = false, selectedCredentialFingerprint = "") {
+  // A filtered in-memory row may omit another member's add-on or Ultimate
+  // window that still sits in the shared cache file. Do not treat that as
+  // a newer disk write.
+  if (!memory || !onDisk) return onDisk;
+  let comparable = onDisk;
+  if (onDisk.tertiary_window) {
+    const addOnUser = onDisk.addon_user_id || onDisk.addon_personal_owner
+      || (onDisk.tertiary_window?.limit_credits > 0
+        ? (onDisk.user_id || onDisk.personal_owner || "")
+        : "");
+    if (!addOnUser && credentialSelected && onDisk.tertiary_window) {
+      const selectedFingerprint = selectedCredentialFingerprint
+        || memory.pat_owner
+        || memory.token_owner
+        || "";
+      const diskFingerprint = (selectedFingerprint.startsWith("__pat__") && onDisk.pat_owner)
+        || (selectedFingerprint.startsWith("__token__") && onDisk.token_owner)
+        || onDisk.pat_owner
+        || onDisk.token_owner
+        || "";
+      if (selectedFingerprint && diskFingerprint && selectedFingerprint !== diskFingerprint) {
+        comparable = { ...comparable };
+        delete comparable.tertiary_window;
+      }
+    } else if (addOnUser) {
+      // A leftover primary user_id is not selected-add-on evidence unless the
+      // same cookie still owns the snapshot, matching cookie-verified serving.
+      let keepAddOn = false;
+      if (selectedCookieOwner) {
+        // Match serving: a selected cookie, including a replacement cookie,
+        // requires a cookie-verified user before a named add-on is treated
+        // as part of this row. After the cookie is removed, a CLI user may
+        // still keep their own add-on on a row that carries a historical
+        // cookie_owner.
+        const cookieRowMatches = memory.cookie_owner === selectedCookieOwner
+          && (onDisk.cookie_owner || "") === selectedCookieOwner;
+        const cookieVerifiedUser = (
+          memory.cookie_owner === selectedCookieOwner
+            ? (memory.user_id || memory.personal_owner || "")
+            : ""
+        ) || (cookieRowMatches ? (onDisk.user_id || onDisk.personal_owner || "") : "")
+          || "";
+        keepAddOn = Boolean(cookieVerifiedUser && activityUsersMatch(cookieVerifiedUser, addOnUser));
+      } else if (memory.tertiary_window
+        && (memory.addon_user_id || memory.addon_personal_owner)
+        && activityUsersMatch(memory.addon_user_id || memory.addon_personal_owner, addOnUser)) {
+        keepAddOn = true;
+      } else if (selectedUser && activityUsersMatch(selectedUser, addOnUser)) {
+        keepAddOn = true;
+      } else if (!credentialSelected && !selectedCookieOwner) {
+        // A leftover user_id on an already-served row is not itself a
+        // verified desktop session. Only a later disk write, naming the
+        // same member, should reveal a newly added add-on.
+        const desktopVerifiedUser = memory.user_id || memory.personal_owner || "";
+        const diskNewer = snapshotWriteAtMs(onDisk) > snapshotWriteAtMs(memory);
+        keepAddOn = Boolean(
+          desktopVerifiedUser
+          && activityUsersMatch(desktopVerifiedUser, addOnUser)
+          && diskNewer
+        );
+      }
+      if (!keepAddOn) {
+        comparable = { ...comparable };
+        delete comparable.tertiary_window;
+      }
+    }
+  }
+  if (comparable.secondary_window) {
+    const embeddedUser = comparable.secondary_window.user_id || "";
+    let keepActivity = true;
+    if (selectedCookieOwner) {
+      const cookieRowMatches = memory.cookie_owner === selectedCookieOwner
+        && (onDisk.cookie_owner || "") === selectedCookieOwner;
+      const cookieVerifiedUser = (
+        memory.cookie_owner === selectedCookieOwner
+          ? (memory.user_id || memory.personal_owner || "")
+          : ""
+      ) || (cookieRowMatches ? (onDisk.user_id || onDisk.personal_owner || "") : "")
+        || "";
+      keepActivity = (cookieRowMatches && !embeddedUser)
+        || Boolean(cookieRowMatches && cookieVerifiedUser
+          && activityUsersMatch(cookieVerifiedUser, embeddedUser));
+    } else if (embeddedUser) {
+      const desktopVerifiedUser = (!credentialSelected && !selectedCookieOwner)
+        ? (memory.user_id || memory.personal_owner || "")
+        : "";
+      keepActivity = Boolean(selectedUser && activityUsersMatch(selectedUser, embeddedUser))
+        || Boolean(
+          memory.secondary_window?.user_id
+          && activityUsersMatch(memory.secondary_window.user_id, embeddedUser)
+        )
+        || Boolean(desktopVerifiedUser && activityUsersMatch(desktopVerifiedUser, embeddedUser));
+    } else if (credentialSelected) {
+      // Serving also rejects an ownerless embedded Ultimate when a CLI
+      // credential is selected, so the disk copy must not look newer.
+      keepActivity = false;
+    }
+    if (keepActivity) {
+      const destUser = memory.user_id || memory.personal_owner || "";
+      // An identified destination user (for example Bob's live primary)
+      // must agree with the embedded owner. Matching the selected
+      // credential alone must not attach Alice's Ultimate to Bob.
+      if (embeddedUser && destUser && !activityUsersMatch(destUser, embeddedUser)) {
+        keepActivity = false;
+      }
+      const asOrgId = (value) => {
+        const id = typeof value === "string" ? value.trim() : "";
+        return id.startsWith("__personal__:") ? "" : id;
+      };
+      const windowOrg = asOrgId(comparable.secondary_window.organization_id);
+      const diskRowOrg = asOrgId(onDisk.organization_id);
+      const memoryOrg = asOrgId(memory.organization_id);
+      const effectiveOrg = windowOrg || diskRowOrg;
+      const destIsTeams = Boolean(memoryOrg)
+        || memory.organization_quota === true
+        || isOrganizationAccountType(memory.plan_label);
+      const sourceIsTeams = Boolean(diskRowOrg)
+        || onDisk.organization_quota === true
+        || isOrganizationAccountType(onDisk.plan_label);
+      const destIsPersonal = Boolean(
+        canonicalQoderPlanLabel(memory.plan_label).startsWith("personal") && !memoryOrg
+      );
+      // Honor the source row's plan/quota even when both it and the window
+      // omitted an organization ID. A personal-owner marker is not an org.
+      if ((windowOrg && diskRowOrg && windowOrg !== diskRowOrg)
+        || (effectiveOrg && memoryOrg && effectiveOrg !== memoryOrg)
+        || (effectiveOrg && !memoryOrg)
+        || (memoryOrg && !effectiveOrg)
+        || (destIsPersonal && (effectiveOrg || sourceIsTeams))
+        || (destIsTeams && !effectiveOrg && !sourceIsTeams)) {
+        keepActivity = false;
+      }
+    }
+    if (!keepActivity) {
+      if (comparable === onDisk) comparable = { ...onDisk };
+      delete comparable.secondary_window;
+    }
+  }
+  return comparable;
+}
+
+
+function selectedAccountCanUseDiskPrimary(memory, onDisk, {
+  selectedUser = "", selectedCookieOwner = "", credentialSelected = false, selectedOrganization = "",
+} = {}) {
+  if (!onDisk) return false;
+  const diskOrg = typeof onDisk.organization_id === "string" ? onDisk.organization_id.trim() : "";
+  const selectedOrg = typeof selectedOrganization === "string" ? selectedOrganization.trim() : "";
+  // A foreign Teams/desktop row with no credential fingerprint is not usable
+  // by the selected account, even when the error row has no observation time.
+  if (credentialSelected && selectedOrg && diskOrg && diskOrg !== selectedOrg
+    && (!onDisk.pat_owner && !onDisk.token_owner && !onDisk.cookie_owner
+      || !memory?.primary_window)) {
+    return false;
+  }
+  // Serving rejects another identified user's disk primary, including a
+  // personal row named only through personal_owner, even when a token
+  // fingerprint matches. Do not evict the selected account's error row.
+  // A successful remembered primary may still be invalidated when this
+  // edition's disk moves to another user.
+  const diskUser = usageUserIdOf(onDisk);
+  if (credentialSelected && selectedUser && diskUser
+    && !activityUsersMatch(selectedUser, diskUser)
+    && !memory?.primary_window) {
+    return false;
+  }
+  if (selectedCookieOwner && onDisk.cookie_owner && onDisk.cookie_owner !== selectedCookieOwner) {
+    return false;
+  }
+  if (memory?.pat_owner && onDisk.pat_owner && memory.pat_owner !== onDisk.pat_owner) {
+    return false;
+  }
+  if (memory?.token_owner && onDisk.token_owner && memory.token_owner !== onDisk.token_owner) {
+    return false;
+  }
+  return true;
+}
+
+
+function windowOwnObservedAtMs(window) {
+  if (!window) return NaN;
+  const observed = Date.parse(window.observed_at || "");
+  return Number.isFinite(observed) ? observed : NaN;
+}
+
+function snapshotWriteAtMs(snapshot) {
+  const written = Date.parse(snapshot?._cacheWrittenAt || snapshot?.cached_at || "");
+  if (Number.isFinite(written)) return written;
+  // Live IPC/CLI rows may have no row write time yet. Fall back to the
+  // primary observation so a later disk window can still be compared.
+  const primary = Date.parse(snapshot?.primary_window?.observed_at || "");
+  return Number.isFinite(primary) ? primary : NaN;
+}
+
+function metadataDiskNotOlder(memory, disk) {
+  const metadataChanged = Boolean(memory?.quota_exceeded) !== Boolean(disk?.quota_exceeded)
+    || Boolean(memory?.organization_quota) !== Boolean(disk?.organization_quota)
+    || canonicalQoderPlanLabel(memory?.plan_label) !== canonicalQoderPlanLabel(disk?.plan_label);
+  if (!metadataChanged) return false;
+  const diskObs = windowOwnObservedAtMs(disk?.primary_window) || snapshotWriteAtMs(disk);
+  const memObs = windowOwnObservedAtMs(memory?.primary_window) || snapshotWriteAtMs(memory);
+  return Number.isFinite(diskObs) && (!Number.isFinite(memObs) || diskObs >= memObs);
+}
+
+function differingWindowDiskNotOlder(memory, disk) {
+  for (const field of ["primary_window", "secondary_window", "tertiary_window"]) {
+    if (qoderWindowDisplayEquivalent(memory?.[field], disk?.[field])) continue;
+    // A window present only in memory is not a newer disk write of that
+    // window. Do not inherit the snapshot cached_at or primary time.
+    if (!disk?.[field]) continue;
+    const diskObs = windowOwnObservedAtMs(disk[field]) || snapshotWriteAtMs(disk);
+    // Use the memory row's write time only when this window exists in memory,
+    // matching standalone comparison. A primary-only memory row must not hide
+    // a later disk Ultimate.
+    const memObs = memory?.[field]
+      ? (windowOwnObservedAtMs(memory[field]) || snapshotWriteAtMs(memory))
+      : NaN;
+    if (Number.isFinite(diskObs) && (!Number.isFinite(memObs) || diskObs >= memObs)) return true;
+  }
+  return metadataDiskNotOlder(memory, disk);
+}
+
+function editionDiskSupersedesMemory(memory, {
+  home, namespace, selectedUser = "", selectedCookieOwner = "", credentialSelected = false,
+  selectedOrganization = "", selectedCredentialFingerprint = "",
+} = {}) {
+  if (!memory) return false;
+  const onDisk = readQoderLimitsCache({ home, nowMs: Date.now(), namespace });
+  if (onDisk) {
+    const diskHasDifferentPrivateOwner = Boolean(
+      (onDisk.pat_owner && onDisk.pat_owner !== (memory.pat_owner || ""))
+      || (onDisk.token_owner && onDisk.token_owner !== (memory.token_owner || ""))
+      || (onDisk.cookie_owner && onDisk.cookie_owner !== (memory.cookie_owner || ""))
+    );
+    if (diskHasDifferentPrivateOwner) {
+      // The shared cache file may belong to another selection, including a
+      // named disk record compared with an unstamped error row. Keep this
+      // partition instead of invalidating the aggregate on every hit.
+    } else if (selectedAccountCanUseDiskPrimary(memory, onDisk, {
+      selectedUser, selectedCookieOwner, credentialSelected, selectedOrganization,
+    })) {
+      const comparable = comparableQoderDiskSnapshot(
+        memory, onDisk, selectedUser, selectedCookieOwner, credentialSelected, selectedCredentialFingerprint,
+      );
+      if (!qoderSnapshotsEquivalent(memory, comparable) && differingWindowDiskNotOlder(memory, comparable)) {
+        return true;
+      }
+    }
+  }
+  const onDiskActivityRecord = readQoderActivityRecord({ home, nowMs: Date.now(), namespace });
+  const onDiskActivity = onDiskActivityRecord?.window;
+  if (onDiskActivity) {
+    const diskActObs = activityObservedAtMs(onDiskActivity, {
+      nowMs: onDiskActivityRecord.cachedAtMs,
+    });
+    const memActObs = memory.secondary_window
+      ? (Number.isFinite(Date.parse(memory.secondary_window.observed_at || ""))
+        ? Date.parse(memory.secondary_window.observed_at)
+        : snapshotWriteAtMs(memory))
+      : NaN;
+    const diskActNotOlder = Number.isFinite(diskActObs)
+      && (!Number.isFinite(memActObs) || diskActObs >= memActObs);
+    if (!diskActNotOlder) return false;
+    const activityOrgId = (value) => {
+      const id = typeof value === "string" ? value.trim() : "";
+      return id.startsWith("__personal__:") ? "" : id;
+    };
+    const diskUser = onDiskActivity.user_id || "";
+    const memUser = memory.secondary_window?.user_id || memory.user_id || memory.personal_owner || "";
+    const diskOrg = activityOrgId(onDiskActivity.organization_id) || activityOrgId(onDiskActivityRecord.organizationId) || "";
+    const memOrg = activityOrgId(memory.secondary_window?.organization_id) || activityOrgId(memory.organization_id) || "";
+    const diskActivityOwner = activityOrgId(onDiskActivity.organization_id)
+      || onDiskActivityRecord.organizationId
+      || "";
+    const creditsDiffer = !qoderWindowDisplayEquivalent(onDiskActivity, memory.secondary_window);
+    if (memory.secondary_window) {
+      // A remembered Ultimate window is stale when disk now names a
+      // different user or a different remaining balance for this account.
+      // An ownerless legacy record is not evidence for this account.
+      if (!diskUser) return false;
+      if (selectedCookieOwner) {
+        const cookieVerifiedUser = (memory.cookie_owner === selectedCookieOwner)
+          ? (memory.user_id || memory.personal_owner || "")
+          : "";
+        const cookieRejectsDiskActivity = !cookieVerifiedUser
+          || !activityUsersMatch(cookieVerifiedUser, diskUser);
+        // Serving will also reject this standalone record, so it must not
+        // invalidate a cookie-owned remembered window on every aggregate hit.
+        if (cookieRejectsDiskActivity) return false;
+      }
+      if (credentialSelected) {
+        const credentialRejectsDiskActivity = !selectedUser
+          || !activityUsersMatch(selectedUser, diskUser);
+        if (credentialRejectsDiskActivity) return false;
+      }
+      if (diskUser && memUser && !activityUsersMatch(diskUser, memUser)) return true;
+      if (diskUser && !memUser && creditsDiffer) return true;
+      // Match serving: a selected organization rejects a missing or different
+      // file organization. With no selected organization, a desktop-only
+      // session should refresh when the standalone file moves organizations.
+      // Honor an organization already established for a selected token, PAT,
+      // or cookie, even when the credentials omitted it. Desktop-only rows
+      // may still refresh when the standalone file moves organizations.
+      const selectedFingerprintMatchesMemory = Boolean(
+        (selectedCookieOwner && memory.cookie_owner === selectedCookieOwner)
+        || (selectedCredentialFingerprint && (
+          memory.pat_owner === selectedCredentialFingerprint
+          || memory.token_owner === selectedCredentialFingerprint
+        ))
+      );
+      const credentialEstablishedOrg = selectedOrganization
+        || (selectedFingerprintMatchesMemory
+          ? (activityOrgId(memory.organization_id)
+            || activityOrgId(memory.secondary_window?.organization_id))
+          : "")
+        || "";
+      if (credentialEstablishedOrg) {
+        if (diskOrg !== credentialEstablishedOrg) return false;
+      } else if (diskOrg && memOrg && diskOrg !== memOrg) {
+        return true;
+      }
+      // Serving will reject a personal standalone window on a Teams (or
+      // otherwise incompatible) remembered row. Do not evict that row on
+      // every aggregate hit just because the credits differ.
+      if (!activityCompatibleWithResult(
+        memory,
+        diskActivityOwner,
+        memUser,
+        selectedOrganization || "",
+        diskUser,
+      )) return false;
+      if (creditsDiffer) return true;
+    } else {
+      // No remembered activity. A leftover window from another account
+      // must not invalidate this partition on every hit.
+      const cookieVerifiedUser = (selectedCookieOwner
+        && memory.cookie_owner === selectedCookieOwner)
+        ? (memory.user_id || memory.personal_owner || "")
+        : "";
+      const cookieRejectsActivity = Boolean(selectedCookieOwner)
+        && (!cookieVerifiedUser || !diskUser || !activityUsersMatch(cookieVerifiedUser, diskUser));
+      const credentialRejectsActivity = Boolean(credentialSelected)
+        && (!selectedUser || !diskUser || !activityUsersMatch(selectedUser, diskUser));
+      const memAccountUser = cookieVerifiedUser
+        || selectedUser
+        || (!selectedCookieOwner && !credentialSelected
+          ? (memory.user_id || memory.personal_owner || "")
+          : "");
+      const memAccountOrg = activityOrgId(memory.organization_id) || "";
+      // An ownerless legacy Ultimate record is not evidence for this
+      // account and must not force a full refetch on every aggregate hit.
+      // Named activity is also ineligible when the selected credential
+      // never established that user, even if the shared row still names them.
+      const foreignActivity = cookieRejectsActivity
+        || credentialRejectsActivity
+        || !diskUser
+        || (diskUser && memAccountUser && !activityUsersMatch(diskUser, memAccountUser))
+        || (diskOrg && memAccountOrg && diskOrg !== memAccountOrg)
+        || !activityCompatibleWithResult(
+          memory,
+          diskActivityOwner,
+          memAccountUser,
+          "",
+          diskUser,
+        );
+      if (!foreignActivity && creditsDiffer) return true;
+    }
+  }
+  return false;
+}
+
+function credentialUserFromAccount(account, edition, { ignoreDiskUser = false } = {}) {
+  if (ignoreDiskUser) return "";
+  const creds = edition === "cn"
+    ? account?.disk?.QODER_CN?.credentials
+    : account?.disk?.QODER?.credentials;
+  return creds?.id || creds?.userId || creds?.user_id || creds?.uid || "";
+}
+
+function envHasNonEmptySecret(env, key) {
+  return typeof env?.[key] === "string" && Boolean(env[key].trim());
+}
+
+function qoderPatSelected(qoderAccount, env = {}, edition = "intl") {
+  if (edition === "cn") {
+    return Boolean(
+      qoderAccount?.pats?.QODER_CN
+      || envHasNonEmptySecret(env, "QODERCN_PERSONAL_ACCESS_TOKEN")
+      || envHasNonEmptySecret(env, "QODER_CN_PERSONAL_ACCESS_TOKEN")
+      || envHasNonEmptySecret(env, "QODER_CN_PAT")
+    );
+  }
+  return Boolean(
+    qoderAccount?.pats?.QODER
+    || envHasNonEmptySecret(env, "QODER_PERSONAL_ACCESS_TOKEN")
+    || envHasNonEmptySecret(env, "QODER_PAT")
+  );
+}
+
+function qoderCliCredentialSelected(qoderAccount, env = {}, edition = "intl") {
+  if (qoderPatSelected(qoderAccount, env, edition)) return true;
+  const creds = edition === "cn"
+    ? qoderAccount?.disk?.QODER_CN?.credentials
+    : qoderAccount?.disk?.QODER?.credentials;
+  return Boolean(
+    creds?.id || creds?.userId || creds?.user_id || creds?.uid
+    || creds?.organization_id || creds?.organizationId
+    || creds?.access_token || creds?.token
+  );
+}
+
+
+function selectedUserFromMemoryCredential(memory, qoderAccount, env, edition) {
+  if (!memory) return "";
+  if (qoderPatSelected(qoderAccount, env, edition) && memory.pat_owner) {
+    return memory.user_id || memory.personal_owner || "";
+  }
+  const disk = edition === "cn" ? qoderAccount?.disk?.QODER_CN : qoderAccount?.disk?.QODER;
+  const tokenFingerprint = typeof disk?.tokenFingerprint === "string" ? disk.tokenFingerprint.trim() : "";
+  const tokenOwner = tokenFingerprint ? `__token__:${tokenFingerprint}` : "";
+  if (tokenOwner && memory.token_owner === tokenOwner) {
+    return memory.user_id || memory.personal_owner || "";
+  }
+  return "";
+}
+
+
+function credentialOrganizationFromAccount(account, edition) {
+  const disk = edition === "cn" ? account?.disk?.QODER_CN : account?.disk?.QODER;
+  const fromIdentity = typeof disk?.organizationId === "string" ? disk.organizationId.trim() : "";
+  if (fromIdentity) return fromIdentity;
+  const fromCreds = typeof disk?.credentials?.organizationId === "string"
+    ? disk.credentials.organizationId.trim()
+    : "";
+  return fromCreds;
+}
+
+
+function selectedOrganizationForEdition(memory, qoderAccount, env, edition) {
+  if (qoderPatSelected(qoderAccount, env, edition)) {
+    // A leftover .auth organization must not hide the PAT-established org
+    // used by the serving activity lookup.
+    return (memory?.pat_owner && (memory.organization_id || ""))
+      || (typeof memory?.organization_id === "string" ? memory.organization_id : "")
+      || "";
+  }
+  return credentialOrganizationFromAccount(qoderAccount, edition);
+}
+
+
+function firstNonEmptySecret(...values) {
+  for (const value of values) {
+    const token = typeof value === "string" ? value.trim() : "";
+    if (token) return token;
+  }
+  return "";
+}
+
+function selectedCredentialFingerprintFromAccount(qoderAccount, env = {}, edition = "intl") {
+  if (qoderPatSelected(qoderAccount, env, edition)) {
+    const token = edition === "cn"
+      ? firstNonEmptySecret(
+        qoderAccount?.pats?.QODER_CN,
+        env.QODERCN_PERSONAL_ACCESS_TOKEN,
+        env.QODER_CN_PERSONAL_ACCESS_TOKEN,
+        env.QODER_CN_PAT,
+      )
+      : firstNonEmptySecret(
+        qoderAccount?.pats?.QODER,
+        env.QODER_PERSONAL_ACCESS_TOKEN,
+        env.QODER_PAT,
+      );
+    if (token) {
+      return `__pat__:${crypto.createHash("sha256").update(token, "utf8").digest("hex").slice(0, 16)}`;
+    }
+  }
+  const disk = edition === "cn" ? qoderAccount?.disk?.QODER_CN : qoderAccount?.disk?.QODER;
+  const fingerprint = typeof disk?.tokenFingerprint === "string" ? disk.tokenFingerprint.trim() : "";
+  return fingerprint ? `__token__:${fingerprint}` : "";
+}
+
+function qoderDiskSupersedesMemory(data, { home, hiddenProviders, qoderAccount, env } = {}) {
+  if (!home || !data) return false;
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  if (!hidden.has("qoder") && editionDiskSupersedesMemory(data.qoder, {
+    home,
+    selectedUser: credentialUserFromAccount(qoderAccount, "intl", {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, "intl"),
+    }) || selectedUserFromMemoryCredential(data.qoder, qoderAccount, env, "intl"),
+    selectedCookieOwner: selectedCookieFingerprint(env, "QODER"),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, "intl"),
+    selectedOrganization: selectedOrganizationForEdition(data.qoder, qoderAccount, env, "intl"),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, "intl"),
+  })) return true;
+  if (!hidden.has("qoderCn") && editionDiskSupersedesMemory(data.qoderCn, {
+    home,
+    namespace: "cn",
+    selectedUser: credentialUserFromAccount(qoderAccount, "cn", {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, "cn"),
+    }) || selectedUserFromMemoryCredential(data.qoderCn, qoderAccount, env, "cn"),
+    selectedCookieOwner: selectedCookieFingerprint(env, "QODER_CN"),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, "cn"),
+    selectedOrganization: selectedOrganizationForEdition(data.qoderCn, qoderAccount, env, "cn"),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, "cn"),
+  })) return true;
+  return false;
+}
+
+function mergeEditionMemoryWithDisk(memory, {
+  home, namespace, selectedUser = "", selectedCookieOwner = "", credentialSelected = false,
+  selectedOrganization = "", selectedCredentialFingerprint = "",
+} = {}) {
+  if (!memory) return null;
+  const onDisk = readQoderLimitsCache({ home, nowMs: Date.now(), namespace });
+  if (!onDisk) return null;
+  const diskHasDifferentPrivateOwner = Boolean(
+    (onDisk.pat_owner && onDisk.pat_owner !== (memory.pat_owner || ""))
+    || (onDisk.token_owner && onDisk.token_owner !== (memory.token_owner || ""))
+    || (onDisk.cookie_owner && onDisk.cookie_owner !== (memory.cookie_owner || ""))
+  );
+  if (diskHasDifferentPrivateOwner) return null;
+  if (!selectedAccountCanUseDiskPrimary(memory, onDisk, {
+    selectedUser, selectedCookieOwner, credentialSelected, selectedOrganization,
+  })) return null;
+  const comparable = comparableQoderDiskSnapshot(
+    memory, onDisk, selectedUser, selectedCookieOwner, credentialSelected, selectedCredentialFingerprint,
+  );
+  if (!comparable) return null;
+  const merged = reconcileCompatibleWindowsWithDisk(memory, comparable);
+  return merged || null;
+}
+
+function editionMergeOptions(memory, qoderAccount, env, edition, { home, namespace } = {}) {
+  const cookieEnv = edition === "cn" ? "QODER_CN" : "QODER";
+  return {
+    home,
+    namespace,
+    selectedUser: credentialUserFromAccount(qoderAccount, edition, {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, edition),
+    }) || selectedUserFromMemoryCredential(memory, qoderAccount, env, edition),
+    selectedCookieOwner: selectedCookieFingerprint(env, cookieEnv),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, edition),
+    selectedOrganization: selectedOrganizationForEdition(memory, qoderAccount, env, edition),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, edition),
+  };
+}
+
+function editionGainedOnlyUltimate(memory, next) {
+  if (!memory || !next) return false;
+  const memoryPrimaryObs = Date.parse(memory.primary_window?.observed_at || "")
+    || snapshotWriteAtMs(memory);
+  const nextPrimaryObs = Date.parse(next.primary_window?.observed_at || "")
+    || snapshotWriteAtMs(next);
+  const keptNewerPrimary = Boolean(
+    memory.primary_window
+    && next.primary_window
+    && memory.primary_window.remaining_credits === next.primary_window.remaining_credits
+    && memory.primary_window.limit_credits === next.primary_window.limit_credits
+    && Number.isFinite(memoryPrimaryObs)
+    && memoryPrimaryObs === nextPrimaryObs
+  );
+  const gainedUltimate = !memory.secondary_window
+    && next.secondary_window?.limit_credits > 0;
+  return keptNewerPrimary && gainedUltimate;
+}
+
+function mergeQoderDataWithDisk(data, { home, hiddenProviders, qoderAccount, env } = {}) {
+  if (!home || !data) return data;
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  const next = { ...data };
+  let changed = false;
+  let blocked = false;
+  if (!hidden.has("qoder") && data.qoder) {
+    const opts = editionMergeOptions(data.qoder, qoderAccount, env, "intl", { home });
+    const merged = mergeEditionMemoryWithDisk(data.qoder, opts);
+    if (editionGainedOnlyUltimate(data.qoder, merged)
+      && !editionDiskSupersedesMemory(merged, opts)) {
+      next.qoder = merged;
+      changed = true;
+    } else if (editionDiskSupersedesMemory(data.qoder, opts)) {
+      blocked = true;
+    }
+  }
+  if (!hidden.has("qoderCn") && data.qoderCn) {
+    const opts = editionMergeOptions(data.qoderCn, qoderAccount, env, "cn", { home, namespace: "cn" });
+    const merged = mergeEditionMemoryWithDisk(data.qoderCn, opts);
+    if (editionGainedOnlyUltimate(data.qoderCn, merged)
+      && !editionDiskSupersedesMemory(merged, opts)) {
+      next.qoderCn = merged;
+      changed = true;
+    } else if (editionDiskSupersedesMemory(data.qoderCn, opts)) {
+      blocked = true;
+    }
+  }
+  if (blocked) return data;
+  return changed ? next : data;
+}
+
+function mergeKeepsNewerPrimaryAndGainsUltimate(data, merged, { hiddenProviders } = {}) {
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  const editions = [
+    ["qoder", "qoder", "qoder"],
+    ["qoderCn", "qoderCn", "qoderCn"],
+  ];
+  let gained = false;
+  for (const [fromKey, toKey, hiddenId] of editions) {
+    if (hidden.has(hiddenId)) continue;
+    const memory = data?.[fromKey];
+    const next = merged?.[toKey];
+    if (!memory) continue;
+    if (next === memory) continue;
+    if (!editionGainedOnlyUltimate(memory, next)) return false;
+    gained = true;
+  }
+  return gained;
+}
+
+function persistApprovedQoderWrite(edition, { home, accountKey, startOrder, allowReselectionReplay = true, selectionChanged = false } = {}) {
+  const key = accountKey || "";
+  if (String(key).startsWith("unresolved:")) return { keptForeignDisk: false };
+  const lastKey = edition === "intl" ? lastQoderIntlAccountKey : lastQoderCnAccountKey;
+  const claimed = edition === "intl" ? qoderIntlClaimedStartOrder : qoderCnClaimedStartOrder;
+  if (key !== (lastKey || "")) return { keptForeignDisk: false };
+  if (startOrder != null && startOrder < claimed) return { keptForeignDisk: false };
+  const maps = approvedWriteMaps(edition);
+  let keptForeignDisk = false;
+  let keptDifferentAccount = false;
+  const pending = maps.limits.get(key);
+  if (pending && !(home && pending.home && pending.home !== home)) {
+    const writeHome = pending.home || home;
+    const pendingObs = snapshotObservedAtMs(pending.limits);
+    const limitsPath = path.join(
+      writeHome || os.homedir(),
+      ".tokentracker",
+      "tracker",
+      pending.opts?.namespace ? `qoder-${pending.opts.namespace}-usage-limits-cache.json` : "qoder-usage-limits-cache.json",
+    );
+    const locked = withQoderCacheLock(limitsPath, () => {
+      const onDisk = readQoderLimitsCache({
+        home: writeHome,
+        nowMs: Date.now(),
+        namespace: pending.opts?.namespace,
+      });
+      const diskObs = snapshotObservedAtMs(onDisk);
+      const diskNotOlder = Boolean(
+        onDisk
+        && Number.isFinite(diskObs)
+        && (!Number.isFinite(pendingObs) || diskObs >= pendingObs)
+      );
+      const asOrgId = (value) => {
+        const id = typeof value === "string" ? value.trim() : "";
+        return id.startsWith("__personal__:") ? "" : id;
+      };
+      const pendingOrg = asOrgId(pending.limits?.organization_id);
+      const diskOrg = asOrgId(onDisk?.organization_id);
+      const pendingUser = usageUserIdOf(pending.limits);
+      const diskUser = usageUserIdOf(onDisk);
+      const differentUsers = Boolean(pendingUser && diskUser && !activityUsersMatch(pendingUser, diskUser));
+      const differentOrganization = Boolean(pendingOrg && diskOrg && pendingOrg !== diskOrg);
+      const sameOrganization = Boolean(pendingOrg && diskOrg && pendingOrg === diskOrg)
+        && !differentUsers;
+      const sameAccount = sameAccountSnapshot(pending.limits, onDisk);
+      // Only this request's selection change counts as a reselection.
+      // An earlier switch must not authorize later ordinary cache hits,
+      // and an initialized empty previous key is still a real change.
+      const reselected = Boolean(allowReselectionReplay && selectionChanged);
+      // Organization-owned snapshots share one package and keep the newer
+      // disk balance. Replacing another user's or organization's disk
+      // record requires an actual reselection. Ordinary hits may still
+      // serve their own memory entry.
+      const keepDiskLimits = (
+        diskNotOlder && (sameAccount || sameOrganization || !key || !reselected)
+      ) || (
+        !allowReselectionReplay && Boolean(onDisk) && !sameAccount && !sameOrganization
+      );
+      if (sameAccount && onDisk && pendingHasNewerCompatibleWindow(pending.limits, onDisk)) {
+        writeQoderLimitsCache(
+          reconcileCompatibleWindowsWithDisk(pending.limits, onDisk),
+          pending.opts || { home: writeHome, nowMs: Date.now() },
+        );
+      } else if (sameAccount && onDisk) {
+        // No pending window is newer. Keep the disk row even when a rewritten
+        // cached_at makes the whole-row stamp look older than pending.
+      } else if (!keepDiskLimits) {
+        writeQoderLimitsCache(pending.limits, pending.opts || { home: writeHome, nowMs: Date.now() });
+      }
+      const differentPrivateOwner = Boolean(
+        (pending.limits?.pat_owner && onDisk?.pat_owner && pending.limits.pat_owner !== onDisk.pat_owner)
+        || (pending.limits?.token_owner && onDisk?.token_owner && pending.limits.token_owner !== onDisk.token_owner)
+        || (pending.limits?.cookie_owner && onDisk?.cookie_owner && pending.limits.cookie_owner !== onDisk.cookie_owner)
+        || differentUsers
+        || differentOrganization
+      );
+      return {
+        keptForeignDisk: Boolean(keepDiskLimits && onDisk && !qoderSnapshotsEquivalent(pending.limits, onDisk)
+          && !sameAccountSnapshot(pending.limits, onDisk)),
+        keptDifferentAccount: Boolean(keepDiskLimits && onDisk && differentPrivateOwner
+          && !sameAccountSnapshot(pending.limits, onDisk)),
+      };
+    });
+    keptForeignDisk = keptForeignDisk || locked?.keptForeignDisk === true;
+    keptDifferentAccount = keptDifferentAccount || locked?.keptDifferentAccount === true;
+  }
+  const pendingActivity = maps.activity.get(key);
+  if (pendingActivity && !(home && pendingActivity.home && pendingActivity.home !== home)) {
+    const writeHome = pendingActivity.home || home;
+    const activityPath = path.join(
+      writeHome || os.homedir(),
+      ".tokentracker",
+      "tracker",
+      pendingActivity.opts?.namespace ? `qoder-${pendingActivity.opts.namespace}-activity-cache.json` : "qoder-activity-cache.json",
+    );
+    const activityLocked = withQoderCacheLock(activityPath, () => {
+      const onDiskActivityRecord = readQoderActivityRecord({
+        home: writeHome,
+        nowMs: Date.now(),
+        namespace: pendingActivity.opts?.namespace,
+      });
+      const onDiskActivity = onDiskActivityRecord?.window;
+      const diskActObs = activityObservedAtMs(onDiskActivity, {
+        nowMs: onDiskActivityRecord?.cachedAtMs,
+      });
+      const pendingActObs = activityObservedAtMs(pendingActivity.window, pendingActivity.opts);
+      const diskActivityNotOlder = Boolean(
+        onDiskActivity
+        && Number.isFinite(diskActObs)
+        && (!Number.isFinite(pendingActObs) || diskActObs >= pendingActObs)
+      );
+      // A newer different-user activity record on disk must not be replayed
+      // over by an older approved snapshot. Limits replay can still restore
+      // a reselected account; activity follows observation order.
+      const keepDiskActivity = diskActivityNotOlder
+        || !incomingActivityEstablishesDiskOrganization(
+          onDiskActivityRecord,
+          pendingActivity.window,
+          pendingActivity.opts || {},
+        );
+      if (!keepDiskActivity) {
+        writeQoderActivityCache(pendingActivity.window, pendingActivity.opts || { home: writeHome, nowMs: Date.now() });
+      }
+      // Skipping an ineligible foreign activity write must not evict this
+      // account's aggregate hit by itself. editionDiskSupersedesMemory
+      // already invalidates when the on-disk activity is eligible.
+      return false;
+    });
+    keptForeignDisk = keptForeignDisk || activityLocked === true;
+  }
+  return { keptForeignDisk, keptDifferentAccount };
+}
+
+function persistQoderEditionResult(_data, { home, recordedIntl, recordedCn, startOrder, allowReselectionReplay = true } = {}) {
+  let keptForeignDisk = false;
+  let keptDifferentAccount = false;
+  let intlKeptDifferentAccount = false;
+  let cnKeptDifferentAccount = false;
+  if (recordedIntl?.recorded) {
+    const result = persistApprovedQoderWrite("intl", {
+      home, accountKey: recordedIntl.key, startOrder, allowReselectionReplay,
+      selectionChanged: recordedIntl.selectionChanged === true,
+    });
+    keptForeignDisk = keptForeignDisk || Boolean(result?.keptForeignDisk);
+    intlKeptDifferentAccount = Boolean(result?.keptDifferentAccount);
+    keptDifferentAccount = keptDifferentAccount || intlKeptDifferentAccount;
+  }
+  if (recordedCn?.recorded) {
+    const result = persistApprovedQoderWrite("cn", {
+      home, accountKey: recordedCn.key, startOrder, allowReselectionReplay,
+      selectionChanged: recordedCn.selectionChanged === true,
+    });
+    keptForeignDisk = keptForeignDisk || Boolean(result?.keptForeignDisk);
+    cnKeptDifferentAccount = Boolean(result?.keptDifferentAccount);
+    keptDifferentAccount = keptDifferentAccount || cnKeptDifferentAccount;
+  }
+  return { keptForeignDisk, keptDifferentAccount, intlKeptDifferentAccount, cnKeptDifferentAccount };
+}
 // Provider row keys of the usage-limits aggregate — the id space `hidden`
 // parameter values are validated against (dashboard rows, menu-bar
 // LimitsSettingsStore.allProviders, and this payload all share it).
@@ -101,6 +1113,96 @@ function normalizeHiddenProviders(input) {
     raw.map((id) => String(id).trim()).filter((id) => USAGE_LIMITS_PROVIDER_IDS.includes(id)),
   )].sort();
   return ids.length > 0 ? ids : null;
+}
+
+function desktopAuthUserId(auth) {
+  if (!auth || typeof auth !== "object") return "";
+  return String(auth.id || auth.accountId || auth.userId || auth.uid || "").trim();
+}
+
+function desktopAuthOrganizationId(auth) {
+  if (!auth || typeof auth !== "object") return "";
+  return String(auth.orgId || auth.organizationId || "").trim();
+}
+
+function selectedCredentialOwnsQoderRow(limits, { env, envPrefix, qoderAccount } = {}) {
+  if (!limits) return false;
+  const cookie = selectedCookieFingerprint(env, envPrefix);
+  if (cookie && cookie === String(limits.cookie_owner || "").trim()) return true;
+  const edition = envPrefix === "QODER_CN" ? "cn" : "intl";
+  const selectedFp = selectedCredentialFingerprintFromAccount(qoderAccount, env, edition);
+  if (!selectedFp) return false;
+  const tokenOwner = String(limits.token_owner || "").trim();
+  const patOwner = String(limits.pat_owner || "").trim();
+  return selectedFp === tokenOwner || selectedFp === patOwner;
+}
+
+function qoderEditionConflictsDesktopSession(limits, auth, extras = {}) {
+  if (!limits || !auth || typeof auth !== "object") return false;
+  // A selected CLI, PAT, or cookie still owns its row after a desktop-only
+  // switch. Only desktop-derived snapshots must track the live session.
+  if (selectedCredentialOwnsQoderRow(limits, extras)) return false;
+  const desktopPlan = canonicalQoderPlanLabel(auth.userType);
+  const cachePlan = canonicalQoderPlanLabel(limits.plan_label);
+  const desktopOrgId = desktopAuthOrganizationId(auth);
+  const desktopPersonal = desktopPlan.startsWith("personal") && !desktopOrgId;
+  const desktopOrg = isOrganizationAccountType(auth.userType) || Boolean(desktopOrgId);
+  const cacheOrg = isOrganizationAccountType(limits.plan_label)
+    || limits.organization_quota === true;
+  const cachePersonal = cachePlan.startsWith("personal")
+    && limits.organization_quota !== true;
+  if ((desktopPersonal && cacheOrg) || (desktopOrg && cachePersonal)) return true;
+  if (desktopPlan && cachePlan && desktopPlan !== cachePlan) return true;
+  const desktopUser = desktopAuthUserId(auth);
+  const cacheUser = usageUserIdOf(limits)
+    || (String(limits.personal_owner || "").startsWith("__personal__:")
+      ? String(limits.personal_owner).slice("__personal__:".length)
+      : "");
+  if (desktopUser && cacheUser && !activityUsersMatch(desktopUser, cacheUser)) return true;
+  const cacheOrgId = String(limits.organization_id || "").trim();
+  if (desktopOrgId && cacheOrgId && desktopOrgId !== cacheOrgId) return true;
+  return false;
+}
+
+async function cachedQoderConflictsCurrentDesktop(data, {
+  home,
+  env,
+  platform,
+  rpcRequest,
+  hiddenSet,
+  qoderAccount,
+} = {}) {
+  if (!data) return false;
+  const editions = [];
+  if (hiddenSet && !hiddenSet.has("qoder") && data.qoder) {
+    editions.push({ limits: data.qoder, envPrefix: "QODER", appDir: "Qoder" });
+  }
+  if (hiddenSet && !hiddenSet.has("qoderCn") && data.qoderCn) {
+    editions.push({ limits: data.qoderCn, envPrefix: "QODER_CN", appDir: "QoderCN" });
+  }
+  for (const edition of editions) {
+    if (edition.limits.configured === false && !edition.limits.primary_window) continue;
+    let auth;
+    try {
+      const rpc = typeof rpcRequest === "function" ? rpcRequest : qoderRpcRequest;
+      auth = await rpc("auth/status", {}, {
+        home,
+        env,
+        platform,
+        appDir: edition.appDir,
+        envPrefix: edition.envPrefix,
+        timeoutMs: 1500,
+      });
+    } catch {
+      continue;
+    }
+    if (qoderEditionConflictsDesktopSession(edition.limits, auth, {
+      env,
+      envPrefix: edition.envPrefix,
+      qoderAccount,
+    })) return true;
+  }
+  return false;
 }
 
 function usageLimitsSelectionKey(options) {
@@ -298,7 +1400,7 @@ function mergeAbortSignals(signalA, signalB) {
 function withFetchTimeout(fetchImpl, timeoutMs) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fetchImpl;
   return (url, options = {}) => {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
     return fetchImpl(url, {
       ...options,
       signal: mergeAbortSignals(options.signal, timeoutSignal),
@@ -4692,6 +5794,7 @@ function withPlanLabel(obj, raw, brand) {
 // local-api.js): a refresh arriving while a fetch is already running reuses that
 // in-flight fetch and returns its result.
 const inFlightBySelection = {};
+let inFlightJoinSeq = 0;
 
 // Codex stamps reset_at as unix seconds; every other provider (and Claude's
 // resets_at) uses ISO strings. Numbers that look like epoch milliseconds are
@@ -4728,6 +5831,50 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   return Math.min(ttlExpiry, Math.max(Math.min(...upcoming), fetchedAtMs + CACHE_MIN_TTL_MS));
 }
 
+function qoderUltimateStandaloneExpiresAtMs(window) {
+  if (!window) return null;
+  const resetMs = resetValueToMs(window.reset_at ?? window.resets_at);
+  if (resetMs !== null) return resetMs;
+  // An undated Ultimate expires with the standalone activity cache (24h
+  // from its own observation), not the aggregate row's cached_at.
+  const cachedAtMs = Date.parse(window.observed_at || window.cached_at || "")
+    || Number(window._fileObservedAtMs);
+  if (!Number.isFinite(cachedAtMs)) return null;
+  return cachedAtMs + QODER_ACTIVITY_CACHE_MAX_AGE_MS;
+}
+
+function collectQoderUltimateResetTimesMs(data, out) {
+  for (const key of ["qoder", "qoderCn"]) {
+    const ms = qoderUltimateStandaloneExpiresAtMs(data?.[key]?.secondary_window);
+    if (ms !== null) out.push(ms);
+  }
+}
+
+function resetCappedExpiresAtMs(data, nowMs, fallbackExpiry) {
+  // Only the copied Ultimate may bypass the ordinary five-second floor.
+  // Other providers in the same aggregate still use cacheExpiresAtMs.
+  const times = [];
+  collectQoderUltimateResetTimesMs(data, times);
+  const upcoming = times.filter((t) => t > nowMs);
+  if (upcoming.length === 0) return fallbackExpiry;
+  return Math.min(fallbackExpiry, Math.min(...upcoming));
+}
+
+function stripExpiredQoderUltimates(data, nowMs = Date.now()) {
+  if (!data || typeof data !== "object") return data;
+  let next = data;
+  for (const key of ["qoder", "qoderCn"]) {
+    const window = next?.[key]?.secondary_window;
+    if (!window) continue;
+    const expiresAtMs = qoderUltimateStandaloneExpiresAtMs(window);
+    if (expiresAtMs !== null && expiresAtMs <= nowMs) {
+      next = next === data ? { ...data, [key]: { ...next[key] } } : { ...next, [key]: { ...next[key] } };
+      delete next[key].secondary_window;
+    }
+  }
+  return next;
+}
+
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
 async function getUsageLimits(options = {}) {
   // Resolve current routing before any aggregate cache or in-flight selection.
@@ -4743,29 +5890,314 @@ async function getUsageLimits(options = {}) {
   const customCreditsConfig = options.allowCustomCredits === false || hidden?.includes("customCredits")
     ? null : readCreditLimitsConfig(options);
   const creditKey = customCreditsConfig?.revision;
+  const hiddenSet = new Set(hidden || []);
+  // Snapshot env before any await so an in-flight cookie or site change
+  // cannot move this poll into another account's aggregate partition.
+  const env = { ...(options.env ?? process.env) };
+  // A stalled Qoder credential file must not delay every other provider.
+  // Bound this identity lookup so aggregate cache selection can proceed;
+  // the Qoder provider still reads credentials under its own timeout.
+  const qoderSelectionTimeoutMs = Number.isFinite(options.providerTimeoutMs)
+    ? Math.max(1, options.providerTimeoutMs)
+    : 100;
+  const emptyQoderAccount = {
+    key: "",
+    editionKeys: { QODER: "", QODER_CN: "" },
+    snapshots: { QODER: null, QODER_CN: null },
+    pats: { QODER: undefined, QODER_CN: undefined },
+    disk: { QODER: { organizationId: "", userId: "", tokenFingerprint: "", credentials: null },
+      QODER_CN: { organizationId: "", userId: "", tokenFingerprint: "", credentials: null } },
+    unresolved: { QODER: false, QODER_CN: false },
+  };
+  let qoderAccount = emptyQoderAccount;
+  let qoderIdentityUnresolved = false;
+  const startOrder = ++usageLimitsStartOrder;
+  const inFlightSelectionsAtStart = new Set(
+    Object.keys(inFlightBySelection).filter((key) => inFlightBySelection[key])
+  );
+  // Capture the generation before the first await so an invalidation during
+  // the initial credential lookup cannot be treated as this request's own.
+  const cacheGeneration = usageLimitsCacheGeneration;
+  if (!hiddenSet.has("qoder") || !hiddenSet.has("qoderCn")) {
+    const timedOut = { timedOut: true, account: emptyQoderAccount };
+    const raced = await Promise.race([
+      loadQoderAccountSelection({
+        home: options.home,
+        env,
+        includeInternational: !hiddenSet.has("qoder"),
+        includeCn: !hiddenSet.has("qoderCn"),
+      }).then((account) => ({ timedOut: false, account })),
+      new Promise((resolve) => {
+        setTimeout(() => resolve(timedOut), qoderSelectionTimeoutMs);
+      }),
+    ]);
+    qoderAccount = raced.account;
+    qoderIdentityUnresolved = raced.timedOut === true
+      || ((!hiddenSet.has("qoder") && raced.account?.unresolved?.QODER === true)
+        || (!hiddenSet.has("qoderCn") && raced.account?.unresolved?.QODER_CN === true));
+  }
+  const requestInvalidated = cacheGeneration !== usageLimitsCacheGeneration;
+  // When identity lookup times out, do not reuse another account's empty-key
+  // aggregate, and do not hand the provider a null "already loaded" snapshot.
+  // The provider finishes credential resolution under its own deadline.
   const selection = usageLimitsSelectionKey(options) + (customOrigin ? `-claude:${customOrigin}` : "")
-    + (creditKey ? `-credits:${creditKey}` : "");
+    + (creditKey ? `-credits:${creditKey}` : "")
+    + (qoderIdentityUnresolved
+      ? `-qoder:unresolved:${process.hrtime.bigint()}`
+      : (qoderAccount.key ? `-qoder:${qoderAccount.key}` : ""));
   const cache = cacheBySelection[selection];
   const nowMs = Date.now();
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
-  if (cache?.data && nowMs < cache.expiresAtMs) {
-    return cache.data;
+  if (!requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
+    const overlappedInFlight = inFlightSelectionsAtStart.has(selection);
+    const recordedIntl = !hiddenSet.has("qoder")
+      ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: !overlappedInFlight })
+      : null;
+    const recordedCn = !hiddenSet.has("qoderCn")
+      ? recordQoderEditionSelection("cn", qoderAccount, startOrder, { claim: !overlappedInFlight })
+      : null;
+    const diskSupersedes = qoderDiskSupersedesMemory(cache.data, {
+      home: options.home,
+      hiddenProviders: options.hiddenProviders,
+      qoderAccount,
+      env,
+    });
+    // Check disk first. Replaying a primary-only approved write must not
+    // delete a newly added Ultimate before the comparison can see it.
+    const persisted = diskSupersedes
+      ? { keptForeignDisk: false }
+      : persistQoderEditionResult(cache.data, {
+      home: options.home,
+      recordedIntl,
+      recordedCn,
+      startOrder,
+      // A request that overlapped an in-flight poll for this selection is
+      // not a fresh account reselection, even if that poll finished first.
+      allowReselectionReplay: !overlappedInFlight,
+    });
+    if (persisted?.keptForeignDisk || diskSupersedes) {
+      const data = cache.data;
+      const selectionUnchanged = recordedIntl?.selectionChanged !== true
+        && recordedCn?.selectionChanged !== true;
+      // A request that overlapped an in-flight poll, or an ordinary hit
+      // that kept another user's disk record, should still serve this
+      // account's memory entry without replacing that disk record.
+      if (data && inFlightSelectionsAtStart.has(selection) && !diskSupersedes) {
+        cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+        return stripExpiredQoderUltimates(data);
+      }
+      // If any visible edition's disk now belongs to a different account,
+      // do not return that edition's stale memory just because another
+      // edition kept a foreign disk record or has an identifying key.
+      if (data && persisted?.keptDifferentAccount && selectionUnchanged && !diskSupersedes) {
+        const intlIdentified = !persisted.intlKeptDifferentAccount || Boolean(recordedIntl?.key);
+        const cnIdentified = !persisted.cnKeptDifferentAccount || Boolean(recordedCn?.key);
+        if (intlIdentified && cnIdentified) {
+          if (await cachedQoderConflictsCurrentDesktop(data, {
+            home: options.home,
+            env,
+            platform: options.platform,
+            rpcRequest: options.rpcRequest,
+            hiddenSet,
+            qoderAccount,
+          })) {
+            cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+          } else {
+            return stripExpiredQoderUltimates(data);
+          }
+        }
+      }
+      if (diskSupersedes) {
+        const merged = mergeQoderDataWithDisk(data, {
+          home: options.home,
+          hiddenProviders: options.hiddenProviders,
+          qoderAccount,
+          env,
+        });
+        // Only serve an in-memory merge when it keeps a newer primary and
+        // gains a newly discovered Ultimate. Other invalidations still refetch.
+        const servedMerged = stripExpiredQoderUltimates(merged);
+        if (servedMerged && servedMerged !== data
+          && mergeKeepsNewerPrimaryAndGainsUltimate(data, servedMerged, {
+            hiddenProviders: options.hiddenProviders,
+          })
+          && !qoderDiskSupersedesMemory(servedMerged, {
+            home: options.home,
+            hiddenProviders: options.hiddenProviders,
+            qoderAccount,
+            env,
+          })) {
+          // Do not apply the ordinary five-second cache floor. A merged
+          // Ultimate that resets sooner must expire at that reset time.
+          const expiry = resetCappedExpiresAtMs(
+            servedMerged,
+            nowMs,
+            Math.min(cache.expiresAtMs, cacheExpiresAtMs(servedMerged, nowMs)),
+          );
+          cacheBySelection[selection] = { data: servedMerged, expiresAtMs: expiry };
+          if (await cachedQoderConflictsCurrentDesktop(servedMerged, {
+            home: options.home,
+            env,
+            platform: options.platform,
+            rpcRequest: options.rpcRequest,
+            hiddenSet,
+            qoderAccount,
+          })) {
+            cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+          } else {
+            return stripExpiredQoderUltimates(servedMerged);
+          }
+        }
+      }
+      cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+    } else if (await cachedQoderConflictsCurrentDesktop(cache.data, {
+      home: options.home,
+      env,
+      platform: options.platform,
+      rpcRequest: options.rpcRequest,
+      hiddenSet,
+      qoderAccount,
+    })) {
+      // A desktop-only plan switch does not change the CLI/PAT/cookie
+      // selection key. Do not serve the previous plan from the two-minute
+      // aggregate TTL; refetch so fetchQoderLimits can read auth/status.
+      cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+    } else {
+      return stripExpiredQoderUltimates(cache.data);
+    }
   }
-  if (inFlightBySelection[selection]) {
-    return inFlightBySelection[selection];
+  if (!requestInvalidated && !qoderIdentityUnresolved && inFlightBySelection[selection]) {
+    inFlightJoinSeq += 1;
+    const recordedIntl = !hiddenSet.has("qoder")
+      ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: false })
+      : null;
+    const recordedCn = !hiddenSet.has("qoderCn")
+      ? recordQoderEditionSelection("cn", qoderAccount, startOrder, { claim: false })
+      : null;
+    // A joiner must not steal a newer poll's persist slot or treat this
+    // overlapped request as an account reselection.
+    return inFlightBySelection[selection].then(async (data) => {
+      // A poll can finish Qoder just before reset while other providers are
+      // still running. Drop an already-reset Ultimate before serving joiners
+      // (disk comparison skips windows that are already gone from disk).
+      data = stripExpiredQoderUltimates(data);
+      // A poll can finish Qoder for user A while other providers are still
+      // running. If disk now belongs to another account, do not return that
+      // stale row from the shared in-flight result.
+      if (data && qoderDiskSupersedesMemory(data, {
+        home: options.home,
+        hiddenProviders: options.hiddenProviders,
+        qoderAccount,
+        env,
+      })) {
+        return getUsageLimits({ ...options, env });
+      }
+      persistQoderEditionResult(data, {
+        home: options.home,
+        recordedIntl,
+        recordedCn,
+        startOrder,
+        allowReselectionReplay: false,
+      });
+      if (await cachedQoderConflictsCurrentDesktop(data, {
+        home: options.home,
+        env,
+        platform: options.platform,
+        rpcRequest: options.rpcRequest,
+        hiddenSet,
+        qoderAccount,
+      })) {
+        cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+        return getUsageLimits({ ...options, env });
+      }
+      return stripExpiredQoderUltimates(data);
+    });
   }
-  const cacheGeneration = usageLimitsCacheGeneration;
+  // Only a fetch that actually requests a Qoder edition may claim that
+  // edition's persist slot, and only if a newer caller has not already
+  // claimed it. Joiners reuse the in-flight promise above and never
+  // reach this. A later caller that hides Qoder must not bump these
+  // sequences or the account generation.
+  const qoderIntlRequested = !hiddenSet.has("qoder");
+  const qoderCnRequested = !hiddenSet.has("qoderCn");
+  const mayClaimIntl = !requestInvalidated && qoderIntlRequested && startOrder >= qoderIntlClaimedStartOrder;
+  const mayClaimCn = !requestInvalidated && qoderCnRequested && startOrder >= qoderCnClaimedStartOrder;
+  let qoderIntlFetchId = 0;
+  let qoderCnFetchId = 0;
+  let qoderIntlGeneration = qoderIntlCacheGeneration;
+  let qoderCnGeneration = qoderCnCacheGeneration;
+  // Remember this request's own account, not the previous last key, so a
+  // slower poll that does not claim the slot cannot persist under it.
+  let qoderIntlAccountKey = qoderIdentityUnresolved
+    ? `unresolved:${startOrder}`
+    : editionAccountKey("intl", qoderAccount);
+  let qoderCnAccountKey = qoderIdentityUnresolved
+    ? `unresolved:${startOrder}`
+    : editionAccountKey("cn", qoderAccount);
+  if (mayClaimIntl && !qoderIdentityUnresolved) {
+    const recorded = recordQoderEditionSelection("intl", qoderAccount, startOrder);
+    qoderIntlGeneration = recorded.generation;
+    qoderIntlAccountKey = recorded.key;
+  }
+  if (mayClaimCn && !qoderIdentityUnresolved) {
+    const recorded = recordQoderEditionSelection("cn", qoderAccount, startOrder);
+    qoderCnGeneration = recorded.generation;
+    qoderCnAccountKey = recorded.key;
+  }
+  if (mayClaimIntl) {
+    qoderIntlFetchId = ++qoderIntlFetchSeq;
+    if (startOrder >= qoderIntlClaimedStartOrder) qoderIntlClaimedStartOrder = startOrder;
+  }
+  if (mayClaimCn) {
+    qoderCnFetchId = ++qoderCnFetchSeq;
+    if (startOrder >= qoderCnClaimedStartOrder) qoderCnClaimedStartOrder = startOrder;
+  }
+  const qoderPreloads = qoderIdentityUnresolved
+    ? {
+      qoderPreloadedCredentials: undefined,
+      qoderDiskCredentials: undefined,
+      qoderPreloadedPat: undefined,
+      qoderDiskCredentialsUnresolved: false,
+      qoderCnPreloadedCredentials: undefined,
+      qoderCnDiskCredentials: undefined,
+      qoderCnPreloadedPat: undefined,
+      qoderCnDiskCredentialsUnresolved: false,
+    }
+    : {
+      qoderPreloadedCredentials: qoderAccount.snapshots.QODER,
+      qoderDiskCredentials: qoderAccount.disk.QODER.credentials,
+      qoderPreloadedPat: qoderAccount.pats.QODER,
+      qoderDiskCredentialsUnresolved: qoderAccount.unresolved?.QODER === true,
+      qoderCnPreloadedCredentials: qoderAccount.snapshots.QODER_CN,
+      qoderCnDiskCredentials: qoderAccount.disk.QODER_CN.credentials,
+      qoderCnPreloadedPat: qoderAccount.pats.QODER_CN,
+      qoderCnDiskCredentialsUnresolved: qoderAccount.unresolved?.QODER_CN === true,
+    };
   const promise = fetchUsageLimitsUncached({
     ...options,
+    env,
+    // Post-request identity checks use the live env object, not this
+    // start-of-request snapshot. A mid-request XDG or credential-path
+    // change must refuse the previous account's cache. The snapshot
+    // still binds this poll's Qoder cookie/site partition.
+    liveEnv: options.env ?? process.env,
     claudeBackend,
     customCreditsConfig,
     selectionKey: selection,
     cacheGeneration,
+    startOrder,
+    qoderIntlFetchId,
+    qoderCnFetchId,
+    qoderIntlGeneration,
+    qoderCnGeneration,
+    qoderIntlAccountKey,
+    qoderCnAccountKey,
+    ...qoderPreloads,
   }).finally(() => {
-    if (inFlightBySelection[selection] === promise) inFlightBySelection[selection] = null;
+    if (inFlightBySelection[selection] === promise) delete inFlightBySelection[selection];
   });
-  inFlightBySelection[selection] = promise;
+  if (!requestInvalidated) inFlightBySelection[selection] = promise;
   return promise;
 }
 
@@ -4777,12 +6209,14 @@ async function fetchUsageLimitsUncached({
   home,
   trackerDir,
   env,
+  liveEnv = env,
   platform,
   securityRunner,
   secretToolRunner,
   fetchImpl = fetch,
   commandRunner,
   requestFn,
+  rpcRequest,
   now = new Date(),
   providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS,
   forceRefresh = false,
@@ -4798,6 +6232,21 @@ async function fetchUsageLimitsUncached({
   // key save bumps it, and this fetch must then stop at returning its own
   // result: publishing it would restore pre-save data for every later caller.
   cacheGeneration = usageLimitsCacheGeneration,
+  startOrder = 0,
+  qoderIntlFetchId = 0,
+  qoderCnFetchId = 0,
+  qoderIntlGeneration = qoderIntlCacheGeneration,
+  qoderCnGeneration = qoderCnCacheGeneration,
+  qoderIntlAccountKey = lastQoderIntlAccountKey,
+  qoderCnAccountKey = lastQoderCnAccountKey,
+  qoderPreloadedCredentials,
+  qoderDiskCredentials,
+  qoderPreloadedPat,
+  qoderDiskCredentialsUnresolved = false,
+  qoderCnPreloadedCredentials,
+  qoderCnDiskCredentials,
+  qoderCnPreloadedPat,
+  qoderCnDiskCredentialsUnresolved = false,
   // Selection key fixed by getUsageLimits before the fetch began. Re-deriving it
   // here would let an opt-out flipped mid-fetch store a pre-opt-out result in the
   // post-opt-out slot.
@@ -4951,6 +6400,51 @@ async function fetchUsageLimitsUncached({
         env,
         platform,
         fetchImpl: providerFetch,
+        rpcRequest,
+        providerTimeoutMs,
+        preloadedCredentials: qoderPreloadedCredentials,
+        diskCredentials: qoderDiskCredentials,
+        preloadedPat: qoderPreloadedPat,
+        diskCredentialsUnresolved: qoderDiskCredentialsUnresolved === true,
+        shouldPersistCache: () => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return false;
+          if (startOrder < qoderIntlClaimedStartOrder) return false;
+          const key = qoderIntlAccountKey;
+          if (String(key || "").startsWith("unresolved:")) {
+            return qoderIntlFetchId === qoderIntlFetchSeq;
+          }
+          if (key && key === lastQoderIntlAccountKey) return true;
+          return qoderIntlFetchId === qoderIntlFetchSeq
+            && qoderIntlGeneration === qoderIntlCacheGeneration;
+        },
+        onApprovedCacheWrite: (limits, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedQoderWrite("intl", {
+            accountKey: qoderIntlAccountKey,
+            home,
+            limits,
+            opts,
+            startOrder,
+          });
+        },
+        onApprovedActivityWrite: (window, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedActivityWrite("intl", {
+            accountKey: qoderIntlAccountKey,
+            home,
+            window,
+            opts,
+            startOrder,
+          });
+        },
+        onResolvedAccount: (identity) => {
+          if (startOrder < qoderIntlClaimedStartOrder) return;
+          const key = editionKeyFromResolvedIdentity("intl", identity, env);
+          if (!key) return;
+          qoderIntlAccountKey = key;
+          noteQoderEditionAccount("intl", key);
+        },
+
       }),
       "Qoder",
       providerTimeoutMs,
@@ -4961,6 +6455,51 @@ async function fetchUsageLimitsUncached({
         env,
         platform,
         fetchImpl: providerFetch,
+        rpcRequest,
+        providerTimeoutMs,
+        preloadedCredentials: qoderCnPreloadedCredentials,
+        diskCredentials: qoderCnDiskCredentials,
+        preloadedPat: qoderCnPreloadedPat,
+        diskCredentialsUnresolved: qoderCnDiskCredentialsUnresolved === true,
+        shouldPersistCache: () => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return false;
+          if (startOrder < qoderCnClaimedStartOrder) return false;
+          const key = qoderCnAccountKey;
+          if (String(key || "").startsWith("unresolved:")) {
+            return qoderCnFetchId === qoderCnFetchSeq;
+          }
+          if (key && key === lastQoderCnAccountKey) return true;
+          return qoderCnFetchId === qoderCnFetchSeq
+            && qoderCnGeneration === qoderCnCacheGeneration;
+        },
+        onApprovedCacheWrite: (limits, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedQoderWrite("cn", {
+            accountKey: qoderCnAccountKey,
+            home,
+            limits,
+            opts,
+            startOrder,
+          });
+        },
+        onApprovedActivityWrite: (window, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedActivityWrite("cn", {
+            accountKey: qoderCnAccountKey,
+            home,
+            window,
+            opts,
+            startOrder,
+          });
+        },
+        onResolvedAccount: (identity) => {
+          if (startOrder < qoderCnClaimedStartOrder) return;
+          const key = editionKeyFromResolvedIdentity("cn", identity, env);
+          if (!key) return;
+          qoderCnAccountKey = key;
+          noteQoderEditionAccount("cn", key);
+        },
+
       }),
       "Qoder CN",
       providerTimeoutMs,
@@ -5299,7 +6838,7 @@ async function fetchUsageLimitsUncached({
     && devinObj.auth_action_required !== "reauth"
     && !devinCredentialsInvalid
   ) {
-    const currentIdentity = resolveDevinCacheIdentity({ home, env });
+    const currentIdentity = resolveDevinCacheIdentity({ home, env: liveEnv });
     if (!devinObj.error) {
       // A response belongs to the credentials read before its request. Never
       // write or clear a new login's cache after an in-flight replacement.
@@ -5501,7 +7040,7 @@ async function fetchUsageLimitsUncached({
     // email) cannot be attributed to anyone — never promote it to the
     // account now holding the credentials.
     resolveWriteIdentity: (slot) => {
-      const currentIdentity = resolveGeminiCacheIdentity({ home, env });
+      const currentIdentity = resolveGeminiCacheIdentity({ home, env: liveEnv });
       const snapshotIdentity = typeof slot.cache_identity === "string"
         ? slot.cache_identity
         : null;
@@ -5517,9 +7056,9 @@ async function fetchUsageLimitsUncached({
       // the auth mode too: a mid-flight switch to api-key/vertex-ai never
       // reached the punch-through branch above, but stale OAuth bars would
       // still mislead.
-      const selectedType = loadGeminiSettings({ home, env })?.security?.auth?.selectedType ?? null;
+      const selectedType = loadGeminiSettings({ home, env: liveEnv })?.security?.auth?.selectedType ?? null;
       if (selectedType === "api-key" || selectedType === "vertex-ai") return null;
-      return { identity: resolveGeminiCacheIdentity({ home, env }) };
+      return { identity: resolveGeminiCacheIdentity({ home, env: liveEnv }) };
     },
   });
 
@@ -5578,9 +7117,22 @@ async function fetchUsageLimitsUncached({
     // A custom-backend state is local routing information, not an official
     // provider API reading with a capture time or quota freshness.
     if (provider.limits_status === "not_applicable") continue;
-    const capturedAt = provider.cached_at || data.fetched_at;
+    const capturedAt = provider.primary_window?.observed_at
+      || provider.tertiary_window?.observed_at
+      || provider.secondary_window?.observed_at
+      || provider.cached_at
+      || data.fetched_at;
     const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
     const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
+    // Qoder can rewrite a record while preserving an older window observation.
+    // Surface that age on the provider so the dashboard does not treat a
+    // cache rewrite as a fresh reading. An activity-only Ultimate balance
+    // keeps its age on the secondary window.
+    if (provider.primary_window?.observed_at
+      || provider.tertiary_window?.observed_at
+      || provider.secondary_window?.observed_at) {
+      provider.stale = stale;
+    }
     const explicitSource = typeof provider.source === "string" ? provider.source : "";
     const source = explicitSource || (stale ? "disk-cache" : "provider-api");
     const confidence = /estimate|inferred/i.test(source)
@@ -5597,14 +7149,28 @@ async function fetchUsageLimitsUncached({
     };
   }
 
+  // Strip expired Ultimates at response time, but keep ordinary expiry
+  // anchored to poll start so a reset that elapsed mid-poll is not ignored.
+  const servedAtMs = Date.now();
+  const served = stripExpiredQoderUltimates(data, servedAtMs);
   if (cacheGeneration === usageLimitsCacheGeneration) {
     pruneSelectionPartitions(nowMs);
+    const ttlExpiry = cacheExpiresAtMs(served, nowMs);
+    const hasQoderUltimate = Boolean(
+      served?.qoder?.secondary_window || served?.qoderCn?.secondary_window
+    );
+    // A copied Ultimate that resets before the ordinary five-second floor
+    // must expire at that reset, same as a merged cache hit. Other
+    // providers keep the ordinary floor via cacheExpiresAtMs.
+    const expiresAtMs = hasQoderUltimate
+      ? resetCappedExpiresAtMs(served, nowMs, ttlExpiry)
+      : ttlExpiry;
     cacheBySelection[selectionKey || usageLimitsSelectionKey({ devinEnabled, hiddenProviders })] = {
-      data,
-      expiresAtMs: cacheExpiresAtMs(data, nowMs),
+      data: served,
+      expiresAtMs,
     };
   }
-  return data;
+  return served;
 }
 
 // Hidden-set keys make the partition space user-shaped and unbounded in
@@ -5628,7 +7194,21 @@ function pruneSelectionPartitions(nowMs) {
 }
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
-  if (invalidateInFlight) usageLimitsCacheGeneration += 1;
+  if (invalidateInFlight) {
+    usageLimitsCacheGeneration += 1;
+    lastQoderIntlAccountKey = "";
+    lastQoderIntlPreviousKey = "";
+    lastQoderCnAccountKey = "";
+    lastQoderCnPreviousKey = "";
+    qoderIntlCacheGeneration += 1;
+    qoderCnCacheGeneration += 1;
+    qoderIntlClaimedStartOrder = 0;
+    qoderCnClaimedStartOrder = 0;
+    approvedQoderIntlWrites.clear();
+    approvedQoderCnWrites.clear();
+    approvedQoderIntlActivityWrites.clear();
+    approvedQoderCnActivityWrites.clear();
+  }
   // Selection partitions are created lazily (hidden sets extend the key
   // space), so reset whatever exists instead of a fixed key list.
   for (const key of Object.keys(cacheBySelection)) {
@@ -5642,14 +7222,73 @@ function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
     for (const key of Object.keys(inFlightBySelection)) {
       delete inFlightBySelection[key];
     }
+    inFlightJoinSeq = 0;
   }
+}
+
+function inFlightSelectionKeyCount() {
+  return Object.keys(inFlightBySelection).length;
+}
+
+function inFlightJoinCount() {
+  return inFlightJoinSeq;
+}
+
+function clearApprovedQoderWrites() {
+  approvedQoderIntlWrites.clear();
+  approvedQoderCnWrites.clear();
+  approvedQoderIntlActivityWrites.clear();
+  approvedQoderCnActivityWrites.clear();
+}
+
+
+function publicUsageWindow(window) {
+  if (!window || typeof window !== "object") return window;
+  const {
+    user_id: _userId,
+    organization_id: _organizationId,
+    ...publicWindow
+  } = window;
+  return publicWindow;
+}
+
+function publicUsageLimitsSnapshot(data) {
+  if (!data || typeof data !== "object") return data;
+  const out = { ...data };
+  for (const key of ["qoder", "qoderCn"]) {
+    const row = out[key];
+    if (!row || typeof row !== "object") continue;
+    const {
+      user_id: _userId,
+      organization_id: _organizationId,
+      disk_organization_id: _diskOrganizationId,
+      cookie_owner: _cookieOwner,
+      cookie_organization_id: _cookieOrganizationId,
+      cookie_source: _cookieSource,
+      pat_owner: _patOwner,
+      token_owner: _tokenOwner,
+      personal_owner: _personalOwner,
+      addon_user_id: _addonUserId,
+      addon_personal_owner: _addonPersonalOwner,
+      ...publicRow
+    } = row;
+    for (const windowKey of ["primary_window", "secondary_window", "tertiary_window"]) {
+      if (publicRow[windowKey]) publicRow[windowKey] = publicUsageWindow(publicRow[windowKey]);
+    }
+    out[key] = publicRow;
+  }
+  return out;
 }
 
 module.exports = {
   getUsageLimits,
+  publicUsageLimitsSnapshot,
   normalizePlanLabel,
   normalizeHiddenProviders,
   resetUsageLimitsCache,
+  inFlightSelectionKeyCount,
+  inFlightJoinCount,
+  clearApprovedQoderWrites,
   USAGE_LIMITS_PROVIDER_IDS,
   OPENCODE_GO_LIMITS_CACHE_FILE,
   resolveOpencodeGoLimitsCachePath,
