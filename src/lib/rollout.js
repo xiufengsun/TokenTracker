@@ -21820,6 +21820,9 @@ async function readGrokUpdateTokenEvents(updatesPath, fallbackTimestamp, prevOff
   const prevSize = Number(prevOffsetEntry?.size) || 0;
   const prevIno = prevOffsetEntry?.ino;
   const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
+  if (options.requireOffset && (!prevOffsetEntry || stat.size < prevSize || inodeChanged)) {
+    return { turnEvents: [], contextEvents: [], offsetEntry: null, readFailed: true };
+  }
   const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
   const baseOffset = { mtimeMs: stat.mtimeMs, ino: stat.ino };
   if (stat.size <= startOffset) {
@@ -21912,6 +21915,18 @@ function mergeGrokUsagePrecision(current, next) {
   if (!current) return next;
   if (!next || current === next) return current;
   return "mixed";
+}
+
+function addGrokBucketTotals(target, delta, historicalRebuildDeferred) {
+  // A v5 bucket's positive cost is a reported amount. Without its source
+  // logs we cannot split that amount by event, so retain the legacy total
+  // until a full rebuild can reconstruct both old and new cost evidence.
+  if (historicalRebuildDeferred && !target.cost_coverage && target.total_cost_usd > 0) {
+    const { cost_coverage: _coverage, ...legacyDelta } = delta;
+    addTotals(target, legacyDelta);
+    return;
+  }
+  addTotals(target, delta);
 }
 
 function clearSourceHourlyBuckets(hourlyState, source) {
@@ -22041,20 +22056,25 @@ async function parseGrokBuildIncremental({
   const grokState = cursors.grok && typeof cursors.grok === "object" ? { ...cursors.grok } : {};
   const originalSessionSnapshots = normalizeGrokSessionSnapshots(grokState);
   const prevVersion = Number(grokState.version) || 0;
-  const needsTurnUsageMigration = prevVersion < GROK_CURSOR_VERSION;
-  // A failed migration must leave both token/cost snapshots and version intact.
-  const hourlyState = normalizeHourlyState(needsTurnUsageMigration ? structuredClone(cursors?.hourly) : cursors?.hourly);
+  const pendingTurnUsageMigration = prevVersion < GROK_CURSOR_VERSION;
+  const projectEnabled = typeof projectQueuePath === "string" && projectQueuePath.length > 0;
+  const originalProjectSessionSnapshots = projectEnabled
+    ? normalizeGrokSessionSnapshots({ sessionSnapshots: grokState.projectSessionSnapshots })
+    : {};
+  const previousOffsets = grokState.updateOffsets && typeof grokState.updateOffsets === "object" ? grokState.updateOffsets : {};
   const sessionList = dedupeGrokBuildSessions(
     Array.isArray(sessions) && sessions.length > 0 ? sessions : resolveGrokBuildSessions(env),
   );
-  if (needsTurnUsageMigration && prevVersion > 0 && sessionList.length === 0) {
+  if (pendingTurnUsageMigration && prevVersion > 0 && sessionList.length === 0) {
     return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };
   }
-  if (needsTurnUsageMigration && prevVersion >= 5) {
+  const unavailableSessions = new Set();
+  if (pendingTurnUsageMigration && prevVersion >= 5) {
     const available = new Set(sessionList.map(grokSessionIdFor));
-    const previous = originalSessionSnapshots;
-    if (Object.entries(previous).some(([id, snapshot]) => snapshot.totalTokens > 0 && !available.has(id))) {
-      throw new Error("Grok usage rebuild deferred: previously counted sessions are unavailable");
+    for (const snapshots of [originalSessionSnapshots, originalProjectSessionSnapshots]) {
+      for (const [id, snapshot] of Object.entries(snapshots)) {
+        if (snapshot.totalTokens > 0 && !available.has(id)) unavailableSessions.add(id);
+      }
     }
     if (queuePath) {
       let raw = "";
@@ -22067,10 +22087,9 @@ async function parseGrokBuildIncremental({
         if (row?.source === "grok") latest.set(bucketKey("grok", row.model || DEFAULT_MODEL, row.hour_start), row);
       }
       const queued = [...latest.values()].reduce((sum, row) => sum + normalizeNonNegativeNumber(row.total_tokens), 0);
-      const inventoried = Object.values(previous).reduce((sum, snapshot) => sum + normalizeNonNegativeNumber(snapshot.totalTokens), 0);
+      const inventoried = Object.values(originalSessionSnapshots).reduce((sum, snapshot) => sum + normalizeNonNegativeNumber(snapshot.totalTokens), 0);
       if (queued > inventoried) throw new Error("Grok usage rebuild deferred: prior session inventory is incomplete");
     }
-    const previousOffsets = grokState.updateOffsets && typeof grokState.updateOffsets === "object" ? grokState.updateOffsets : {};
     for (const sess of sessionList) {
       const updatesPath = grokUpdatesPathForSession(sess);
       const recorded = updatesPath ? previousOffsets[updatesPath] : null;
@@ -22078,14 +22097,22 @@ async function parseGrokBuildIncremental({
       let size = 0;
       try { size = (await fs.stat(updatesPath)).size; }
       catch (error) {
-        if (error.code === "ENOENT") throw new Error("Grok usage rebuild deferred: previously counted sessions are unavailable");
-        throw new Error("Grok usage rebuild deferred: a session could not be read");
+        if (error.code !== "ENOENT") throw new Error("Grok usage rebuild deferred: a session could not be read");
+        unavailableSessions.add(grokSessionIdFor(sess));
+        continue;
       }
       if (size < Number(recorded.size)) {
         throw new Error("Grok usage rebuild deferred: a previously counted session log is incomplete");
       }
     }
   }
+
+  // Keep v5 bucket baselines and extend them incrementally while old logs are
+  // absent. Leaving the migration pending lets a future complete scan rebuild
+  // the source even if previously counted logs appear under different paths.
+  const historicalRebuildDeferred = unavailableSessions.size > 0;
+  const needsTurnUsageMigration = pendingTurnUsageMigration && !historicalRebuildDeferred;
+  const hourlyState = normalizeHourlyState(pendingTurnUsageMigration ? structuredClone(cursors?.hourly) : cursors?.hourly);
 
   // v3 and earlier treated context-window totalTokens as cumulative spend;
   // v4 still overlapped output/reasoning, discarded cache creation, and ignored
@@ -22113,18 +22140,12 @@ async function parseGrokBuildIncremental({
     }
     clearSourceHourlyBuckets(hourlyState, "grok");
   } else {
-    sessionSnapshots = normalizeGrokSessionSnapshots(grokState);
+    sessionSnapshots = { ...originalSessionSnapshots };
   }
-  const prevUpdateOffsets =
-    !needsTurnUsageMigration &&
-    grokState.updateOffsets &&
-    typeof grokState.updateOffsets === "object"
-      ? grokState.updateOffsets
-      : {};
+  const prevUpdateOffsets = needsTurnUsageMigration ? {} : previousOffsets;
 
   const migrateProjectCosts = needsTurnUsageMigration && prevVersion === 5;
-  const projectEnabled = typeof projectQueuePath === "string" && projectQueuePath.length > 0;
-  const projectState = projectEnabled ? normalizeProjectState(needsTurnUsageMigration ? structuredClone(cursors?.projectHourly) : cursors?.projectHourly) : null;
+  const projectState = projectEnabled ? normalizeProjectState(pendingTurnUsageMigration ? structuredClone(cursors?.projectHourly) : cursors?.projectHourly) : null;
   const projectTouchedBuckets = projectEnabled ? new Set() : null;
   const projectMetaCache = projectEnabled ? new Map() : null;
   const publicRepoCache = projectEnabled ? new Map() : null;
@@ -22137,21 +22158,12 @@ async function parseGrokBuildIncremental({
     typeof grokState.projectUpdateOffsets === "object"
       ? { ...grokState.projectUpdateOffsets }
       : {};
-  const originalProjectSessionSnapshots = projectEnabled
-    ? normalizeGrokSessionSnapshots({
-        sessionSnapshots: grokState.projectSessionSnapshots,
-      })
-    : {};
   const originalProjectBucketTokens = projectEnabled
     ? Object.values(cursors?.projectHourly?.buckets || {}).reduce((sum, bucket) => (
       bucket?.source === "grok" ? sum + normalizeNonNegativeNumber(bucket.totals?.total_tokens) : sum
     ), 0)
     : 0;
-  const projectSessionSnapshots = projectEnabled && !migrateProjectCosts
-    ? normalizeGrokSessionSnapshots({
-        sessionSnapshots: grokState.projectSessionSnapshots,
-      })
-    : {};
+  const projectSessionSnapshots = migrateProjectCosts ? {} : { ...originalProjectSessionSnapshots };
 
   if (projectEnabled && migrateProjectCosts) {
     for (const [key, bucket] of Object.entries(projectState.buckets || {})) {
@@ -22161,9 +22173,8 @@ async function parseGrokBuildIncremental({
     }
   }
 
-  // Rebuilt from the sessions seen this scan, so entries for deleted session
-  // dirs are pruned and the cursor stays bounded by the on-disk session count.
-  const updateOffsets = {};
+  // Keep offsets for missing v5 logs until their historical rebuild completes.
+  const updateOffsets = historicalRebuildDeferred ? { ...prevUpdateOffsets } : {};
   const touchedBuckets = new Set();
 
   let eventsAggregated = 0;
@@ -22171,7 +22182,7 @@ async function parseGrokBuildIncremental({
   for (let index = 0; index < sessionList.length; index++) {
     const sess = sessionList[index];
     const sessionId = grokSessionIdFor(sess);
-    if (!sessionId) {
+    if (!sessionId || unavailableSessions.has(sessionId)) {
       if (onProgress) onProgress({ index: index + 1, total: sessionList.length, bucketsQueued: touchedBuckets.size });
       continue;
     }
@@ -22204,15 +22215,17 @@ async function parseGrokBuildIncremental({
     const pendingBucketDeltas = [];
 
     const updatesPath = grokUpdatesPathForSession(sess);
+    const requireOffset = historicalRebuildDeferred && previousTotal > 0;
     const updates = await readGrokUpdateTokenEvents(
       updatesPath,
       lastActive,
       updatesPath ? prevUpdateOffsets[updatesPath] : null,
-      { fallbackModel: model },
+      { fallbackModel: model, requireOffset },
     );
     if (needsTurnUsageMigration && prevVersion >= 5 && updates.readFailed && originalSessionSnapshots[sessionId]?.source === "turn_usage") {
       throw new Error("Grok usage rebuild deferred: a session could not be read");
     }
+    if (requireOffset && updates.readFailed) continue;
     if (updatesPath && updates.offsetEntry) {
       updateOffsets[updatesPath] = updates.offsetEntry;
     }
@@ -22293,7 +22306,7 @@ async function parseGrokBuildIncremental({
     if (!legacyBaselineOnly) {
       for (const pending of pendingBucketDeltas) {
         const bucket = getHourlyBucket(hourlyState, "grok", pending.model, pending.hourStartStr);
-        addTotals(bucket.totals, pending.delta);
+        addGrokBucketTotals(bucket.totals, pending.delta, historicalRebuildDeferred);
         bucket.usage_precision = mergeGrokUsagePrecision(
           bucket.usage_precision,
           pending.usagePrecision,
@@ -22366,16 +22379,18 @@ async function parseGrokBuildIncremental({
           let projectLastModel = projectPrevious.model || model;
           const projectPendingDeltas = [];
 
+          const requireProjectOffset = historicalRebuildDeferred && projectPreviousTotal > 0;
           const projectUpdates = await readGrokUpdateTokenEvents(
             updatesPath,
             lastActive,
             updatesPath ? projectUpdateOffsets[updatesPath] : null,
-            { fallbackModel: model },
+            { fallbackModel: model, requireOffset: requireProjectOffset },
           );
 
           if (migrateProjectCosts && projectUpdates.readFailed && originalSessionSnapshots[sessionId]?.source === "turn_usage") {
             throw new Error("Grok usage rebuild deferred: a project session could not be read");
           }
+          if (requireProjectOffset && projectUpdates.readFailed) continue;
 
           for (const event of projectUpdates.turnEvents) {
             projectSawTurnUsage = true;
@@ -22457,7 +22472,7 @@ async function parseGrokBuildIncremental({
               pending.hourStartStr,
               projectRef,
             );
-            addTotals(projectBucket.totals, pending.delta);
+            addGrokBucketTotals(projectBucket.totals, pending.delta, historicalRebuildDeferred);
             projectTouchedBuckets.add(
               projectBucketKey(projectKey, "grok", pending.hourStartStr),
             );
@@ -22503,7 +22518,7 @@ async function parseGrokBuildIncremental({
     }
   }
 
-  if (projectEnabled) pruneMissingGrokProjectUpdateOffsets(projectUpdateOffsets);
+  if (projectEnabled && !historicalRebuildDeferred) pruneMissingGrokProjectUpdateOffsets(projectUpdateOffsets);
 
   if (needsTurnUsageMigration && prevVersion >= 5) {
     for (const [sessionId, snapshot] of Object.entries(originalSessionSnapshots)) {
@@ -22576,7 +22591,7 @@ async function parseGrokBuildIncremental({
 
   cursors.grok = {
     ...grokState,
-    version: GROK_CURSOR_VERSION,
+    version: historicalRebuildDeferred ? prevVersion : GROK_CURSOR_VERSION,
     sessionSnapshots,
     seenSessions: Object.keys(sessionSnapshots),
     updateOffsets,
@@ -22595,6 +22610,7 @@ async function parseGrokBuildIncremental({
     eventsAggregated,
     bucketsQueued,
     projectBucketsQueued,
+    ...(historicalRebuildDeferred ? { historicalRebuildDeferred } : {}),
   };
 }
 

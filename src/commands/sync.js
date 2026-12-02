@@ -3126,6 +3126,9 @@ async function cmdSync(argv, context = {}) {
       } catch (err) {
         warnProviderParseFailure("Grok Build", err, opts);
       }
+      if (grokScanResult.historicalRebuildDeferred) {
+        warnProviderParseFailure("Grok Build", "Historical rebuild is pending because some previously counted logs are unavailable. New usage can still sync.", opts);
+      }
       grokResult = {
         recordsProcessed: grokResult.recordsProcessed + grokScanResult.recordsProcessed,
         eventsAggregated: grokResult.eventsAggregated + grokScanResult.eventsAggregated,
