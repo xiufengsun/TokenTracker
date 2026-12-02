@@ -69,6 +69,13 @@ describe("UsageLimitsPanel", () => {
     setCopyLocale(EN_LOCALE);
   });
 
+  it("points to the official Antigravity CLI when automatic quota checks are disabled", async () => {
+    render(<UsageLimitsPanel order={["antigravity"]} antigravity={{ configured: false, limits_status: "disabled" }} />);
+
+    await waitFor(() => expect(screen.getByText("Automatic quota checks are off. Use /usage in the Antigravity CLI to view your limits.")).toBeVisible());
+    expect(screen.queryByText("Not connected")).not.toBeInTheDocument();
+  });
+
   it("shows one row per WorkBuddy edition with plan and resource windows in Chinese", async () => {
     setCopyLocale(ZH_CN_LOCALE);
     render(<UsageLimitsPanel order={["workbuddy", "workbuddyAi"]}

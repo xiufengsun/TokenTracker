@@ -227,7 +227,7 @@
   "limits.reauth.badge": "再ログイン",
   "limits.reauth.tooltip": "ログインの有効期限が切れています。ターミナルで `{{command}}` を一度実行して再ログインし、更新してください。",
   "limits.tooltip.antigravity_live": "Antigravity の Google アカウントから取得したリアルタイムの制限値です。",
-  "limits.tooltip.antigravity_cached": "キャッシュされた制限値。Antigravity のログイン情報から更新するため、アプリを開く必要はありません。",
+  "limits.tooltip.antigravity_cached": "公式 Antigravity CLI の前回の利用上限。",
   "limits.tooltip.qoder_cached": "キャッシュされた制限値。更新するには Qoder を実行してください。",
   "limits.bar.sub_one_percent": "<1",
   "limits.status.not_connected": "未接続",

@@ -457,7 +457,7 @@
   "limits.provider.qoder": "Qoder",
   "limits.provider.qoder_cn": "Qoder CN",
   "limits.provider.zcode": "ZCode",
-  "limits.tooltip.antigravity_cached": "Zwischengespeicherte Limits. Aktualisierung über die Antigravity-Anmeldung, die App muss nicht geöffnet sein.",
+  "limits.tooltip.antigravity_cached": "Letzte Limits aus der offiziellen Antigravity-CLI.",
   "limits.tooltip.antigravity_live": "Echtzeit-Limits von deinem Antigravity-Google-Konto.",
   "limits.tooltip.qoder_cached": "Zwischengespeicherte Limits. Starte Qoder, um sie zu aktualisieren.",
   "login.forgot_password": "Passwort vergessen?",

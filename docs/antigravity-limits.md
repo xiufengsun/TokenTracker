@@ -1,29 +1,54 @@
-# Antigravity quota credentials
+# Antigravity quota and local usage
 
-TokenTracker reads Antigravity quota with credentials from local token files,
-macOS Keychain, or Linux Secret Service. An expired access token can be renewed
-with its refresh token without keeping Antigravity or `agy` open. Revoked refresh
-tokens still require signing in again.
+TokenTracker reads local Antigravity session metadata to count tokens. You can
+check quota directly with [`/usage`](https://antigravity.google/docs/cli/commands/usage)
+in the official Antigravity CLI (`agy`). To show quota in TokenTracker, opt in to
+snapshots from the official CLI's [status line](https://antigravity.google/docs/cli/statusline/).
 
-On Linux, keyring discovery requires `secret-tool` on PATH and a running,
-unlocked Secret Service provider, such as GNOME Keyring. Install the command with
-`sudo apt install libsecret-tools` on Debian/Ubuntu or
-`sudo dnf install libsecret` on Fedora. KWallet must expose the Secret Service
-interface. Headless sessions may lack a session D-Bus connection or an unlocked
-keyring.
+## Enable quota snapshots
 
-TokenTracker looks up the entry with service `gemini` and username
-`antigravity`. After refreshing a keyring token, it saves the renewed access token,
-expiry, and any rotated refresh token back to that entry. It preserves the entry's
-JSON/base64 format and sends the secret to `secret-tool` through stdin.
+Add a `statusLine` block to `~/.gemini/antigravity-cli/settings.json`. This
+example uses the standard macOS desktop installation path.
 
-If the command is missing, the entry cannot be read, or the lookup times out,
-TokenTracker uses any available
-file credentials, local language server, or last-good quota cache. A keyring
-lookup cannot spend more than two seconds or the remaining provider budget.
-Keyring writes also have a two-second deadline and stop when the provider request
-is cancelled.
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"/Applications/TokenTracker.app/Contents/Resources/EmbeddedServer/node\" \"/Applications/TokenTracker.app/Contents/Resources/EmbeddedServer/tokentracker/src/lib/antigravity-statusline.js\"",
+    "stack_with_default": true
+  }
+}
+```
 
-To skip all Antigravity credential reads and quota requests, set
-`TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1`. Transcript-based token tracking
-continues to work.
+- **Windows:** Inside the TokenTracker installation folder, use
+  `EmbeddedServer\node.exe` and
+  `EmbeddedServer\tokentracker\src\lib\antigravity-statusline.js` as the two
+  absolute paths. The default installation folder is
+  `%LOCALAPPDATA%\Programs\TokenTracker`. Escape backslashes and quotes for
+  JSON. To use `cmd.exe` with two quoted paths, surround the entire command
+  with an additional pair of quotes.
+- **npm or Linux:** Use `node` and the absolute path to
+  `tokentracker-cli/src/lib/antigravity-statusline.js` under `npm root -g` after
+  installing `tokentracker-cli` globally.
+
+Keep your other settings when adding this block. If you already use a custom
+status line, keep it and call the TokenTracker script from your existing
+command, passing it a copy of the same standard input.
+
+Restart `agy`. The Limits page shows the last snapshot emitted by the official
+CLI, including the available Gemini and Claude/GPT windows. To refresh the
+official CLI, open `/usage` there. TokenTracker drops windows that have reset
+and stops showing snapshots older than 30 minutes.
+
+The collector saves quota percentages and reset times locally. Antigravity
+handles sign-in and quota requests. Section 6 of the
+[Antigravity terms](https://antigravity.google/terms) restricts the use of its
+credentials outside the official runtime.
+
+To stop capturing quota, remove the command or disable the custom status line
+in `agy`. To also hide any saved snapshot immediately, restart TokenTracker
+with `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` in its environment.
+
+If you are still running TokenTracker v1.5.36, set
+`TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` in the environment of the TokenTracker
+process and restart it to turn off the earlier lookup.

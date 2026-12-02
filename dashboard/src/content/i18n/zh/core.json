@@ -261,7 +261,7 @@
   "qpd.card.et_tooltip": "有效 Token (Effective Tokens) —— 最终成功采纳并合并的代码所消耗的 Token 占总消耗的比例",
   "qpd.card.sparse_notice": "提示：数据量较少，建议筛选更窄的时间区间以获得精准分析。",
   "limits.tooltip.antigravity_live": "实时额度，来自你的 Antigravity Google 账号。",
-  "limits.tooltip.antigravity_cached": "缓存的额度。会用本机 Antigravity 登录凭据刷新，无需打开应用。",
+  "limits.tooltip.antigravity_cached": "来自官方 Antigravity CLI 的最近一次额度快照。",
   "limits.tooltip.qoder_cached": "缓存的额度。启动 Qoder 以刷新。",
   "limits.provenance.fresh": "实时",
   "limits.provenance.stale": "过期",

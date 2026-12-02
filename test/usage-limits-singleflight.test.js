@@ -62,11 +62,6 @@ describe("getUsageLimits single-flight", () => {
         1,
         "Kiro probe must run once for two concurrent requests",
       );
-      assert.equal(
-        commandCalls.filter((c) => c.startsWith("/bin/ps")).length,
-        1,
-        "Antigravity ps probe must run once for two concurrent requests",
-      );
       assert.equal(countFetchCalls(), 0, "no provider is configured, so no HTTP fetch expected");
     } finally {
       if (savedEnv.OPENCODE_GO_WORKSPACE_ID !== undefined) {
