@@ -3619,15 +3619,16 @@ function claimStaleLockInode(lockPath, rst) {
           ownerFd = fs.openSync(tmpOwnerPath, flags, 0o600);
           writeLockOwner(ownerFd);
           const ownerStat = fs.fstatSync(ownerFd);
-          try {
-            fs.renameSync(tmpDir, tokenDir);
-          } catch (error) {
-            const failedFd = ownerFd;
-            ownerFd = null;
-            releaseLockOwnerFd(failedFd);
-            throw error;
-          }
+          // Windows cannot rename a directory while this process still has a
+          // file open inside it (EPERM). Close first, then reopen after the
+          // token directory is published. Do not truncate via
+          // releaseLockOwnerFd: the owner record must remain intact.
+          try { fs.fsyncSync(ownerFd); } catch (_error) {}
+          try { fs.closeSync(ownerFd); } catch (_error) {}
+          ownerFd = null;
+          fs.renameSync(tmpDir, tokenDir);
           const ownerPath = path.join(tokenDir, ownerName);
+          ownerFd = fs.openSync(ownerPath, "r+");
           rememberHeldLockFd(ownerPath, ownerFd);
           return {
             ownerName,
