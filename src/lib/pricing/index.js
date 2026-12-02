@@ -1,5 +1,5 @@
 const { normalizeCostCoverage } = require("../cost-provenance");
-const { hasUnknownBackendCost, TOKEN_FIELDS } = require("../claude-backend");
+const { hasUnknownBackendCost, routedBackendParts, TOKEN_FIELDS } = require("../claude-backend");
 // Public pricing API. Replaces the hard-coded MODEL_PRICING table that used
 // to live in src/lib/local-api.js. Keeps the same synchronous shape so all
 // existing callers (computeRowCost, /functions/* handlers, tests) work
@@ -436,6 +436,20 @@ function computeRowCost(row) {
       for (const field of TOKEN_FIELDS) priced[field] = Math.max(0, (priced[field] || 0) - (part[field] || 0));
     }
     return computeRowCost(priced);
+  }
+  // A router agent (pi) keeps the backend each turn went through on the row,
+  // each part carrying the source the hourly queue gives it. Bill every part
+  // by its own source — a Copilot-routed turn is not an Anthropic API bill —
+  // and whatever has no backend by the row's. The token totals stay the row's.
+  const routed = routedBackendParts(row);
+  if (routed.length > 0) {
+    const rest = { ...row, backend_usage: undefined };
+    let routedCost = 0;
+    for (const part of routed) {
+      routedCost += computeRowCost({ ...rest, source: part.source, ...Object.fromEntries(TOKEN_FIELDS.map((field) => [field, part[field]])) });
+      for (const field of TOKEN_FIELDS) rest[field] = Math.max(0, (Number(rest[field]) || 0) - (Number(part[field]) || 0));
+    }
+    return routedCost + (TOKEN_FIELDS.some((field) => rest[field] > 0) ? computeRowCost(rest) : 0);
   }
   if (LOCAL_INFERENCE_SOURCES.has(String(row?.source || "").toLowerCase())) return 0;
   // Pi can route a turn through a subscription-backed Copilot provider. Pi's

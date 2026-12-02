@@ -1784,3 +1784,41 @@ test("index: DeepSeek V4.1 Flash (deepseek-v4.1-flash / deepseek-flash) prices a
   assert.equal(pricing.computeRowCost(row("deepseek/deepseek-v4.1-flash", "2026-08-21T04:00:00Z")), 0.903);
   assert.equal(pricing.computeRowCost(row("deepseek-flash", "2026-08-21T04:00:00Z")), 0.903);
 });
+
+test("computeRowCost bills a router row's backend shares by their own sources (#1078)", () => {
+  pricing.resetPricingForTests();
+  const row = { source: "pi", model: "claude-sonnet-4-5", input_tokens: 60, output_tokens: 20, total_tokens: 80 };
+  const atApiRate = (input, output, total) => pricing.computeRowCost({
+    source: "pi-anthropic", model: row.model, input_tokens: input, output_tokens: output, total_tokens: total,
+  });
+  assert.ok(atApiRate(20, 10, 30) > 0);
+
+  // Two shares, and a remainder with no backend that the row's own source prices.
+  const split = {
+    ...row,
+    backend_usage: [
+      { backend: "anthropic", source: "pi-anthropic", input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+      { backend: "github-copilot", source: "pi-github-copilot", input_tokens: 20, output_tokens: 5, total_tokens: 25 },
+    ],
+  };
+  const remainder = pricing.computeRowCost({ ...row, input_tokens: 20, output_tokens: 5, total_tokens: 25 });
+  assert.equal(pricing.computeRowCost(split), atApiRate(20, 10, 30) + remainder);
+  // The totals are the row's and stay untouched.
+  assert.equal(split.total_tokens, 80);
+  assert.equal(split.input_tokens, 60);
+
+  // Fully routed through a subscription: nothing is left to the row's source.
+  const copilotOnly = {
+    ...row,
+    backend_usage: [{ backend: "github-copilot", source: "pi-github-copilot", input_tokens: 60, output_tokens: 20, total_tokens: 80 }],
+  };
+  assert.equal(pricing.computeRowCost(copilotOnly), 0);
+
+  // Claude's own parts are gateway identities, not router shares: the custom
+  // gateway's tokens stay unpriced and the rest is estimated as before.
+  const claude = {
+    source: "claude", model: row.model, input_tokens: 60, output_tokens: 20, total_tokens: 80,
+    backend_usage: [{ backend: "custom", backend_origin: "https://gw.example", input_tokens: 20, output_tokens: 10, total_tokens: 30 }],
+  };
+  assert.equal(pricing.computeRowCost(claude), pricing.computeRowCost({ ...row, source: "claude", input_tokens: 40, output_tokens: 10, total_tokens: 50 }));
+});
