@@ -2609,8 +2609,10 @@ function dropCacheSourcedAddOnWithoutSelectedUser(dest, {
 
 function releaseLockOwnerFd(fd) {
   if (fd == null) return;
-  // Do not ftruncate first: that refreshes mtime and can block stale
-  // recovery for 10s, and on Windows it also keeps the pathname busy.
+  try {
+    fs.ftruncateSync(fd, 0);
+    fs.fsyncSync(fd);
+  } catch (_error) {}
   try { fs.closeSync(fd); } catch (_error) {}
 }
 
