@@ -2609,10 +2609,8 @@ function dropCacheSourcedAddOnWithoutSelectedUser(dest, {
 
 function releaseLockOwnerFd(fd) {
   if (fd == null) return;
-  try {
-    fs.ftruncateSync(fd, 0);
-    fs.fsyncSync(fd);
-  } catch (_error) {}
+  // Do not ftruncate first: that refreshes mtime and can block stale
+  // recovery for 10s, and on Windows it also keeps the pathname busy.
   try { fs.closeSync(fd); } catch (_error) {}
 }
 
@@ -3241,6 +3239,10 @@ function beginExclusivePublish(lockPath) {
 }
 
 function endExclusivePublish(lockPath, publication) {
+  // Close the owner descriptor before unlinking. Windows cannot remove a
+  // pathname this process still has open, and a leftover publishing dir
+  // younger than 10s blocks stale-lock recovery.
+  releaseLockOwnerFd(publication?.ownerFd);
   if (publication?.publishedStat) {
     unlinkPathIfSameInode(publication.publishedPath, publication.publishedStat);
   }
@@ -3249,7 +3251,6 @@ function endExclusivePublish(lockPath, publication) {
     && publication.uniquePath !== publication.publishedPath) {
     unlinkPathIfSameInode(publication.uniquePath, publication.uniqueStat);
   }
-  releaseLockOwnerFd(publication?.ownerFd);
   const dir = publication?.dir || publishingDirPath(lockPath);
   try {
     if (fs.readdirSync(dir).length) return;
