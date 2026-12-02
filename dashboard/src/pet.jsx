@@ -692,7 +692,8 @@ function Pet() {
     const poll = async () => {
       try {
         const resp = await fetch("/functions/tokentracker-agent-activity", { cache: "no-store" });
-        const next = resp.ok ? await resp.json() : null;
+        // A failed poll drops to idle rather than freezing a stale "waiting" state.
+        const next = resp.ok ? await resp.json() : { activeSessions: 0, latestTool: null, waitingSessions: 0 };
         if (!cancelled && next) {
           setAgentActivity((prev) =>
             prev.activeSessions === next.activeSessions
@@ -700,7 +701,12 @@ function Pet() {
               && prev.waitingSessions === next.waitingSessions ? prev : next);
         }
       } catch {
-        /* server restarting: keep the last state until the next poll */
+        // Server unreachable: same as above, never keep a stale activity forever.
+        if (!cancelled) {
+          setAgentActivity((prev) => (prev.activeSessions === 0 && prev.waitingSessions === 0 && !prev.latestTool
+            ? prev
+            : { activeSessions: 0, latestTool: null, waitingSessions: 0 }));
+        }
       }
       if (!cancelled) timer = window.setTimeout(poll, 2000);
     };

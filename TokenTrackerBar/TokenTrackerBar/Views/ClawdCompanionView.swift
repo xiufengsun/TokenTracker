@@ -1378,7 +1378,8 @@ struct ClawdCompanionView: View {
 
         // 2. Mini mode redirection
         if petState.isTucked {
-            if rawState == .disconnected || rawState == .error {
+            // A tucked pet still flags Claude waiting on the user.
+            if rawState == .disconnected || rawState == .error || rawState == .attention {
                 return .miniAlert
             }
             if rawState == .happy {

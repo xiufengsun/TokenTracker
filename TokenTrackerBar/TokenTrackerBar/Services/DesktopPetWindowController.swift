@@ -483,7 +483,14 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
         // Width unchanged → horizontal center unchanged; grow/shrink height in place.
         let old = panel.frame
         let newSize = petSize
-        panel.setFrame(NSRect(x: old.origin.x, y: old.origin.y, width: newSize.width, height: newSize.height), display: true)
+        var originY = old.origin.y
+        // A larger preset grows the sprite band upward; keep it below the screen top
+        // (the panel no longer gets AppKit's top-edge constraint).
+        if let screen = panel.screen ?? NSScreen.main {
+            let spriteBand = preset.panelHeight - PetWindowState.minimumBubbleHeight
+            originY = min(originY, max(screen.visibleFrame.minY, screen.visibleFrame.maxY - spriteBand))
+        }
+        panel.setFrame(NSRect(x: old.origin.x, y: originY, width: newSize.width, height: newSize.height), display: true)
         panel.saveFrame(usingName: Self.frameAutosaveName)
         updateBubbleAllowed()
         // Re-pin to the edge with the new sprite geometry (peek/inset changed with scale).
