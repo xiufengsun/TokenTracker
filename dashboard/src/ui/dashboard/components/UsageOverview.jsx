@@ -1048,8 +1048,8 @@ function RequestOnlyNotice({ providers }) {
     )
     .join(copy("usage.overview.request_only_separator"));
   return (
-    <p className="mt-3 flex items-start gap-1.5 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
-      <Info size={12} strokeWidth={2} className="mt-px shrink-0 opacity-80" aria-hidden="true" />
+    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+      <Info size={12} strokeWidth={2} className="shrink-0 -translate-y-[2px] opacity-80" aria-hidden="true" />
       <span>{copy("usage.overview.request_only_note", { items })}</span>
     </p>
   );

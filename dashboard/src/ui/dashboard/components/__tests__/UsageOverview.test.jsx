@@ -1070,6 +1070,8 @@ describe("UsageOverview", () => {
     const noticeRow = notice.closest("p");
     expect(noticeRow).toHaveClass("mt-3");
     expect(noticeRow).not.toHaveClass("mb-3");
+    expect(noticeRow).toHaveClass("items-center");
+    expect(noticeRow).not.toHaveClass("items-start");
     expect(noticeRow.querySelector("svg.lucide-info")).not.toBeNull();
   });
 
