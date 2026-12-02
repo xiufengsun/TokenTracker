@@ -223,7 +223,7 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
           {/* Pixel art upscales cleanly; a transform keeps the sprite responsive
               without re-deriving the atlas geometry from a JS media query. */}
           {stateSpec?.activity ? (
-            <div className="absolute -top-6 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-black/5 bg-white/90 px-3 py-1.5 text-xs font-medium text-oai-gray-700 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-black/60 dark:text-oai-gray-200">
+            <div role="status" aria-live="polite" className="absolute -top-6 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-black/5 bg-white/90 px-3 py-1.5 text-xs font-medium text-oai-gray-700 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-black/60 dark:text-oai-gray-200">
               {agentActivityLabel(getCopyLocale(), stateSpec.activity)}
             </div>
           ) : null}
