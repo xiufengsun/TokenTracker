@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { readQoderCnCliCredentials, normalizeQoderCnCliUsage } = require("../src/lib/qoder-cn-cli-limits");
+const { readQoderCliCredentials } = require("../src/lib/qoder-cli-limits");
 const { fetchQoderLimits, fetchQoderCnLimits, normalizeQoderRpcUsage, normalizeQoderActivityResponse, readQoderLimitsCache, writeQoderLimitsCache, writeQoderActivityCache, readQoderActivityCache, readQoderActivityRecord, incomingActivityEstablishesDiskOrganization, withQoderCacheLock, retireStaleQoderLock, lastStaleLockRetireDiagnostic, retireFileIfSameInode, fileOwnerAlive, fileOwnerAliveFromRecord, currentProcessStarttime, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, takeoverRenameIsDestinationCollision } = require("../src/lib/qoder-limits");
 const { getUsageLimits, resetUsageLimitsCache, inFlightSelectionKeyCount, inFlightJoinCount, clearApprovedQoderWrites, publicUsageLimitsSnapshot, USAGE_LIMITS_PROVIDER_IDS } = require("../src/lib/usage-limits");
 
@@ -55,10 +56,15 @@ test("international CLI loads Teams usage from the default and configured auth d
   const user = { access_token: "fixture-team-token", organization_id: "fixture-org" };
   for (const dir of [".qoder", "custom-qoder"]) {
     const home = fixtureHome(t, user, dir);
-    const result = await fetchQoderLimits({ home, env: {
+    const env = {
       ...(dir === ".qoder" ? {} : { QODER_CONFIG_DIR: path.join(home, dir) }),
       QODERCN_CONFIG_DIR: path.join(home, "cn-only"), QODERCN_PERSONAL_ACCESS_TOKEN: "fixture-cn-pat",
-    }, fetchImpl: async (url, options) => {
+    };
+    // Validate both disk roots without timing that read against the provider's deadline.
+    const credentials = await readQoderCliCredentials({ home, env });
+    assert.equal(credentials?.organizationId, "fixture-org");
+    const result = await fetchQoderLimits({ home, env, preloadedCredentials: credentials,
+      rpcRequest: unavailableRpc, fetchImpl: async (url, options) => {
       assert.equal(url, "https://openapi.qoder.sh/sash/api/v2/me/usage");
       assert.equal(options.headers.Authorization, "Bearer fixture-team-token");
       assert.equal(options.redirect, "error");
