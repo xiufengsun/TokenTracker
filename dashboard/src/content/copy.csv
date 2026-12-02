@@ -1370,6 +1370,8 @@ pet.state.multitask,dashboard,PetPage,PetPage,state_multitask,"Multi-model",,act
 pet.state.streak,dashboard,PetPage,PetPage,state_streak,"Streak",,active
 pet.state.celebrate,dashboard,PetPage,PetPage,state_celebrate,"New usage",,active
 pet.state.rest,dashboard,PetPage,PetPage,state_rest,"Rest",,active
+pet.state.agent_working,dashboard,PetPage,PetPage,state_agent_working,"Agent at work",,active
+pet.state.agent_waiting,dashboard,PetPage,PetPage,state_agent_waiting,"Waiting for you",,active
 pet.size.small,dashboard,PetPage,PetPage,size_small,"Small",,active
 pet.size.medium,dashboard,PetPage,PetPage,size_medium,"Medium",,active
 pet.size.large,dashboard,PetPage,PetPage,size_large,"Large",,active

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getCopyLocale, setCopyLocale } from "./copy";
 import { ZH_CN_LOCALE } from "./locale";
 import {
+  agentActivityLabel,
   formatCompactTokens,
   buildPetLimitSummary,
   buildPetLimitSummaries,
@@ -175,5 +176,15 @@ describe("formatCompactTokens unit system", () => {
     const pool = buildQuipPool("en", { last7dTokens: 123_456_789, unitSystem: "chinese" });
     expect(pool.some((line) => line.includes("1.2亿"))).toBe(true);
     expect(pool.some((line) => line.includes("123.5M"))).toBe(false);
+  });
+});
+
+describe("agent activity bubble", () => {
+  it("names the kind of tool a working agent uses, never more", () => {
+    expect(agentActivityLabel("en", { activeSessions: 0, latestTool: "Bash" })).toBeNull();
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: null })).toBe("Claude is thinking…");
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: "Edit" })).toBe("Writing code ✍️");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "Bash", waitingSessions: 1 })).toBe("Claude is waiting for you 👋");
   });
 });
