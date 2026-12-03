@@ -5571,6 +5571,11 @@ function publicUsageLimitsSnapshot(data) {
     for (const windowKey of ["primary_window", "secondary_window", "tertiary_window"]) {
       if (publicRow[windowKey]) publicRow[windowKey] = publicUsageWindow(publicRow[windowKey]);
     }
+    // Plan expiry bounds the internal organization snapshot but does not
+    // tell the user when their shared credits reset.
+    if (publicRow.organization_quota === true && publicRow.primary_window) {
+      publicRow.primary_window.reset_at = null;
+    }
     out[key] = publicRow;
   }
   return out;

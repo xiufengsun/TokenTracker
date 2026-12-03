@@ -19272,6 +19272,30 @@ test("public usage snapshots omit Qoder account identifiers and credential finge
   assert.equal(publicData.cursor.user_id, "keep-me");
 });
 
+test("public Qoder credits keep personal reset dates and omit plan expiry for shared credits", () => {
+  const expiresAt = Date.parse("2026-12-22T16:00:00.000Z");
+  const teams = normalizeQoderRpcUsage({
+    userType: "teams",
+    expiresAt,
+    userQuota: { total: 0, used: 0, remaining: 0 },
+    addOnQuota: "missing",
+    orgResourcePackage: { cap: 50000, used: 10416, remaining: 39584, available: true },
+  });
+  const personal = normalizeQoderRpcUsage({
+    userType: "personal_pro",
+    expiresAt,
+    userQuota: { total: 100, used: 25, remaining: 75 },
+  });
+
+  const shared = publicUsageLimitsSnapshot({ qoder: teams }).qoder.primary_window;
+  assert.equal(shared.reset_at, null);
+  assert.equal(shared.remaining_credits, 39584);
+  assert.equal(shared.limit_credits, 50000);
+  assert.equal(teams.primary_window.reset_at, new Date(expiresAt).toISOString());
+  assert.equal(publicUsageLimitsSnapshot({ qoder: personal }).qoder.primary_window.reset_at,
+    new Date(expiresAt).toISOString());
+});
+
 test("an attached Ultimate window expires from its own observation time, not a later plan stamp (#1200)", async (t) => {
   const home = fixtureHome(t, { id: "user-a", access_token: "disk-a", organization_id: "org-a" }, ".qoder");
   const activityMs = Date.parse("2030-07-29T00:00:00.000Z");
