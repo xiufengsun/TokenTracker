@@ -40,12 +40,12 @@ function tmpdir(t) {
 }
 
 test("normalizeScanRootsConfig tolerates junk and accepts a single string", () => {
-  assert.deepEqual(normalizeScanRootsConfig(undefined), { codex: [], claude: [] });
-  assert.deepEqual(normalizeScanRootsConfig("nope"), { codex: [], claude: [] });
-  assert.deepEqual(normalizeScanRootsConfig(["nope"]), { codex: [], claude: [] });
+  assert.deepEqual(normalizeScanRootsConfig(undefined), { codex: [], claude: [], pi: [] });
+  assert.deepEqual(normalizeScanRootsConfig("nope"), { codex: [], claude: [], pi: [] });
+  assert.deepEqual(normalizeScanRootsConfig(["nope"]), { codex: [], claude: [], pi: [] });
   assert.deepEqual(
     normalizeScanRootsConfig({ codex: " ~/a ", claude: ["", 42, null, "~/b"], other: ["~/c"] }),
-    { codex: ["~/a"], claude: ["~/b"] },
+    { codex: ["~/a"], claude: ["~/b"], pi: [] },
   );
 });
 
@@ -270,11 +270,37 @@ test("a stat-able directory that cannot be listed is reported unreadable, not pr
 
 test("loadScanRootsConfig reads config.json under the tracker dir and tolerates its absence", async (t) => {
   const home = tmpdir(t);
-  assert.deepEqual(await loadScanRootsConfig({ home }), { codex: [], claude: [] });
+  assert.deepEqual(await loadScanRootsConfig({ home }), null);
   const trackerDir = path.join(home, ".tokentracker", "tracker");
   fs.mkdirSync(trackerDir, { recursive: true });
   fs.writeFileSync(path.join(trackerDir, "config.json"), JSON.stringify({ scanRoots: { claude: ["~/x"] } }));
-  assert.deepEqual(await loadScanRootsConfig({ home }), { codex: [], claude: ["~/x"] });
+  assert.deepEqual(await loadScanRootsConfig({ home }), { scanRoots: { claude: ["~/x"] } });
   fs.writeFileSync(path.join(trackerDir, "config.json"), "{not json");
-  assert.deepEqual(await loadScanRootsConfig({ home }), { codex: [], claude: [] });
+  assert.deepEqual(await loadScanRootsConfig({ home }), null);
+});
+
+test("host adapters discover Cindy engines on each platform and accept custom roots", (t) => {
+  const home = tmpdir(t);
+  const cases = [
+    ["darwin", {}, path.join(home, "Library", "Application Support")],
+    ["win32", { APPDATA: path.join(home, "app-data") }, path.join(home, "app-data")],
+    ["linux", { XDG_CONFIG_HOME: path.join(home, "xdg") }, path.join(home, "xdg")],
+  ];
+  for (const [platform, env, appData] of cases) {
+    assert.deepEqual(resolveScanRoots({ home, platform, env }), { codex: [], claude: [], pi: [] });
+    const cindyCodex = path.join(appData, "Cindy", "codex-home");
+    const globalPi = path.join(appData, "CindyGlobal", "pi-agent-home");
+    fs.mkdirSync(path.join(cindyCodex, "archived_sessions"), { recursive: true });
+    fs.mkdirSync(path.join(globalPi, "sessions"), { recursive: true });
+    fs.mkdirSync(path.join(appData, "Cindy", "claude-code"), { recursive: true });
+
+    const roots = resolveScanRoots({
+      home, env, platform,
+      config: { hostRoots: { cindy: [path.join(appData, "Cindy")] } },
+    });
+    assert.deepEqual(extraScanRootPaths(roots.codex), [cindyCodex]);
+    assert.deepEqual(extraScanRootPaths(roots.pi), [globalPi]);
+    assert.deepEqual(roots.claude, []);
+    assert.equal(describeScanRootOrigin(roots.pi[0], "pi"), "Cindy");
+  }
 });

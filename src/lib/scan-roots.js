@@ -1,6 +1,6 @@
 "use strict";
 
-// Persistent extra scan roots for Codex and Claude Code (#657).
+// Extra scan roots for standalone profiles and host-managed engines.
 //
 // Agent harnesses run Codex / Claude Code with a private home
 // (CODEX_HOME=..., CLAUDE_CONFIG_DIR=...). Those sessions were invisible to
@@ -21,6 +21,7 @@
 //   1. the roots the caller already scans (native home, WSL install)
 //   2. the spawning process's implicit root — CODEX_HOME / CLAUDE_CONFIG_DIR
 //   3. config.scanRoots.<provider>[] from ~/.tokentracker/tracker/config.json
+//   4. roots discovered by a host adapter
 //
 // Config shape:
 //   { "scanRoots": { "codex": ["~/.local/share/agent/codex"],
@@ -36,6 +37,7 @@ const { resolveTrackerPaths } = require("./tracker-paths");
 const PROVIDERS = Object.freeze({
   codex: Object.freeze({ envVar: "CODEX_HOME" }),
   claude: Object.freeze({ envVar: "CLAUDE_CONFIG_DIR" }),
+  pi: Object.freeze({}),
 });
 const PROVIDER_NAMES = Object.freeze(Object.keys(PROVIDERS));
 
@@ -63,12 +65,12 @@ function expandHome(value, home) {
 // under another, and the same rollout replays. Returns null when unset.
 function resolveEnvRoot(provider, { env = process.env, home = os.homedir() } = {}) {
   const spec = PROVIDERS[provider];
-  if (!spec) return null;
+  if (!spec?.envVar) return null;
   const raw = env && typeof env[spec.envVar] === "string" ? env[spec.envVar] : "";
   return expandHome(raw, home);
 }
 
-// Accepts { codex: string | string[], claude: string | string[] }. Anything
+// Accepts a string or list of strings for each supported engine. Anything
 // else — wrong type, empty strings, unknown providers — is ignored rather than
 // failing the sync: a malformed config must not stop collection.
 function normalizeScanRootsConfig(raw) {
@@ -145,6 +147,43 @@ function dedupeDirsByRealpath(dirs, deps = {}) {
   return out;
 }
 
+// Each adapter describes its user-data directories and the on-disk layout of
+// the engines it hosts. The engine readers own all parsing and accounting.
+const HOST_ADAPTERS = [{
+  id: "cindy",
+  label: "Cindy",
+  appDirs: ["Cindy", "CindyGlobal"],
+  engines: [
+    { provider: "codex", directory: "codex-home", logs: ["sessions", "archived_sessions"] },
+    { provider: "pi", directory: "pi-agent-home", logs: ["sessions"] },
+  ],
+}];
+
+function discoverHostScanRoots({ home, env, platform, hostRoots, deps }) {
+  const appData = {
+    darwin: path.join(home, "Library", "Application Support"),
+    win32: expandHome(env?.APPDATA, home) || path.join(home, "AppData", "Roaming"),
+    linux: expandHome(env?.XDG_CONFIG_HOME, home) || path.join(home, ".config"),
+  }[platform];
+  const roots = [];
+  for (const adapter of HOST_ADAPTERS) {
+    const configured = hostRoots?.[adapter.id];
+    const appDirs = appData ? adapter.appDirs.map((dir) => path.join(appData, dir)) : [];
+    const overrides = Array.isArray(configured) ? configured.map((dir) => expandHome(dir, home)) : [];
+    for (const appDir of dedupeDirsByRealpath([...overrides, ...appDirs], deps)) {
+      for (const engine of adapter.engines) {
+        const raw = path.join(appDir, engine.directory);
+        const states = engine.logs.map((child) => scanRootDirState(path.join(raw, child), deps));
+        const error = states.find((state) => state.error)?.error;
+        if (error || states.some((state) => state.exists)) {
+          roots.push({ provider: engine.provider, raw, origin: "host", host: adapter.label, error });
+        }
+      }
+    }
+  }
+  return roots;
+}
+
 // Resolve the full, ordered, deduplicated root list per provider.
 //
 //   base: { codex: string[], claude: string[] } — roots the caller scans
@@ -165,9 +204,11 @@ function resolveScanRoots({
   env = process.env,
   config = null,
   base = {},
+  platform = process.platform,
   deps = {},
 } = {}) {
   const configured = normalizeScanRootsConfig(config && typeof config === "object" ? config.scanRoots : null);
+  const hosted = discoverHostScanRoots({ home, env, platform, hostRoots: config?.hostRoots, deps });
   const out = {};
   for (const provider of PROVIDER_NAMES) {
     const candidates = [];
@@ -177,6 +218,8 @@ function resolveScanRoots({
     const envRoot = resolveEnvRoot(provider, { env, home });
     if (envRoot) candidates.push({ raw: envRoot, origin: "env" });
     for (const root of configured[provider]) candidates.push({ raw: root, origin: "config" });
+
+    candidates.push(...hosted.filter((root) => root.provider === provider));
 
     const seen = new Set();
     const entries = [];
@@ -192,8 +235,9 @@ function resolveScanRoots({
         path: resolved,
         realPath: realpathOrSelf(resolved, deps),
         exists: state.exists,
-        error: state.error,
+        error: state.error ?? candidate.error ?? null,
         origin: candidate.origin,
+        ...(candidate.host ? { host: candidate.host } : {}),
       });
     }
     out[provider] = entries;
@@ -242,22 +286,22 @@ function hasAnyScanChild(root, children, deps = {}) {
 function describeScanRootOrigin(entry, provider) {
   if (!entry || entry.origin === "native") return "native";
   if (entry.origin === "env") return PROVIDERS[provider]?.envVar || "env";
-  return "scanRoots";
+  return entry.host || "scanRoots";
 }
 
 // "" for a readable root, " (missing)" for an absent one, " (unreadable: CODE)"
 // for a stat failure other than absence.
 function describeScanRootState(entry) {
-  if (!entry || entry.exists) return "";
+  if (!entry || (entry.exists && !entry.error)) return "";
   return entry.error ? ` (unreadable: ${entry.error})` : " (missing)";
 }
 
-// config.scanRoots as persisted in ~/.tokentracker/tracker/config.json for
+// Scan configuration as persisted in ~/.tokentracker/tracker/config.json for
 // callers that do not already hold the config (the session browser).
 async function loadScanRootsConfig({ home = os.homedir() } = {}) {
   const { trackerDir } = await resolveTrackerPaths({ home });
   const config = await readJson(path.join(trackerDir, "config.json")).catch(() => null);
-  return normalizeScanRootsConfig(config && typeof config === "object" ? config.scanRoots : null);
+  return config && typeof config === "object" ? config : null;
 }
 
 module.exports = {

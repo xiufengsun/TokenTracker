@@ -106,6 +106,7 @@ async function collectTrackerDiagnostics({
   const describeScanRoots = (entries) => entries.map((entry) => ({
     path: redactValue(entry.path, home),
     origin: entry.origin,
+    ...(entry.host ? { host: entry.host } : {}),
     exists: entry.exists,
     error: entry.error || null,
   }));
@@ -239,6 +240,7 @@ async function collectTrackerDiagnostics({
     scan_roots: {
       codex: describeScanRoots(scanRoots.codex),
       claude: describeScanRoots(scanRoots.claude),
+      pi: describeScanRoots(scanRoots.pi),
     },
     config: {
       base_url: typeof config?.baseUrl === "string" ? config.baseUrl : null,

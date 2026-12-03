@@ -24,6 +24,7 @@ const path = require("node:path");
 
 const { cmdSync } = require("../src/commands/sync");
 const { cmdStatus } = require("../src/commands/status");
+const { discoverSessionFiles } = require("../src/lib/session-analytics");
 
 const ENV_KEYS = [
   "HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODE_HOME", "GEMINI_HOME",
@@ -369,5 +370,53 @@ test("full scan defers the Claude ground-truth repair while a configured root's 
     await cmdSync([]);
     assert.equal(await latestTotals(home, "claude"), 165);
     assert.ok((await readMigrations())[migrationKey], "repair ran once projects/ was readable");
+  });
+});
+
+test("hosted flat pi logs are discovered, aggregated by backend and resumed across syncs", async () => {
+  await withTempSyncEnv(async (home) => {
+    const cindy = path.join(home, "custom-cindy");
+    const piRoot = path.join(cindy, "pi-agent-home");
+    const piSessions = path.join(piRoot, "sessions");
+    const codexRoot = path.join(cindy, "codex-home");
+    const claudeRoot = path.join(home, "custom-claude");
+    const file = path.join(piSessions, "session.jsonl");
+    await fsp.mkdir(piSessions, { recursive: true });
+    await writeCodexRollout(codexRoot, "2026-06-30", "019f16bd-3333-7444-8555-666666666666", 75);
+    await writeClaudeSession(claudeRoot, "project", "session", { msgId: "claude", input: 10, output: 5 });
+
+    function piMessage(id, provider, count) {
+      return JSON.stringify({
+        type: "message",
+        id,
+        timestamp: "2026-06-30T00:00:00Z",
+        message: { role: "assistant", provider, model: "test-model", usage: { input: count } },
+      }) + "\n";
+    }
+
+    const config = { hostRoots: { cindy: [cindy] }, scanRoots: { claude: [claudeRoot] } };
+    await writeConfig(home, config);
+    await fsp.writeFile(file, piMessage("host-pi-a", "anthropic", 11) + piMessage("host-pi-b", "github-copilot", 23));
+    const first = await discoverSessionFiles(home, process.env);
+    assert.deepEqual(first.pi, [file]);
+    assert.equal(first.codex.flat().length, 1);
+    assert.equal(first.claude.flat().length, 1);
+
+    await cmdSync([]);
+    assert.equal(await latestTotals(home, "codex"), 75);
+    assert.equal(await latestTotals(home, "claude"), 15);
+    assert.equal(await latestTotals(home, "pi-anthropic"), 11);
+    assert.equal(await latestTotals(home, "pi-github-copilot"), 23);
+
+    config.scanRoots.pi = [piRoot];
+    config.scanRoots.codex = [codexRoot];
+    await writeConfig(home, config);
+    await cmdSync([]);
+    assert.equal(await latestTotals(home, "codex"), 75);
+    assert.equal(await latestTotals(home, "pi-anthropic"), 11);
+    await fsp.appendFile(file, piMessage("host-pi-c", "anthropic", 7));
+    await cmdSync([]);
+    assert.equal(await latestTotals(home, "pi-anthropic"), 18);
+    assert.equal(await latestTotals(home, "pi-github-copilot"), 23);
   });
 });

@@ -357,14 +357,14 @@ function buildDiagnosticsChecks(diagnostics) {
   const scanRoots = diagnostics?.scan_roots;
   if (scanRoots && typeof scanRoots === "object") {
     const extras = [];
-    for (const provider of ["codex", "claude"]) {
+    for (const provider of Object.keys(scanRoots)) {
       for (const entry of Array.isArray(scanRoots[provider]) ? scanRoots[provider] : []) {
         if (!entry || entry.origin === "native") continue;
         extras.push({ provider, ...entry });
       }
     }
     if (extras.length > 0) {
-      const missing = extras.filter((entry) => !entry.exists);
+      const missing = extras.filter((entry) => !entry.exists || entry.error);
       const describe = (list) => list
         .map((entry) => `${entry.provider} ${entry.path}${entry.error ? ` (unreadable: ${entry.error})` : ""}`)
         .join(", ");

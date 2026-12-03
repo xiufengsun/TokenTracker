@@ -15,7 +15,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { physicalJsonlRecords } = require("./jsonl-lines");
-const { resolvePiAgentDir, piAgentDirCollidesWithOmp, piSourceForProvider } = require("./rollout");
+const { resolvePiAgentDir, resolveOmpAgentDir, resolvePiSessionFiles, piSourceForProvider } = require("./rollout");
+const { mergeBothFileSources } = require("./multi-install-parser");
+const { dedupeDirsByRealpath } = require("./scan-roots");
 const { sessionIdFromFilename } = require("./omp-session");
 
 // Same ceiling as the hourly pi parser: tool results can be enormous and carry
@@ -402,17 +404,35 @@ function piSessionDependencies(mainFiles) {
  * error surfaces as incomplete discovery — which preserves the previous
  * complete sidecar — instead of looking like "no pi sessions".
  */
-function discoverPiSessionFiles(env = process.env, incomplete = []) {
-  const agentDir = resolvePiAgentDir(env);
-  if (!agentDir) return [];
-  // Defense in depth for the omp/pi double-count invariant: two explicit
-  // overrides can point both providers at the same directory, which would list
-  // one transcript twice under two different session identities.
-  if (piAgentDirCollidesWithOmp(env)) return [];
+function piLogRoots(env, extraRoots) {
+  const installRoots = (resolver) => mergeBothFileSources({
+    resolveFiles: (installEnv) => [resolver(installEnv)].filter(Boolean), env,
+  });
+  const ompDirs = installRoots(resolveOmpAgentDir).map((root) => path.join(root, "sessions"));
+  const roots = [...installRoots(resolvePiAgentDir), ...extraRoots];
+  const anchor = dedupeDirsByRealpath(ompDirs);
+  const sessionDirs = dedupeDirsByRealpath([...anchor, ...roots.map((root) => path.join(root, "sessions"))]);
+  return sessionDirs.slice(anchor.length).map((dir) => path.dirname(dir));
+}
+
+function listPiUsageFiles(env, extraRoots) {
+  const files = piLogRoots(env, extraRoots).flatMap((agentDir) => [
+    ...resolvePiSessionFiles({ ...env, TOKENTRACKER_PI_AGENT_DIR: agentDir }),
+    ...listPiMainSessions(agentDir, [], { flatOnly: true }),
+  ]);
+  return dedupeDirsByRealpath(files);
+}
+
+function discoverPiSessionFiles(env = process.env, incomplete = [], extraRoots = []) {
+  return dedupeDirsByRealpath(piLogRoots(env, extraRoots).flatMap((agentDir) =>
+    listPiMainSessions(agentDir, incomplete)));
+}
+
+function listPiMainSessions(agentDir, incomplete, { flatOnly = false } = {}) {
   const sessionsDir = path.join(agentDir, "sessions");
   let cwdEntries;
   try {
-    cwdEntries = fs.readdirSync(sessionsDir);
+    cwdEntries = fs.readdirSync(sessionsDir, { withFileTypes: true });
   } catch (error) {
     if (error?.code === "ENOENT") return [];
     incomplete.push({ path: sessionsDir, error: error?.code || "unreadable" });
@@ -420,8 +440,13 @@ function discoverPiSessionFiles(env = process.env, incomplete = []) {
   }
 
   const files = [];
-  for (const cwdDir of cwdEntries) {
-    const cwdPath = path.join(sessionsDir, cwdDir);
+  for (const entry of cwdEntries) {
+    const cwdPath = path.join(sessionsDir, entry.name);
+    if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+      files.push(cwdPath);
+      continue;
+    }
+    if (flatOnly) continue;
     let stat;
     try {
       stat = fs.statSync(cwdPath);
@@ -723,6 +748,8 @@ async function readPiSessions(mainFiles, options = {}) {
 
 module.exports = {
   discoverPiSessionFiles,
+  listPiUsageFiles,
+  piLogRoots,
   digestIssues,
   piSessionDependencies,
   piSessionProbe,

@@ -66,9 +66,6 @@ const {
   resolveOmoAgentDir,
   resolveMinimaxCodeSessionFiles,
   resolveMinimaxCodeSessionsDir,
-  resolvePiSessionFiles,
-  resolvePiAgentDir,
-  piAgentDirCollidesWithOmp,
   resolvePrimeAgentSessionFiles,
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
@@ -130,12 +127,15 @@ const {
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath } = require("../lib/install-resolver");
 const {
+  PROVIDER_NAMES,
   describeScanRootOrigin,
+  extraScanRootPaths,
   describeScanRootState,
   hasAnyScanChild,
   resolveEnvRoot,
   resolveScanRoots,
 } = require("../lib/scan-roots");
+const { listPiUsageFiles, piLogRoots } = require("../lib/pi-session");
 const { probeGrokHookState, resolveGrokHome } = require("../lib/grok-hook");
 const { probeOmpHookState } = require("../lib/omp-hook");
 
@@ -267,7 +267,7 @@ async function cmdStatus(argv = []) {
     base: { codex: [codexHome], claude: [path.join(home, ".claude")] },
   });
   const extraScanRoots = [];
-  for (const provider of ["codex", "claude"]) {
+  for (const provider of PROVIDER_NAMES) {
     for (const entry of scanRoots[provider]) {
       if (entry.origin === "native") continue;
       extraScanRoots.push({
@@ -543,10 +543,9 @@ async function cmdStatus(argv = []) {
 
   // pi (@mariozechner/pi-coding-agent) — passive scan only (no hooks).
   // Skip when its agent dir collides with omp's; sync would dedupe anyway.
-  const piCollides = piAgentDirCollidesWithOmp(process.env);
-  const piAgentDir = resolvePiAgentDir(process.env);
-  const piInstalled = !piCollides && Boolean(piAgentDir) && fssync.existsSync(path.join(piAgentDir, "sessions"));
-  const piFiles = piInstalled ? resolvePiSessionFiles(process.env) : [];
+  const piExtraRoots = extraScanRootPaths(scanRoots.pi);
+  const piInstalled = piLogRoots(process.env, piExtraRoots).some((dir) => hasAnyScanChild(dir, "sessions"));
+  const piFiles = piInstalled ? listPiUsageFiles(process.env, piExtraRoots) : [];
 
   // Prime Agent — passive scan only (no hooks).
   const primeAgentDir = resolvePrimeAgentDir(process.env);

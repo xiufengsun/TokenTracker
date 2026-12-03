@@ -99,9 +99,7 @@ const {
   resolveOmoSubagentFiles,
   parseOmoIncremental,
   omoAgentDirCollidesWithOmp,
-  resolvePiSessionFiles,
   parsePiIncremental,
-  piAgentDirCollidesWithOmp,
   resolvePrimeAgentSessionFiles,
   parsePrimeAgentIncremental,
   resolveDeepaiCodeSessionFiles,
@@ -219,6 +217,7 @@ const {
   resolveScanRoots,
   scanRootDirState,
 } = require("../lib/scan-roots");
+const { listPiUsageFiles } = require("../lib/pi-session");
 const { resolveRuntimeConfig, dataBaseUrlFor, isLegacyInsforgeBaseUrl, DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../lib/runtime-config");
 const { bindCloudUploadOwner, resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
 
@@ -797,6 +796,9 @@ async function cmdSync(argv, context = {}) {
 
     const sources = [];
     if (sourceAllowed("codex")) {
+      for (const root of scanRoots.codex.filter((entry) => entry.error)) {
+        warnProviderParseFailure("Codex", new Error(`Unreadable scan root: ${root.path} (${root.error})`), opts, { force: true });
+      }
       // resolveInstallPaths stays the single authority for wsl-first /
       // native-first / wsl-only / native-only / both selection; requireAnyChild
       // makes it validate that a candidate actually holds sessions/ or
@@ -934,7 +936,9 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    if (isFullSourceScan) {
+    const codexInventoryIncomplete = scanRoots.codex.some((entry) => entry.error)
+      || uniqueSources.some((entry) => entry.source === "codex" && scanRootDirState(entry.sessionsDir).error);
+    if (isFullSourceScan && !codexInventoryIncomplete) {
       await cursorStore.materializeAllCodexState(cursors);
       await migrateRolloutCumulativeDeltaBuckets({ cursors, queuePath, rolloutFiles });
       const codexRescanRepairRan = await repairCodexRescanInflation({
@@ -963,15 +967,7 @@ async function cmdSync(argv, context = {}) {
         rolloutFiles,
         legacyRepairRan: codexRescanRepairRan || codexForkRepairRan,
       });
-      await repairDroidDuplicateSessionInflation({ cursors, queuePath, queueStatePath });
-      await repairMimoClaudeMislabel({
-        cursors,
-        queuePath,
-        queueStatePath,
-        projectQueuePath,
-        projectQueueStatePath,
-      });
-    } else if (backgroundCodexUsageRepair) {
+    } else if (backgroundCodexUsageRepair && !codexInventoryIncomplete) {
       await cursorStore.materializeAllCodexState(cursors);
       try {
         await repairCodexInterleavedUsageInflation({
@@ -999,6 +995,17 @@ async function cmdSync(argv, context = {}) {
         }
       }
     }
+    if (isFullSourceScan) {
+      await repairDroidDuplicateSessionInflation({ cursors, queuePath, queueStatePath });
+      await repairMimoClaudeMislabel({
+        cursors,
+        queuePath,
+        queueStatePath,
+        projectQueuePath,
+        projectQueueStatePath,
+      });
+    }
+
 
     const codexColdSkipEnabled = opts.auto && sourceAllowed("codex");
     const deferredCodexAuditSyncs = codexColdSkipEnabled
@@ -2896,13 +2903,15 @@ async function cmdSync(argv, context = {}) {
     }
 
     // ── pi (@mariozechner/pi-coding-agent) — passive ~/.pi/agent/sessions/**/*.jsonl reader ──
-    // Skip pi parse if its agent dir resolves to the same path as omp's. This
-    // prevents double-counting when explicit overrides (TOKENTRACKER_OMP_AGENT_DIR /
-    // TOKENTRACKER_PI_AGENT_DIR) bypass the install-signal disambiguator.
     let piResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-    const piFiles = !sourceAllowed("pi") || piAgentDirCollidesWithOmp(process.env)
-      ? []
-      : mergeBothFileSources({ resolveFiles: resolvePiSessionFiles, env: process.env });
+    const piFiles = sourceAllowed("pi")
+      ? listPiUsageFiles(process.env, extraScanRootPaths(scanRoots.pi))
+      : [];
+    if (sourceAllowed("pi")) {
+      for (const root of scanRoots.pi.filter((entry) => entry.error)) {
+        warnProviderParseFailure("pi", new Error(`Unreadable scan root: ${root.path} (${root.error})`), opts, { force: true });
+      }
+    }
     if (piFiles.length > 0) {
       if (progress?.enabled) {
         progress.start(`Parsing pi ${renderBar(0)} | buckets 0`);

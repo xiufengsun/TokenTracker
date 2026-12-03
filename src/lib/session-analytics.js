@@ -48,7 +48,8 @@ const {
   dedupeDirsByRealpath,
   expandHome,
   loadScanRootsConfig,
-  normalizeScanRootsConfig,
+  extraScanRootPaths,
+  resolveScanRoots,
   scanRootDirState,
 } = require("./scan-roots");
 
@@ -2225,14 +2226,15 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   const grokHome = resolveGrokHome(home);
   // config.scanRoots (#657): read from the tracker config unless the caller
   // injects it (tests). A missing or malformed config yields no extras.
-  const scanRootsConfig = deps.scanRootsConfig !== undefined
-    ? normalizeScanRootsConfig(deps.scanRootsConfig)
+  const config = deps.scanRootsConfig !== undefined
+    ? { scanRoots: deps.scanRootsConfig }
     : await loadScanRootsConfig({ home });
-  // expandHome resolves `~` and relative entries against `home` (never cwd);
-  // only readable directories are walked, absence and stat errors alike.
-  const extraRootsFor = (provider) => scanRootsConfig[provider]
-    .map((root) => expandHome(root, home))
-    .filter((root) => root && scanRootDirState(root).exists);
+  const hostEnv = path.resolve(home) === path.resolve((deps.homedir || os.homedir)()) ? env : {};
+  const roots = resolveScanRoots({
+    home, env: { APPDATA: hostEnv.APPDATA, XDG_CONFIG_HOME: hostEnv.XDG_CONFIG_HOME },
+    config, platform: deps.platform,
+  });
+  const extraRootsFor = (provider) => extraScanRootPaths(roots[provider]);
   const claudeRoots = providerRoots(home, ".claude", env, { ...deps, extraRoots: extraRootsFor("claude") });
   const codexRoots = providerRoots(home, ".codex", env, { ...deps, extraRoots: extraRootsFor("codex") });
   // Two distinct roots may share one projects/ dir through a symlink; dedupe
@@ -2244,10 +2246,11 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   // read would look like "no sessions" and get cached as such. Report those
   // directories as incomplete discovery instead; the caller decides not to
   // persist a partial inventory (sync defers its repair on the same state).
-  const incomplete = [];
+  const incomplete = Object.values(roots).flat().filter((entry) => entry.error)
+    .map(({ path, error }) => ({ path, error }));
   for (const dir of [
     ...claudeProjectsDirs,
-    ...codexRoots.map((r) => path.join(r, "sessions")),
+    ...codexRoots.flatMap((r) => [path.join(r, "sessions"), path.join(r, "archived_sessions")]),
   ]) {
     const state = scanRootDirState(dir);
     if (state.error !== null) incomplete.push({ path: dir, error: state.error });
@@ -2340,7 +2343,7 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   const piEnv = usingMachineHome
     ? { ...env, HOME: home }
     : { HOME: home, TOKENTRACKER_PI_AGENT_DIR: path.join(home, ".pi", "agent") };
-  const pi = discoverPiSessionFiles(piEnv, incomplete);
+  const pi = discoverPiSessionFiles(piEnv, incomplete, extraRootsFor("pi"));
   return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, incomplete };
 }
 
