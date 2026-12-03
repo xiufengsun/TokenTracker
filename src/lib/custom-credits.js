@@ -293,25 +293,33 @@ async function fetchBilledDays(config, fetchImpl, nowMs) {
 
 // Quota caches live in this process. Give each observed change a new cache
 // partition, including when another process rotates a key of the same length.
-let lastConfigDir;
-let lastConfig;
-let lastSnapshot;
+const configsByDir = new Map();
 let configRevision = 0;
 const samplesBySnapshot = new WeakMap();
 const authorityByReading = new WeakMap();
 const authorityByWindow = new WeakMap();
+const authorityByHistoryPoint = new WeakMap();
 const retainedWindowsByReading = new WeakMap();
 const UNAVAILABLE_ERROR = "Gateway credit usage is unavailable. Check the connection, key, and model credit data.";
 const CREDIT_CACHE_MAX_AGE_MS = 12 * 3_600_000;
 
 function observeCreditConfig(options, config) {
   const dir = path.resolve(resolveProviderKeyDir(options));
-  if (lastConfigDir !== dir || !isDeepStrictEqual(lastConfig, config)) {
-    lastConfigDir = dir;
-    lastConfig = config;
-    lastSnapshot = config && Object.freeze({ ...config, revision: ++configRevision });
+  const previous = configsByDir.get(dir);
+  if (previous && isDeepStrictEqual(previous.config, config)) return previous.snapshot;
+  if (previous) samplesBySnapshot.get(previous.snapshot).superseded = true;
+  if (!config) {
+    configsByDir.delete(dir);
+    return null;
   }
-  return lastSnapshot;
+  const snapshot = Object.freeze({ ...config, revision: ++configRevision });
+  configsByDir.set(dir, { config, snapshot });
+  samplesBySnapshot.set(snapshot, createSampleState());
+  return snapshot;
+}
+
+function createSampleState() {
+  return { windows: new Map(), history: new Map(), pending: null, authority: {}, superseded: false };
 }
 
 function readCreditLimitsConfig(options) {
@@ -332,9 +340,10 @@ async function fetchCustomCreditLimits({
   // single flight per immutable configuration keeps cache updates in sample order.
   let state = samplesBySnapshot.get(config);
   if (!state) {
-    state = { windows: new Map(), pending: null, authority: {} };
+    state = createSampleState();
     samplesBySnapshot.set(config, state);
   }
+  if (state.superseded) return { configured: false, daily_history: [] };
   if (!state.pending) {
     state.pending = sampleCreditLimits(config, fetchImpl, nowMs, state)
       .finally(() => { state.pending = null; });
@@ -351,10 +360,12 @@ async function sampleCreditLimits(config, fetchImpl, nowMs, state) {
       ...PERIODS.map((period) => fetchWindow(config, period, fetchImpl, startedAt)),
       fetchBilledDays(config, fetchImpl, startedAt),
     ]);
+    if (state.superseded) return { configured: false, daily_history: [] };
     // Losing authorization invalidates even otherwise-unexpired cached values.
     const authRejected = responses.some((r) => r.reason?.authRejected);
     if (authRejected) {
       state.windows.clear();
+      state.history.clear();
       state.authority.unavailable = {
         configured: true, plan_label: config.displayName || null, error: UNAVAILABLE_ERROR, daily_history: [],
       };
@@ -363,16 +374,14 @@ async function sampleCreditLimits(config, fetchImpl, nowMs, state) {
     const endedAt = nowMs ?? Date.now();
     if (Math.floor((startedAt + OFFSET_MS) / DAY_MS) !== Math.floor((endedAt + OFFSET_MS) / DAY_MS)) continue;
     const billedDays = responses.pop().value;
-    const limits = assembleCreditPeriods(config, endedAt, responses, billedDays, authRejected ? null : state.windows);
-    if (limits.daily_history.length || PERIODS.some(({ slot }) => limits[slot])) {
-      authorityByReading.set(limits, state.authority);
-    }
+    const limits = assembleCreditPeriods(config, endedAt, responses, billedDays, state, !authRejected);
+    authorityByReading.set(limits, { state, authorization: state.authority });
     return limits;
   }
   return { configured: true, plan_label: config.displayName || null, error: "Gateway billing period changed during the request." };
 }
 
-function assembleCreditPeriods(config, nowMs, results, billedDays, windows) {
+function assembleCreditPeriods(config, nowMs, results, billedDays, state, canRetain) {
   const limits = { configured: true, plan_label: config.displayName || null, error: null };
   const history = new Map();
   const partialDates = new Set();
@@ -408,17 +417,18 @@ function assembleCreditPeriods(config, nowMs, results, billedDays, windows) {
       ...(partialDates.has(date) ? { partial: true } : {}),
     });
   }
-  if (windows) retainCreditWindows(limits, results, windows, partialDates, nowMs);
+  retainCreditWindows(limits, results, state.windows, partialDates, nowMs, canRetain);
   limits.daily_history_end = day.today;
   limits.partial = PERIODS.some(({ cap, slot }) => (config[cap] ?? config.dailyCreditLimit) && !limits[slot]);
   limits.daily_history = [...history.values()].sort((a, b) => a.date.localeCompare(b.date));
+  trackCreditHistory(state.history, limits.daily_history, partialDates, nowMs);
   if (!PERIODS.some(({ slot }) => limits[slot])) {
     limits.error = UNAVAILABLE_ERROR;
   }
   return limits;
 }
 
-function retainCreditWindows(limits, results, windows, unpricedDates, nowMs) {
+function retainCreditWindows(limits, results, windows, unpricedDates, nowMs, canRetain) {
   const retained = new Map();
   const modelDaysUnavailable = results.slice(1).every((result) => result.reason?.transient);
   for (const [index, { slot, window }] of PERIODS.entries()) {
@@ -440,10 +450,12 @@ function retainCreditWindows(limits, results, windows, unpricedDates, nowMs) {
       authorityByWindow.set(usage, authority);
       // A by-model total with an unpriced day is displayable for this poll.
       // Keep its revocation handle until the next poll, without a fallback.
-      windows.set(slot, unpriced ? { authority } : { capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority });
+      windows.set(slot, unpriced ? { authority } : {
+        capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority, canRetain,
+      });
       continue;
     }
-    if (unpriced || !previous?.usage) continue;
+    if (unpriced || !previous?.canRetain || !canRetain) continue;
     // A daily total reconstructed from model-days needs complete coverage
     // whenever those endpoints respond.
     const age = nowMs - previous.capturedAt;
@@ -465,10 +477,38 @@ function retainCreditWindows(limits, results, windows, unpricedDates, nowMs) {
   }
 }
 
+function trackCreditHistory(authorities, history, unpricedDates, nowMs) {
+  const first = new Date(nowMs + OFFSET_MS - 30 * DAY_MS).toISOString().slice(0, 10);
+  for (const date of authorities.keys()) {
+    if (date < first) authorities.delete(date);
+  }
+  for (const date of unpricedDates) {
+    const authority = authorities.get(date);
+    if (authority) authority.invalidated = true;
+    authorities.delete(date);
+  }
+  for (const point of history) {
+    const authority = authorities.get(point.date) ?? {};
+    authorities.set(point.date, authority);
+    authorityByHistoryPoint.set(point, authority);
+  }
+}
+
+function creditReadingWithProvenance(limits, provenance) {
+  const reading = { ...limits, provenance };
+  const authority = authorityByReading.get(limits);
+  if (authority) authorityByReading.set(reading, authority);
+  const retained = retainedWindowsByReading.get(limits);
+  if (retained) retainedWindowsByReading.set(reading, retained);
+  return reading;
+}
+
 // A slow sibling provider can hold an aggregate across a reset, an outage
 // deadline or an authoritative correction observed by a different selection.
 function currentCreditReading(limits, nowMs) {
-  const unavailable = authorityByReading.get(limits)?.unavailable;
+  const authority = authorityByReading.get(limits);
+  if (authority?.state.superseded) return { configured: false, daily_history: [] };
+  const unavailable = authority?.authorization.unavailable;
   if (unavailable) return unavailable;
   if (!limits?.configured) return limits;
   const retained = retainedWindowsByReading.get(limits);
@@ -485,6 +525,11 @@ function currentCreditReading(limits, nowMs) {
     } else if (previous) {
       oldestCachedAt = Math.min(oldestCachedAt, previous.capturedAt);
     }
+  }
+  const history = limits.daily_history;
+  if (history?.some((point) => authorityByHistoryPoint.get(point)?.invalidated)) {
+    current ??= { ...limits };
+    current.daily_history = history.filter((point) => !authorityByHistoryPoint.get(point)?.invalidated);
   }
   if (!current) return limits;
   if (Number.isFinite(oldestCachedAt)) {
@@ -509,4 +554,4 @@ function creditCacheExpiresAtMs(limits) {
   return expiry;
 }
 
-module.exports = { creditCacheExpiresAtMs, currentCreditReading, ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };
+module.exports = { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };

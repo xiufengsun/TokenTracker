@@ -41,7 +41,7 @@ const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQo
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
-const { creditCacheExpiresAtMs, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
@@ -4222,7 +4222,12 @@ function currentUsageLimits(data, injectedNowMs) {
   const nowMs = Number.isFinite(injectedNowMs) ? injectedNowMs : Date.now();
   const credits = currentCreditReading(data.customCredits, nowMs);
   if (credits === data.customCredits) return data;
-  return { ...data, customCredits: { ...credits, provenance: providerProvenance(credits, data.fetched_at, nowMs) } };
+  return {
+    ...data,
+    customCredits: credits.configured
+      ? { ...credits, provenance: providerProvenance(credits, data.fetched_at, nowMs) }
+      : credits,
+  };
 }
 
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
@@ -5452,7 +5457,12 @@ async function fetchUsageLimitsUncached({
     if (provider.configured === false && Object.keys(provider).length === 1) continue;
     // These states have no quota observation to timestamp.
     if (["not_applicable", "disabled", "not_installed", "unavailable"].includes(provider.limits_status)) continue;
-    provider.provenance = providerProvenance(provider, data.fetched_at, nowMs);
+    const provenance = providerProvenance(provider, data.fetched_at, nowMs);
+    if (providerName === "customCredits") {
+      data.customCredits = creditReadingWithProvenance(provider, provenance);
+      continue;
+    }
+    provider.provenance = provenance;
     // Qoder can rewrite a record while preserving an older window observation.
     if (provider.primary_window?.observed_at
       || provider.tertiary_window?.observed_at
