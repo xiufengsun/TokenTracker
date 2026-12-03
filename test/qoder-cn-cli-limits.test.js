@@ -13481,20 +13481,33 @@ test("a cached personal 0/0 does not expose its add-on to a new disk token (#120
   assert.notEqual(later.user_id, "user-a");
 });
 
-test("back-to-back getUsageLimits callers still persist when both start before identity resolves (#1200)", async (t) => {
+test("back-to-back getUsageLimits callers still persist when both start before identity resolves (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, { access_token: "disk-ignored" }, ".qoder");
   resetUsageLimitsCache({ invalidateInFlight: true });
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const fsp = require("node:fs/promises");
   const orig = fsp.readFile;
+  const authDir = path.join(home, ".qoder", ".auth");
+  const userPath = path.join(authDir, "user");
+  const machineIdPath = path.join(authDir, "machine_id");
+  const encryptedUser = fs.readFileSync(userPath, "utf8");
+  const machineId = fs.readFileSync(machineIdPath, "utf8");
   let releaseRead;
   const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  let ready;
+  const bothReading = new Promise((resolve) => { ready = resolve; });
+  let waiting = 0;
   fsp.readFile = async function (...args) {
-    if (String(args[0]).includes(`${path.sep}.qoder${path.sep}.auth${path.sep}`)) await readGate;
+    if (args[0] === userPath) {
+      if (++waiting === 2) ready();
+      await readGate;
+      return encryptedUser;
+    }
+    if (args[0] === machineIdPath) return machineId;
     return orig.apply(this, args);
   };
-  t.after(() => { fsp.readFile = orig; });
+  t.after(() => { fsp.readFile = orig; releaseRead(); });
   let usageCalls = 0;
   const fetchImpl = async (_url, options = {}) => {
     if (options.method === "POST") return response({ token: "job-c" });
@@ -13508,19 +13521,22 @@ test("back-to-back getUsageLimits callers still persist when both start before i
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-c" },
     hiddenProviders: hidden,
+    providerTimeoutMs: 1000,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
     fetchImpl,
   };
+  const joinsBefore = inFlightJoinCount();
   const first = getUsageLimits(opts);
   const second = getUsageLimits(opts);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await bothReading;
   releaseRead();
   const [fromFirst, fromSecond] = await Promise.all([first, second]);
   assert.equal(fromFirst.qoder?.primary_window?.limit_credits, 100);
   assert.equal(fromSecond.qoder?.primary_window?.limit_credits, 100);
   assert.equal(usageCalls, 1);
+  assert.equal(inFlightJoinCount() - joinsBefore, 1);
   resetUsageLimitsCache();
   const later = await getUsageLimits({
     ...opts,
