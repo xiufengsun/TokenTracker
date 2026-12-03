@@ -27,6 +27,10 @@ const LABELS = {
   "nav.aside_label": "Main navigation",
   "nav.nav_label": "Primary navigation",
   "shared.github.star": "Star",
+  "shared.github.starred": "Starred",
+  "shared.github.star_aria": "Star on GitHub",
+  "shared.github.starred_aria": "Starred on GitHub",
+  "shared.github.open_github": "Open GitHub",
 };
 
 vi.mock("../../lib/copy", () => ({

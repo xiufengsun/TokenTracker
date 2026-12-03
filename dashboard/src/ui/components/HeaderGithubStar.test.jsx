@@ -1,0 +1,272 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HeaderGithubStar } from "./HeaderGithubStar.jsx";
+import { clearLocalApiAuthToken, getLocalApiAuthHeaders } from "../../lib/local-api-auth";
+
+const LABELS = {
+  "shared.github.star": "Star",
+  "shared.github.starred": "Starred",
+  "shared.github.star_aria": "Star on GitHub",
+  "shared.github.starred_aria": "Starred on GitHub",
+  "shared.github.open_github": "Open GitHub",
+};
+
+vi.mock("../../lib/copy", () => ({
+  copy: (key) => LABELS[key] || key,
+}));
+
+vi.mock("../../lib/local-api-auth", () => ({
+  getLocalApiAuthHeaders: vi.fn(async () => ({ "x-tokentracker-local-auth": "local-token" })),
+  clearLocalApiAuthToken: vi.fn(),
+}));
+
+vi.mock("../../lib/native-bridge.js", () => ({
+  isNativeApp: () => false,
+}));
+
+describe("HeaderGithubStar", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn(() => ({ matches: false }));
+    vi.clearAllMocks();
+    vi.spyOn(window, "open").mockImplementation(() => ({ opener: window }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("stars directly via local API when local GitHub auth is available and opens repo on subsequent click", async () => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      if (url === "/api/github-star" && (!init.method || init.method === "GET")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            repo: "xiufengsun/TokenTracker",
+            starred: false,
+            count: 120,
+            canStar: true,
+          }),
+        };
+      }
+      if (url === "/api/github-star" && init.method === "POST") {
+        expect(init.headers["x-tokentracker-local-auth"]).toBe("local-token");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            ok: true,
+            repo: "xiufengsun/TokenTracker",
+            starred: true,
+            count: 121,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<HeaderGithubStar />);
+
+    const link = await screen.findByRole("link", { name: "Star on GitHub (120)" });
+    const firstClickAllowed = fireEvent.click(link);
+    expect(firstClickAllowed).toBe(false);
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Starred on GitHub (121)" })).toBeTruthy();
+    });
+    expect(screen.getByText("Starred")).toBeTruthy();
+    expect(window.open).not.toHaveBeenCalled();
+
+    // Once starred, clicking again should let the anchor navigate to GitHub.
+    const secondClickAllowed = fireEvent.click(screen.getByRole("link", { name: "Starred on GitHub (121)" }));
+    expect(secondClickAllowed).toBe(true);
+  });
+
+  it("falls back to opening GitHub and disables local star when repeated 401 authorization fails", async () => {
+    let postCalls = 0;
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      if (url === "/api/github-star" && (!init.method || init.method === "GET")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            repo: "xiufengsun/TokenTracker",
+            starred: false,
+            count: 88,
+            canStar: true,
+          }),
+        };
+      }
+      if (url === "/api/github-star" && init.method === "POST") {
+        postCalls += 1;
+        return {
+          ok: false,
+          status: 401,
+          headers: { get: () => "application/json" },
+          json: async () => ({ code: "unauthorized" }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<HeaderGithubStar />);
+
+    const link = await screen.findByRole("link", { name: "Star on GitHub (88)" });
+    fireEvent.click(link);
+
+    await waitFor(() => {
+      expect(window.open).toHaveBeenCalledWith("https://github.com/xiufengsun/TokenTracker", "_blank");
+    });
+    expect(clearLocalApiAuthToken).toHaveBeenCalledTimes(1);
+    expect(getLocalApiAuthHeaders).toHaveBeenCalledTimes(2);
+    expect(postCalls).toBe(2);
+
+    // Subsequent click falls through directly to the repository link without retrying POST.
+    const nextClickAllowed = fireEvent.click(screen.getByRole("link", { name: "Star on GitHub (88)" }));
+    expect(nextClickAllowed).toBe(true);
+    expect(postCalls).toBe(2);
+  });
+
+  it("exposes an explicit direct link when async fallback popup is blocked by the browser", async () => {
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      if (url === "/api/github-star" && (!init.method || init.method === "GET")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            repo: "xiufengsun/TokenTracker",
+            starred: false,
+            count: 77,
+            canStar: true,
+          }),
+        };
+      }
+      if (url === "/api/github-star" && init.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            ok: false,
+            starred: false,
+            reason: "request_failed",
+            fallbackUrl: "https://github.com/xiufengsun/TokenTracker",
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<HeaderGithubStar />);
+
+    const link = await screen.findByRole("link", { name: "Star on GitHub (77)" });
+    fireEvent.click(link);
+
+    const fallbackLink = await screen.findByRole("link", { name: "Open GitHub (77)" });
+    expect(screen.getByText("Open GitHub")).toBeTruthy();
+
+    // Clicking the fallback link lets the anchor open GitHub directly.
+    const directClickAllowed = fireEvent.click(fallbackLink);
+    expect(directClickAllowed).toBe(true);
+  });
+
+  it("does not let a slower status read overwrite a newer star broadcast in another control", async () => {
+    let resolveSlowGet;
+    let getCount = 0;
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      if (url === "/api/github-star" && (!init.method || init.method === "GET")) {
+        getCount += 1;
+        if (getCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            json: async () => ({
+              repo: "xiufengsun/TokenTracker",
+              starred: false,
+              count: 200,
+              canStar: true,
+            }),
+          };
+        }
+        return new Promise((resolve) => {
+          resolveSlowGet = () =>
+            resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => "application/json" },
+              json: async () => ({
+                repo: "xiufengsun/TokenTracker",
+                starred: false,
+                count: 200,
+                canStar: true,
+              }),
+            });
+        });
+      }
+      if (url === "/api/github-star" && init.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            ok: true,
+            repo: "xiufengsun/TokenTracker",
+            starred: true,
+            count: 201,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <div>
+        <HeaderGithubStar />
+        <HeaderGithubStar />
+      </div>,
+    );
+
+    const firstReady = await screen.findByRole("link", { name: "Star on GitHub (200)" });
+    fireEvent.click(firstReady);
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+    });
+
+    // Resolve the second instance's older GET response; it must not revert the Starred state.
+    resolveSlowGet();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+  });
+
+  it("falls back to GitHub public API when local API is unavailable", async () => {
+    const fetchMock = vi.fn(async (url) => {
+      if (url === "/api/github-star") {
+        return { ok: false, status: 404, headers: { get: () => "text/plain" }, json: async () => null };
+      }
+      if (url === "https://api.github.com/repos/xiufengsun/TokenTracker") {
+        return { ok: true, status: 200, json: async () => ({ stargazers_count: 345 }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<HeaderGithubStar />);
+
+    const link = await screen.findByRole("link", { name: "Star on GitHub (345)" });
+    const clickAllowed = fireEvent.click(link);
+    expect(clickAllowed).toBe(true);
+  });
+});

@@ -652,5 +652,9 @@
   "settings.local_data.error.too_many_devices": "가져오기 한도에 도달했습니다. 사용하지 않는 기기를 먼저 제거하세요.",
   "settings.local_data.error.unknown_device": "가져온 원본 기기가 더 이상 없습니다.",
   "settings.local_data.error.transfer_failed": "전송에 실패했습니다. 파일과 로컬 앱을 확인하고 다시 시도하세요.",
-  "settings.local_data.local_history_only": "오프라인 스냅샷에는 세션 기록이 없습니다. 컨텍스트 분석은 이 기기를 선택하세요. 프로젝트, 세션 및 성과 분석은 항상 이 기기의 기록만 사용합니다."
+  "settings.local_data.local_history_only": "오프라인 스냅샷에는 세션 기록이 없습니다. 컨텍스트 분석은 이 기기를 선택하세요. 프로젝트, 세션 및 성과 분석은 항상 이 기기의 기록만 사용합니다.",
+  "shared.github.starred": "스타됨",
+  "shared.github.star_aria": "GitHub에서 스타 추가",
+  "shared.github.starred_aria": "GitHub에서 스타됨",
+  "shared.github.open_github": "GitHub 열기"
 }
