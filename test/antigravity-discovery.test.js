@@ -102,6 +102,43 @@ describe("resolveT3Home", () => {
       path.join("/Users/demo", ".t3", T3_ANTIGRAVITY_REL),
     );
   });
+
+  it("falls back to T3 Code's own T3CODE_HOME, including ~ expansion", () => {
+    assert.equal(
+      resolveT3Home({ home: "/Users/demo", env: { T3CODE_HOME: "/opt/t3-state" } }),
+      path.resolve("/opt/t3-state"),
+    );
+    assert.equal(
+      resolveT3Home({ home: "/Users/demo", env: { T3CODE_HOME: "~/elsewhere/t3" } }),
+      path.resolve("/Users/demo", "elsewhere/t3"),
+    );
+    assert.equal(
+      resolveT3AntigravityParent({ home: "/Users/demo", env: { T3CODE_HOME: "/opt/t3-state" } }),
+      path.join(path.resolve("/opt/t3-state"), T3_ANTIGRAVITY_REL),
+    );
+  });
+
+  it("lets TOKENTRACKER_T3_HOME win over T3CODE_HOME, and a blank one fall through", () => {
+    assert.equal(
+      resolveT3Home({
+        home: "/Users/demo",
+        env: { TOKENTRACKER_T3_HOME: "/opt/tracker", T3CODE_HOME: "/opt/t3" },
+      }),
+      path.resolve("/opt/tracker"),
+    );
+    assert.equal(
+      resolveT3Home({
+        home: "/Users/demo",
+        env: { TOKENTRACKER_T3_HOME: "   ", T3CODE_HOME: "/opt/t3" },
+      }),
+      path.resolve("/opt/t3"),
+    );
+    // An empty T3CODE_HOME is not a location either.
+    assert.equal(
+      resolveT3Home({ home: "/Users/demo", env: { T3CODE_HOME: "" } }),
+      path.join("/Users/demo", ".t3"),
+    );
+  });
 });
 
 describe("discoverT3AntigravityBrainDirs", () => {
@@ -140,6 +177,41 @@ describe("discoverT3AntigravityBrainDirs", () => {
     assert.equal(result.reports[0].state, "absent");
     assert.equal(hostDiscoveryIncomplete(result.reports), false);
     assert.deepEqual(formatAntigravityHostStatus(result.reports), []);
+  });
+
+  it("finds the profiles wherever T3 Code itself was put, through T3CODE_HOME", async () => {
+    // T3 Code's install location is its own setting; ~/.t3 need not exist.
+    const home = await makeSandbox();
+    const elsewhere = await makeSandbox();
+    const found = await writeBrain(elsewhere, "profile-moved", "conv-1");
+
+    const result = await discoverT3AntigravityBrainDirs({ home, env: { T3CODE_HOME: elsewhere } });
+    assert.deepEqual(result.brainDirs, [found.brainDir]);
+    assert.equal(result.reports.length, 1);
+    assert.equal(result.reports[0].state, "ok");
+    assert.equal(result.reports[0].explicit, undefined);
+    assert.deepEqual(formatAntigravityHostStatus(result.reports), [`T3: ${path.dirname(found.brainDir)}`]);
+  });
+
+  it("names a T3 home that was set and is missing, and stays quiet about the default one", async () => {
+    const home = await makeSandbox();
+    const missing = path.join(home, "not-here");
+    for (const env of [{ T3CODE_HOME: missing }, { TOKENTRACKER_T3_HOME: missing }]) {
+      const result = await discoverT3AntigravityBrainDirs({ home, env });
+      assert.deepEqual(result.brainDirs, []);
+      assert.equal(result.reports[0].state, "absent");
+      // An empty status here would send the user looking where nothing is read.
+      assert.deepEqual(formatAntigravityHostStatus(result.reports), [
+        `T3 parent absent (${path.join(missing, T3_ANTIGRAVITY_REL)})`,
+      ]);
+    }
+    // An extra search parent is not the T3 home, set or not.
+    const extra = path.join(home, "extra-parent");
+    const result = await discoverT3AntigravityBrainDirs({ home, env: { T3CODE_HOME: missing }, parents: [extra] });
+    assert.deepEqual(
+      formatAntigravityHostStatus(result.reports),
+      [`T3 parent absent (${path.join(missing, T3_ANTIGRAVITY_REL)})`],
+    );
   });
 
   it("reports an empty parent that exists but has no readable profiles", async () => {

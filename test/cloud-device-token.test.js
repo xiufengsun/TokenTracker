@@ -5,7 +5,8 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { createCloudDeviceTokenStore } = require("../src/lib/cloud-device-token");
+const { bindCloudUploadOwner, createCloudDeviceTokenStore } = require("../src/lib/cloud-device-token");
+const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
 
 const binding = { userId: "account-a", baseUrl: "https://backend.test", machineId: "machine-a" };
 
@@ -14,6 +15,67 @@ async function fixture(t) {
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return { dir, file: path.join(dir, "cloud-device-token.json") };
 }
+
+test("official same-owner cutover preserves the complete cursor and throttle across restart", async (t) => {
+  const { dir } = await fixture(t);
+  const owner = path.join(dir, "cloud-upload-owner.json");
+  const state = path.join(dir, "queue.state.json");
+  const throttle = path.join(dir, "upload.throttle.json");
+  const prefix = '{"offset":123,"cloudBaselineOffset":123,"updatedAt":"before","note":"keep"}';
+  const cooldown = '{"serverNextAllowedAtMs":1796126400000}';
+  await fs.writeFile(owner, JSON.stringify({ ownerId: "A", baseUrl: DEFAULT_BASE_URL + "/" }));
+  await fs.writeFile(state, prefix);
+  await fs.writeFile(throttle, cooldown);
+  bindCloudUploadOwner(dir, "A", CLOUDFLARE_API_URL + "/");
+  bindCloudUploadOwner(dir, "A", CLOUDFLARE_API_URL);
+  assert.deepEqual(JSON.parse(await fs.readFile(owner)), { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+  assert.equal(await fs.readFile(state, "utf8"), prefix);
+  assert.equal(await fs.readFile(throttle, "utf8"), cooldown);
+});
+
+for (const [label, previous, next] of [
+  ["different account", { ownerId: "B", baseUrl: DEFAULT_BASE_URL }, CLOUDFLARE_API_URL],
+  ["different custom backend", { ownerId: "A", baseUrl: "https://one.test" }, "https://two.test"],
+  ["custom to official", { ownerId: "A", baseUrl: "https://one.test" }, CLOUDFLARE_API_URL],
+  ["official rollback", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL }, DEFAULT_BASE_URL],
+  ["malformed binding", { ownerId: "A", baseUrl: [DEFAULT_BASE_URL] }, CLOUDFLARE_API_URL],
+  ["unbound cursor", null, CLOUDFLARE_API_URL],
+]) {
+  test(`upload binding resets the cursor and clears throttle on ${label}`, async (t) => {
+    const { dir } = await fixture(t);
+    const owner = path.join(dir, "cloud-upload-owner.json");
+    const state = path.join(dir, "queue.state.json");
+    const throttle = path.join(dir, "upload.throttle.json");
+    if (previous) await fs.writeFile(owner, JSON.stringify(previous));
+    await fs.writeFile(state, '{"offset":100,"cloudBaselineOffset":100}');
+    await fs.writeFile(throttle, '{"lastSuccessMs":1}');
+    bindCloudUploadOwner(dir, "A", next);
+    const reset = JSON.parse(await fs.readFile(state));
+    assert.equal(reset.offset, 0);
+    assert.equal(Object.hasOwn(reset, "cloudBaselineOffset"), false);
+    assert.deepEqual(JSON.parse(await fs.readFile(owner)), { ownerId: "A", baseUrl: next });
+    await assert.rejects(fs.stat(throttle), { code: "ENOENT" });
+    await fs.writeFile(state, '{"offset":40}');
+    bindCloudUploadOwner(dir, "A", next);
+    assert.equal(await fs.readFile(state, "utf8"), '{"offset":40}', "rebind replays once");
+  });
+}
+
+test("CLI credentials without a user_id resume only their own checkpoint", async t => {
+  const { dir } = await fixture(t);
+  const owner = path.join(dir, "cloud-upload-owner.json");
+  const state = path.join(dir, "queue.state.json");
+  const bind = token => bindCloudUploadOwner(dir, null, DEFAULT_BASE_URL, { deviceToken: token });
+  bind("unknown-token-1");
+  assert.ok(!(await fs.readFile(owner, "utf8")).includes("unknown-token-1"));
+  await fs.writeFile(state, '{"offset":40,"cloudBaselineOffset":40}');
+  bind("unknown-token-1");
+  assert.deepEqual(JSON.parse(await fs.readFile(state)), { offset: 40, cloudBaselineOffset: 40 });
+  bind("unknown-token-2");
+  const reset = JSON.parse(await fs.readFile(state));
+  assert.equal(reset.offset, 0);
+  assert.equal(Object.hasOwn(reset, "cloudBaselineOffset"), false);
+});
 
 test("disk reuse requires the exact owner, API base and machine identity", async (t) => {
   const { dir, file } = await fixture(t);

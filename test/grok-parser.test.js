@@ -838,9 +838,10 @@ test("Grok v6 coverage migration retains prior snapshots and version when a log 
     assert.equal(JSON.stringify(queueOnly), queueOnlyBefore);
     const unavailable = structuredClone(cursors);
     unavailable.grok.sessionSnapshots["missing-old-session"] = { source: "turn_usage", totalTokens: 100 };
-    const unavailableBefore = JSON.stringify(unavailable);
-    await assert.rejects(parseGrokBuildIncremental({ sessions: [session], cursors: unavailable, queuePath }), /previously counted sessions are unavailable/);
-    assert.equal(JSON.stringify(unavailable), unavailableBefore);
+    const deferred = await parseGrokBuildIncremental({ sessions: [session], cursors: unavailable, queuePath });
+    assert.equal(deferred.historicalRebuildDeferred, true);
+    assert.equal(unavailable.grok.version, 5);
+    assert.equal(unavailable.grok.sessionSnapshots["missing-old-session"].totalTokens, 100);
     assert.equal(fs.readFileSync(queuePath, "utf8"), queued);
     await assert.rejects(parseGrokBuildIncremental({ sessions: [{ ...session, updatesPath: path.join(fixture.root, "missing.jsonl") }], cursors, queuePath }), /rebuild deferred/);
     assert.equal(JSON.stringify(cursors), before);
@@ -853,6 +854,73 @@ test("Grok v6 coverage migration retains prior snapshots and version when a log 
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
+
+test("Grok v5 sync counts new sessions with an archived predecessor and rebuilds once restored", async (t) => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-archived-repo-"));
+  writeGitOrigin(repoDir, "https://github.com/acme/grok-project.git");
+  const history = makeSession({
+    sessionId: "old-session",
+    cwd: repoDir,
+    turns: [{ usage: { inputTokens: 100, costUsd: 1 } }],
+  });
+  const incoming = makeSession({
+    sessionId: "new-session",
+    cwd: repoDir,
+    turns: [{ usage: { inputTokens: 23, costUsd: 0.25 } }],
+  });
+  t.after(() => {
+    for (const dir of [repoDir, history.root, incoming.root]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const queuePath = path.join(history.root, "queue.jsonl");
+  const projectQueuePath = path.join(history.root, "project.queue.jsonl");
+  const cursors = {};
+  const options = { cursors, queuePath, projectQueuePath };
+  const oldSession = resolveGrokBuildSessions(history.env)[0];
+  const newSession = resolveGrokBuildSessions(incoming.env)[0];
+  await parseGrokBuildIncremental({ ...options, sessions: [oldSession] });
+  cursors.grok.version = 5;
+  // Simulate v5 buckets with the legacy cost but no per-event cost evidence.
+  for (const buckets of [cursors.hourly.buckets, cursors.projectHourly.buckets]) {
+    for (const bucket of Object.values(buckets)) delete bucket.totals.cost_coverage;
+  }
+  for (const file of [queuePath, projectQueuePath]) {
+    fs.writeFileSync(file, readQueue(file).map(({ cost_coverage, ...row }) => JSON.stringify(row)).join("\n") + "\n");
+  }
+
+  const archiveDir = path.join(history.root, "archive");
+  fs.renameSync(history.sessionDir, archiveDir);
+  const first = await parseGrokBuildIncremental({ ...options, sessions: [newSession] });
+  assert.equal(first.historicalRebuildDeferred, true);
+  assert.equal(first.eventsAggregated, 1);
+  assert.equal(cursors.grok.version, 5);
+  assert.equal(cursors.grok.sessionSnapshots[history.sessionId].totalTokens, 100);
+  assert.equal(cursors.grok.projectSessionSnapshots[history.sessionId].totalTokens, 100);
+
+  for (const file of [queuePath, projectQueuePath]) {
+    const rows = readQueue(file);
+    assert.equal(rows[0].hour_start, rows.at(-1).hour_start);
+    assert.equal(rows.at(-1).total_tokens, 123);
+    assert.equal(rows.at(-1).total_cost_usd, 1.25);
+    assert.equal(rows.at(-1).cost_coverage, undefined);
+  }
+  const beforeRepeat = [queuePath, projectQueuePath].map((file) => fs.readFileSync(file, "utf8"));
+  const repeat = await parseGrokBuildIncremental({ ...options, sessions: [newSession] });
+  assert.equal(repeat.eventsAggregated, 0);
+  assert.deepEqual([queuePath, projectQueuePath].map((file) => fs.readFileSync(file, "utf8")), beforeRepeat);
+
+  fs.renameSync(archiveDir, history.sessionDir);
+  const rebuilt = await parseGrokBuildIncremental({ ...options, sessions: [oldSession, newSession] });
+  assert.equal(rebuilt.historicalRebuildDeferred, undefined);
+  assert.equal(cursors.grok.version, 6);
+  for (const file of [queuePath, projectQueuePath]) {
+    const row = readQueue(file).at(-1);
+    assert.equal(row.total_tokens, 123);
+    assert.equal(row.cost_coverage.reported_usd, 1.25);
+  }
+  const afterRebuild = [queuePath, projectQueuePath].map((file) => fs.readFileSync(file, "utf8"));
+  await parseGrokBuildIncremental({ ...options, sessions: [oldSession, newSession] });
+  assert.deepEqual([queuePath, projectQueuePath].map((file) => fs.readFileSync(file, "utf8")), afterRebuild);
+});
 
 test("Grok v6 coverage migration retains prior snapshots when a counted log is truncated", async () => {
   const fixture = makeSession({ turns: [

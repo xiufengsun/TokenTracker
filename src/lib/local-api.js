@@ -9,6 +9,7 @@ const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { createAsyncQueueReader } = require("./async-queue-reader");
+const { hasPendingHourlyRepairs, isSupersededHourlySnapshot } = require("./upload-queue");
 const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, dataBaseUrlFor, resolveRuntimeConfig, assertInsforgeRuntime, normalizeInstanceBaseUrl, clearDeviceIdentity, resetInstanceState } = require("./runtime-config");
 const {
   filterRowsByUsageScope,
@@ -358,7 +359,10 @@ function normalizeQueueRow(row) {
 const readQueueData = createAsyncQueueReader({
   label: "readQueueData",
   parseRow(row) {
-    if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
+    if (isSupersededHourlySnapshot(row)) {
+      delete row.kind;
+      delete row.superseded_hourly;
+    } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
     return {
       key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
       row: normalizeQueueRow(row),
@@ -1535,15 +1539,19 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (runtime.configurationError || (!fs.existsSync(runtimeConfigPath) && !fs.existsSync(qp))) return runtime;
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
-      const officialCutover = runtime.sessionMigrationFrom === DEFAULT_BASE_URL &&
-        (!instanceFingerprint || instanceFingerprint === fingerprintFor({
-          baseUrl: runtime.sessionMigrationFrom, anonKey: runtime.anonKey,
-        }));
+      // device-login can persist the new URL before the dashboard first sees it.
+      const officialCutover = runtime.baseUrl === CLOUDFLARE_API_URL &&
+        (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
+          : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
       if (!officialCutover && (instanceFingerprint || runtime.baseUrl !== DEFAULT_BASE_URL)) {
         clearRelayCookies("backend instance changed");
         _nativeAuthPending = false; _nativeAuthExpiry = 0;
-        resetInstanceState(path.dirname(qp));
-        if (trackerDataDir !== path.dirname(qp)) resetInstanceState(trackerDataDir);
+        // A CLI login can also precede the very first dashboard fingerprint.
+        // Clear unverified relay credentials and leave the checkpoint to sync.
+        const preserveUploadState = !instanceFingerprint && runtime.baseUrl === CLOUDFLARE_API_URL &&
+          config.deviceTokenBaseUrl === CLOUDFLARE_API_URL && Boolean(runtime.deviceToken && config.user_id);
+        resetInstanceState(path.dirname(qp), { preserveUploadState });
+        if (trackerDataDir !== path.dirname(qp)) resetInstanceState(trackerDataDir, { preserveUploadState });
         accountViewFailures.clear(); accountViewInFlight.clear();
         if (["deviceToken", "deviceId", "user_id"].some(key => config?.[key]) &&
             normalizeInstanceBaseUrl(config.deviceTokenBaseUrl) !== runtime.baseUrl) {
@@ -3071,15 +3079,6 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
               (extraEnv.TOKENTRACKER_CLOUD_DEVICE_ID && reset.deviceId !== extraEnv.TOKENTRACKER_CLOUD_DEVICE_ID))) {
             json(res, { ok: false, code: "cloud_usage_reset_owner_changed" }, 409); return true;
           }
-          const binding = JSON.stringify({ ownerId: localSyncDeviceTokenUserId, baseUrl: uploadBaseUrl });
-          const ownerPath = path.join(path.dirname(qp), "cloud-upload-owner.json");
-          let previous = "";
-          try { previous = fs.readFileSync(ownerPath, "utf8"); } catch { /* an unbound legacy cursor cannot prove its previous owner */ }
-          if (previous !== binding) {
-            fs.writeFileSync(path.join(path.dirname(qp), "queue.state.json"), JSON.stringify({ offset: 0, updatedAt: new Date().toISOString() }), { mode: 0o600 });
-            try { fs.unlinkSync(path.join(path.dirname(qp), "upload.throttle.json")); } catch { /* no cooldown yet */ }
-          }
-          fs.writeFileSync(ownerPath, binding, { mode: 0o600 });
         }
         const controller = new AbortController();
         if (extraEnv.TOKENTRACKER_DEVICE_TOKEN) activeCloudSyncs.add(controller);
@@ -3125,7 +3124,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           cloudAccess.uploaded = state.lastSuccessAttemptId === extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID &&
             Number(state.lastSuccessMs || 0) >= syncStartedAt;
           const queueState = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "queue.state.json"), "utf8"));
-          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0);
+          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0) ||
+            hasPendingHourlyRepairs(queueState);
         } catch { /* no upload has been attempted yet */ }
         json(res, { ok: true, ...result, ...cloudAccess });
       } catch (e) {
@@ -3634,6 +3634,42 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, result);
       } catch {
         json(res, { error: "Could not update the Cursor connection" }, 500);
+      }
+      return true;
+    }
+
+    if (p === "/functions/tokentracker-custom-credits-config") {
+      if (!isAuthorizedLocalMutation(req)) {
+        json(res, { error: "Unauthorized" }, 401);
+        return true;
+      }
+      const config = require("./custom-credits");
+      const options = { trackerDir: trackerDataDir };
+      const method = String(req.method || "GET").toUpperCase();
+      try {
+        if (method === "GET") {
+          json(res, config.publicConfig(config.readConfig(options)));
+          return true;
+        }
+        let result;
+        if (method === "PUT") {
+          let body;
+          try { body = await readJsonBody(req); } catch {
+            json(res, { error: "Invalid JSON body" }, 400);
+            return true;
+          }
+          result = config.saveConfig(options, body);
+        } else if (method === "DELETE") {
+          result = config.clearConfig(options);
+        } else {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        require("./usage-limits").resetUsageLimitsCache({ invalidateInFlight: true });
+        json(res, result);
+      } catch (error) {
+        if (error instanceof config.ConfigError) json(res, { error: error.message }, 400);
+        else json(res, { error: "Could not access custom credit settings." }, 500);
       }
       return true;
     }
@@ -4296,9 +4332,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           // cooldown) — an explicit user refresh should hit upstream.
           forceRefresh,
           devinEnabled,
+          // Legacy unauthenticated readers can still fetch public provider
+          // rows, but cannot read the custom gateway config or poll its API.
+          allowCustomCredits: localAuthorized,
           hiddenProviders,
         });
-        json(res, data);
+        const { publicUsageLimitsSnapshot } = require("./usage-limits");
+        json(res, publicUsageLimitsSnapshot(data));
       } catch (e) {
         json(res, { error: e?.message || "Unknown error" }, 500);
       }

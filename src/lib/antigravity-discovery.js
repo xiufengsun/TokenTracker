@@ -8,6 +8,9 @@
 //   ~/.t3/userdata/providers/antigravity/<profile-id>/antigravity-acp/brain
 //
 // TOKENTRACKER_T3_HOME relocates the T3 state directory (the `.t3` root).
+// T3 Code has a setting of its own for that directory, T3CODE_HOME, which is
+// read when TOKENTRACKER_T3_HOME is not set, so an installation that lives
+// somewhere else is found without a second setting (issue #1185).
 // Extra search parents can be passed in for a WSL T3 home or a non-default
 // host. Discovery never walks the rest of the filesystem.
 
@@ -35,10 +38,18 @@ function expandHome(value, home) {
   return path.isAbsolute(text) ? path.resolve(text) : path.resolve(home, text);
 }
 
+// The T3 state directory: this app's own setting first, so that it can
+// still point somewhere T3 Code itself does not, then T3 Code's.
 function resolveT3Home({ home = os.homedir(), env = process.env } = {}) {
-  const override = trimmed(env?.TOKENTRACKER_T3_HOME);
+  const override = trimmed(env?.TOKENTRACKER_T3_HOME) || trimmed(env?.T3CODE_HOME);
   if (override) return expandHome(override, home);
   return path.join(home, ".t3");
+}
+
+// Whether a T3 home was named rather than assumed. Only then is a missing one
+// worth a line in the status: most installations have no T3 Code at all.
+function t3HomeIsNamed(env = process.env) {
+  return Boolean(trimmed(env?.TOKENTRACKER_T3_HOME) || trimmed(env?.T3CODE_HOME));
 }
 
 function resolveT3AntigravityParent(options = {}) {
@@ -81,12 +92,15 @@ async function discoverT3AntigravityBrainDirs({
     searchParents.push(resolved);
   };
 
+  let t3Parent = null;
   if (platform !== "win32" || shouldProbeNative(env)) {
-    addParent(resolveT3AntigravityParent({ home, env }));
+    t3Parent = resolveT3AntigravityParent({ home, env });
+    addParent(t3Parent);
   }
   if (Array.isArray(parents)) {
     for (const parent of parents) addParent(parent);
   }
+  const namedHome = t3HomeIsNamed(env);
 
   const seenBrains = new Set();
   const brainDirs = [];
@@ -102,6 +116,9 @@ async function discoverT3AntigravityBrainDirs({
         state: err?.code === "ENOENT" ? "absent" : "unreadable",
         error: err?.code || err?.message || "error",
         brainDirs: [],
+        // Only the T3 home's own parent is marked: an extra search parent is
+        // spelled out in full by whoever passed it.
+        ...(namedHome && parent === t3Parent ? { explicit: true } : {}),
       });
       continue;
     }
@@ -179,7 +196,13 @@ function mergeAntigravityInventories(inventories, knownFiles = null) {
 function formatAntigravityHostStatus(reports) {
   const lines = [];
   for (const report of reports || []) {
-    if (report.state === "absent") continue;
+    if (report.state === "absent") {
+      // Nothing to say about a default directory that was never there. A T3
+      // home that was named and is missing is another matter: silence would
+      // send the user looking where nothing is being read.
+      if (report.explicit) lines.push(`T3 parent absent (${report.path})`);
+      continue;
+    }
     if (report.state === "unreadable") {
       lines.push(`T3 parent unreadable (${report.path}: ${report.error || "error"})`);
       continue;

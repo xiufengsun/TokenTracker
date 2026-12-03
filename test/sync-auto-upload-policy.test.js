@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { test } = require("node:test");
+const { bindCloudUploadOwner } = require("../src/lib/cloud-device-token");
 const { publicAnonFor, bindPublicInstance } = require("./helpers/public-instance-fixture");
 
 async function setup(t) {
@@ -31,6 +32,9 @@ async function setup(t) {
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await fs.rm(home, { recursive: true, force: true }); });
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   await bindPublicInstance(tracker, baseUrl, publicAnonFor("auto-policy"), { deviceToken: "fixture-token", deviceTokenBaseUrl: baseUrl });
+  // Bind before the first auto run so an unbound-cursor reset cannot
+  // clear a fixture cooldown written for the same token and base URL.
+  bindCloudUploadOwner(tracker, null, baseUrl, { deviceToken: "fixture-token" });
   const queue = path.join(tracker, "queue.jsonl");
   const row = (tokens) => ({ source: "fixture", model: "fixture-model", hour_start: "2026-10-01T00:00:00.000Z", input_tokens: tokens, output_tokens: 0, cached_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0, total_tokens: tokens, billable_total_tokens: tokens, total_cost_usd: 0, conversation_count: 1 });
   const append = async (record) => fs.appendFile(queue, `${JSON.stringify(record)}\n`);

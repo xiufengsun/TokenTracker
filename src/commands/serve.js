@@ -54,8 +54,12 @@ const STATIC_ASSET_EXTENSIONS = new Set([
   ".xml",
 ]);
 
-function buildPortInUseHint(port) {
-  return `Port ${port} is still in use after cleanup. Try: npx ${NPM_PACKAGE_NAME} serve --port ${port + 1}\n`;
+function buildPortInUseHint(port, { replace = true } = {}) {
+  const retryFlags = replace
+    ? `--port ${port + 1}`
+    : `--port ${port + 1} --no-replace`;
+  const suffix = replace ? "after cleanup" : "and --no-replace does not evict the listener";
+  return `Port ${port} is still in use ${suffix}. Try: npx ${NPM_PACKAGE_NAME} serve ${retryFlags}\n`;
 }
 
 function isPortUnavailableError(error) {
@@ -72,7 +76,7 @@ async function cmdServe(argv) {
   // An explicit port may already belong to this exact installation (for
   // example a duplicate CLI launch or a native wake/retry). Detect that before
   // init/sync/runtime repair so the duplicate is a true no-op.
-  if (opts.portExplicit && await isHealthySameInstallation(opts.port)) {
+  if (opts.portExplicit && opts.replace !== false && await isHealthySameInstallation(opts.port)) {
     writeHealthyDuplicateNotice(opts.port);
     return;
   }
@@ -182,14 +186,14 @@ async function cmdServe(argv) {
   try {
     port = await listenOnAvailablePort(server, opts.port, {
       allowFallback: !opts.portExplicit,
-      ensurePortFreeFn: opts.portExplicit ? ensurePortFree : null,
+      ensurePortFreeFn: opts.portExplicit && opts.replace !== false ? ensurePortFree : null,
       onRetry: (failedPort) => {
         process.stdout.write(`Port ${failedPort} unavailable, trying ${failedPort + 1}...\n`);
       },
     });
   } catch (e) {
     if (isPortUnavailableError(e)) {
-      process.stderr.write(buildPortInUseHint(opts.port));
+      process.stderr.write(buildPortInUseHint(opts.port, opts));
     } else {
       process.stderr.write(`Server error: ${e.message}\n`);
     }
@@ -330,7 +334,7 @@ function startNativeBackgroundSync({
     const child = cp.spawn(
       process.execPath,
       [path.join(__dirname, "..", "..", "bin", "tracker.js"), "sync", ...args],
-      { stdio: "ignore", windowsHide: true, env },
+      { stdio: ["ignore", "ignore", "inherit"], windowsHide: true, env },
     );
     child.unref();
     child.once("error", reject);
@@ -432,9 +436,28 @@ function parseServeScriptPath(command) {
   const value = String(command || "").replaceAll("\0", " ").trim();
   if (!value) return null;
 
-  const executable = /^\S+(?=\s)/.exec(value);
-  if (!executable || !NODE_EXECUTABLE_RE.test(executable[0])) return null;
-  const rest = value.slice(executable[0].length);
+  const firstToken = /^\S+(?=\s)/.exec(value)?.[0];
+  let executable = null;
+  // ps also removes quoting from the executable itself (TokenTracker Dev.app).
+  // Prefer the longest existing Node-file prefix: splitting at the first space
+  // loses the real executable, while blindly consuming through a later "node"
+  // argument could misidentify a non-Node process. Directories do not qualify.
+  const boundaries = [...value.matchAll(/\s+/g)];
+  for (let i = boundaries.length - 1; i >= 0; i--) {
+    const prefix = value.slice(0, boundaries[i].index);
+    const candidate = prefix.replace(/^(["'])(.*)\1$/, "$2");
+    if (!NODE_EXECUTABLE_RE.test(candidate)) continue;
+    try {
+      if (!fssync.statSync(candidate).isFile()) continue;
+      executable = prefix;
+      break;
+    } catch (_e) { /* Unreadable/missing prefixes are not an identity proof. */ }
+  }
+  // Retain bare `node` and the existing no-space command forms. Spaced paths
+  // have no such fallback: without a real file they remain unverified.
+  if (!executable && firstToken && NODE_EXECUTABLE_RE.test(firstToken)) executable = firstToken;
+  if (!executable) return null;
+  const rest = value.slice(executable.length);
 
   SERVE_BOUNDARY_RE.lastIndex = 0;
   for (let match = SERVE_BOUNDARY_RE.exec(rest); match; match = SERVE_BOUNDARY_RE.exec(rest)) {
@@ -765,6 +788,7 @@ function parseArgs(argv, env = process.env) {
     wslDefaultPort: !envPort && defaultPort === WSL_DEFAULT_PORT,
     open: !["macos", "windows", "linux"].includes(env.TOKENTRACKER_APP_SHELL),
     sync: true,
+    replace: true,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -779,6 +803,8 @@ function parseArgs(argv, env = process.env) {
       opts.open = false;
     } else if (arg === "--no-sync") {
       opts.sync = false;
+    } else if (arg === "--no-replace") {
+      opts.replace = false;
     }
   }
   return opts;

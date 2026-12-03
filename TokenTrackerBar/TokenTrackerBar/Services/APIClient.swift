@@ -10,6 +10,11 @@ struct UsageSummaryFetchResult {
     var source: UsageSummaryViewSource { accountSource.summaryViewSource }
 }
 
+struct IslandUsageSnapshot {
+    let today: UsageSummaryResponse
+    let total: TokenTotals
+}
+
 actor APIClient {
     static let shared = APIClient()
     private static let usageLimitsRequestTimeout: TimeInterval = 25
@@ -39,6 +44,22 @@ actor APIClient {
     }
 
     // MARK: - Public API
+
+    func fetchLocalIslandUsage() async throws -> IslandUsageSnapshot {
+        let range = DateHelpers.rangeForPeriod(.total)
+        // Both requests use the same local day. The daily response also carries the rolling windows.
+        let today = try await fetchLocalSummary(from: range.to, to: range.to)
+        try Task.checkCancellation()
+        let total = try await fetchLocalSummary(from: range.from, to: range.to)
+        return IslandUsageSnapshot(today: today, total: total.totals)
+    }
+
+    private func fetchLocalSummary(from: String, to: String) async throws -> UsageSummaryResponse {
+        try await fetch("/functions/tokentracker-usage-summary", queryItems: withTimeZoneQueryItems([
+            URLQueryItem(name: "from", value: from),
+            URLQueryItem(name: "to", value: to)
+        ]))
+    }
 
 	func fetchSummary(from: String, to: String) async throws -> UsageSummaryResponse {
         try await fetchSummaryWithSource(from: from, to: to).summary
@@ -104,13 +125,8 @@ actor APIClient {
 		]))
 	}
 
-    /// `devinEnabled` is the user's Settings provider selection. Only when it is
-    /// true does the request carry `devin=1` plus the local-auth header that
-    /// lets the server read the Devin CLI credentials; omitted means off.
-    /// `hiddenProviders` carries the visibility gate (#956): ids the server
-    /// must skip entirely — no upstream call, no credential read. Like the
-    /// Devin flag, an explicit list requires the local-auth header; omitted
-    /// means "fetch every configured provider" (the legacy behavior).
+    /// Local authentication enables explicitly configured custom credit gateways.
+    /// Devin also requires its selection flag; hidden providers skip upstream reads.
     func fetchUsageLimits(devinEnabled: Bool = false, hiddenProviders: [String] = []) async throws -> UsageLimitsResponse {
         var items: [URLQueryItem] = []
         if devinEnabled {
@@ -123,7 +139,7 @@ actor APIClient {
             "/functions/tokentracker-usage-limits",
             queryItems: items,
             requestTimeout: Self.usageLimitsRequestTimeout,
-            requiresLocalAuth: devinEnabled || !hiddenProviders.isEmpty
+            requiresLocalAuth: true
         )
     }
 
@@ -168,6 +184,7 @@ actor APIClient {
             return false
         }
     }
+
 
     // MARK: - Private Helpers
 

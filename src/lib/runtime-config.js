@@ -155,12 +155,16 @@ function clearDeviceIdentity(config) {
   return next;
 }
 
-function resetInstanceState(trackerDir) {
+function resetInstanceState(trackerDir, { preserveUploadState = false } = {}) {
   const fs = require("node:fs");
   const path = require("node:path");
   fs.mkdirSync(trackerDir, { recursive: true });
-  fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, updatedAt: new Date().toISOString() }), { mode: 0o600 });
-  for (const file of ["relay-cookies.json", "cloud-device-token.json", "cloud-upload-owner.json", "upload.throttle.json", "link_code_state.json"]) {
+  const files = ["relay-cookies.json", "cloud-device-token.json", "link_code_state.json"];
+  if (!preserveUploadState) {
+    fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, updatedAt: new Date().toISOString() }), { mode: 0o600 });
+    files.push("cloud-upload-owner.json", "upload.throttle.json");
+  }
+  for (const file of files) {
     try { fs.unlinkSync(path.join(trackerDir, file)); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }
