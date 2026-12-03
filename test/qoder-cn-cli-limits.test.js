@@ -18486,18 +18486,27 @@ test("a joiner does not keep a previous desktop user after disk moves mid-flight
   assert.notEqual(joined.qoder?.primary_window?.limit_credits, 100);
 });
 
-test("a stalled leftover credential read does not burn the provider budget when no PAT is set (#1200)", async (t) => {
+test("a stalled leftover credential read does not burn the provider budget when no PAT is set (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, { access_token: "personal-token" }, ".qoder");
   const fsp = require("node:fs/promises");
-  const orig = fsp.readFile;
-  fsp.readFile = async function (...args) {
-    if (String(args[0]).includes(`${path.sep}.qoder${path.sep}.auth${path.sep}user`)) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+  const userPath = path.join(home, ".qoder", ".auth", "user");
+  const encryptedUser = fs.readFileSync(userPath, "utf8");
+  const { access, readFile } = fsp;
+  let releaseRead;
+  const stalledRead = new Promise((resolve) => { releaseRead = resolve; });
+  t.after(releaseRead);
+  let readStarted = false;
+  t.mock.method(fsp, "access", async (...args) => {
+    if (args[0] !== userPath) return access(...args);
+  });
+  t.mock.method(fsp, "readFile", async (...args) => {
+    if (args[0] === userPath) {
+      readStarted = true;
+      await stalledRead;
+      return encryptedUser;
     }
-    return orig.apply(this, args);
-  };
-  t.after(() => { fsp.readFile = orig; });
-  const started = Date.now();
+    return readFile(...args);
+  });
   const result = await fetchQoderLimits({
     home, platform: "linux", env: {}, nowMs: Date.parse("2030-07-29T12:00:00.000Z"),
     providerTimeoutMs: 400,
@@ -18514,8 +18523,7 @@ test("a stalled leftover credential read does not burn the provider budget when 
     cliLimitsRequest: async () => { throw new Error("offline"); },
     fetchImpl: async () => { throw new Error("offline"); },
   });
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < 800, `credential retry burned the budget: ${elapsed}ms`);
+  assert.ok(readStarted, "the credential read must have started before the result returns");
   assert.equal(result.primary_window?.limit_credits, 100);
 });
 
