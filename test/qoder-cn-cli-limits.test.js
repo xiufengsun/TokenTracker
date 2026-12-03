@@ -8234,29 +8234,37 @@ test("a credential-read timeout does not reuse another account's aggregate (#120
   assert.notEqual(later.qoder?.primary_window?.limit_credits, 500);
 });
 
-test("a credential-read timeout still lets the provider read disk credentials (#1200)", async (t) => {
+test("a credential-read timeout still lets the provider read disk credentials (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, { access_token: "disk-token" }, ".qoder");
   resetUsageLimitsCache();
   t.after(() => resetUsageLimitsCache());
   const fsp = require("node:fs/promises");
-  const orig = fsp.readFile;
-  let delayedReads = 0;
-  fsp.readFile = async function (...args) {
-    const file = String(args[0]);
-    if (file.includes(`${path.sep}.qoder${path.sep}.auth${path.sep}user`)) {
-      delayedReads += 1;
-      if (delayedReads === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
+  const authDir = path.join(home, ".qoder", ".auth");
+  const userPath = path.join(authDir, "user");
+  const machineIdPath = path.join(authDir, "machine_id");
+  const encryptedUser = fs.readFileSync(userPath, "utf8");
+  const machineId = fs.readFileSync(machineIdPath, "utf8");
+  const { access, readFile } = fsp;
+  let releaseRead;
+  const stalledRead = new Promise((resolve) => { releaseRead = resolve; });
+  t.after(releaseRead);
+  let credentialReads = 0;
+  t.mock.method(fsp, "access", async (...args) => {
+    if (args[0] !== userPath) return access(...args);
+  });
+  t.mock.method(fsp, "readFile", async (...args) => {
+    if (args[0] === userPath) {
+      // Hold the aggregate lookup open until the provider has retried the read.
+      if (++credentialReads === 1) await stalledRead;
+      return encryptedUser;
     }
-    return orig.apply(this, args);
-  };
-  t.after(() => { fsp.readFile = orig; });
+    if (args[0] === machineIdPath) return machineId;
+    return readFile(...args);
+  });
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const result = await getUsageLimits({
     home, platform: "linux", env: {},
     hiddenProviders: hidden,
-    providerTimeoutMs: 40,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
@@ -8265,6 +8273,7 @@ test("a credential-read timeout still lets the provider read disk credentials (#
       qoderUsage: { userType: "personal_pro", userQuota: { total: 420, used: 0, remaining: 420, unit: "credits" } },
     }),
   });
+  assert.equal(credentialReads, 2);
   assert.notEqual(result.qoder?.configured, false);
   assert.equal(result.qoder?.primary_window?.limit_credits, 420);
 });
