@@ -31,22 +31,27 @@ function antigravityStatuslineExpiresAt(snapshot) {
   return Math.min(capturedAt === null ? Infinity : capturedAt + MAX_SNAPSHOT_AGE_MS, ...resets);
 }
 
-function recordAntigravityStatusline(payload, { nowMs = Date.now(), ...options } = {}) {
-  if (payload?.product !== "antigravity") return;
-  const record = { configured: true };
+function normalizeAntigravityQuota(quota, nowMs) {
+  const windows = {};
   for (const [id, field] of Object.entries(WINDOWS)) {
-    const bucket = payload.quota?.[id];
+    const bucket = quota?.[id];
     const remaining = bucket?.remaining_fraction;
     if (bucket?.disabled || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) continue;
     const resetAtMs = parseTimeMs(bucket.reset_time);
     if (resetAtMs !== null && resetAtMs <= nowMs) continue;
-    record[field] = {
+    windows[field] = {
       used_percent: Math.round((1 - remaining) * 10_000) / 100,
       reset_at: resetAtMs === null ? null : new Date(resetAtMs).toISOString(),
     };
   }
+  return Object.keys(windows).length > 0 ? windows : null;
+}
+
+function recordAntigravityStatusline(payload, { nowMs = Date.now(), ...options } = {}) {
+  if (payload?.product !== "antigravity") return;
+  const windows = normalizeAntigravityQuota(payload.quota, nowMs);
   // The official CLI can emit an empty quota object before sign-in completes.
-  cache.write(record, { ...options, nowMs });
+  if (windows) cache.write({ configured: true, ...windows }, { ...options, nowMs });
 }
 
 if (require.main === module) {
@@ -59,4 +64,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { antigravityStatuslineExpiresAt, readAntigravityStatusline: cache.read, recordAntigravityStatusline };
+module.exports = { antigravityStatuslineExpiresAt, normalizeAntigravityQuota, readAntigravityStatusline: cache.read, recordAntigravityStatusline };

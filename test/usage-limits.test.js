@@ -238,7 +238,7 @@ it("does not use Antigravity credentials, RPCs, or a previous quota cache", asyn
   });
 
   assert.deepEqual(calls, []);
-  assert.deepEqual(result.antigravity, { configured: false, limits_status: "disabled" });
+  assert.deepEqual(result.antigravity, { configured: false, limits_status: "not_installed" });
   assert.equal(fs.readFileSync(credentialPath, "utf8"), credential);
 });
 

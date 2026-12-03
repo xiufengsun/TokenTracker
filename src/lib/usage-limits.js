@@ -44,7 +44,8 @@ const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-li
 const { fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
-const { antigravityStatuslineExpiresAt, readAntigravityStatusline } = require("./antigravity-statusline");
+const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
+const { fetchAntigravityLimits } = require("./antigravity-cli-limits");
 const { resolveKimiProfile } = require("./kimi-profile");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const {
@@ -4652,7 +4653,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4676,6 +4677,13 @@ async function fetchUsageLimitsUncached({
     hiddenSet.has("gemini") ? hiddenSentinel : withProviderTimeout(fetchGeminiLimits({ home, env, fetchImpl: providerFetch, commandRunner }), "Gemini", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("kiro") ? hiddenSentinel : fetchKiroLimits({ commandRunner, now, platform, home }),
+    hiddenSet.has("antigravity") ? hiddenSentinel
+      : env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? { configured: false, limits_status: "disabled" }
+      : withAbortableProviderTimeout(
+          (signal) => fetchAntigravityLimits({ home, trackerDir, env, platform, commandRunner, signal, forceRefresh }),
+          "Antigravity",
+          providerTimeoutMs,
+        ).catch(() => ({ configured: false, limits_status: "unavailable" })),
     hiddenSet.has("copilot") ? hiddenSentinel : withProviderTimeout(fetchCopilotLimits({ home, env, fetchImpl: providerFetch, platform, securityRunner }), "GitHub Copilot", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({ home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs }), "Grok Build", providerTimeoutMs)
@@ -5367,11 +5375,7 @@ async function fetchUsageLimitsUncached({
     kimi: withPlanLabel(kimiWithCache, null, "Kimi"),
     gemini: withPlanLabel(geminiWithCache, geminiWithCache.account_plan, "Gemini"),
     kiro: withPlanLabel(kiroWithCache, kiroWithCache.plan_name, "Kiro"),
-    // Older desktop clients expect this field even when quota is unavailable.
-    antigravity: hiddenSet.has("antigravity")
-      ? { configured: false }
-      : ((env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? null : readAntigravityStatusline({ home, trackerDir }))
-        ?? { configured: false, limits_status: "disabled" }),
+    antigravity,
     copilot: withPlanLabel(copilotWithCache, copilotWithCache.plan_name, "Copilot"),
     // grok-limits already maps subscriptionTier to xAI's own product names
     // ("SuperGrok Heavy", "X Premium+", "API Key"). The shared normalization
@@ -5411,8 +5415,8 @@ async function fetchUsageLimitsUncached({
     // Devin) is metadata-free by contract — it was never fetched, so it must
     // not be aged into a "disk-cache"/stale provenance.
     if (provider.configured === false && Object.keys(provider).length === 1) continue;
-    // Disabled or inapplicable lookups have no quota observation to timestamp.
-    if (provider.limits_status === "not_applicable" || provider.limits_status === "disabled") continue;
+    // These states have no quota observation to timestamp.
+    if (["not_applicable", "disabled", "not_installed", "unavailable"].includes(provider.limits_status)) continue;
     const capturedAt = provider.primary_window?.observed_at
       || provider.tertiary_window?.observed_at
       || provider.secondary_window?.observed_at

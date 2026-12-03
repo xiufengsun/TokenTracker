@@ -1,6 +1,11 @@
 {
   "limits.antigravity.status.setup": "設定官方 CLI 額度顯示",
   "limits.antigravity.status.disabled": "自動查詢已關閉。可在 Antigravity CLI 中執行 /usage 查看額度。",
+  "limits.antigravity.status.not_installed": "未偵測到 Antigravity CLI。",
+  "limits.antigravity.status.powershell": "在 PowerShell 中執行。",
+  "limits.antigravity.status.command_unix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  "limits.antigravity.status.command_windows": "irm https://antigravity.google/cli/install.ps1 | iex",
+  "limits.antigravity.status.unavailable": "暫時無法取得額度。請檢查登入狀態或更新 Antigravity CLI。",
   "limits.cursor.connection.privacy": "登入憑據僅儲存在本機，不會上傳到 TokenTracker 伺服器。",
   "limits.cursor.connection.description": "Cursor 已加密本機登入資訊，請在官方頁面授權以讀取用量和額度。",
   "limits.cursor.connection.retry": "重試連接",

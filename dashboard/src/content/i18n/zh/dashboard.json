@@ -1,6 +1,11 @@
 {
   "limits.antigravity.status.setup": "配置官方 CLI 额度展示",
   "limits.antigravity.status.disabled": "自动查询已关闭。可在 Antigravity CLI 中运行 /usage 查看限额。",
+  "limits.antigravity.status.not_installed": "未检测到 Antigravity CLI。",
+  "limits.antigravity.status.powershell": "在 PowerShell 中运行。",
+  "limits.antigravity.status.command_unix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  "limits.antigravity.status.command_windows": "irm https://antigravity.google/cli/install.ps1 | iex",
+  "limits.antigravity.status.unavailable": "暂时无法获取额度。请检查登录状态或更新 Antigravity CLI。",
   "limits.cursor.connection.privacy": "登录凭据仅保存在本机，不会上传到 TokenTracker 服务器。",
   "limits.cursor.connection.description": "Cursor 已加密本地登录信息，请在官方页面授权以读取用量和额度。",
   "limits.cursor.connection.retry": "重试连接",

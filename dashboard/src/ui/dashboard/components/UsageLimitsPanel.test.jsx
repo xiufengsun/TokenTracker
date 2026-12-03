@@ -76,6 +76,54 @@ describe("UsageLimitsPanel", () => {
     expect(screen.queryByText("Not connected")).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["X11; Linux x86_64", "curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+    ["Windows NT 10.0; Win64", "irm https://antigravity.google/cli/install.ps1 | iex"],
+  ])("shows and copies the official Antigravity install command on %s", async (userAgent, command) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { userAgent, clipboard: { writeText } });
+    render(<UsageLimitsPanel order={["antigravity"]} antigravity={{ configured: false, limits_status: "not_installed" }} />);
+
+    await waitFor(() => expect(screen.getByText(/Antigravity CLI is not installed\./)).toBeVisible());
+    expect(screen.getByText(command)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copied" })).toBeVisible());
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(command);
+    expect(Boolean(screen.queryByText(/Run in PowerShell\./))).toBe(userAgent.startsWith("Windows"));
+  });
+
+  it("suggests checking sign-in or updates when the installed Antigravity CLI has no quota", async () => {
+    render(<UsageLimitsPanel order={["antigravity"]} antigravity={{ configured: false, limits_status: "unavailable" }} />);
+
+    await waitFor(() => expect(screen.getByText("Quota unavailable. Check your sign-in or update the Antigravity CLI.")).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
+  });
+
+  it("copies the Ark setup command without expanding its linked subscription", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { userAgent: "Macintosh", clipboard: { writeText } });
+    render(<UsageLimitsPanel order={["codingPlan"]} codingPlan={{ configured: false }}
+      subscriptions={[{
+        id: "s1",
+        provider: "codingPlan",
+        service: "Ark",
+        plan: "Coding Plan",
+        autoRenew: true,
+        nextBillingAt: new Date(Date.now() + 86400000).toISOString(),
+      }]}
+    />);
+
+    const button = screen.getByRole("button", { name: "Copy" });
+    const card = button.closest("[aria-expanded]");
+    expect(card).toHaveAttribute("aria-expanded", "false");
+    expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent("Copied"));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("arkcli auth login"));
+    expect(card).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("shows one row per WorkBuddy edition with plan and resource windows in Chinese", async () => {
     setCopyLocale(ZH_CN_LOCALE);
     render(<UsageLimitsPanel order={["workbuddy", "workbuddyAi"]}

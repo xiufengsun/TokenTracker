@@ -1,6 +1,9 @@
 {
   "limits.antigravity.status.setup": "Limits der offiziellen CLI anzeigen",
   "limits.antigravity.status.disabled": "Die automatische Abfrage ist deaktiviert. Mit /usage in der Antigravity-CLI kannst du deine Limits prüfen.",
+  "limits.antigravity.status.not_installed": "Die Antigravity-CLI ist nicht installiert.",
+  "limits.antigravity.status.powershell": "In PowerShell ausführen.",
+  "limits.antigravity.status.unavailable": "Limits nicht verfügbar. Prüfe deine Anmeldung oder aktualisiere die Antigravity-CLI.",
   "cloud.action.resume_order": "Zahlung fortsetzen",
   "cloud.restore.title": "Bestellung suchen",
   "cloud.restore.detail": "Gib deine Bestellnummer ein, um den Zahlungsstatus zu prüfen oder die Zahlung fortzusetzen.",

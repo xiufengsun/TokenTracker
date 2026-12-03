@@ -1,6 +1,9 @@
 {
   "limits.antigravity.status.setup": "公式 CLI の利用上限を表示",
   "limits.antigravity.status.disabled": "上限の自動取得は停止しています。Antigravity CLI の /usage で利用上限を確認できます。",
+  "limits.antigravity.status.not_installed": "Antigravity CLI がインストールされていません。",
+  "limits.antigravity.status.powershell": "PowerShell で実行してください。",
+  "limits.antigravity.status.unavailable": "利用上限を取得できません。ログイン状態を確認するか、Antigravity CLI を更新してください。",
   "cloud.action.resume_order": "支払いを続ける",
   "cloud.restore.title": "注文を探す",
   "cloud.restore.detail": "注文IDを入力して、支払い状況を確認するか支払いを続けてください。",
