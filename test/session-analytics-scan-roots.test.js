@@ -40,6 +40,25 @@ function tmpdir(t) {
   return dir;
 }
 
+test("macOS session discovery includes Cindy and CindyGlobal Codex histories", async (t) => {
+  const home = tmpdir(t);
+  const fixtures = [
+    ["Cindy", path.join("sessions", "2026", "07", "18"), "019f16bd-1111-7222-8333-444444444444"],
+    ["CindyGlobal", "archived_sessions", "019f16bd-2222-7333-8444-555555555555"],
+  ].map(([app, dir, id]) => {
+    const root = path.join(home, "Library", "Application Support", app, "codex-home", dir);
+    fs.mkdirSync(root, { recursive: true });
+    const file = path.join(root, `rollout-2026-07-18T00-00-00-${id}.jsonl`);
+    fs.writeFileSync(file, "");
+    return file;
+  });
+
+  const mac = await discoverSessionFiles(home, {}, { platform: "darwin", scanRootsConfig: null });
+  assert.deepEqual(mac.codex.flat().sort(), fixtures.sort());
+  const linux = await discoverSessionFiles(home, {}, { platform: "linux", scanRootsConfig: null });
+  assert.deepEqual(linux.codex.flat(), []);
+});
+
 test("providerRoots appends CLAUDE_CONFIG_DIR and deps.extraRoots, deduped against the native root", (t) => {
   const home = tmpdir(t);
   const native = path.join(home, ".claude");

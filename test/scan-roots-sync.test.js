@@ -175,6 +175,28 @@ test("configured Codex root: scanned, sharded by every producer, stable across C
   });
 });
 
+test("macOS Cindy Codex history syncs without configuration and is not counted twice after adding an explicit root", { skip: process.platform !== "darwin" }, async () => {
+  await withTempSyncEnv(async (home) => {
+    const cindy = path.join(home, "Library", "Application Support", "Cindy", "codex-home");
+    const rollout = await writeCodexRollout(cindy, "2026-06-30", "019f16bd-3333-7444-8555-666666666666", 75);
+    delete process.env.CODEX_HOME;
+    const forceV2 = { cursorStoreOptions: { forceV2: true } };
+
+    await cmdSync([], forceV2);
+    assert.equal(await latestTotals(home, "codex"), 75);
+    const store = await readV2Store(home);
+    assert.ok(rollout in store.shards["2026-06-30"]);
+
+    await writeConfig(home, { scanRoots: { codex: [cindy] } });
+    await cmdSync([], forceV2);
+    assert.equal(await latestTotals(home, "codex"), 75);
+
+    await writeConfig(home, {});
+    await cmdSync([], forceV2);
+    assert.equal(await latestTotals(home, "codex"), 75);
+  });
+});
+
 test("relative CODEX_HOME from a foreign cwd: discovery and cursor roots agree on one real root, no replay across cwd changes", async () => {
   await withTempSyncEnv(async (home) => {
     const realRoot = path.join(home, "profiles", "codex");

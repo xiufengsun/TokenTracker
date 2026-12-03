@@ -426,6 +426,8 @@ Supported providers for WSL auto-discovery and aggregation:
 
 ### Extra scan roots (multiple profiles, agent harnesses)
 
+On macOS, TokenTracker automatically finds Codex session logs in Cindy and CindyGlobal under `~/Library/Application Support/` and includes their usage in the Codex source.
+
 TokenTracker scans `~/.codex` and `~/.claude` (plus `CODEX_HOME` / `CLAUDE_CONFIG_DIR` when the syncing process has them set). If your sessions live somewhere else — a second profile, or an agent harness that gives Codex / Claude Code a private home — list those roots once in `~/.tokentracker/tracker/config.json` and every sync (hook-triggered, app background refresh, CLI) walks them:
 
 ```json
