@@ -107,7 +107,7 @@ const {
   resolveDeepaiCodeSessionFiles,
   parseDeepaiCodeIncremental,
   resolveFreePiSessionFiles,
-  freePiAgentDirCollision,
+  resolveFreePiInstalls,
   parseFreePiIncremental,
   resolveMinimaxCodeSessionFiles,
   parseMinimaxCodeIncremental,
@@ -2938,10 +2938,9 @@ async function cmdSync(argv, context = {}) {
     // Skip free-pi when pi/oh-my-pi/OmO resolve to the same agent dir (an explicit
     // PI_CODING_AGENT_DIR or TOKENTRACKER_*_AGENT_DIR can point them here), so the
     // same transcripts are never queued twice under two source labels.
-    const freePiCollidesWith = freePiAgentDirCollision(process.env);
-    const freePiFiles = !sourceAllowed("free-pi") || freePiCollidesWith
-      ? []
-      : mergeBothFileSources({ resolveFiles: resolveFreePiSessionFiles, env: process.env });
+    const freePiFiles = sourceAllowed("free-pi")
+      ? resolveFreePiSessionFiles(process.env, resolveFreePiInstalls(process.env, sourceAllowed))
+      : [];
     if (freePiFiles.length > 0) {
       if (progress?.enabled) {
         progress.start(`Parsing free-pi ${renderBar(0)} | buckets 0`);

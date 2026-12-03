@@ -17935,31 +17935,63 @@ function resolveFreePiAgentDir(env = process.env) {
   return freePiHome ? path.join(freePiHome, "agent") : null;
 }
 
-function resolveFreePiSessionFiles(env = process.env) {
-  return collectPiStyleSessionFiles(resolveFreePiAgentDir(env));
+// Compare the directory that is walked, including installs that symlink just
+// "sessions". A missing or inaccessible sessions directory cannot be claimed.
+function sessionsDirectoryIdentity(agentDir) {
+  if (!agentDir) return null;
+  try {
+    const dir = fssync.realpathSync.native(path.join(agentDir, "sessions"));
+    const stat = fssync.statSync(dir, { bigint: true });
+    if (!stat.isDirectory()) return null;
+    // Mount aliases may retain different real paths to the same directory.
+    return stat.dev && stat.ino ? `id:${stat.dev}:${stat.ino}` : dir;
+  } catch {
+    return null;
+  }
 }
 
-// Defense in depth for the no-double-count invariant, mirroring
-// piAgentDirCollidesWithOmp: free-pi's agent dir is reachable by the other
-// pi-family readers through their overrides. PI_CODING_AGENT_DIR is owned by pi
-// when ~/.pi exists and by oh-my-pi otherwise, and every reader also has an
-// explicit TOKENTRACKER_*_AGENT_DIR. Two readers resolving to one sessions dir
-// would queue the same transcripts under two source labels, so free-pi stands
-// down and the caller reports which provider owns the dir (pi keeps its dir when
-// it collides with omp, and free-pi is the newest reader, so it yields).
-function freePiAgentDirCollision(env = process.env) {
-  const freePiAgentDir = resolveFreePiAgentDir(env);
-  if (!freePiAgentDir) return null;
-  const target = path.resolve(freePiAgentDir);
-  const otherReaders = [
-    ["pi", resolvePiAgentDir(env)],
-    ["oh-my-pi", resolveOmpAgentDir(env)],
-    ["OmO", resolveOmoAgentDir(env)],
-  ];
-  for (const [label, agentDir] of otherReaders) {
-    if (agentDir && path.resolve(agentDir) === target) return label;
+function resolveFreePiInstalls(env = process.env, sourceAllowed = () => true) {
+  const selections = process.platform === "win32" && wsl.getWslMode(env) === "both"
+    ? ["native-only", "wsl-only"].map(mode => ({ ...env, TOKENTRACKER_WSL_MODE: mode }))
+    : [env];
+  const installs = new Map();
+  for (const selection of selections) {
+    const agentDir = resolveFreePiAgentDir(selection);
+    const sessions = sessionsDirectoryIdentity(agentDir);
+    if (sessions && !installs.has(sessions)) installs.set(sessions, agentDir);
   }
-  return null;
+
+  const agentDirs = [];
+  let collision = null;
+  if (!installs.size) return { agentDirs, collision };
+  // Match sync's reader gates before looking up ownership across installs.
+  // An explicit override in one environment can alias the other install.
+  const owners = new Map();
+  const readers = [
+    ["omp", "oh-my-pi", resolveOmpAgentDir],
+    ["pi", "pi", resolvePiAgentDir, piAgentDirCollidesWithOmp],
+    ["omo", "OmO", resolveOmoAgentDir, omoAgentDirCollidesWithOmp],
+  ];
+  for (const [source, label, resolveDir, skipped] of readers) {
+    if (!sourceAllowed(source) || skipped?.(env)) continue;
+    for (const selection of selections) {
+      const sessions = sessionsDirectoryIdentity(resolveDir(selection));
+      if (sessions && !owners.has(sessions)) owners.set(sessions, label);
+    }
+  }
+  for (const [sessions, agentDir] of installs) {
+    if (owners.has(sessions)) collision ??= owners.get(sessions);
+    else agentDirs.push(agentDir);
+  }
+  return { agentDirs, collision: agentDirs.length ? null : collision };
+}
+
+function freePiAgentDirCollision(env = process.env, sourceAllowed) {
+  return resolveFreePiInstalls(env, sourceAllowed).collision;
+}
+
+function resolveFreePiSessionFiles(env = process.env, installs = resolveFreePiInstalls(env)) {
+  return installs.agentDirs.flatMap(collectPiStyleSessionFiles);
 }
 
 async function parseFreePiIncremental(options = {}) {
@@ -27430,6 +27462,7 @@ module.exports = {
   resolveFreePiHome,
   resolveFreePiAgentDir,
   resolveFreePiSessionFiles,
+  resolveFreePiInstalls,
   freePiAgentDirCollision,
   parseFreePiIncremental,
   resolveMinimaxCodeHome,

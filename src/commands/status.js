@@ -73,9 +73,8 @@ const {
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
   resolveDeepaiCodeSessionFiles,
-  resolveFreePiAgentDir,
   resolveFreePiSessionFiles,
-  freePiAgentDirCollision,
+  resolveFreePiInstalls,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
   resolveReasonixHome,
@@ -554,12 +553,10 @@ async function cmdStatus(argv = []) {
   // free-pi (npx free-pi-cli) — passive scan only (no hooks). Reads the pi
   // session format from its own agent dir, so it never doubles pi's rows. Skip
   // when another pi-family reader resolves to that same dir.
-  const freePiCollidesWith = freePiAgentDirCollision(process.env);
-  const freePiAgentDir = resolveFreePiAgentDir(process.env);
-  const freePiSessionsDir = freePiAgentDir ? path.join(freePiAgentDir, "sessions") : null;
-  const freePiInstalled =
-    !freePiCollidesWith && Boolean(freePiSessionsDir) && fssync.existsSync(freePiSessionsDir);
-  const freePiFiles = freePiInstalled ? resolveFreePiSessionFiles(process.env) : [];
+  const freePiInstalls = resolveFreePiInstalls(process.env);
+  const freePiCollidesWith = freePiInstalls.collision;
+  const freePiInstalled = freePiInstalls.agentDirs.length > 0;
+  const freePiFiles = resolveFreePiSessionFiles(process.env, freePiInstalls);
 
   // Prime Agent — passive scan only (no hooks).
   const primeAgentDir = resolvePrimeAgentDir(process.env);

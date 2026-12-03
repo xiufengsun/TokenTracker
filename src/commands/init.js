@@ -73,8 +73,7 @@ const {
   resolveOmpAgentDir,
   resolvePiAgentDir,
   piAgentDirCollidesWithOmp,
-  resolveFreePiAgentDir,
-  freePiAgentDirCollision,
+  resolveFreePiInstalls,
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
   resolveMinimaxCodeSessionsDir,
@@ -854,15 +853,14 @@ async function applyIntegrationSetup({
   // It runs the pi coding agent against its own ~/.free-pi/agent root, so it
   // stands down when pi/oh-my-pi/OmO resolve to that same dir.
   {
-    const freePiAgentDir = resolveFreePiAgentDir(process.env);
-    const freePiCollision = freePiAgentDirCollision(process.env);
+    const { agentDirs, collision: freePiCollision } = resolveFreePiInstalls(process.env);
     if (freePiCollision) {
       summary.push({
         label: "free-pi",
         status: "skipped",
         detail: `Agent dir is also ${freePiCollision}'s (those sessions are counted once there)`,
       });
-    } else if (freePiAgentDir && fssync.existsSync(path.join(freePiAgentDir, "sessions"))) {
+    } else if (agentDirs.length) {
       summary.push({ label: "free-pi", status: "detected", detail: "Passive reader (no hook needed)" });
     }
   }
