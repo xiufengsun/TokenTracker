@@ -420,8 +420,12 @@ const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   "reasonix",
 ]);
 
-function warnProviderParseFailure(label, err, opts) {
-  if (opts?.auto) return;
+// `force` says it in an automatic run too. The desktop apps refresh through
+// `--auto`, and their server log keeps stderr, so a failure that would leave a
+// report inconclusive — Cursor's usage export, the one #1128 came from — is
+// said there as well.
+function warnProviderParseFailure(label, err, opts, { force = false } = {}) {
+  if (opts?.auto && !force) return;
   process.stderr.write(`${label} sync: ${err && err.message ? err.message : err}\n`);
 }
 
@@ -2297,7 +2301,22 @@ async function cmdSync(argv, context = {}) {
             cursorUsageFetcher({ cookie: cursorAuth.cookie }),
             cursorAuth.accessToken ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs }) : null,
           ]);
-          const records = csv.status === "fulfilled" ? parseCursorCsv(csv.value) : [];
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way — in the desktop apps' automatic
+          // refresh too, since that is where #1128 was reported from and its
+          // server log keeps stderr. It used to be passed over in silence
+          // whenever the Bot RPC delivered rows, and Cursor then looked like it
+          // tracked nothing on the Tokens tab while its Bot usage did show.
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts, { force: true });
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
+          }
           const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
           if (records.length || grokBotRecords.length) {
             if (progress?.enabled) {
@@ -2326,7 +2345,6 @@ async function cmdSync(argv, context = {}) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotSyncedThrough = untilMs;
           }
-          if (csv.status === "rejected" && !grokBotRecords.length) throw csv.reason;
         } catch (err) {
           if (!opts.auto) {
             process.stderr.write(`Cursor sync: ${err.message}\n`);
