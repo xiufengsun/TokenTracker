@@ -26036,6 +26036,8 @@ test("an implied teammate add-on does not invalidate a filtered aggregate hit (#
   resetUsageLimitsCache({ invalidateInFlight: true });
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const nowMs = Date.now();
+  // The seeded primary predates the first live poll even on a fast runner.
+  const seededAtMs = nowMs - 1_000;
   writeImpliedAddonLimitsCache({
     configured: true, error: null, plan_label: "teams", organization_quota: true,
     organization_id: "org-a",
@@ -26043,15 +26045,15 @@ test("an implied teammate add-on does not invalidate a filtered aggregate hit (#
     primary_window: {
       used_percent: 0, reset_at: "2031-12-22T16:00:00.000Z",
       used_credits: 0, limit_credits: 500, remaining_credits: 500, unit: "credits",
-      observed_at: new Date(nowMs).toISOString(),
+      observed_at: new Date(seededAtMs).toISOString(),
     },
     tertiary_window: {
       used_percent: 0, reset_at: "2031-12-22T16:00:00.000Z",
       used_credits: 0, limit_credits: 80, remaining_credits: 80, unit: "credits",
-      observed_at: new Date(nowMs).toISOString(),
+      observed_at: new Date(seededAtMs).toISOString(),
     },
     source: "provider-api",
-  }, { home, nowMs });
+  }, { home, nowMs: seededAtMs });
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   let providerAttempts = 0;
   const providers = {
