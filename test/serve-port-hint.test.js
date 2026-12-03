@@ -52,25 +52,28 @@ test("serve default startup falls through to the next available port", async (t)
     occupied = http.createServer((_req, res) => res.end("occupied"));
     await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
     occupiedPort = occupied.address().port;
-    if (occupiedPort < 65535 && await canBind(occupiedPort + 1)) {
+    if (occupiedPort < 65535) {
       break;
     }
     await closeServer(occupied);
     occupied = null;
     occupiedPort = null;
   }
-  assert.ok(occupied, "expected to find a free adjacent fallback port");
+  assert.ok(occupied, "expected a starting port with room to fall back");
   t.after(() => closeServer(occupied));
 
   const server = http.createServer((_req, res) => res.end("fallback"));
   t.after(() => closeServer(server));
 
+  const retriedPorts = [];
   const selectedPort = await listenOnAvailablePort(server, occupiedPort, {
     allowFallback: true,
-    maxAttempts: 3,
+    onRetry(port) { retriedPorts.push(port); },
   });
 
-  assert.equal(selectedPort, occupiedPort + 1);
+  assert.ok(selectedPort > occupiedPort);
+  assert.deepEqual(retriedPorts, Array.from({ length: selectedPort - occupiedPort }, (_, index) => occupiedPort + index));
+  assert.equal(server.address().port, selectedPort);
 });
 
 function closeServer(server) {
