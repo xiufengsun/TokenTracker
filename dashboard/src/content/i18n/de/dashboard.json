@@ -1,4 +1,6 @@
 {
+  "limits.antigravity.status.setup": "Limits der offiziellen CLI anzeigen",
+  "limits.antigravity.status.disabled": "Die automatische Abfrage ist deaktiviert. Mit /usage in der Antigravity-CLI kannst du deine Limits prüfen.",
   "cloud.action.resume_order": "Zahlung fortsetzen",
   "cloud.restore.title": "Bestellung suchen",
   "cloud.restore.detail": "Gib deine Bestellnummer ein, um den Zahlungsstatus zu prüfen oder die Zahlung fortzusetzen.",

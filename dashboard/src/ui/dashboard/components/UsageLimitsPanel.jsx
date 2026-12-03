@@ -1091,6 +1091,16 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
       <StatusLine>{copy("limits.claude.custom_backend")}</StatusLine>,
       expanded, onToggle, subscription, now, mode);
   }
+  if (id === "antigravity" && data?.limits_status === "disabled") {
+    return renderUnlinkedProvider(id,
+      <StatusLine>
+        {copy("limits.antigravity.status.disabled")}{" "}
+        <a className="underline" href="https://github.com/xiufengsun/TokenTracker/blob/main/docs/antigravity-limits.md" target="_blank" rel="noreferrer">
+          {copy("limits.antigravity.status.setup")}
+        </a>
+      </StatusLine>,
+      expanded, onToggle, subscription, now, mode);
+  }
   if (id === "customCredits" && !data?.configured && !subscription) return null;
   if (!data?.configured) {
     return renderUnlinkedProvider(

@@ -251,7 +251,7 @@
   "limits.reauth.badge": "需重新登入",
   "limits.reauth.tooltip": "登入已過期——在終端執行一次 `{{command}}` 重新登入，然後重新整理。",
   "limits.tooltip.antigravity_live": "即時額度，來自你的 Antigravity Google 帳號。",
-  "limits.tooltip.antigravity_cached": "快取的額度。會用本機 Antigravity 登入憑證重新整理，無需打開應用。",
+  "limits.tooltip.antigravity_cached": "來自官方 Antigravity CLI 的最近一次額度快照。",
   "limits.tooltip.qoder_cached": "快取的額度。啟動 Qoder 以重新整理。",
   "limits.bar.sub_one_percent": "<1",
   "limits.status.not_connected": "未連線",

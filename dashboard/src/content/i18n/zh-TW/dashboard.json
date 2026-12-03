@@ -1,4 +1,6 @@
 {
+  "limits.antigravity.status.setup": "設定官方 CLI 額度顯示",
+  "limits.antigravity.status.disabled": "自動查詢已關閉。可在 Antigravity CLI 中執行 /usage 查看額度。",
   "limits.cursor.connection.privacy": "登入憑據僅儲存在本機，不會上傳到 TokenTracker 伺服器。",
   "limits.cursor.connection.description": "Cursor 已加密本機登入資訊，請在官方頁面授權以讀取用量和額度。",
   "limits.cursor.connection.retry": "重試連接",

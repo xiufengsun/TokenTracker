@@ -227,7 +227,7 @@
   "limits.reauth.badge": "재로그인 필요",
   "limits.reauth.tooltip": "로그인이 만료되었습니다. 터미널에서 `{{command}}` 를 한 번 실행해 다시 로그인한 뒤 새로고침하세요.",
   "limits.tooltip.antigravity_live": "Antigravity Google 계정에서 가져온 실시간 제한입니다.",
-  "limits.tooltip.antigravity_cached": "캐시된 제한입니다. Antigravity 로그인 정보로 새로고침하며 앱을 열 필요는 없습니다.",
+  "limits.tooltip.antigravity_cached": "공식 Antigravity CLI에서 마지막으로 받은 한도입니다.",
   "limits.tooltip.qoder_cached": "캐시된 제한입니다. 업데이트하려면 Qoder를 실행하세요。",
   "limits.bar.sub_one_percent": "<1",
   "limits.status.not_connected": "연결되지 않음",

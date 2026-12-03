@@ -262,12 +262,33 @@ async function* claudeLines(filePath, start = 0, end = undefined) {
 }
 
 const TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"];
+
+// A backend part names its backend one of two ways. A Claude part names the
+// gateway a turn went through by its origin. A router agent's part (pi) names
+// the provider by the source the hourly queue gives it, "pi-anthropic" or
+// "pi-github-copilot", which is also what prices it (#1078).
+function backendPartIdentity(part) {
+  if (typeof part?.source === "string" && part.source) {
+    return { backend: typeof part.backend === "string" && part.backend ? part.backend : part.source, source: part.source };
+  }
+  return backendFromUrl(part?.backend_origin);
+}
+
+// The parts of a row that carry a pricing source. Only a router agent's do;
+// Claude's are read by hasUnknownBackendCost instead.
+function routedBackendParts(row) {
+  return Array.isArray(row?.backend_usage)
+    ? row.backend_usage.filter((part) => typeof part?.source === "string" && part.source)
+    : [];
+}
+
 function mergeBackendUsage(target, delta) {
   if (!Array.isArray(delta?.backend_usage)) return;
   target.backend_usage ||= [];
   for (const part of delta.backend_usage) {
-    const identity = backendFromUrl(part.backend_origin);
-    let row = target.backend_usage.find((r) => r.backend === identity.backend && r.backend_origin === identity.backend_origin);
+    const identity = backendPartIdentity(part);
+    let row = target.backend_usage.find((r) => r.backend === identity.backend
+      && r.backend_origin === identity.backend_origin && r.source === identity.source);
     if (!row) { row = { ...identity }; target.backend_usage.push(row); }
     for (const field of TOKEN_FIELDS) row[field] = (row[field] || 0) + (Number(part[field]) || 0);
   }
@@ -292,4 +313,4 @@ function readCustomBackend({ home, env = process.env }) {
   } catch { return { backend: "unknown" }; }
 }
 
-module.exports = { preserveLegacyClaudeGroups, preserveLegacyClaudePrefix, hashClaudeRange, claudeLines, backendFromUrl, captureClaudeBackend, createBackendResolver, mergeBackendUsage, hasUnknownBackendCost, readCustomBackend, TOKEN_FIELDS };
+module.exports = { preserveLegacyClaudeGroups, preserveLegacyClaudePrefix, hashClaudeRange, claudeLines, backendFromUrl, backendPartIdentity, captureClaudeBackend, createBackendResolver, mergeBackendUsage, hasUnknownBackendCost, routedBackendParts, readCustomBackend, TOKEN_FIELDS };
