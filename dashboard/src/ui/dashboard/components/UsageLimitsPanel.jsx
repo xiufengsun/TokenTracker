@@ -1058,12 +1058,12 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
 // fetch error). A linked subscription still belongs to this row: it is
 // user-entered data, so its badge/progress stay visible regardless of the
 // tool's own configuration state.
-function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED, actions = null) {
+function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED, { actions, name = limitProviderName(id) } = {}) {
   const hasSubscription = Boolean(subscription);
   return (
     <ToolGroup
       key={id}
-      name={limitProviderName(id)}
+      name={name}
       actions={actions}
       providerId={id}
       expandable={hasSubscription}
@@ -1148,6 +1148,8 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
       mode,
     );
   }
+  const baseName = limitProviderName(id);
+  const title = data.plan_label ? `${baseName} ${data.plan_label}` : baseName;
   if (data.error) {
     return renderUnlinkedProvider(
       id,
@@ -1170,12 +1172,10 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
       subscription,
       now,
       mode,
-      connectionActions,
+      { actions: connectionActions, name: id === "customCredits" ? title : baseName },
     );
   }
 
-  const baseName = limitProviderName(id);
-  const title = data.plan_label ? `${baseName} ${data.plan_label}` : baseName;
   let badge = null;
   // Reauth is more actionable than a cached/live freshness badge: the bars
   // will not move again until the user signs in, even if a disk snapshot

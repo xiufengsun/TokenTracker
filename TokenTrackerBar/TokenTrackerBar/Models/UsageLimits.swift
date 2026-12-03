@@ -141,7 +141,20 @@ enum UsageLimitsCache {
            fetchedAt.timeIntervalSince(now) > maximumFutureSkew {
             return nil
         }
-        return limits
+        return diskRecord(limits)
+    }
+
+    // Only the authenticated server can validate a fallback against the
+    // current gateway configuration, billing window and cache lifetime.
+    private static func diskRecord(_ limits: UsageLimitsResponse) -> UsageLimitsResponse {
+        guard let credits = limits.customCredits, credits.stale == true else { return limits }
+        var record = limits
+        record.customCredits = ThreeWindowLimits(
+            configured: credits.configured, error: credits.error, planLabel: credits.planLabel,
+            primaryWindow: nil, secondaryWindow: nil, tertiaryWindow: nil,
+            cachedAt: nil, stale: nil, partial: nil
+        )
+        return record
     }
 
     static func save(
@@ -150,17 +163,17 @@ enum UsageLimitsCache {
         devinSelected: Bool? = nil
     ) {
         let adjusted = devinSelected.map { limits.applyingDevinSelection($0) } ?? limits
-        // Opting out must remove persisted quota even when it was the only
-        // usable provider. Ordinary all-error refreshes still keep their cache.
-        if !adjusted.hasAnyProviderWithoutError {
-            let clearedGateway = adjusted.customCredits != nil
+        // A configured gateway can still show its status after restart, even
+        // when its first poll failed. Disconnecting removes its saved record.
+        if !adjusted.hasAnyProviderWithoutError && adjusted.customCredits?.configured != true {
+            let clearedGateway = adjusted.customCredits?.configured == false
                 && load(defaults: defaults)?.customCredits?.configured == true
             if devinSelected == false || clearedGateway {
                 defaults.removeObject(forKey: defaultsKey)
             }
             return
         }
-        guard let data = try? JSONEncoder().encode(adjusted) else { return }
+        guard let data = try? JSONEncoder().encode(diskRecord(adjusted)) else { return }
         defaults.set(data, forKey: defaultsKey)
     }
 
@@ -710,9 +723,10 @@ struct ThreeWindowLimits: Codable, Equatable {
     let tertiaryWindow: GenericLimitWindow?
     let cachedAt: String?
     let stale: Bool?
+    let partial: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case configured, error, stale
+        case configured, error, stale, partial
         case planLabel = "plan_label"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
@@ -854,6 +868,12 @@ extension UsageLimitsResponse {
             let title = window.derivedLimit == true ? Strings.derivedCreditPeriod(label) : label
             return (key, title, window)
         }
+    }
+
+    var customCreditStatus: String? {
+        guard let credits = customCredits, credits.configured else { return nil }
+        if customCreditWindows.isEmpty { return Strings.customCreditUsageUnavailable }
+        return credits.partial == true ? Strings.customCreditPeriodsUnavailable : nil
     }
 
     var hasAnyProviderWithoutError: Bool {

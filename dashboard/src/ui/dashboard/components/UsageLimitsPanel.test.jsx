@@ -1703,3 +1703,20 @@ it("shows the custom gateway's credit budgets, missing dates and billing sources
   expect(screen.getByRole("img", { name: /06-05/ })).toHaveAccessibleName(/no .*data/i);
   expect(screen.getAllByRole("img", { name: /^2026-/ })).toHaveLength(31);
 });
+
+it("keeps the named custom service visible through a gateway outage until it is disconnected", () => {
+  setCopyLocale(EN_LOCALE);
+  const service = { configured: true, plan_label: "Team gateway", primary_window: { used_percent: 25 } };
+  const panel = (data) => <UsageLimitsPanel customCredits={data} order={["customCredits"]} />;
+  const { rerender } = render(panel(service));
+  expect(screen.getByText(/Team gateway/)).toBeInTheDocument();
+  rerender(panel({ ...service, provenance: { source: "memory-cache", confidence: "observed", stale: true } }));
+  expect(screen.getByText(/Stale/)).toBeInTheDocument();
+  expect(screen.getByText("25%")).toBeInTheDocument();
+  rerender(panel({ configured: true, plan_label: "Team gateway", error: "Gateway unavailable" }));
+  expect(screen.getByText(/Team gateway/)).toBeInTheDocument();
+  expect(screen.getByText("Gateway unavailable")).toBeInTheDocument();
+  expect(screen.queryByText("25%")).not.toBeInTheDocument();
+  rerender(panel({ configured: false }));
+  expect(screen.queryByText(/Team gateway/)).not.toBeInTheDocument();
+});

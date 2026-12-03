@@ -41,7 +41,7 @@ const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQo
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
-const { fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, withoutRevokedCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
@@ -4141,7 +4141,11 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   const times = [];
   collectResetTimesMs(data, times);
   const upcoming = times.filter((t) => t > fetchedAtMs);
-  const ttlExpiry = Math.min(fetchedAtMs + CACHE_TTL_MS, antigravityStatuslineExpiresAt(data?.antigravity));
+  const ttlExpiry = Math.min(
+    fetchedAtMs + CACHE_TTL_MS,
+    antigravityStatuslineExpiresAt(data?.antigravity),
+    creditCacheExpiresAtMs(data?.customCredits),
+  );
   if (upcoming.length === 0) return ttlExpiry;
   return Math.min(ttlExpiry, Math.max(Math.min(...upcoming), fetchedAtMs + CACHE_MIN_TTL_MS));
 }
@@ -4300,7 +4304,7 @@ async function getUsageLimits(options = {}) {
       // account's memory entry without replacing that disk record.
       if (data && inFlightSelectionsAtStart.has(selection) && !diskSupersedes) {
         cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
-        return stripExpiredQoderUltimates(data);
+        return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
       }
       // If any visible edition's disk now belongs to a different account,
       // do not return that edition's stale memory just because another
@@ -4319,7 +4323,7 @@ async function getUsageLimits(options = {}) {
           })) {
             cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
           } else {
-            return stripExpiredQoderUltimates(data);
+            return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
           }
         }
       }
@@ -4361,7 +4365,7 @@ async function getUsageLimits(options = {}) {
           })) {
             cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
           } else {
-            return stripExpiredQoderUltimates(servedMerged);
+            return withoutRevokedCreditReading(stripExpiredQoderUltimates(servedMerged));
           }
         }
       }
@@ -4379,7 +4383,7 @@ async function getUsageLimits(options = {}) {
       // aggregate TTL; refetch so fetchQoderLimits can read auth/status.
       cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
     } else {
-      return stripExpiredQoderUltimates(cache.data);
+      return withoutRevokedCreditReading(stripExpiredQoderUltimates(cache.data));
     }
   }
   if (!requestInvalidated && !qoderIdentityUnresolved && inFlightBySelection[selection]) {
@@ -4426,7 +4430,7 @@ async function getUsageLimits(options = {}) {
         cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
         return getUsageLimits({ ...options, env });
       }
-      return stripExpiredQoderUltimates(data);
+      return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
     });
   }
   // Only a fetch that actually requests a Qoder edition may claim that
@@ -4513,7 +4517,7 @@ async function getUsageLimits(options = {}) {
     if (inFlightBySelection[selection] === promise) delete inFlightBySelection[selection];
   });
   if (!requestInvalidated) inFlightBySelection[selection] = promise;
-  return promise;
+  return withoutRevokedCreditReading(await promise);
 }
 
 /**
