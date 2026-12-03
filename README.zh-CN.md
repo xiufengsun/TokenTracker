@@ -2,7 +2,7 @@
 
 # Token Tracker
 
-[English](./README.md) · **简体中文** · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md)
+[English](./README.md) · **简体中文** · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md) · [Türkçe](./README.tr.md)
 
 ### 跨所有 CLI，看清你到底在 AI 上花了多少钱
 
@@ -96,7 +96,8 @@ brew install xiufengsun/tokentracker/tokentracker
 - 📊 **漂亮的 Dashboard** —— 用量趋势、按模型的成本分解、GitHub 风格活跃度热力图、按项目归因
 - 🖥️ **原生桌面 App** —— macOS 菜单栏（含桌面小组件）与 Windows 系统托盘，各自内嵌服务 + 原生 WebView Dashboard
 - 🎨 **4 种桌面小组件** —— 用量 / 热力图 / 热门模型 / 使用限额 直接钉桌面
-- 📈 **实时限额追踪** —— Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / Antigravity / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 的配额窗口；本地 provider App 暂时退出时保留 last-good 缓存
+- 📈 **实时限额追踪** —— Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 的配额窗口；本地 provider App 暂时退出时保留 last-good 缓存
+- **自定义额度服务** —— 在本地看板的「设置 → 用量与限额 → 自定义额度服务」中连接支持按模型用量接口的网关。看板和 macOS 灵动岛显示日、周、月 Credit 进度，展开看板卡片可看最近 31 天的已计价用量或分摊估算。
 - 🟢 **服务状态页** —— 直接汇总 8 家 provider 官方状态页的实时运行与事故状态
 - 💰 **成本引擎** —— 内置 70+ 模型定价表，精确到 USD
 - 🌐 **可选排行榜** —— 与全球开发者对比；列可拖拽排序，聚焦你关心的 provider（需登录参与）
@@ -304,7 +305,7 @@ TokenTracker 在本地处理你的用量数据。绝不收集或上传 prompt、
 | `TOKENTRACKER_GROK_HOME` | 覆盖 Grok Build 目录，供 Grok 集成和 Skills Manager 使用 | `~/.grok` |
 | `GROK_HOME` | 旧版 Grok Build 目录覆盖变量；未设置 `TOKENTRACKER_GROK_HOME` 时使用 | `~/.grok` |
 | `TOKENTRACKER_ANTIGRAVITY_HOME` | 强制指定 Antigravity Skills 目录（不设时自动检测 `~/.gemini/antigravity` 和 `~/.gemini/antigravity-ide`，同步会同时写入两者） | 自动 |
-| `TOKENTRACKER_T3_HOME` | 覆盖用于自动发现 Antigravity（`agy`）配置的 T3 Code 状态目录 | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | 覆盖用于自动发现 Antigravity（`agy`）配置的 T3 Code 状态目录。未设置时沿用 T3 Code 自己的 `T3CODE_HOME` | `~/.t3`，或 `$T3CODE_HOME` |
 
 ---
 
@@ -413,6 +414,29 @@ tokentracker uninstall
 
 </details>
 
+<details>
+<summary><b>公司 TLS 检查代理下，限额页显示 fetch failed</b></summary>
+
+<br/>
+
+macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。请退出并重新打开 TokenTracker 后生效。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
+
+该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。在 Node 22.19–22.x，或 Node 24.6 及以上（以及自行启动 CLI 时应用内置的 22.22.2）可用：
+
+```bash
+NODE_USE_SYSTEM_CA=1 tokentracker serve
+```
+
+在其他仍受支持的 Node 20+ 运行时（包括 Node 23 和 Node 24.0–24.5）上，改为指定已批准的 PEM 根证书：
+
+```bash
+NODE_EXTRA_CA_CERTS=/path/to/approved-root.pem tokentracker serve
+```
+
+如果外部服务器已经在运行，设置上述变量后需要重新启动它。不要关闭 TLS 校验（`NODE_TLS_REJECT_UNAUTHORIZED=0`）。
+
+</details>
+
 ### macOS App
 
 <details>
@@ -457,6 +481,21 @@ xattr -cr /Applications/TokenTracker.app
 - ❌ 不用：点 **不允许**，这两个 provider 会被静默跳过，其他一切正常
 
 授权一次即可记住。注意 ad-hoc 签名的版本每次升级后签名身份会变，所以每次升级都会重新弹一次。
+
+</details>
+
+<details>
+<summary><b>公司网络下限额页显示 fetch failed</b></summary>
+
+<br/>
+
+如果同一台 Mac 上 `curl` 正常，但应用限额页报 `fetch failed` 或 `SELF_SIGNED_CERT_IN_CHAIN`，通常是公司 TLS 检查的根证书已在钥匙串中受信任，而内置 Node 仍只用自带证书库。
+
+1. 打开 TokenTracker 菜单，开启 **使用系统证书**（默认关闭）。
+2. 阅读确认说明：证书和主机名校验仍然开启，但已信任的检查代理可以读取它拦截到的服务商凭据和响应。
+3. 确认后请退出并重新打开 TokenTracker。
+
+独立 CLI 的做法见本节的 [CLI](#cli)（`NODE_USE_SYSTEM_CA=1` 或 `NODE_EXTRA_CA_CERTS`）。
 
 </details>
 

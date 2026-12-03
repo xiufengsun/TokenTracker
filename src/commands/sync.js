@@ -177,7 +177,12 @@ const {
   recordUploadSuccess,
   parseRetryAfterMs,
 } = require("../lib/upload-throttle");
-const { compactPendingQueue, iterateQueueLines, sessionSnapshotMs } = require("../lib/upload-queue");
+const {
+  compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
+  prepareRecentFirstQueue, queueFileIdentity,
+  hourlyUploadIdentity, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, withQueueFile,
+} = require("../lib/upload-queue");
 const AUTO_UPLOAD_CONFIG = {
   intervalMs: 15 * 60_000,
   batchSize: 200,
@@ -215,7 +220,7 @@ const {
   scanRootDirState,
 } = require("../lib/scan-roots");
 const { resolveRuntimeConfig, dataBaseUrlFor, isLegacyInsforgeBaseUrl, DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../lib/runtime-config");
-const { resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
+const { bindCloudUploadOwner, resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
 
 function formatSyncUploadSummaryLine({ runtimeDeviceToken, uploadResult, tokenPresentOnDisk }) {
   if (runtimeDeviceToken) {
@@ -415,8 +420,12 @@ const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   "reasonix",
 ]);
 
-function warnProviderParseFailure(label, err, opts) {
-  if (opts?.auto) return;
+// `force` says it in an automatic run too. The desktop apps refresh through
+// `--auto`, and their server log keeps stderr, so a failure that would leave a
+// report inconclusive — Cursor's usage export, the one #1128 came from — is
+// said there as well.
+function warnProviderParseFailure(label, err, opts, { force = false } = {}) {
+  if (opts?.auto && !force) return;
   process.stderr.write(`${label} sync: ${err && err.message ? err.message : err}\n`);
 }
 
@@ -648,23 +657,6 @@ async function cmdSync(argv, context = {}) {
     // Ingest is a whole-row upsert per bucket key, making replay idempotent.
     if (config && isLegacyInsforgeBaseUrl(config.baseUrl) &&
         !Object.hasOwn(process.env, "TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN")) {
-      const priorQueueState = (await readJson(queueStatePath)) || {};
-      // Prepare the replay exactly once. The note survives successful batches,
-      // so retryable failures retain both their committed offset and backoff
-      // instead of restarting history and hammering the backend on every hook.
-      if (priorQueueState.note !== LEGACY_BASE_URL_MIGRATION_NOTE) {
-        await writeJson(queueStatePath, {
-          ...priorQueueState,
-          offset: 0,
-          updatedAt: new Date().toISOString(),
-          note: LEGACY_BASE_URL_MIGRATION_NOTE,
-        });
-        try {
-          await fs.unlink(uploadThrottlePath);
-        } catch (error) {
-          if (error?.code !== "ENOENT") throw error;
-        }
-      }
       const replacementDeviceToken =
         typeof process.env.TOKENTRACKER_DEVICE_TOKEN === "string"
           ? process.env.TOKENTRACKER_DEVICE_TOKEN.trim()
@@ -708,8 +700,6 @@ async function cmdSync(argv, context = {}) {
         : {}),
     });
     const cursors = cursorStore.cursors;
-    const uploadThrottle = normalizeUploadState(await readJson(uploadThrottlePath));
-    let uploadThrottleState = uploadThrottle;
     let grokHookSignal = null;
     let grokHookSignalPath = null;
     for (const candidate of [grokSignalPath, legacyGrokSignalPath]) {
@@ -1239,6 +1229,49 @@ async function cmdSync(argv, context = {}) {
         });
       }
     }
+    // ── OmO (passive ~/.omo/agent/sessions/**/*.jsonl reader) ──
+    // Same session format as oh-my-pi, but a separate install root, cursor
+    // namespace and source label, so the two never shadow each other.
+    // Ingest OmO before Claude so matching offsets only advance for usage that
+    // OmO actually queued, including during the Claude SDK history repair.
+    let omoParseFailed = false;
+    let omoResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    // Skip OmO when its agent dir resolves to the same path as omp's, so an
+    // explicit TOKENTRACKER_OMO_AGENT_DIR pointing at ~/.omp/agent cannot
+    // double-count the same transcripts under two source labels.
+    const omoCollidesWithOmp = omoAgentDirCollidesWithOmp(process.env);
+    const omoFiles = !sourceAllowed("omo") || omoCollidesWithOmp
+      ? []
+      : mergeBothFileSources({ resolveFiles: resolveOmoSessionFiles, env: process.env });
+    const omoSubagentFiles = !sourceAllowed("omo") || omoCollidesWithOmp
+      ? []
+      : mergeBothFileSources({ resolveFiles: resolveOmoSubagentFiles, env: process.env });
+    if (omoFiles.length > 0 || omoSubagentFiles.length > 0) {
+      if (progress?.enabled) {
+        progress.start(`Parsing OmO ${renderBar(0)} | buckets 0`);
+      }
+      try {
+        omoResult = await parseOmoIncremental({
+          sessionFiles: omoFiles,
+          subagentFiles: omoSubagentFiles,
+          cursors,
+          queuePath,
+          projectQueuePath,
+          env: process.env,
+          onProgress: (p) => {
+            if (!progress?.enabled) return;
+            const pct = p.total > 0 ? p.index / p.total : 1;
+            progress.update(
+              `Parsing OmO ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(p.total)} files | buckets ${formatNumber(p.bucketsQueued)}`,
+            );
+          },
+        });
+      } catch (err) {
+        omoParseFailed = true;
+        warnProviderParseFailure("OmO", err, opts);
+      }
+    }
+
     let claudeResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (claudeFiles.length > 0) {
       if (progress?.enabled) {
@@ -1262,7 +1295,13 @@ async function cmdSync(argv, context = {}) {
             );
           },
           source: "claude",
+          recoverSkippedSdkUsage: isFullSourceScan && !omoParseFailed,
         });
+        if (!opts.auto && claudeResult.sdkRecoveryDeferred > 0) {
+          process.stderr.write(
+            `Claude SDK history: left ${claudeResult.sdkRecoveryDeferred} ambiguous transcript records unchanged to avoid counting prior usage twice.\n`,
+          );
+        }
       } catch (err) {
         warnProviderParseFailure("Claude", err, opts);
       }
@@ -2262,7 +2301,22 @@ async function cmdSync(argv, context = {}) {
             cursorUsageFetcher({ cookie: cursorAuth.cookie }),
             cursorAuth.accessToken ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs }) : null,
           ]);
-          const records = csv.status === "fulfilled" ? parseCursorCsv(csv.value) : [];
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way — in the desktop apps' automatic
+          // refresh too, since that is where #1128 was reported from and its
+          // server log keeps stderr. It used to be passed over in silence
+          // whenever the Bot RPC delivered rows, and Cursor then looked like it
+          // tracked nothing on the Tokens tab while its Bot usage did show.
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts, { force: true });
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
+          }
           const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
           if (records.length || grokBotRecords.length) {
             if (progress?.enabled) {
@@ -2291,7 +2345,6 @@ async function cmdSync(argv, context = {}) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotSyncedThrough = untilMs;
           }
-          if (csv.status === "rejected" && !grokBotRecords.length) throw csv.reason;
         } catch (err) {
           if (!opts.auto) {
             process.stderr.write(`Cursor sync: ${err.message}\n`);
@@ -2842,45 +2895,6 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    // ── OmO (passive ~/.omo/agent/sessions/**/*.jsonl reader) ──
-    // Same session format as oh-my-pi, but a separate install root, cursor
-    // namespace and source label, so the two never shadow each other.
-    let omoResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-    // Skip OmO when its agent dir resolves to the same path as omp's, so an
-    // explicit TOKENTRACKER_OMO_AGENT_DIR pointing at ~/.omp/agent cannot
-    // double-count the same transcripts under two source labels.
-    const omoCollidesWithOmp = omoAgentDirCollidesWithOmp(process.env);
-    const omoFiles = !sourceAllowed("omo") || omoCollidesWithOmp
-      ? []
-      : mergeBothFileSources({ resolveFiles: resolveOmoSessionFiles, env: process.env });
-    const omoSubagentFiles = !sourceAllowed("omo") || omoCollidesWithOmp
-      ? []
-      : mergeBothFileSources({ resolveFiles: resolveOmoSubagentFiles, env: process.env });
-    if (omoFiles.length > 0 || omoSubagentFiles.length > 0) {
-      if (progress?.enabled) {
-        progress.start(`Parsing OmO ${renderBar(0)} | buckets 0`);
-      }
-      try {
-        omoResult = await parseOmoIncremental({
-          sessionFiles: omoFiles,
-          subagentFiles: omoSubagentFiles,
-          cursors,
-          queuePath,
-          projectQueuePath,
-          env: process.env,
-          onProgress: (p) => {
-            if (!progress?.enabled) return;
-            const pct = p.total > 0 ? p.index / p.total : 1;
-            progress.update(
-              `Parsing OmO ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(p.total)} files | buckets ${formatNumber(p.bucketsQueued)}`,
-            );
-          },
-        });
-      } catch (err) {
-        warnProviderParseFailure("OmO", err, opts);
-      }
-    }
-
     // ── pi (@mariozechner/pi-coding-agent) — passive ~/.pi/agent/sessions/**/*.jsonl reader ──
     // Skip pi parse if its agent dir resolves to the same path as omp's. This
     // prevents double-counting when explicit overrides (TOKENTRACKER_OMP_AGENT_DIR /
@@ -3139,6 +3153,9 @@ async function cmdSync(argv, context = {}) {
         });
       } catch (err) {
         warnProviderParseFailure("Grok Build", err, opts);
+      }
+      if (grokScanResult.historicalRebuildDeferred) {
+        warnProviderParseFailure("Grok Build", "Historical rebuild is pending because some previously counted logs are unavailable. New usage can still sync.", opts);
       }
       grokResult = {
         recordsProcessed: grokResult.recordsProcessed + grokScanResult.recordsProcessed,
@@ -3638,7 +3655,9 @@ async function cmdSync(argv, context = {}) {
     }
     if (cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction) {
       const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0), minPendingBytes: 0 });
+      // A recent-first drain may follow. Keep its earliest eligible slot
+      // when a Kimi correction or a retained watermark discards a snapshot.
+      await compactQueuePreservingRepairs(queuePath, queueStatePath, state, { minPendingBytes: 0, preserveFirstUploadSlot: true });
       cursors.migrations[KIMI_MODEL_REPAIR_KEY].pendingCompaction = false;
       await cursorStore.commit(cursors);
     }
@@ -3676,16 +3695,55 @@ async function cmdSync(argv, context = {}) {
       : resolvedRuntime;
     cloudResetRuntime = runtime;
 
+    const uploadEnabled = runtime.deviceToken && runtime.baseUrl &&
+      (!isBackgroundLightweightSync || opts.publishAccount) && canUpload();
+    const configuredToken = legacyBaseUrlMigration?.previousDeviceToken ??
+      (runtime.sources.deviceToken === "config" ? runtime.deviceToken : null);
+    const bindToken = (deviceToken) => {
+      // A replacement token from the environment has no claim to the saved
+      // CLI login's user_id. The legacy migration may try both credentials.
+      let ownerId;
+      if (process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN) {
+        ownerId = process.env.TOKENTRACKER_CLOUD_OWNER_ID;
+      } else if (deviceToken === configuredToken) {
+        ownerId = config.user_id;
+      }
+      return bindCloudUploadOwner(trackerDir, ownerId, runtime.baseUrl, {
+        deviceToken, resetNote: legacyBaseUrlMigration ? LEGACY_BASE_URL_MIGRATION_NOTE : undefined,
+      });
+    };
+    const uploadBinding = uploadEnabled ? bindToken(runtime.deviceToken) : null;
+    if (legacyBaseUrlMigration) {
+      const priorQueueState = (await readJson(queueStatePath)) || {};
+      // Prepare the replay exactly once. The note survives successful batches,
+      // so retryable failures retain both their committed offset and backoff
+      // instead of restarting history and hammering the backend on every hook.
+      if (priorQueueState.note !== LEGACY_BASE_URL_MIGRATION_NOTE) {
+        await writeJson(queueStatePath, {
+          ...priorQueueState,
+          offset: 0,
+          updatedAt: new Date().toISOString(),
+          note: LEGACY_BASE_URL_MIGRATION_NOTE,
+        });
+        try {
+          await fs.unlink(uploadThrottlePath);
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+      }
+    }
+    let uploadThrottleState = normalizeUploadState(await readJson(uploadThrottlePath));
     let uploadResult = { inserted: 0, skipped: 0 };
     let uploadAttempted = false;
     let autoUploadDecision = null;
 
-    if (canUpload() && (opts.auto || opts.publishAccount) && runtime.deviceToken && runtime.baseUrl &&
-        (!isBackgroundLightweightSync || opts.publishAccount)) {
-      const uploadStateBefore = (await readJson(queueStatePath)) || { offset: 0 };
+    const uploadStateBefore = uploadEnabled ? (await readJson(queueStatePath)) || { offset: 0 } : null;
+    if (uploadEnabled && (opts.auto || opts.publishAccount)) {
       const queueSizeBefore = await safeStatSize(queuePath);
+      // An undiscovered legacy prefix may need a repair even at EOF. Defer
+      // discovery until the window opens so a cooldown preserves its cursor.
       const pendingBytesBefore = Math.max(
-        0,
+        hasPendingHourlyRepairs(uploadStateBefore) ? 1 : 0,
         queueSizeBefore - Number(uploadStateBefore.offset || 0),
       );
       // Automatic producers honor success and failure deadlines. A verified
@@ -3712,20 +3770,34 @@ async function cmdSync(argv, context = {}) {
         config: AUTO_UPLOAD_CONFIG,
       });
       if (opts.drain && autoUploadDecision.reason === "throttled") {
-        throw Object.assign(new Error("Cloud upload is backed off; retry after the current upload cooldown"), {
-          code: "SYNC_UPLOAD_BACKOFF",
-          retryAfterMs: Math.max(0, autoUploadDecision.blockedUntilMs - Date.now()),
-        });
+        // At EOF a readiness check can finish during cooldown if it confirms
+        // the legacy prefix needs no repair.
+        if (queueSizeBefore > 0 && queueSizeBefore === uploadStateBefore.offset && needsHourlyRepairDiscovery(uploadStateBefore)) {
+          await ensureHourlyRepairDiscovery(queuePath, queueStatePath, uploadStateBefore);
+        }
+        if (queueSizeBefore !== uploadStateBefore.offset || hasPendingHourlyRepairs(uploadStateBefore)) {
+          throw Object.assign(new Error("Cloud upload is backed off; retry after the current upload cooldown"), {
+            code: "SYNC_UPLOAD_BACKOFF",
+            retryAfterMs: Math.max(0, autoUploadDecision.blockedUntilMs - Date.now()),
+          });
+        }
       }
     }
 
-    if (canUpload() && runtime.deviceToken && runtime.baseUrl &&
-        (!isBackgroundLightweightSync || opts.publishAccount) &&
-        (!autoUploadDecision || autoUploadDecision.allowed)) {
+    if (uploadEnabled && canUpload() && (!autoUploadDecision || autoUploadDecision.allowed)) {
       // Decide the window budget from the original backlog. Compact only once
       // upload is allowed so a cooldown run cannot shrink away that budget.
-      const state = (await readJson(queueStatePath)) || { offset: 0 };
-      await compactPendingQueue({ queuePath, offset: Number(state.offset || 0) });
+      const state = uploadStateBefore;
+      const uploadOrigin = dataBaseUrlFor(runtime.baseUrl);
+      // Old local servers erased the byte offset and baseline on cutover. A
+      // matching binding permits replay to this account, but proves no bytes
+      // were uploaded. Spend its normal window on recent snapshots first.
+      const recentFirst = Boolean(uploadBinding?.ownerId) && uploadBinding.baseUrl === CLOUDFLARE_API_URL &&
+        Number.isSafeInteger(state.offset) && !state.note && !state.uploadingSince && !Object.hasOwn(state, "cloudBaselineOffset");
+      // Recent-first ordering needs the latest repair positions from planning.
+      if (!recentFirst && !state.canonicalHourlyRepairScan) {
+        await compactQueuePreservingRepairs(queuePath, queueStatePath, state);
+      }
       uploadAttempted = true;
       // Mirror the machine identity into the purge-surviving seed file so a
       // future `uninstall --purge` + reinstall recovers the same cloud device
@@ -3738,7 +3810,7 @@ async function cmdSync(argv, context = {}) {
       }
       try {
         let successfulDeviceToken = runtime.deviceToken;
-        const uploadOrigin = dataBaseUrlFor(runtime.baseUrl);
+        let partialFallbackError;
         const configuredMirror = runtimeConfig.cloudflareDualWrite;
         let mirrorUsageToCloudflare = typeof configuredMirror === "boolean" ? configuredMirror : undefined;
         if (process.env.TOKENTRACKER_CLOUDFLARE_DUAL_WRITE === "1") mirrorUsageToCloudflare = true;
@@ -3755,6 +3827,7 @@ async function cmdSync(argv, context = {}) {
             maxDurationMs: UPLOAD_BUDGET_MS,
             mirrorUsageToCloudflare,
             canUpload,
+            recentFirst,
           });
         try {
           uploadResult = await drainWithToken(successfulDeviceToken);
@@ -3771,7 +3844,21 @@ async function cmdSync(argv, context = {}) {
             Number(stateAfterFailure.offset || 0) === 0;
           if (!canFallbackWithoutSplittingHistory) throw error;
           successfulDeviceToken = fallbackDeviceToken;
-          uploadResult = await drainWithToken(successfulDeviceToken);
+          bindToken(fallbackDeviceToken);
+          uploadThrottleState = normalizeUploadState(await readJson(uploadThrottlePath));
+          try {
+            uploadResult = await drainWithToken(fallbackDeviceToken);
+          } catch (fallbackError) {
+            if (!fallbackError.uploadResult?.batches) {
+              // The fallback committed no batch. Its reset cursor is still
+              // zero. Restore the primary claim and apply the retry cooldown.
+              await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify(uploadBinding), { mode: 0o600 });
+              throw fallbackError;
+            }
+            // The next hook must resume with the accepted fallback token.
+            uploadResult = fallbackError.uploadResult;
+            partialFallbackError = fallbackError;
+          }
         }
         // A successful ingest response proves which credential belongs to the
         // current backend. Only now commit the token and remove the retry marker.
@@ -3791,6 +3878,7 @@ async function cmdSync(argv, context = {}) {
               latestConfig.anonKey === legacyBaseUrlMigration.persistedAnonKey;
             if (!hasLegacyBaseUrl && !hasUnchangedLegacyAnonKey) return null;
             if (hasLegacyBaseUrl) {
+              if (latestConfig.deviceToken !== successfulDeviceToken) delete latestConfig.user_id;
               latestConfig.deviceToken = successfulDeviceToken;
               delete latestConfig.baseUrl;
             }
@@ -3800,6 +3888,7 @@ async function cmdSync(argv, context = {}) {
             return latestConfig;
           });
         }
+        if (partialFallbackError) throw partialFallbackError;
         // Record success so the exponential backoff step resets — otherwise
         // a single past failure keeps us pessimistically throttled forever.
         if (uploadResult.batches > 0) {
@@ -3848,14 +3937,15 @@ async function cmdSync(argv, context = {}) {
     // is local project-usage state, so counting it here creates false backlog
     // and can keep auto retry alive even after cloud sync has drained.
     const pendingBytes = Math.max(0, queueSize - Number(afterState.offset || 0));
+    const pendingHourlyRepairs = hasPendingHourlyRepairs(afterState);
 
-    if (pendingBytes === 0 && canUpload() && runtime.deviceToken) {
+    if (pendingBytes === 0 && !pendingHourlyRepairs && uploadEnabled && canUpload()) {
       await finishCloudDeviceUsageReset({ trackerDir, ownerId: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
         baseUrl: runtime.baseUrl, anonKey: runtime.anonKey, deviceToken: runtime.deviceToken,
         deviceId: process.env.TOKENTRACKER_CLOUD_DEVICE_ID });
     }
 
-    if (pendingBytes <= 0 || !canUpload()) {
+    if ((pendingBytes <= 0 && !pendingHourlyRepairs) || !canUpload()) {
       await clearAutoRetry(trackerDir);
     } else if (opts.auto && uploadAttempted && !opts.publishAccount) {
       const retryAtMs = Number(uploadThrottleState?.nextAllowedAtMs || 0);
@@ -4515,8 +4605,29 @@ const AUTO_RETRY_MAX_DELAY_MS = 2 * 60 * 60 * 1000;
 const INGEST_SLUG = "tokentracker-ingest";
 const MAX_INGEST_BUCKETS = 500;
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true }) {
+async function compactQueuePreservingRepairs(queuePath, queueStatePath, state, options) {
+  const compact = await compactPendingQueue({
+    queuePath, offset: Number(state.offset || 0), repairs: state.canonicalHourlyRepairs, ...options,
+  });
+  // The prefix through the last repair was copied byte-for-byte. Carry its
+  // verification forward only if the input itself was the verified file.
+  if (compact.compacted && state.canonicalHourlyRepairFileId === compact.previousFileId) {
+    state.canonicalHourlyRepairFileId = compact.fileId;
+    await writeJson(queueStatePath, state);
+  }
+}
+
+async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
+  if (!needsHourlyRepairDiscovery(state)) return;
+  state.canonicalHourlyRepairs = await discoverCanonicalHourlyRepairs(queuePath, state);
+  state.canonicalHourlyRepairPrefix = Number(state.offset || 0);
+  delete state.canonicalHourlyRepairScan;
+  await writeJson(queueStatePath, state);
+}
+
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
+  await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
   let inserted = 0;
   let skipped = 0;
@@ -4525,12 +4636,12 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let coverageSupported = false;
   let cloudflareMirrorReady = false;
   const uploadId = crypto.randomUUID();
-  const deadline = Date.now() + maxDurationMs;
+  let deadline = Date.now() + maxDurationMs;
   let batchBudget = Math.min(maxBatches, 100);
   let requestSignal = null;
   const resultSoFar = () => ({ inserted, skipped, batches, ...(cloudAccess?.next_allowed_at ? { cloudAccess } : {}) });
 
-  const queueSize = await safeStatSize(queuePath);
+  let queueSize;
   const limit = Math.min(Math.max(1, Math.floor(Number(batchSize || 200))), MAX_INGEST_BUCKETS);
 
   // The account view adds the rows past the cursor to the cloud aggregate
@@ -4543,13 +4654,18 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   // full drain. `uploadingSince` marks a request whose rows the cloud may
   // already hold while the cursor does not show them yet; one left behind by
   // a run that died mid-request means the baseline is unknown.
-  let baselineKnown = Number.isSafeInteger(offset) && Number(state.cloudBaselineOffset) === offset &&
+  let baselineKnown = Number.isSafeInteger(offset) && state.cloudBaselineOffset === offset &&
     !state.uploadingSince;
   if (!baselineKnown) delete state.cloudBaselineOffset;
   delete state.uploadingSince;
-  const commitOffset = async (nextOffset) => {
+  const repairs = state.canonicalHourlyRepairs;
+  const commitBatch = async ({ nextOffset, completedRepairs = [] }, plan) => {
+    for (const key of plan.completed) repairs[key] = "done";
+    plan.completed = [];
+    for (const key of completedRepairs) repairs[key] = "done";
     offset = nextOffset;
     state.offset = offset;
+    state.canonicalHourlyRepairPrefix = offset;
     if (baselineKnown || offset >= queueSize) {
       baselineKnown = true;
       state.cloudBaselineOffset = offset;
@@ -4561,25 +4677,60 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     await writeJson(queueStatePath, state);
   };
 
-  try {
-    for (let batch = 0; batch < batchBudget; batch++) {
-      if (Date.now() >= deadline) break;
-      if (offset >= queueSize) {
-        if (!baselineKnown) {
-          baselineKnown = true;
-          state.cloudBaselineOffset = offset;
-          await writeJson(queueStatePath, state);
-        }
-        break;
+  const useRecentFirst = recentFirst || Boolean(replay);
+  const preparePlan = async () => {
+    while (Date.now() < deadline) {
+      const previousFileId = state.canonicalHourlyRepairFileId;
+      const plan = await planCanonicalHourlyRepairs(queuePath, state, deadline);
+      if (plan.checkpoint) state.canonicalHourlyRepairScan = plan.checkpoint;
+      // Verification can consume the window even when all fingerprints match.
+      if (plan.checkpoint || state.canonicalHourlyRepairFileId !== previousFileId) {
+        await writeJson(queueStatePath, state);
       }
-      const result = await readQueueBatch(queuePath, offset, limit);
-      // A states-only tail (e.g. a retry batch whose bucket rows already
-      // uploaded) is still a meaningful upload: it advances the canonical
-      // session corrections cloud-side.
+      if (plan.paused) return;
+      if (!plan.send.length) delete state.canonicalHourlyRepairScan;
+      queueSize = plan.size;
+      if (replay && replay.fileId !== plan.fileId) replay = null;
+      if (!useRecentFirst || replay || offset >= queueSize) return plan;
+
+      const preparationStart = Date.now();
+      const compact = await prepareRecentFirstQueue(queuePath, state, plan.send, plan.fileId);
+      if (compact.inputChanged) continue;
+      replay = compact.replay;
+      if (replay) queueSize = replay.end;
+      if (compact.compacted) {
+        plan.fileId = compact.fileId;
+        await writeJson(queueStatePath, state);
+      }
+      // Rewriting the pending queue consumes no upload budget.
+      deadline += Date.now() - preparationStart;
+      return plan;
+    }
+  };
+  let plan = await preparePlan();
+  let sentRepairs = 0;
+  const replanChangedInput = () => {
+    // Only the planner can verify outstanding repairs against the replacement.
+    replay = null;
+    sentRepairs = 0;
+    return batches < batchBudget ? preparePlan() : null;
+  };
+
+  try {
+    while (plan && batches < batchBudget && Date.now() < deadline) {
+      const repairBatch = plan.send.slice(sentRepairs, sentRepairs + limit);
+      const result = await readQueueBatch(queuePath, offset, limit, repairs, replay, {
+        expectedFileId: plan.fileId, repairBatch, end: queueSize,
+      });
+      if (result.inputChanged || await queueFileIdentity(queuePath) !== plan.fileId) {
+        plan = await replanChangedInput();
+        continue;
+      }
       if (result.buckets.length === 0 && result.sessionStates.length === 0) {
-        // Complete ignored control/malformed rows need no cloud request, but
-        // must not leave a permanent pending tail. Incomplete bytes stay put.
-        if (result.nextOffset > offset) await commitOffset(result.nextOffset);
+        // Complete ignored rows can advance locally. Incomplete bytes stay put.
+        if (plan.completed.length || result.nextOffset > offset || (!baselineKnown && offset >= queueSize)) {
+          await commitBatch(result, plan);
+        }
         break;
       }
 
@@ -4660,8 +4811,27 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
       inserted += Number(data?.inserted || 0);
       skipped += Number(data?.skipped || 0);
       batches += 1;
+      if (await queueFileIdentity(queuePath) !== plan.fileId) {
+        // The cloud accepted rows past our cursor from a file the path no
+        // longer names. Withhold the overlay until the replacement is drained.
+        baselineKnown = false;
+        delete state.cloudBaselineOffset;
+        delete state.uploadingSince;
+        await writeJson(queueStatePath, state);
+        plan = await replanChangedInput();
+        continue;
+      }
 
-      await commitOffset(result.nextOffset);
+      // The acknowledged winner, its suppression boundary and the ordinary
+      // cursor become visible to the overlay/restart in one atomic write.
+      for (const { key, end } of repairBatch) {
+        repairs[key] = end > offset
+          ? { uploadedThrough: end, fingerprint: result.repairFingerprints?.[key] }
+          : "done";
+      }
+      sentRepairs += repairBatch.length;
+      if (sentRepairs === plan.send.length) delete state.canonicalHourlyRepairScan;
+      await commitBatch(result, plan);
     }
   } catch (error) {
     if (state.uploadingSince) {
@@ -4703,39 +4873,54 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   return resultSoFar();
 }
 
-async function readQueueBatch(queuePath, startOffset, maxBuckets) {
-  const st = await fs.stat(queuePath).catch(() => null);
-  if (!st || !st.isFile()) return { buckets: [], sessionStates: [], nextOffset: startOffset };
-  if (startOffset >= st.size) return { buckets: [], sessionStates: [], nextOffset: startOffset };
+function normalizeUploadBucket(bucket) {
+  // Apply legacy token corrections exactly as the local reader does. Backend
+  // origins are local provenance and have no dimension in cloud accounting.
+  bucket = require("../lib/local-api").normalizeQueueRow(bucket);
+  delete bucket.backend_usage;
+  return bucket;
+}
 
-  const handle = await fs.open(queuePath, "r");
+function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay,
+  { expectedFileId = replay?.fileId, repairBatch, end = Infinity } = {}) {
+  return withQueueFile(queuePath, async (handle, fileId, size) => {
+    if (expectedFileId !== undefined && expectedFileId !== fileId) return { inputChanged: true };
+    if (repairBatch?.length) {
+      const rows = await readHourlyRepairBatch(handle, repairBatch);
+      const repairFingerprints = {};
+      const buckets = rows.map(({ fingerprint, ...row }, i) => {
+        repairFingerprints[repairBatch[i].key] = fingerprint;
+        return normalizeUploadBucket(row);
+      });
+      return { buckets, sessionStates: [], nextOffset: startOffset, repairFingerprints };
+    }
 
-  const bucketMap = new Map();
-  // Account session states (kind: "account_session_state") are queue
-  // control records, not usage rows: collect them separately so they ride
-  // the same upload (after the bucket rows in file order) without entering
-  // the bucket stream. Keyed by (source, session_id), use the strictly newer
-  // snapshot_verified_at and retain the first row on ties, matching account
-  // truth even after a clock rollback. Only one observation per session may
-  // reach the ingest batch (duplicates would affect one ON CONFLICT row twice).
-  // snapshot_verified_at rides along verbatim from the ORIGINAL fetch, so a
-  // transport retry never fakes logical freshness.
-  //
-  // Batching: session-state records count toward the SAME per-batch record
-  // cap (maxBuckets) as bucket rows. The ingest edge rejects a request with
-  // more than 500 states (HTTP 400); before they counted, a states-heavy
-  // queue (a fresh device's first 30-day TRAE sync appends one record per
-  // observed session) was read in ONE uncapped batch - the 400 left the
-  // queue offset untouched and every retry re-read the identical oversized
-  // request, a permanent upload failure. With the default batchSize of 200
-  // (and the MAX_INGEST_BUCKETS=500 clamp above), every request stays under
-  // the edge cap while batching follows the existing design.
-  const sessionStateMap = new Map();
-  const sessionStateStamps = new Map();
-  let offset = startOffset;
-  let linesRead = 0;
-  try {
-    for await (const record of iterateQueueLines(handle, startOffset, st.size)) {
+    const bucketMap = new Map();
+    const completedRepairs = [];
+    // Account session states (kind: "account_session_state") are queue
+    // control records, not usage rows: collect them separately so they ride
+    // the same upload (after the bucket rows in file order) without entering
+    // the bucket stream. Keyed by (source, session_id), use the strictly newer
+    // snapshot_verified_at and retain the first row on ties, matching account
+    // truth even after a clock rollback. Only one observation per session may
+    // reach the ingest batch (duplicates would affect one ON CONFLICT row twice).
+    // snapshot_verified_at rides along verbatim from the ORIGINAL fetch, so a
+    // transport retry never fakes logical freshness.
+    //
+    // Batching: session-state records count toward the SAME per-batch record
+    // cap (maxBuckets) as bucket rows. The ingest edge rejects a request with
+    // more than 500 states (HTTP 400); before they counted, a states-heavy
+    // queue (a fresh device's first 30-day TRAE sync appends one record per
+    // observed session) was read in ONE uncapped batch - the 400 left the
+    // queue offset untouched and every retry re-read the identical oversized
+    // request, a permanent upload failure. With the default batchSize of 200
+    // (and the MAX_INGEST_BUCKETS=500 clamp above), every request stays under
+    // the edge cap while batching follows the existing design.
+    const sessionStateMap = new Map();
+    const sessionStateStamps = new Map();
+    let offset = startOffset;
+    let linesRead = 0;
+    for await (const record of iterateQueueLines(handle, startOffset, Math.min(end, size))) {
       // A producer may still be writing the last row; retry it once complete.
       if (!record.complete) break;
       const line = record.bytes.toString("utf8");
@@ -4748,30 +4933,29 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
         continue;
       }
       if (bucket?.kind === "account_session_state") {
-        if (typeof bucket.source === "string" && typeof bucket.session_id === "string" && bucket.session_id.trim()) {
+        if (typeof bucket.bucket_start === "string" && typeof bucket.snapshot_verified_at === "string" &&
+            typeof bucket.source === "string" && typeof bucket.session_id === "string" && bucket.session_id.trim()) {
           const ssSource = bucket.source.trim().toLowerCase();
           const stateKey = ssSource + "|" + bucket.session_id.trim();
           const sessionState = {
             source: ssSource,
             session_id: bucket.session_id.trim(),
             model: typeof bucket.model === "string" ? bucket.model : "",
-            bucket_start: typeof bucket.bucket_start === "string" ? bucket.bucket_start : "",
+            bucket_start: bucket.bucket_start,
             input_tokens: Number(bucket.input_tokens) || 0,
             output_tokens: Number(bucket.output_tokens) || 0,
             cached_input_tokens: Number(bucket.cached_input_tokens) || 0,
             cache_creation_input_tokens: Number(bucket.cache_creation_input_tokens) || 0,
             reasoning_output_tokens: Number(bucket.reasoning_output_tokens) || 0,
             total_tokens: Number(bucket.total_tokens) || 0,
-            ...(typeof bucket.snapshot_verified_at === "string" && bucket.snapshot_verified_at
-              ? { snapshot_verified_at: bucket.snapshot_verified_at }
-              : {}),
+            snapshot_verified_at: bucket.snapshot_verified_at,
           };
           const priorState = sessionStateMap.get(stateKey);
-          const verifiedMs = sessionSnapshotMs(bucket);
-          const priorVerifiedMs = sessionStateStamps.get(stateKey) ?? null;
-          if (!priorState || (verifiedMs !== null && (priorVerifiedMs === null || verifiedMs > priorVerifiedMs))) {
+          const verifiedAt = sessionVerificationStamp(bucket);
+          const priorVerifiedAt = sessionStateStamps.get(stateKey) ?? null;
+          if (!priorState || (verifiedAt !== null && (priorVerifiedAt === null || verifiedAt > priorVerifiedAt))) {
             sessionStateMap.set(stateKey, sessionState);
-            sessionStateStamps.set(stateKey, verifiedMs);
+            sessionStateStamps.set(stateKey, verifiedAt);
           }
           // Counted like a bucket row: the record rides THIS batch and its
           // bytes are covered by nextOffset, so the next batch resumes right
@@ -4781,42 +4965,46 @@ async function readQueueBatch(queuePath, startOffset, maxBuckets) {
         }
         continue;
       }
-      // Pre-release watermark records from this feature branch's dev queues
-      // are obsolete control records: drop them instead of letting them enter
-      // the bucket stream (they carry no hour_start and would be skipped
-      // downstream anyway, but be explicit).
+      // Includes legacy watermarks and local spellings superseded by a
+      // winner that recent-first compaction moved earlier in the queue.
       if (bucket?.kind === "account_sync_watermark") continue;
-      const hourStart = typeof bucket?.hour_start === "string" ? bucket.hour_start : null;
-      if (!hourStart) continue;
-      const source = (typeof bucket?.source === "string" ? bucket.source.trim().toLowerCase() : "") || "codex";
-      const model = (typeof bucket?.model === "string" ? bucket.model.trim() : "") || "unknown";
-      bucket.source = source;
-      bucket.model = model;
-      // Apply the same legacy-row corrections every local reader applies
-      // (local-api readQueueData / project queue / wrapped aggregator). Without
-      // this the cloud permanently kept the RAW legacy values — e.g. old Codex
-      // rows whose input_tokens still include cached tokens (6-7x inflated) —
-      // while the local dashboard showed corrected numbers.
-      bucket = require("../lib/local-api").normalizeQueueRow(bucket);
-      // Backend origins are local provenance; the current cloud accounting
-      // schema has no backend dimension. Do not disclose gateway hosts there.
-      if (bucket.backend_usage) {
-        bucket = { ...bucket };
-        delete bucket.backend_usage;
+      const hourly = hourlyUploadIdentity(bucket);
+      if (!hourly) continue;
+      const through = repairs[hourly.key]?.uploadedThrough;
+      if (offset <= through) {
+        if (offset === through) completedRepairs.push(hourly.key);
+        continue;
       }
-      bucketMap.set(`${source}|${model}|${hourStart}`, bucket);
+      if (replay && record.start >= replay.from && offset <= replay.end && replay.superseded.has(localHourlyKey(bucket))) {
+        if (!replay.delivered) replay.delivered = new Set();
+        const winner = replay.winners?.get(hourly.key);
+        if (winner && !bucketMap.has(hourly.key) && !replay.delivered.has(hourly.key) && winner.end <= replay.end) {
+          const hoisted = JSON.parse(await readQueueLine(handle, winner));
+          if (hourlyUploadIdentity(hoisted)?.key === hourly.key) {
+            hoisted.source = hourly.source;
+            hoisted.model = hourly.model;
+            bucketMap.set(hourly.key, normalizeUploadBucket(hoisted));
+            replay.delivered.add(hourly.key);
+            linesRead += 1;
+            if (linesRead >= maxBuckets) break;
+          }
+        }
+        continue;
+      }
+      if (replay?.delivered?.has(hourly.key) && record.start >= replay.from && offset <= replay.end) continue;
+      bucket.source = hourly.source;
+      bucket.model = hourly.model;
+      bucketMap.set(hourly.key, normalizeUploadBucket(bucket));
       linesRead += 1;
       if (linesRead >= maxBuckets) break;
     }
-
-  } finally {
-    await handle.close();
-  }
-  return {
-    buckets: Array.from(bucketMap.values()),
-    sessionStates: Array.from(sessionStateMap.values()),
-    nextOffset: offset,
-  };
+    return {
+      buckets: Array.from(bucketMap.values()),
+      sessionStates: Array.from(sessionStateMap.values()),
+      ...(completedRepairs.length ? { completedRepairs } : {}),
+      nextOffset: offset,
+    };
+  });
 }
 
 function normalizeGrokRepairSource(value) {
@@ -8033,6 +8221,11 @@ async function relabelClaudeMemQueueRows(queuePath, queueStatePath = null) {
       state = {};
     }
     state.offset = nextOffset;
+    // Relabeling can shift a pending repair's byte range and change its key.
+    delete state.canonicalHourlyRepairPrefix;
+    delete state.canonicalHourlyRepairs;
+    delete state.canonicalHourlyRepairScan;
+    delete state.canonicalHourlyRepairFileId;
     state.updatedAt = new Date().toISOString();
     await fs.writeFile(queueStatePath, JSON.stringify(state), "utf8");
   }

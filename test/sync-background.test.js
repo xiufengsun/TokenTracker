@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { cmdSync } = require("../src/commands/sync");
+const { cmdSync, drainQueueToCloud } = require("../src/commands/sync");
 const { openLock } = require("../src/lib/fs");
 const { publicAnonFor } = require("./helpers/public-instance-fixture");
 const publicAnon = publicAnonFor("background");
@@ -166,6 +166,7 @@ async function writeMuseSession(home, sessionId) {
 async function withTempSyncEnv(fn) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-background-"));
   const saved = {
+    TZ: process.env.TZ,
     HOME: process.env.HOME,
     USERPROFILE: process.env.USERPROFILE,
     APPDATA: process.env.APPDATA,
@@ -175,6 +176,8 @@ async function withTempSyncEnv(fn) {
     CODE_HOME: process.env.CODE_HOME,
     TOKENTRACKER_ACODE_HOME: process.env.TOKENTRACKER_ACODE_HOME,
     GEMINI_HOME: process.env.GEMINI_HOME,
+    KIMI_HOME: process.env.KIMI_HOME,
+    KIMI_CODE_HOME: process.env.KIMI_CODE_HOME,
     OPENCODE_HOME: process.env.OPENCODE_HOME,
     XDG_DATA_HOME: process.env.XDG_DATA_HOME,
     TOKENTRACKER_REASONIX_HOME: process.env.TOKENTRACKER_REASONIX_HOME,
@@ -183,6 +186,9 @@ async function withTempSyncEnv(fn) {
     TOKENTRACKER_TRAE_DB: process.env.TOKENTRACKER_TRAE_DB,
     REASONIX_STATE_HOME: process.env.REASONIX_STATE_HOME,
     TOKENTRACKER_DEVICE_TOKEN: process.env.TOKENTRACKER_DEVICE_TOKEN,
+    TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN: process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN,
+    TOKENTRACKER_CLOUD_OWNER_ID: process.env.TOKENTRACKER_CLOUD_OWNER_ID,
+    TOKENTRACKER_SESSION_MIGRATION: process.env.TOKENTRACKER_SESSION_MIGRATION,
     TOKENTRACKER_INSFORGE_BASE_URL: process.env.TOKENTRACKER_INSFORGE_BASE_URL,
     TOKENTRACKER_INSFORGE_ANON_KEY: process.env.TOKENTRACKER_INSFORGE_ANON_KEY,
     TOKENTRACKER_OPENCLAW_HOME: process.env.TOKENTRACKER_OPENCLAW_HOME,
@@ -200,6 +206,8 @@ async function withTempSyncEnv(fn) {
     process.env.CODE_HOME = path.join(home, ".code");
     process.env.TOKENTRACKER_ACODE_HOME = path.join(home, ".acode");
     process.env.GEMINI_HOME = path.join(home, ".gemini");
+    process.env.KIMI_HOME = path.join(home, ".kimi");
+    process.env.KIMI_CODE_HOME = path.join(home, ".kimi-code");
     process.env.OPENCODE_HOME = path.join(home, ".opencode");
     process.env.XDG_DATA_HOME = path.join(home, ".local", "share");
     process.env.TOKENTRACKER_OPENCLAW_HOME = path.join(home, ".openclaw");
@@ -716,6 +724,47 @@ test("all-local background sync refreshes Cursor while default background stays 
   });
 });
 
+test("a Cursor export that cannot be read is reported even when Bot usage arrives", async () => {
+  // The Limits card and the Tokens tab read Cursor through two different
+  // routes. When the export fails but the Bot RPC delivers, the Bot rows show
+  // and nothing else does — and the export's failure used to be swallowed.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    // Rows, but without a column the parser needs.
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns/],
+    // No export at all.
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        await cmdSync([], context);
+      } finally {
+        process.stderr.write = realWrite;
+      }
+
+      // The Bot rows are imported all the same, and the export says why it was not.
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+      assert.match(written.join(""), expected);
+    });
+  }
+});
+
 test("default background auto sync includes Reasonix telemetry", async () => {
   await withTempSyncEnv(async (home) => {
     await writeReasonixTelemetry(home, "reasonix-default-background");
@@ -837,6 +886,903 @@ test("background auto sync does not upload with cloud credentials", async () => 
   });
 });
 
+for (const cliOwner of ["B", null]) {
+  test(`standalone CLI upload (user_id=${cliOwner}) between A's old binding and official cutover`, async t => {
+    const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+    await withTempSyncEnv(async home => {
+      const tracker = path.join(home, ".tokentracker", "tracker");
+      await fs.mkdir(tracker, { recursive: true });
+      const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+      await write("cloud-sync-pref.json", { enabled: true });
+      await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+      const rows = [11, 22].map((total_tokens, i) => ({
+        source: "claude", model: "m" + i, hour_start: "2026-11-30T10:00:00Z", total_tokens,
+      }));
+      const lines = rows.map(r => JSON.stringify(r) + "\n");
+      const prefix = Buffer.byteLength(lines[0]);
+      await fs.writeFile(path.join(tracker, "queue.jsonl"), lines.join(""));
+      await write("queue.state.json", { offset: prefix, cloudBaselineOffset: prefix });
+      await write("upload.throttle.json", { nextAllowedAtMs: Date.now() + 86_400_000 });
+      await write("config.json", { deviceToken: "cli-token", ...(cliOwner ? { user_id: cliOwner } : {}) });
+      const uploads = [];
+      t.mock.method(global, "fetch", async (_url, init) => {
+        uploads.push([init.headers.Authorization, JSON.parse(init.body).hourly]);
+        return new Response(JSON.stringify({ inserted: 2 }));
+      });
+      const sync = () => cmdSync(["--auto", "--background", "--publish-account"], { home, trackerDataDir: tracker, scanSources: [] });
+      if (!cliOwner) {
+        await assert.rejects(sync(), /device-login/);
+        assert.deepEqual(uploads, []);
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json"))),
+          { offset: prefix, cloudBaselineOffset: prefix });
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(tracker, "cloud-upload-owner.json"))),
+          { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+        assert.ok(JSON.parse(await fs.readFile(path.join(tracker, "upload.throttle.json"))).nextAllowedAtMs > Date.now());
+        return;
+      }
+      await sync();
+      assert.deepEqual(uploads, [["Bearer cli-token", rows]], "B replays from zero despite A's deadline");
+      const owner = JSON.parse(await fs.readFile(path.join(tracker, "cloud-upload-owner.json")));
+      assert.equal(owner.ownerId, cliOwner);
+      await sync();
+      assert.equal(uploads.length, 1, "the same CLI credential keeps its checkpoint");
+      process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "local-token";
+      process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+      process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+      await sync();
+      assert.deepEqual(uploads[1], ["Bearer local-token", rows], "A receives its missing history after cutover");
+      const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+      assert.equal(state.cloudBaselineOffset, Buffer.byteLength(lines.join("")));
+    });
+  });
+}
+
+test("already-reset official replay publishes recent buckets in its first community window", async (t) => {
+  const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    // Last version already rebound the owner and erased the original cursor.
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    await write("queue.state.json", { offset: 0, updatedAt: "2026-11-28T00:00:00Z" });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const hourly = (hour_start, total_tokens) => ({ source: "claude", model: "m", hour_start, input_tokens: total_tokens, total_tokens });
+    const old = Array.from({ length: 2010 }, (_, i) => hourly(new Date(Date.UTC(2026, 0, 1, 0, i * 30)).toISOString(), 10));
+    old[0] = hourly("2025-12-31T23:30:00.000Z", 10);
+    const recent = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    await fs.writeFile(queue, [recent, ...old, correction].map(r => JSON.stringify(r) + "\n").join(""));
+
+    // Restore contains all but one historical bucket. Model the worker's
+    // whole-row upsert so both skipped history and double counting are visible.
+    // Every fixture timestamp here is a whole second.
+    const bucketKey = r => {
+      const utc = r.hour_start.endsWith("Z") ? r.hour_start : r.hour_start + "Z";
+      return JSON.stringify([new Date(utc).toISOString(), r.source, r.model]);
+    };
+    const cloud = new Map(old.slice(1).map(r => [bucketKey(r), r.total_tokens]));
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      assert.equal(String(url), CLOUDFLARE_API_URL + "/functions/tokentracker-ingest");
+      const { hourly } = JSON.parse(init.body);
+      calls.push(hourly);
+      // Ingest keeps the larger total within a single request.
+      const batch = new Map();
+      for (const row of hourly) {
+        const key = bucketKey(row);
+        batch.set(key, Math.max(batch.get(key) ?? 0, row.total_tokens));
+      }
+      for (const [key, total] of batch) cloud.set(key, total);
+      return new Response(JSON.stringify({ inserted: hourly.length, upload_scope: "community" }));
+    });
+    const statePath = path.join(tracker, "queue.state.json");
+    await write("upload.throttle.json", { nextAllowedAtMs: Date.now() + 60_000 });
+    await cmdSync(["--auto", "--background", "--publish-account"], context);
+    assert.equal(calls.length, 0);
+    assert.equal(JSON.parse(await fs.readFile(statePath)).offset, 0);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(calls.length, 10);
+    assert.deepEqual(calls[0][0], correction);
+    assert.equal(cloud.get(bucketKey(recent)), 35);
+    assert.equal(cloud.has(bucketKey(old[0])), false);
+    const partial = JSON.parse(await fs.readFile(statePath));
+    assert.ok(partial.offset > 0 && partial.offset < (await fs.stat(queue)).size);
+    assert.equal(Object.hasOwn(partial, "cloudBaselineOffset"), false);
+    // An independently invoked CLI with the same bound owner can also
+    // publish new usage first while finishing the remaining history.
+    delete process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN;
+    delete process.env.TOKENTRACKER_CLOUD_OWNER_ID;
+    await write("config.json", { baseUrl: CLOUDFLARE_API_URL, deviceToken: "test-cli-device",
+      deviceTokenBaseUrl: CLOUDFLARE_API_URL, user_id: "A" });
+    const next = hourly("2026-12-01T00:00:00.000Z", 15);
+    await fs.appendFile(queue, JSON.stringify(next) + "\n");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.deepEqual(calls[10][0], next);
+    const complete = JSON.parse(await fs.readFile(statePath));
+    assert.equal(complete.cloudBaselineOffset, (await fs.stat(queue)).size);
+    assert.deepEqual(cloud, new Map([...old, correction, next].map(r => [bucketKey(r), r.total_tokens])));
+    await fs.appendFile(queue, JSON.stringify(hourly(recent.hour_start, 40)) + "\n");
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const { delta } = await createPendingUploadReader().read(queue);
+    assert.deepEqual(delta.before.map(r => r.total_tokens), [35]);
+    assert.equal(cloud.get(bucketKey(recent)) + delta.after[0].total_tokens - delta.before[0].total_tokens, 40);
+  });
+});
+
+
+async function localDailyTotal(tracker, queue, day) {
+  delete require.cache[require.resolve("../src/lib/local-api")];
+  const { createLocalApiHandler } = require("../src/lib/local-api");
+  const { Readable } = require("node:stream");
+  const handler = createLocalApiHandler({ queuePath: queue, trackerDataDir: tracker });
+  const req = Readable.from([]);
+  req.method = "GET";
+  req.url = `/functions/tokentracker-usage-daily?from=${day}&to=${day}&tz=UTC`;
+  req.headers = { host: "localhost" };
+  const chunks = [];
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    writeHead(status) { this.statusCode = status; },
+    end(body) { if (body) chunks.push(body); },
+  };
+  await handler(req, res, new URL(req.url, "http://localhost"));
+  const payload = JSON.parse(chunks.join("") || "{}");
+  const row = (payload.data || []).find((d) => d.day === day);
+  return row?.total_tokens ?? 0;
+}
+
+function officialCutoverFixture() {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  const hourly = (hour_start, total_tokens, model = "m") => ({
+    source: "claude", model, hour_start, input_tokens: total_tokens, total_tokens,
+  });
+  const bucketKey = (r) => {
+    const identity = require("../src/lib/upload-queue").hourlyUploadIdentity(r);
+    return JSON.stringify([identity.hourStart, r.source, r.model]);
+  };
+  const seedOfficialFingerprint = async (tracker) => {
+    const crypto = require("node:crypto");
+    const anon = process.env.TOKENTRACKER_INSFORGE_ANON_KEY || "";
+    const fingerprint = crypto.createHash("sha256").update(`${DEFAULT_BASE_URL}\0${anon}`).digest("hex");
+    await fs.writeFile(path.join(tracker, "runtime-instance.json"), JSON.stringify({ fingerprint }));
+  };
+  return { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint };
+}
+
+test("official cutover does not overlay an ambiguous legacy hourly winner as 55", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const prior = hourly("2026-11-29T09:00:00.000Z", 100);
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [prior, first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    await fs.writeFile(queue, prefix);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+
+    const cloud = new Map([[bucketKey(prior), 100], [bucketKey(first), 50]]);
+    const views = [];
+    const viewFor = (delta) => {
+      const key = bucketKey(first);
+      const after = delta?.after?.find(r => bucketKey(r) === key);
+      const before = delta?.before?.find(r => bucketKey(r) === key);
+      if (!after && !before) return cloud.get(key);
+      return (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    };
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      assert.equal(String(url), CLOUDFLARE_API_URL + "/functions/tokentracker-ingest");
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      const batch = new Map();
+      for (const row of rows) {
+        const key = bucketKey(row);
+        batch.set(key, Math.max(batch.get(key) ?? 0, row.total_tokens));
+      }
+      for (const [key, total] of batch) cloud.set(key, total);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
+    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 90);
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const before = await createPendingUploadReader().read(queue);
+    views.push(viewFor(before.delta));
+    assert.notEqual(views[0], 55);
+    assert.equal(views[0], 50, "the view holds the stored 50 until the canonical 40 is acknowledged");
+    assert.equal(cloud.get(bucketKey(prior)), 100);
+
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.ok(calls.some(batch => batch.some(r => r.total_tokens === 40)));
+    assert.equal(calls.some(batch => batch.some(r => bucketKey(r) === bucketKey(prior) && r.total_tokens === 100)), false,
+      "unaffected acknowledged history is not replayed");
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, (await fs.stat(queue)).size);
+    assert.equal(state.cloudBaselineOffset, state.offset);
+    assert.ok(state.offset > prefixOffset);
+    const after = await createPendingUploadReader().read(queue);
+    views.push(viewFor(after.delta));
+    assert.ok(views.every(v => v !== 55));
+    assert.equal(cloud.get(bucketKey(first)), 40);
+    assert.equal(views.at(-1), 40);
+    assert.equal(cloud.get(bucketKey(prior)), 100);
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 90, "repair must not add a locally counted usage row");
+  });
+});
+
+async function checkCappedRepair(t, superseded) {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    process.env.TZ = "Asia/Singapore";
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const backlog = Array.from({ length: superseded ? 2020 : 2000 }, (_, i) =>
+      hourly(new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(), 1, "backlog-" + i));
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const prefixOffset = Buffer.byteLength(prefix);
+    if (superseded) backlog.unshift(hourly("2026-11-30T10:00:00", 60));
+    await fs.writeFile(queue, prefix + backlog.map(r => JSON.stringify(r) + "\n").join(""));
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+    const cloud = new Map([[bucketKey(first), 50]]);
+    const viewFor = (delta) => {
+      const key = bucketKey(first);
+      const after = delta?.after?.find(r => bucketKey(r) === key);
+      const before = delta?.before?.find(r => bucketKey(r) === key);
+      if (!after && !before) return cloud.get(key);
+      return (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    };
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      const batch = new Map();
+      for (const row of rows) batch.set(bucketKey(row), Math.max(batch.get(bucketKey(row)) ?? 0, row.total_tokens));
+      for (const [key, total] of batch) cloud.set(key, total);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    await fs.appendFile(queue, JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n");
+    if (!superseded) {
+      const more = Array.from({ length: 3000 }, (_, i) =>
+        hourly(new Date(Date.UTC(2026, 10, 2, 0, i)).toISOString(), 1, "later-" + i));
+      await fs.appendFile(queue, more.map(r => JSON.stringify(r) + "\n").join(""));
+    }
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    const mid = await createPendingUploadReader().read(queue);
+    assert.ok(calls[0].some(r => r.total_tokens === 40), "the first window must send the latest colliding snapshot");
+    assert.ok(calls.length <= 10);
+    const midState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.ok(midState.offset < (await fs.stat(queue)).size, "the community cap leaves a pending tail");
+    assert.equal(viewFor(mid.delta), 40);
+    assert.equal(cloud.get(bucketKey(first)), 40);
+    for (let window = 2; window <= (superseded ? 2 : 3); window++) {
+      await write("upload.throttle.json", {});
+      await cmdSync(opts, context);
+      const after = await createPendingUploadReader().read(queue);
+      assert.equal(viewFor(after.delta), 40, `account view after window ${window}`);
+      assert.equal(cloud.get(bucketKey(first)), 40, `cloud after window ${window}`);
+    }
+    assert.deepEqual(calls.flat().filter(r => bucketKey(r) === bucketKey(first)).map(r => r.total_tokens), [40]);
+    const endState = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(endState.offset, (await fs.stat(queue)).size);
+    await fs.appendFile(queue, JSON.stringify(hourly(first.hour_start, 42)) + "\n");
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(cloud.get(bucketKey(first)), 42, "a snapshot appended after the repair is eligible");
+  });
+}
+test("a capped community window still withholds 55 until the colliding bucket is acknowledged",
+  t => checkCappedRepair(t, false));
+test("a capped window cannot overwrite its acknowledged 40 with a superseded queued 60",
+  t => checkCappedRepair(t, true));
+
+test("hourly repairs do not eat an incomplete queue tail or skip it as acknowledged", async (t) => {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const torn = '{"source":"claude","model":"m","hour_start":"2026-11-30T11:00:00Z","total_tok';
+    await fs.writeFile(queue, prefix + torn);
+    const prefixOffset = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: prefixOffset, cloudBaselineOffset: prefixOffset });
+    const cloud = new Map([[bucketKey(first), 50]]);
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      for (const row of rows) cloud.set(bucketKey(row), row.total_tokens);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    const raw = await fs.readFile(queue, "utf8");
+    assert.ok(raw.endsWith(torn), "the incomplete tail must be preserved");
+    assert.ok(calls.some(batch => batch.some(r => r.total_tokens === 35)));
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, prefixOffset, "the cursor must not advance past a torn line");
+    assert.equal(state.cloudBaselineOffset, prefixOffset);
+    const rest = JSON.stringify(hourly("2026-11-30T11:00:00Z", 9)).slice(torn.length) + "\n" +
+      JSON.stringify(hourly("2026-11-30T10:00:00", 40)) + "\n";
+    await fs.appendFile(queue, rest);
+    const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+    const mid = await createPendingUploadReader().read(queue);
+    const key = bucketKey(first);
+    const after = mid.delta?.after?.find(r => bucketKey(r) === key);
+    const before = mid.delta?.before?.find(r => bucketKey(r) === key);
+    const view = (!after && !before) ? cloud.get(key) : (cloud.get(key) ?? 0) + (after?.total_tokens ?? 0) - (before?.total_tokens ?? 0);
+    assert.notEqual(view, 55);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.equal(cloud.get(key), 40);
+    const end = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(end.offset, (await fs.stat(queue)).size);
+  });
+});
+
+async function checkEofHourlyRepair(t, checkpoint) {
+  const { DEFAULT_BASE_URL, CLOUDFLARE_API_URL, hourly, bucketKey, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async (home) => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const opts = ["--auto", "--background", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: tracker, scanSources: [] };
+    const write = (file, data) => fs.writeFile(path.join(tracker, file), JSON.stringify(data));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: DEFAULT_BASE_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const queue = path.join(tracker, "queue.jsonl");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    await fs.writeFile(queue, prefix);
+    const prefixOffset = Buffer.byteLength(prefix);
+    const repairKey = require("../src/lib/upload-queue").hourlyUploadIdentity(first).key;
+    await write("queue.state.json", checkpoint === "erased" ? { offset: 0 } : {
+      offset: prefixOffset, cloudBaselineOffset: prefixOffset,
+      ...(checkpoint === "uploaded" ? { canonicalHourlyRepairs: { [repairKey]: "uploaded" } } : {}),
+    });
+    const cloud = new Map([[bucketKey(first), checkpoint === "uploaded" ? 35 : 50]]);
+    const calls = [];
+    t.mock.method(global, "fetch", async (url, init) => {
+      const { hourly: rows } = JSON.parse(init.body);
+      calls.push(rows);
+      for (const row of rows) cloud.set(bucketKey(row), row.total_tokens);
+      return new Response(JSON.stringify({ inserted: rows.length, upload_scope: "community" }));
+    });
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    await write("upload.throttle.json", {});
+    await cmdSync(opts, context);
+    assert.deepEqual(calls.map(rows => rows.map(r => r.total_tokens)), checkpoint === "uploaded" ? [] : [[35]]);
+    assert.equal(cloud.get(bucketKey(first)), 35);
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    if (checkpoint === "uploaded") assert.equal(state.canonicalHourlyRepairs[repairKey], "done");
+    assert.equal(state.offset, prefixOffset);
+    assert.equal(state.cloudBaselineOffset, prefixOffset);
+    assert.equal(await localDailyTotal(tracker, queue, "2026-11-30"), 85);
+    assert.equal((await fs.readFile(queue, "utf8")), prefix, "the acknowledged prefix is not rewritten");
+  });
+}
+test("official cutover reconciles an EOF 50/35 prefix without a pending tail", t => checkEofHourlyRepair(t, "legacy"));
+test("erased-cursor replay preserves the local daily 85 and uploads only the canonical 35", t => checkEofHourlyRepair(t, "erased"));
+test("restart releases an already uploaded EOF repair without another ingest", t => checkEofHourlyRepair(t, "uploaded"));
+
+test("an eligible window resumes unsent repairs even when the ordinary cursor is already at EOF", async t => {
+  const { CLOUDFLARE_API_URL, hourly } = officialCutoverFixture();
+  await withTempSyncEnv(async home => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const write = (file, value) => fs.writeFile(path.join(tracker, file), JSON.stringify(value));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const prefix = Array.from({ length: 2001 }, (_, i) => [
+      hourly("2026-11-30T10:00:00Z", 50, String(i)), hourly("2026-11-30T10:00:00", 35, String(i)),
+    ].map(row => JSON.stringify(row) + "\n").join("")).join("");
+    await fs.writeFile(path.join(tracker, "queue.jsonl"), prefix);
+    const eof = Buffer.byteLength(prefix);
+    await write("queue.state.json", { offset: eof, cloudBaselineOffset: eof });
+    const calls = [];
+    t.mock.method(global, "fetch", async (_url, init) => {
+      const { hourly } = JSON.parse(init.body);
+      calls.push(hourly);
+      return Response.json({ upload_scope: "community" });
+    });
+    const sync = async () => {
+      await write("upload.throttle.json", {});
+      await cmdSync(["--auto", "--background", "--publish-account", "--drain"], { home, trackerDataDir: tracker, scanSources: [] });
+    };
+    await sync();
+    assert.deepEqual(calls.map(rows => rows.length), Array(10).fill(200));
+    await sync();
+    await sync();
+    assert.deepEqual(calls.map(rows => rows.length), [...Array(10).fill(200), 1]);
+    assert.equal(new Set(calls.flat().map(r => r.model)).size, 2001);
+    assert.ok(calls.flat().every(r => r.total_tokens === 35));
+    const state = JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    assert.equal(state.offset, eof);
+    assert.ok(Object.values(state.canonicalHourlyRepairs).every(entry => entry === "done"));
+  });
+});
+
+async function withSlowRecovery(t, msPerRead, run) {
+  const { CLOUDFLARE_API_URL, hourly, seedOfficialFingerprint } = officialCutoverFixture();
+  await withTempSyncEnv(async home => {
+    const tracker = path.join(home, ".tokentracker", "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    await seedOfficialFingerprint(tracker);
+    const write = (file, value) => fs.writeFile(path.join(tracker, file), JSON.stringify(value));
+    await write("cloud-sync-pref.json", { enabled: true });
+    await write("cloud-upload-owner.json", { ownerId: "A", baseUrl: CLOUDFLARE_API_URL });
+    process.env.TOKENTRACKER_INSFORGE_BASE_URL = CLOUDFLARE_API_URL;
+    process.env.TOKENTRACKER_SESSION_MIGRATION = "1";
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "A";
+    const queue = path.join(tracker, "queue.jsonl");
+    const sent = [];
+    t.mock.method(global, "fetch", async (_url, init) => {
+      sent.push(JSON.parse(init.body).hourly.map(r => r.total_tokens));
+      return Response.json({ upload_scope: "community" });
+    });
+    const realNow = Date.now.bind(Date);
+    let now = realNow();
+    t.mock.method(Date, "now", () => now);
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (file === queue) {
+        const read = handle.read.bind(handle);
+        handle.read = (...args) => { now += msPerRead; return read(...args); };
+      }
+      return handle;
+    });
+    const sync = async (fullScanSources) => {
+      now = realNow();
+      await write("upload.throttle.json", {});
+      const flags = fullScanSources ? [] : ["--auto", "--background"];
+      await cmdSync([...flags, "--publish-account", "--drain"],
+        { home, trackerDataDir: tracker, scanSources: fullScanSources || [] });
+    };
+    const stateOf = async () => JSON.parse(await fs.readFile(path.join(tracker, "queue.state.json")));
+    await run({ hourly, queue, write, sent, sync, stateOf });
+  });
+}
+
+async function checkSameDayRecovery(t, repeatedSpelling) {
+  await withSlowRecovery(t, 20_000, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const first = hourly("2026-11-30T10:00:00Z", 50);
+    const correction = hourly("2026-11-30T10:00:00", 35);
+    const obsolete = hourly("2026-11-29T08:00:00Z", 70, "other");
+    const ordinaryLatest = hourly("2026-11-29T08:00:00", 32, "other");
+    const prefix = [first, correction].map(r => JSON.stringify(r) + "\n").join("");
+    const prefixOffset = Buffer.byteLength(prefix);
+    // Same UTC day as the ordinary 70/32 pair, so equal-day file order would
+    // otherwise defer 32 until after the 30,000-row community cap.
+    const sameDay = Array.from({ length: 30_000 }, (_, i) => {
+      const row = repeatedSpelling && i === 21
+        ? hourly("2026-11-29T08:00:00Z", 21, "other")
+        : hourly("2026-11-29T08:00:00Z", 1, "p" + i);
+      return JSON.stringify(row) + "\n";
+    }).join("");
+    await fs.writeFile(queue, prefix + JSON.stringify(obsolete) + "\n" + sameDay);
+    await write("queue.state.json", { offset: prefixOffset, updatedAt: "2026-11-29T00:00:00Z" });
+    await sync();
+    let state = await stateOf();
+    assert.equal(state.offset, prefixOffset, "planning must not advance the upload cursor");
+    assert.equal(Object.hasOwn(state, "cloudBaselineOffset"), false);
+    assert.ok(state.canonicalHourlyRepairScan, "the first short window must checkpoint the scan");
+    const firstThrough = state.canonicalHourlyRepairScan.through;
+    const appends = [hourly("2026-11-30T10:00:00", 40), ordinaryLatest];
+    await fs.appendFile(queue, appends.map(row => JSON.stringify(row) + "\n").join(""));
+    let through = firstThrough;
+    for (let window = 0; window < 40 && !sent.some(batch => batch.includes(40)); window++) {
+      await sync();
+      state = await stateOf();
+      if (!sent.some(batch => batch.includes(40))) {
+        assert.equal(state.offset, prefixOffset, "an in-progress scan must keep the acknowledged prefix");
+        assert.ok(state.canonicalHourlyRepairScan, "the scan remains until the latest snapshot is sent");
+        assert.ok(state.canonicalHourlyRepairScan.through > through, "ordinary appends must not restart the scan at the beginning of the tail");
+        through = state.canonicalHourlyRepairScan.through;
+      }
+    }
+    assert.deepEqual(sent[0], [40], "the finishing window sends the repair first");
+    assert.ok(sent.length <= 10, "the finishing community window keeps the ten-request cap");
+    assert.ok(sent.slice(1).some(batch => batch.includes(32)), "the same window must deliver the ordinary correction");
+    assert.equal(sent[1][0], 32, "the winner takes the first ordinary upload slot");
+    assert.equal(sent.some(batch => batch.includes(70)), false, "the obsolete 70 must not reach ingest");
+    assert.equal(sent.some(batch => batch.includes(21)), false, "the intermediate 21 must not reach ingest");
+  });
+}
+
+test("recent-first recovery lets an active repair scan finish across ordinary appends",
+  t => checkSameDayRecovery(t, true));
+test("recent-first recovery delivers an alternate spelling across a backlog of unique models",
+  t => checkSameDayRecovery(t, false));
+
+async function replayAfterRejectedCompact(t, resumeAfterPrefix, repairKimi = false) {
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    // This installation already ran the older full-scan migrations, including
+    // the Claude rebuild and the conversation-count cursor reset.
+    if (repairKimi) await sync([]);
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const ordinary = (total, zone = "Z") => hourly("2026-11-29T08:00:00" + zone, total, "other");
+    const history = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const prefix = history + line(ordinary(70));
+    const sameDay = Array.from({ length: 30_000 }, (_, i) =>
+      line(hourly("2026-11-29T08:00:00Z", 1, "p" + i))).join("");
+    await fs.writeFile(queue, prefix + sameDay +
+      [ordinary(60), ordinary(21), ordinary(32, ""), repair(40)].map(line).join(""));
+    await write("queue.state.json", { offset: Buffer.byteLength(prefix) });
+    global.fetch.mock.mockImplementationOnce(async (_url, init) => {
+      assert.deepEqual(JSON.parse(init.body).hourly.map(r => r.total_tokens), [40]);
+      return new Response("rate limited", { status: 429 });
+    });
+    await assert.rejects(sync, err => err.status === 429);
+    assert.equal((await stateOf()).offset, Buffer.byteLength(prefix));
+    const retained = async () => (await fs.readFile(queue, "utf8")).trimEnd().split("\n")
+      .map(JSON.parse).filter(row => row.model === "other");
+    const watermark = { ...ordinary(21), kind: "account_sync_watermark", superseded_hourly: true };
+    assert.deepEqual(await retained(), [ordinary(70), ordinary(32, ""), watermark]);
+
+    // An erased cursor can replay from zero or have already advanced over
+    // the legacy 50/35 prefix. In both cases the acknowledged 70 is pending.
+    await write("queue.state.json", { offset: resumeAfterPrefix ? Buffer.byteLength(history) : 0 });
+    if (repairKimi) {
+      const wire = path.join(process.env.KIMI_CODE_HOME, "sessions", "workspace", "session", "agents", "main", "wire.jsonl");
+      const time = Date.UTC(2026, 9, 15);
+      await fs.mkdir(path.dirname(wire), { recursive: true });
+      await fs.writeFile(wire, [
+        { type: "profile.bind", modelAlias: "kimi-code/k3-256k", time },
+        { type: "context.append_loop_event", time, event: { type: "step.end", uuid: "first",
+          usage: { inputOther: 100, inputCacheRead: 80, inputCacheCreation: 0, output: 20 } } },
+      ].map(line).join(""));
+      await fs.appendFile(queue, line({ source: "kimi", model: "kimi-for-coding", hour_start: new Date(time).toISOString(),
+        input_tokens: 100, cached_input_tokens: 80, output_tokens: 20, total_tokens: 200 }));
+      await sync(["kimi", "kimi-code"]);
+      const kimi = (await fs.readFile(queue, "utf8")).trimEnd().split("\n").map(JSON.parse).filter(row => row.source === "kimi");
+      assert.deepEqual(kimi.map(row => [row.model, row.total_tokens]), [["kimi-for-coding", 0], ["k3-256k", 200]]);
+    } else {
+      await sync();
+    }
+    assert.equal(sent.length, 10);
+    if (resumeAfterPrefix) {
+      assert.deepEqual(sent[0], [40]);
+      assert.equal(sent[1][0], 32);
+    } else {
+      assert.deepEqual(sent[0].slice(0, 2), [40, 32]);
+    }
+    assert.deepEqual(sent.flat().filter(n => n !== 1), [40, 32]);
+    assert.deepEqual(await retained(), [ordinary(32, ""), watermark]);
+    const rewritten = await fs.readFile(queue, "utf8");
+    assert.ok(rewritten.includes(line(ordinary(32, "")) + line(hourly("2026-11-29T08:00:00Z", 1, "p0"))));
+  });
+}
+
+test("an erased cursor replays the first upload slot discarded by a retained watermark",
+  t => replayAfterRejectedCompact(t, false));
+test("a resumed erased cursor sends its repair then the winner displaced by a retained watermark",
+  t => replayAfterRejectedCompact(t, true));
+test("a full sync with a Kimi correction preserves the first upload slot at offset zero",
+  t => replayAfterRejectedCompact(t, false, true));
+test("a full sync with a Kimi correction preserves the first upload slot after the 50/35 prefix",
+  t => replayAfterRejectedCompact(t, true, true));
+
+test("recent-first recovery replans a queue replaced between repair validation and compact-open", async t => {
+  const crypto = require("node:crypto");
+  const { hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const key = hourlyUploadIdentity(repair(40)).key;
+    const prefix = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const gap = line(hourly("2026-11-29T08:00:00Z", 1, "gap"));
+    const pending = prefix + gap.repeat(2);
+    const through = Buffer.byteLength(pending + line(repair(40)));
+    await fs.writeFile(queue, pending + line(repair(40)));
+    const replacement = queue + ".replacement";
+    await fs.writeFile(replacement, pending + line(repair(42)));
+    assert.equal((await fs.stat(replacement)).size, through);
+    const offset = Buffer.byteLength(prefix);
+    const fingerprint = crypto.createHash("sha256").update(line(repair(40))).digest("hex");
+    await write("queue.state.json", { offset, canonicalHourlyRepairPrefix: offset,
+      canonicalHourlyRepairs: { [key]: { uploadedThrough: through, fingerprint } } });
+
+    // Watch the planner checkpoint its verified identity, then let an
+    // external writer replace the file at the next queue open under sync.lock.
+    const verifiedId = await queueFileIdentity(queue);
+    const rename = fs.rename;
+    let verified = false;
+    let replaced = false;
+    t.mock.method(fs, "rename", async (from, to) => {
+      await rename(from, to);
+      if (to === path.join(path.dirname(queue), "queue.state.json")) {
+        const state = await stateOf();
+        if (state.canonicalHourlyRepairs[key]?.fingerprint === fingerprint) {
+          assert.equal(state.canonicalHourlyRepairFileId, verifiedId);
+          verified = true;
+        }
+      }
+    });
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      if (file === queue && verified && !replaced) {
+        await rename(replacement, queue);
+        replaced = true;
+      }
+      return open(file, ...args);
+    });
+
+    await sync();
+    assert.ok(replaced);
+    assert.deepEqual(sent, [[42], [1]]);
+    const state = await stateOf();
+    assert.equal(state.canonicalHourlyRepairs[key], "done");
+    assert.equal(state.canonicalHourlyRepairFileId, await queueFileIdentity(queue));
+    assert.equal(state.cloudBaselineOffset, (await fs.stat(queue)).size);
+    await fs.appendFile(queue, line(repair(45)));
+    const { delta } = await createPendingUploadReader().read(queue);
+    const cloud = sent[0][0];
+    assert.equal(cloud + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
+  });
+});
+
+async function checkAcknowledgedQueueReplacement(t, timing) {
+  const { hourlyUploadIdentity, queueFileIdentity } = require("../src/lib/upload-queue");
+  const { createPendingUploadReader } = require("../src/lib/account-pending-overlay");
+  await withSlowRecovery(t, 0, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const repair = total => hourly("2026-11-30T10:00:00", total);
+    const key = hourlyUploadIdentity(repair(40)).key;
+    const prefix = line(hourly("2026-11-30T10:00:00Z", 50)) + line(repair(35));
+    const offset = Buffer.byteLength(prefix);
+    const gap = line(hourly("2026-12-01T08:00:00Z", 1, "gap"));
+    const tail = line(hourly("2026-11-29T08:00:00Z", 2, "end"));
+    const ordered = total => prefix + gap + line(repair(total)) + tail;
+    const duringScan = timing === "compact-read";
+    const beforeForty = duringScan ? prefix + gap : prefix + tail + gap;
+    await fs.writeFile(queue, beforeForty + line(repair(40)) + (duringScan ? tail : ""));
+    const replacement = queue + ".replacement";
+    await fs.writeFile(replacement, ordered(42));
+    assert.equal(Buffer.byteLength(prefix + gap + line(repair(42))), 414);
+    assert.equal((await fs.stat(queue)).size, 518);
+    assert.equal((await fs.stat(replacement)).size, 518);
+    const fingerprint = require("node:crypto").createHash("sha256").update(line(repair(40))).digest("hex");
+    await write("queue.state.json", { offset, canonicalHourlyRepairPrefix: offset,
+      canonicalHourlyRepairs: { [key]: { uploadedThrough: Buffer.byteLength(beforeForty + line(repair(40))), fingerprint } } });
+
+    const initialId = await queueFileIdentity(queue);
+    const replacementId = await queueFileIdentity(replacement);
+    let publishedId = replacementId;
+    const rename = fs.rename;
+    let verified = false;
+    let compacted = false;
+    let replaced = false;
+    t.mock.method(fs, "rename", async (from, to) => {
+      await rename(from, to);
+      if (to === queue) compacted = true;
+      if (to === path.join(path.dirname(queue), "queue.state.json")) {
+        const state = await stateOf();
+        if (state.canonicalHourlyRepairs[key]?.fingerprint === fingerprint) {
+          assert.notEqual(state.canonicalHourlyRepairFileId, replacementId);
+          if (state.canonicalHourlyRepairFileId === initialId) verified = true;
+        }
+      }
+    });
+    const replace = async () => {
+      assert.equal(await fs.readFile(queue, "utf8"), ordered(40));
+      try {
+        await rename(replacement, queue);
+      } catch (error) {
+        // Windows cannot replace a pathname this process still has open.
+        // Unlink the destination first (FILE_SHARE_DELETE), then publish.
+        if (error?.code !== "EPERM" && error?.code !== "EACCES") throw error;
+        await fs.unlink(queue);
+        await rename(replacement, queue);
+      }
+      // Windows unlink+rename can assign a new birthtime to the same inode.
+      publishedId = await queueFileIdentity(queue);
+      replaced = true;
+    };
+    const open = fs.open;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      if (file === queue && timing === "before-batch-open" && compacted && !replaced) await replace();
+      const handle = await open(file, ...args);
+      if (file === queue && !replaced && ((duringScan && verified) || (timing === "batch-read" && compacted))) {
+        const read = handle.read.bind(handle);
+        handle.read = async (...args) => {
+          if (timing === "batch-read" && !replaced) assert.equal(args[3], offset, "first read on the verified handle");
+          if (args[3] === offset && !replaced) await replace();
+          return read(...args);
+        };
+      }
+      return handle;
+    });
+
+    if (timing === "ingest") {
+      global.fetch.mock.mockImplementationOnce(async (_url, init) => {
+        sent.push(JSON.parse(init.body).hourly.map(r => r.total_tokens));
+        assert.ok((await stateOf()).uploadingSince);
+        await replace();
+        return Response.json({ inserted: 2, upload_scope: "community" });
+      });
+      const result = await drainQueueToCloud({
+        baseUrl: "https://fixture.test", deviceToken: "fixture", queuePath: queue,
+        queueStatePath: path.join(path.dirname(queue), "queue.state.json"), recentFirst: true, maxBatches: 1,
+      });
+      assert.equal(result.batches, 1);
+      assert.equal(result.inserted, 2);
+      assert.deepEqual(sent, [[1, 2]], "the accepted request spends the last slot in this window");
+      const state = await stateOf();
+      assert.equal(state.offset, offset);
+      assert.equal(state.canonicalHourlyRepairPrefix, offset);
+      assert.deepEqual(state.canonicalHourlyRepairs[key], { uploadedThrough: 414, fingerprint });
+      assert.equal(state.cloudBaselineOffset, undefined);
+      assert.equal(state.uploadingSince, undefined);
+    }
+    await sync();
+    assert.ok(replaced);
+    assert.equal(compacted, !duringScan);
+    assert.deepEqual(sent, timing === "ingest" ? [[1, 2], [42], [1, 2]] : [[42], [1, 2]]);
+    const state = await stateOf();
+    assert.equal(state.canonicalHourlyRepairs[key], "done");
+    assert.equal(state.canonicalHourlyRepairFileId, publishedId);
+    assert.equal(state.offset, 518);
+    assert.equal(state.cloudBaselineOffset, state.offset);
+    await fs.appendFile(queue, line(repair(45)));
+    const { delta } = await createPendingUploadReader().read(queue);
+    const cloud = sent.at(-2)[0];
+    assert.equal(cloud + delta.after[0].total_tokens - delta.before[0].total_tokens, 45);
+  });
+}
+
+test("a replacement just before the batch reader opens the compacted queue sends 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "before-batch-open"));
+test("a replacement during a compact scan with no rewrite sends 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "compact-read"));
+test("a replacement on the first batch read from the verified compacted queue sends 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "batch-read"));
+test("a replacement during ordinary ingest counts the request, retries 42 and displays 45",
+  t => checkAcknowledgedQueueReplacement(t, "ingest"));
+
+test("local daily usage keeps both raw spellings after compaction moves their upload winner", async () => {
+  const { hourly } = officialCutoverFixture();
+  const { compactPendingQueue } = require("../src/lib/upload-queue");
+  await withTempSyncEnv(async home => {
+    const queue = path.join(home, "queue.jsonl");
+    const rows = [
+      hourly("2026-11-29T08:00:00Z", 70, "other"), hourly("2026-11-29T08:00:00Z", 21, "other"),
+      hourly("2026-11-29T08:00:00", 32, "other"),
+    ];
+    await fs.writeFile(queue, rows.map(row => JSON.stringify(row) + "\n").join(""));
+    await compactPendingQueue({ queuePath: queue, recentFirst: true });
+    assert.equal(await localDailyTotal(home, queue, "2026-11-29"), 21 + 32);
+  });
+});
+
+test("cmdSync compacts after 2,000 fingerprinted acknowledgments and sends the remaining ordinary row", async t => {
+  const { BACKLOG_BYTES, queueFileIdentity } = require("../src/lib/upload-queue");
+  await withSlowRecovery(t, 16, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const line = row => JSON.stringify(row) + "\n";
+    const prefix = [];
+    const acknowledged = [];
+    for (let i = 0; i < 2000; i++) {
+      const model = String(i);
+      prefix.push(line(hourly("2026-11-30T10:00:00Z", 50, model)), line(hourly("2026-11-30T10:00:00", 35, model)));
+      acknowledged.push(line(hourly("2026-11-30T10:00:00", 40, model)));
+    }
+    const history = prefix.join("");
+    const offset = Buffer.byteLength(history);
+    await fs.writeFile(queue, history + acknowledged.join(""));
+    const through = (await fs.stat(queue)).size;
+    await write("queue.state.json", { offset, cloudBaselineOffset: offset });
+    await sync();
+    // Initial verification of the legacy prefix can use a planning window.
+    if (!sent.length) await sync();
+    const before = await stateOf();
+    assert.equal(before.offset, offset);
+    const repairs = Object.values(before.canonicalHourlyRepairs);
+    assert.equal(repairs.length, 2000);
+    assert.ok(repairs.every(entry => entry.fingerprint && entry.uploadedThrough > offset));
+    assert.deepEqual(sent.map(batch => batch.length), Array(10).fill(200));
+    const originalId = await queueFileIdentity(queue);
+    assert.equal(before.canonicalHourlyRepairFileId, originalId);
+
+    const ordinary = line(hourly("2026-11-29T08:00:00Z", 45, "other"));
+    await fs.appendFile(queue, ordinary.repeat(Math.ceil(BACKLOG_BYTES / Buffer.byteLength(ordinary))));
+    await sync();
+    const state = await stateOf();
+    const compactedId = await queueFileIdentity(queue);
+    assert.notEqual(compactedId, originalId);
+    assert.deepEqual(sent.slice(10), [[45]]);
+    assert.equal(state.canonicalHourlyRepairFileId, compactedId);
+    assert.equal(state.offset, through + Buffer.byteLength(ordinary));
+    assert.equal(state.offset, (await fs.stat(queue)).size);
+  });
+});
+
+test("conflict-free recent-first recovery advances each slow-read community window", async t => {
+  await withSlowRecovery(t, 2_000, async ({ hourly, queue, write, sent, sync, stateOf }) => {
+    const backlog = Array.from({ length: 30_000 }, (_, i) =>
+      JSON.stringify(hourly("2026-01-01T00:00:00Z", 1, "p" + i)) + "\n").join("");
+    await fs.writeFile(queue, backlog);
+    await write("queue.state.json", { offset: 0 });
+    let offset = 0;
+    for (let window = 1; window <= 3; window++) {
+      await sync();
+      const state = await stateOf();
+      assert.equal(sent.length, 10 * window);
+      assert.ok(state.offset > offset && state.offset < Buffer.byteLength(backlog));
+      offset = state.offset;
+    }
+  });
+});
+
 test("explicit account publication uploads after bounded background parsing", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
@@ -926,7 +1872,10 @@ test("background account publication respects persisted upload failure backoff",
     );
     await fs.mkdir(path.join(home, ".tokentracker", "tracker"), { recursive: true });
     await fs.writeFile(path.join(home, ".tokentracker", "tracker", "cloud-sync-pref.json"), JSON.stringify({ enabled: true }));
-    process.env.TOKENTRACKER_DEVICE_TOKEN = "test-device-token";
+    await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"),
+      JSON.stringify({ ownerId: "bound-user", baseUrl: "https://cloud.example" }));
+    process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN = "test-device-token";
+    process.env.TOKENTRACKER_CLOUD_OWNER_ID = "bound-user";
     process.env.TOKENTRACKER_INSFORGE_BASE_URL = "https://cloud.example";
     const originalFetch = global.fetch;
     let ingestCalls = 0;
@@ -1025,5 +1974,77 @@ test("lightweight flag aliases bounded background sync", async () => {
     const queue = await readQueue(home);
     assert.match(queue, /"total_tokens":36/);
     assert.doesNotMatch(queue, /"total_tokens":58/);
+  });
+});
+
+test("the desktop apps' refresh reports a Cursor export it cannot read, and still imports Bot usage", async () => {
+  // The macOS, Windows and Linux apps refresh Cursor through --auto; Linux
+  // with --auto --background --all-local-sources. #1128 was reported from the
+  // app, so the warning has to reach the server log there as well.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns/],
+    ["<html><body>Please sign in</body></html>",
+      /Cursor sync: Cursor usage export is not a CSV: the answer looks like a sign-in or error page/],
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        for (const flags of [["--auto"], ["--auto", "--background", "--all-local-sources"]]) {
+          written.length = 0;
+          await cmdSync(flags, context);
+          assert.match(written.join(""), expected);
+        }
+      } finally {
+        process.stderr.write = realWrite;
+      }
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+    });
+  }
+});
+
+test("the plain background refresh still leaves Cursor alone, so it has nothing to warn about", async () => {
+  // --auto --background without --all-local-sources does not fetch Cursor at all.
+  await withTempSyncEnv(async () => {
+    let fetchCalls = 0;
+    const context = {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => {
+          fetchCalls += 1;
+          return "<html><body>Please sign in</body></html>";
+        },
+        fetchGrokBotUsage: async () => [],
+      },
+    };
+    const written = [];
+    const realWrite = process.stderr.write;
+    process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+    try {
+      await cmdSync(["--auto", "--background"], context);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+
+    assert.equal(fetchCalls, 0);
+    assert.doesNotMatch(written.join(""), /Cursor sync/);
   });
 });

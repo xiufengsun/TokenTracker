@@ -23,6 +23,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { isAccountLevelSource } = require("./source-metadata");
+const { hourlyUploadIdentity, needsHourlyRepairDiscovery } = require("./upload-queue");
 
 const CHUNK_BYTES = 64 * 1024;
 // drainQueueToCloud spends at most 90 s per run; a marker older than this was
@@ -56,13 +57,18 @@ function describeUploadState(text) {
   const offset = Number(state?.offset);
   if (!Number.isSafeInteger(offset) || offset < 0) return null;
   const uploadingMs = Date.parse(state.uploadingSince);
+  const repairs = needsHourlyRepairDiscovery(state) ? null : state.canonicalHourlyRepairs;
   return {
     offset,
     // A request in flight (or one a dead sync left behind) may have stored
     // rows past the cursor.
-    baselineKnown: Number(state.cloudBaselineOffset) === offset && !state.uploadingSince,
+    baselineKnown: state.cloudBaselineOffset === offset && !state.uploadingSince,
     uploading: Number.isFinite(uploadingMs) && Date.now() - uploadingMs < UPLOAD_IN_FLIGHT_STALE_MS,
-    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null]),
+    // Null means conflicts have not been discovered yet: withhold every
+    // ambiguous prefix bucket. A present map withholds only the keys still
+    // waiting for a canonical snapshot to leave the pending tail.
+    canonicalHourlyRepairs: repairs,
+    key: JSON.stringify([offset, state.updatedAt ?? null, state.cloudBaselineOffset ?? null, state.uploadingSince ?? null, repairs]),
   };
 }
 
@@ -85,10 +91,10 @@ function parseUploadRow(line, normalizeRow) {
   let row;
   try { row = JSON.parse(line); } catch { return null; }
   if (!row || typeof row !== "object" || row.kind) return null;
-  if (typeof row.hour_start !== "string" || !row.hour_start) return null;
-  const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
-  const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
-  const normalized = { ...normalizeRow({ ...row, source, model }) };
+  const hourly = hourlyUploadIdentity(row);
+  if (!hourly?.hourStart) return null;
+  const { key, source, model, hourStart } = hourly;
+  const normalized = { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) };
   // The cloud schema has no backend dimension; upload strips it.
   delete normalized.backend_usage;
   // The account edges ignore a bare provider-reported total (Grok, Cline) and
@@ -96,8 +102,9 @@ function parseUploadRow(line, normalizeRow) {
   // the delta the same way.
   delete normalized.total_cost_usd;
   return {
-    key: `${source}|${model}|${row.hour_start}`,
+    key,
     row: normalized,
+    rawHourStart: row.hour_start,
     // Account-level sources (Cursor, TRAE CN) are the same account seen from
     // every device; the cloud keeps one canonical row per key (and reads TRAE
     // CN from session states), so adding this device's copy would double it.
@@ -123,7 +130,14 @@ async function readLines(file, start, end, target, normalizeRow) {
       const line = chunk.toString("utf8", lineStart, newline);
       if (line.trim()) {
         const entry = parseUploadRow(line, normalizeRow);
-        if (entry) target.set(entry.key, entry);
+        if (entry) {
+          const previous = target.get(entry.key);
+          if (previous) {
+            entry.ambiguousSpellings = Boolean(previous.ambiguousSpellings) ||
+              previous.rawHourStart !== entry.rawHourStart;
+          }
+          target.set(entry.key, entry);
+        }
       }
       lineStart = newline + 1;
     }
@@ -194,19 +208,25 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     if (!uploadState.baselineKnown || uploadState.uploading) return result;
     const state = await load(queuePath, uploadState.offset);
     if (!state || state.pending.size === 0) return result;
-    if (state.changed?.version !== state.version) {
+    if (state.changed?.version !== state.version || state.changed.uploadKey !== key) {
       const after = [];
       const before = [];
+      const discovered = uploadState.canonicalHourlyRepairs != null;
       for (const [key, entry] of state.pending) {
         if (entry.accountLevel) continue;
         const previous = state.uploaded.get(key);
+        // Conflicting pre-canonical spellings make the stored winner
+        // unreadable from the last prefix row (the worker kept the max in
+        // one request). Hold the delta until a later canonical snapshot has
+        // been ingested and no pending row for that key remains.
+        if (previous?.ambiguousSpellings && (!discovered || (uploadState.canonicalHourlyRepairs[key] && uploadState.canonicalHourlyRepairs[key] !== "done"))) continue;
         if (previous && sameRow(previous.row, entry.row)) continue;
         after.push(entry.row);
         if (previous) before.push(previous.row);
       }
       const uploadedHourStarts = new Set();
       for (const entry of state.uploaded.values()) uploadedHourStarts.add(entry.row.hour_start);
-      state.changed = { version: state.version, value: after.length ? { after, before, uploadedHourStarts } : null };
+      state.changed = { version: state.version, uploadKey: key, value: after.length ? { after, before, uploadedHourStarts } : null };
     }
     result.delta = state.changed.value;
     return result;

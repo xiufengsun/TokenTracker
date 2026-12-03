@@ -31,6 +31,8 @@ enum Strings {
     static var serverStarting: String { t("Starting TokenTracker", "正在启动 TokenTracker", "正在啟動 TokenTracker", "TokenTracker を起動中", "TokenTracker 시작 중") }
     static var serverPreparing: String { t("This usually takes a few seconds.", "通常只需要几秒钟。", "通常只需要幾秒鐘。", "通常は数秒で完了します。", "보통 몇 초 정도 걸립니다.") }
     static var loadingData: String { t("Loading data…", "正在加载数据…", "正在載入資料…", "データを読み込み中…", "데이터 불러오는 중…") }
+    static var localUsage: String { t("Local usage", "本机用量", "本機用量", "このMacの使用量", "이 Mac 사용량") }
+    static var localUsageUnavailable: String { t("Local usage unavailable", "暂时无法读取本机用量", "暫時無法讀取本機用量", "このMacの使用量を取得できません", "이 Mac 사용량을 불러올 수 없음") }
     static var noData: String { t("No data", "暂无数据", "暫無資料", "データなし", "데이터 없음") }
     static var retryButton: String { t("Retry", "重试", "重試", "再試行", "다시 시도") }
     static var openDashboard: String { t("Open Dashboard", "打开仪表盘", "開啟儀表盤", "ダッシュボードを開く", "대시보드 열기") }
@@ -67,6 +69,17 @@ enum Strings {
     static var cursorAutoLabel: String { t("Auto", "自动", "自動", "自動", "자동") }
     static var cursorGrokBotLabel: String { t("Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot") }
     static var codexCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧") }
+
+    static var customCreditsTitle: String { t("Custom credits", "自定义服务额度", "自訂服務額度", "カスタムサービスのクレジット", "사용자 지정 서비스 크레딧") }
+    static var customCreditUsageUnavailable: String { t("Credit usage is unavailable.", "暂时无法读取额度用量。", "暫時無法讀取額度用量。", "クレジット使用量を取得できません。", "크레딧 사용량을 불러올 수 없습니다.") }
+    static var customCreditPeriodsUnavailable: String { t("Some periods have no complete credit total.", "部分周期的额度用量尚不完整。", "部分週期的額度用量尚不完整。", "一部の期間のクレジット使用量を取得できません。", "일부 기간의 전체 크레딧 사용량을 확인할 수 없습니다.") }
+    static func derivedCreditPeriod(_ period: String) -> String {
+        t("\(period) est.", "\(period)·折算", "\(period)·折算", "\(period)・換算", "\(period) 환산")
+    }
+
+    static var dailyCreditBudgetExplanation: String {
+        t("Budget = daily limit × calendar days.", "预算按日限额乘以该周期天数折算。", "預算按日限額乘以該週期天數折算。", "日額上限に期間の日数を掛けた予算です。", "일일 한도에 해당 기간의 일수를 곱한 예산입니다.")
+    }
 
     static func limitCreditsDetail(used: Double, total: Double, remaining: Double) -> String {
         let formatter = NumberFormatter()
@@ -325,6 +338,27 @@ enum Strings {
     static var menuAbout: String { t("About TokenTracker", "关于 TokenTracker", "關於 TokenTracker", "TokenTracker について", "TokenTracker 정보") }
 
     static var menuHelp: String { t("TokenTracker Help", "TokenTracker 帮助", "TokenTracker 說明", "TokenTracker ヘルプ", "TokenTracker 도움말") }
+    static var menuSilentStart: String { t("Silent Start", "静默启动", "Silent Start", "Silent Start", "Silent Start") }
+    static var menuUseSystemCertificates: String { t("Use System Certificates", "使用系统证书", "使用系統憑證", "システム証明書を使用", "시스템 인증서 사용") }
+    static var alertUseSystemCATitle: String { t("Trust macOS system certificates?", "信任 macOS 系统证书？", "信任 macOS 系統憑證？", "macOS のシステム証明書を信頼しますか？", "macOS 시스템 인증서를 신뢰할까요?") }
+    static var alertUseSystemCAMessage: String { t(
+        "This adds eligible certificates from the macOS Keychain for HTTPS requests made by the bundled server. Certificate and hostname checks stay enabled. A trusted inspection proxy can read provider credentials and responses for traffic it intercepts. Quit and reopen TokenTracker for this to take effect.",
+        "开启后，内置服务器的 HTTPS 请求会同时信任符合条件的 macOS 钥匙串证书。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。请退出并重新打开 TokenTracker 后生效。",
+        "開啟後，內建伺服器的 HTTPS 請求會同時信任符合條件的 macOS 鑰匙圈憑證。憑證和主機名稱校驗仍然開啟。已信任的檢查代理可以讀取它攔截到的流量中的服務商憑據和回應。請退出並重新打開 TokenTracker 後生效。",
+        "有効にすると、バンドルされたサーバーの HTTPS リクエストは、条件を満たす macOS キーチェーンの証明書も信頼します。証明書とホスト名の検証は有効なままです。信頼済みの検査プロキシは、傍受した通信のプロバイダー資格情報と応答を読めます。反映するには TokenTracker を終了して再起動してください。",
+        "켜면 번들 서버의 HTTPS 요청이 조건을 충족하는 macOS 키체인 인증서도 신뢰합니다. 인증서와 호스트 이름 검사는 계속 켜져 있습니다. 신뢰된 검사 프록시는 가로챈 트래픽의 제공자 자격 증명과 응답을 읽을 수 있습니다. 적용하려면 TokenTracker를 종료한 뒤 다시 여세요."
+    ) }
+    static var alertUseSystemCAConfirm: String { t("Enable", "开启", "開啟", "有効にする", "사용") }
+    static var alertUseSystemCACancel: String { t("Cancel", "取消", "取消", "キャンセル", "취소") }
+    static var alertUseSystemCAOffTitle: String { t("Quit and reopen TokenTracker", "请退出并重新打开 TokenTracker", "請退出並重新打開 TokenTracker", "TokenTracker を終了して再起動してください", "TokenTracker를 종료한 뒤 다시 여세요") }
+    static var alertUseSystemCAOffMessage: String { t(
+        "The running server still uses the previous certificate trust until you quit and reopen TokenTracker.",
+        "当前正在运行的服务器仍使用之前的证书信任设置，需退出并重新打开 TokenTracker 后才会生效。",
+        "目前正在執行的伺服器仍使用先前的憑證信任設定，需退出並重新打開 TokenTracker 後才會生效。",
+        "実行中のサーバーは、TokenTracker を終了して再起動するまで以前の証明書信頼設定を使い続けます。",
+        "실행 중인 서버는 TokenTracker를 종료한 뒤 다시 열 때까지 이전 인증서 신뢰 설정을 계속 사용합니다."
+    ) }
+    static var alertUseSystemCAOffConfirm: String { t("OK", "好", "好", "OK", "확인") }
     static var menuLaunchAtLogin: String { t("Launch at Login", "登录时启动", "登入時啟動", "ログイン時に起動", "로그인 시 실행") }
     static var menuStarOnGitHub: String { t("★ Star on GitHub", "★ 在 GitHub 上标星", "★ 在 GitHub 上標星", "★ GitHub でスターを付ける", "★ GitHub에서 스타하기") }
     static var menuShowStats: String { t("Show Numeric Values", "显示数值", "顯示數值", "数値の表示", "수치 표시") }

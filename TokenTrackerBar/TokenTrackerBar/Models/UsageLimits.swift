@@ -22,13 +22,14 @@ struct UsageLimitsResponse: Codable, Equatable {
     let workbuddy: WorkbuddyLimits?
     let workbuddyAi: WorkbuddyLimits?
     let deepseek: DeepseekLimits?
+    var customCredits: ThreeWindowLimits?
 
     enum CodingKeys: String, CodingKey {
         case fetchedAt = "fetched_at"
         case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
-        case deepseek
+        case deepseek, customCredits
     }
 }
 
@@ -140,7 +141,20 @@ enum UsageLimitsCache {
            fetchedAt.timeIntervalSince(now) > maximumFutureSkew {
             return nil
         }
-        return limits
+        return diskRecord(limits)
+    }
+
+    // Only the authenticated server can validate a fallback against the
+    // current gateway configuration, billing window and cache lifetime.
+    private static func diskRecord(_ limits: UsageLimitsResponse) -> UsageLimitsResponse {
+        guard let credits = limits.customCredits, credits.stale == true else { return limits }
+        var record = limits
+        record.customCredits = ThreeWindowLimits(
+            configured: credits.configured, error: credits.error, planLabel: credits.planLabel,
+            primaryWindow: nil, secondaryWindow: nil, tertiaryWindow: nil,
+            cachedAt: nil, stale: nil, partial: nil
+        )
+        return record
     }
 
     static func save(
@@ -149,14 +163,17 @@ enum UsageLimitsCache {
         devinSelected: Bool? = nil
     ) {
         let adjusted = devinSelected.map { limits.applyingDevinSelection($0) } ?? limits
-        // Opting out must remove persisted quota even when it was the only
-        // usable provider. Ordinary all-error refreshes still keep their cache.
-        if devinSelected == false && !adjusted.hasAnyProviderWithoutError {
-            defaults.removeObject(forKey: defaultsKey)
+        // A configured gateway can still show its status after restart, even
+        // when its first poll failed. Disconnecting removes its saved record.
+        if !adjusted.hasAnyProviderWithoutError && adjusted.customCredits?.configured != true {
+            let clearedGateway = adjusted.customCredits?.configured == false
+                && load(defaults: defaults)?.customCredits?.configured == true
+            if devinSelected == false || clearedGateway {
+                defaults.removeObject(forKey: defaultsKey)
+            }
             return
         }
-        guard adjusted.hasAnyProviderWithoutError,
-              let data = try? JSONEncoder().encode(adjusted) else { return }
+        guard let data = try? JSONEncoder().encode(diskRecord(adjusted)) else { return }
         defaults.set(data, forKey: defaultsKey)
     }
 
@@ -366,20 +383,23 @@ struct GenericLimitWindow: Codable, Equatable {
     let limitCredits: Double?
     let usedCredits: Double?
     let remainingCredits: Double?
+    let derivedLimit: Bool?
 
-    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil) {
+    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil) {
         self.usedPercent = usedPercent
         self.resetAt = resetAt
         self.limitWindowSeconds = limitWindowSeconds
         self.limitCredits = limitCredits
         self.usedCredits = usedCredits
         self.remainingCredits = remainingCredits
+        self.derivedLimit = derivedLimit
     }
 
     var creditsDetail: String? {
         guard let total = limitCredits, let used = usedCredits, let remaining = remainingCredits,
               total.isFinite, used.isFinite, remaining.isFinite, total > 0, used >= 0, remaining >= 0 else { return nil }
-        return Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
+        let detail = Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
+        return derivedLimit == true ? "\(detail) · \(Strings.dailyCreditBudgetExplanation)" : detail
     }
 
     enum CodingKeys: String, CodingKey {
@@ -389,6 +409,7 @@ struct GenericLimitWindow: Codable, Equatable {
         case limitCredits = "limit_credits"
         case usedCredits = "used_credits"
         case remainingCredits = "remaining_credits"
+        case derivedLimit = "derived_limit"
     }
 }
 
@@ -693,7 +714,7 @@ struct QoderLimits: Codable, Equatable {
     }
 }
 
-struct CodingPlanLimits: Codable, Equatable {
+struct ThreeWindowLimits: Codable, Equatable {
     let configured: Bool
     let error: String?
     let planLabel: String?
@@ -702,9 +723,10 @@ struct CodingPlanLimits: Codable, Equatable {
     let tertiaryWindow: GenericLimitWindow?
     let cachedAt: String?
     let stale: Bool?
+    let partial: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case configured, error, stale
+        case configured, error, stale, partial
         case planLabel = "plan_label"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
@@ -713,7 +735,8 @@ struct CodingPlanLimits: Codable, Equatable {
     }
 }
 
-typealias AgentPlanLimits = CodingPlanLimits
+typealias CodingPlanLimits = ThreeWindowLimits
+typealias AgentPlanLimits = ThreeWindowLimits
 
 /// One WorkBuddy edition's credits (China and AI each publish their own row).
 /// The plan window is the subscription's base credits with its cycle reset;
@@ -925,6 +948,26 @@ extension AntigravityLimits {
 /// protect the "last good record" on partial failures (do not overwrite a
 /// previously successful snapshot with an all-error response).
 extension UsageLimitsResponse {
+    /// Calendar budgets use stable keys even when the locale or cap source changes.
+    var customCreditWindows: [(key: String, label: String, window: GenericLimitWindow)] {
+        guard let limits = customCredits, limits.configured, limits.error == nil else { return [] }
+        return [
+            ("daily", Strings.periodDayLabel, limits.primaryWindow),
+            ("weekly", Strings.periodWeekLabel, limits.secondaryWindow),
+            ("monthly", Strings.periodMonthLabel, limits.tertiaryWindow),
+        ].compactMap { key, label, window in
+            guard let window else { return nil }
+            let title = window.derivedLimit == true ? Strings.derivedCreditPeriod(label) : label
+            return (key, title, window)
+        }
+    }
+
+    var customCreditStatus: String? {
+        guard let credits = customCredits, credits.configured else { return nil }
+        if customCreditWindows.isEmpty { return Strings.customCreditUsageUnavailable }
+        return credits.partial == true ? Strings.customCreditPeriodsUnavailable : nil
+    }
+
     var hasAnyProviderWithoutError: Bool {
         let providers: [(Bool, String?)] = [
             (claude.configured, claude.error),
@@ -947,6 +990,7 @@ extension UsageLimitsResponse {
             (workbuddy?.configured ?? false, workbuddy?.error),
             (workbuddyAi?.configured ?? false, workbuddyAi?.error),
             (deepseek?.configured ?? false, deepseek?.error),
+            (customCredits?.configured ?? false, customCredits?.error),
         ]
         return providers.contains { $0.0 && $0.1 == nil }
     }
@@ -958,7 +1002,11 @@ extension UsageLimitsResponse {
         current: UsageLimitsResponse?,
         incoming: UsageLimitsResponse
     ) -> UsageLimitsResponse {
-        guard let current, !incoming.hasAnyProviderWithoutError else { return incoming }
+        guard var current, !incoming.hasAnyProviderWithoutError else { return incoming }
+        // The gateway key or account may have changed since the cached reading.
+        if let gateway = incoming.customCredits {
+            current.customCredits = gateway
+        }
         return current
     }
 
@@ -988,7 +1036,8 @@ extension UsageLimitsResponse {
             devin: .unconfigured,
             workbuddy: workbuddy,
             workbuddyAi: workbuddyAi,
-            deepseek: deepseek
+            deepseek: deepseek,
+            customCredits: customCredits
         )
     }
 }

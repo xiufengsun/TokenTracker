@@ -1,6 +1,22 @@
 import Foundation
 import Combine
 
+/// Opt-in macOS preference: trust eligible Keychain CAs in the bundled Node
+/// process via NODE_USE_SYSTEM_CA. Off by default (`UserDefaults.bool`).
+/// An argv flag such as --use-system-ca would break stale-listener
+/// ownership checks and is dropped when serve relaunches for a proxy.
+enum SystemCATrustPreference {
+    static let defaultsKey = "UseSystemCACertificates"
+
+    static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
+}
+
 @MainActor
 final class ServerManager: ObservableObject {
 
@@ -30,13 +46,14 @@ final class ServerManager: ObservableObject {
             status = .running
             return
         }
-
+        // A system-CA restart may have adopted a standalone CLI. Revalidate it
+        // on wake instead of running stale-server cleanup against that process.
         status = .starting
 
         // Try embedded server first
         if let embedded = findEmbeddedServer() {
-            // Kill any stale server on the port so we always run the bundled version
-            await killExistingServerOnPort()
+            // Replace a stale TokenTracker server, never an unknown listener.
+            await killExistingServerOnPort(nodePath: embedded.nodePath, entryPath: embedded.entryPath)
             launchServer(nodePath: embedded.nodePath, entryPath: embedded.entryPath)
         } else if await APIClient.shared.checkServerHealth() {
             // No embedded server, but an external one is already running — reuse it
@@ -80,12 +97,10 @@ final class ServerManager: ObservableObject {
 
     // MARK: - Kill Stale Server
 
-    /// Kill any existing process listening on the server port so the embedded server can bind.
-    /// Matches LISTEN sockets only: a bare `lsof -ti tcp:<port>` also lists processes with
-    /// *client* connections to the port — including this app's own URLSession keep-alive
-    /// sockets — and SIGTERMing that list makes the app kill itself. Its own PID is
-    /// excluded as a second line of defense.
-    private nonisolated func killExistingServerOnPort() async {
+    /// Only LISTEN sockets are candidates. Reuse the bundled CLI's package-identity
+    /// check rather than treating a port or a tracker.js filename as ownership.
+    /// Missing process metadata or a failed verifier leaves the listener untouched.
+    private nonisolated func killExistingServerOnPort(nodePath: String, entryPath: String) async {
         guard let output = shellOutput("/usr/sbin/lsof", args: ["-ti", "tcp:\(Constants.serverPort)", "-sTCP:LISTEN"]) else { return }
         let ownPid = ProcessInfo.processInfo.processIdentifier
         let pids = output
@@ -93,11 +108,20 @@ final class ServerManager: ObservableObject {
             .split(separator: "\n")
             .compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
             .filter { $0 != ownPid }
+        let verifierModule = URL(fileURLWithPath: entryPath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("src/commands/serve.js").path
+        let verifier = "process.stdout.write(require(process.argv[1]).isTokenTrackerServeCommand(process.argv[2]) ? 'verified' : '')"
+        var signalled = false
         for pid in pids {
-            kill(pid, SIGTERM)
+            guard let command = shellOutput("/bin/ps", args: ["-ww", "-p", "\(pid)", "-o", "command="]),
+                  shellOutput(nodePath, args: ["-e", verifier, verifierModule, command]) == "verified"
+            else { continue }
+            // Discard a changed/exited process after verification, before signalling.
+            guard shellOutput("/bin/ps", args: ["-ww", "-p", "\(pid)", "-o", "command="]) == command else { continue }
+            if kill(pid, SIGTERM) == 0 { signalled = true }
         }
-        // Brief wait for the port to be released
-        if !pids.isEmpty {
+        if signalled {
             try? await Task.sleep(nanoseconds: 500 * 1_000_000)
         }
     }
@@ -178,8 +202,10 @@ final class ServerManager: ObservableObject {
         process.environment = ProcessInfo.processInfo.environment
         do {
             try process.run()
-            process.waitUntilExit()
+            // Drain first: wide process arguments can exceed the pipe buffer.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
             return String(data: data, encoding: .utf8)
         } catch {
             return nil
@@ -201,16 +227,15 @@ final class ServerManager: ObservableObject {
         env["NODE_ENV"] = "production"
         env["HOME"] = NSHomeDirectory()
         env["TOKENTRACKER_APP_SHELL"] = "macos"
-        process.environment = env
-
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.status == .running {
-                    self.status = .failed(Strings.serverExitedUnexpectedly)
-                }
-            }
+        // Env var, not a Node argv flag: it survives proxy relaunch and
+        // leaves the process command line recognizable to serve.js.
+        if SystemCATrustPreference.isEnabled() {
+            env["NODE_USE_SYSTEM_CA"] = "1"
+        } else {
+            env.removeValue(forKey: "NODE_USE_SYSTEM_CA")
         }
+        process.environment = env
+        attachTerminationHandler(process)
 
         do {
             try process.run()
@@ -232,16 +257,7 @@ final class ServerManager: ObservableObject {
         var fallbackEnv = ProcessInfo.processInfo.environment
         fallbackEnv["TOKENTRACKER_APP_SHELL"] = "macos"
         process.environment = fallbackEnv
-
-        // Clean up if process dies unexpectedly
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.status == .running {
-                    self.status = .failed(Strings.serverExitedUnexpectedly)
-                }
-            }
-        }
+        attachTerminationHandler(process)
 
         do {
             try process.run()
@@ -252,6 +268,22 @@ final class ServerManager: ObservableObject {
     }
 
     // MARK: - Wait for Server (with exponential backoff)
+
+
+    /// Only the still-current child may flip status to failed. An outgoing
+    /// process can exit after retry() has already launched its replacement.
+    private func attachTerminationHandler(_ process: Process) {
+        process.terminationHandler = { [weak self] terminated in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard terminated === self.serverProcess else { return }
+                self.serverProcess = nil
+                if self.status == .running {
+                    self.status = .failed(Strings.serverExitedUnexpectedly)
+                }
+            }
+        }
+    }
 
     private func waitForServer(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)

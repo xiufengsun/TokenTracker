@@ -2,9 +2,47 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const {
+  CLOUDFLARE_API_URL,
+  dataBaseUrlFor,
   resolveRuntimeConfig,
   normalizeInstanceBaseUrl,
 } = require("./runtime-config");
+
+// The uploader holds sync.lock through binding, throttle checks and drain.
+// Older CLI credentials lack a user_id. Only that exact token can resume
+// its cursor, and a later account binding must replay from zero.
+function bindCloudUploadOwner(trackerDir, ownerId, baseUrl, { deviceToken, resetNote = "reset_after_upload_owner_change" } = {}) {
+  const ownerPath = path.join(trackerDir, "cloud-upload-owner.json");
+  let previous;
+  try { previous = JSON.parse(fs.readFileSync(ownerPath, "utf8")); } catch { /* unbound */ }
+  const officialPrimary = normalizeInstanceBaseUrl(baseUrl) === CLOUDFLARE_API_URL;
+  if (officialPrimary) baseUrl = CLOUDFLARE_API_URL;
+  const namedOwner = typeof ownerId === "string" && ownerId.trim() !== "";
+  if (!namedOwner && typeof previous?.ownerId === "string" && previous.ownerId.trim()) {
+    throw new Error("The upload cursor belongs to a signed-in account. Run tokentracker device-login to identify this token's owner.");
+  }
+  const binding = namedOwner ? { ownerId, baseUrl }
+    : { tokenHash: crypto.createHash("sha256").update(deviceToken).digest("hex"), baseUrl };
+  const sameOwner = namedOwner ? previous?.ownerId === ownerId
+    : !previous?.ownerId && previous?.tokenHash === binding.tokenHash;
+  if (sameOwner && previous.baseUrl === baseUrl) return binding;
+  // The official primary serves the restored data for this same account.
+  // A missing binding, owner change, rollback or custom instance must replay.
+  // A pre-binding standalone CLI could advance this cursor as another user
+  // without changing the owner file. Its cursor and cooldown carry no user
+  // or token identity, so that history is indistinguishable from this owner's.
+  const sameOfficialAccount = namedOwner && sameOwner && officialPrimary &&
+    typeof previous.baseUrl === "string" && dataBaseUrlFor(previous.baseUrl) === baseUrl;
+  if (!sameOfficialAccount) {
+    fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({
+      offset: 0, updatedAt: new Date().toISOString(), note: resetNote,
+    }), { mode: 0o600 });
+    try { fs.unlinkSync(path.join(trackerDir, "upload.throttle.json")); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  fs.writeFileSync(ownerPath, JSON.stringify(binding), { mode: 0o600 });
+  return binding;
+}
 
 function validBinding(binding) {
   return ["userId", "baseUrl", "machineId"].every(
@@ -119,7 +157,13 @@ function resolveDeviceTokenPresence({
     (typeof resolved?.baseUrl === "string" ? resolved.baseUrl.trim() : "") ||
     normalizeInstanceBaseUrl(config.baseUrl) ||
     (typeof config.baseUrl === "string" ? config.baseUrl.trim() : "");
-  if (expectedBase && entry.baseUrl !== expectedBase) {
+  const migratedFromBase =
+    normalizeInstanceBaseUrl(resolved?.sessionMigrationFrom) ||
+    (typeof resolved?.sessionMigrationFrom === "string"
+      ? resolved.sessionMigrationFrom.trim()
+      : "");
+  const acceptedBases = [expectedBase, migratedFromBase].filter(Boolean);
+  if (acceptedBases.length > 0 && !acceptedBases.includes(entry.baseUrl)) {
     return { set: false, source: null };
   }
 
@@ -135,6 +179,7 @@ function resolveDeviceTokenPresence({
 }
 
 module.exports = {
+  bindCloudUploadOwner,
   createCloudDeviceTokenStore,
   resolveDeviceTokenPresence,
   readCloudDeviceTokenEntry,

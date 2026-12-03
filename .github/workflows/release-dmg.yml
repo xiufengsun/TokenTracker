@@ -17,6 +17,13 @@ on:
         required: false
         type: boolean
         default: true
+      macos_runner:
+        description: "Hosted runner used to build the universal macOS app"
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-26-intel
 
 concurrency:
   group: release-dmg
@@ -148,7 +155,7 @@ jobs:
     # and hero number disappeared in shipped DMGs even though the same
     # source rendered fine locally. Pinning to macos-26 keeps the SDK in
     # sync with local builds.
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner }}
     permissions:
       contents: write
     steps:

@@ -27,10 +27,8 @@ test("workflow triggers on workflow_dispatch with version input", () => {
 
 test("workflow uses macOS runner", () => {
   const content = loadWorkflow();
-  assert.ok(
-    /runs-on:\s*macos-/.test(content),
-    "should use macOS runner for xcodebuild"
-  );
+  assert.match(content, /macos_runner:[\s\S]*?type: choice\s+default: macos-26\s+options:\s+- macos-26\s+- macos-26-intel/);
+  assert.match(content, /\n  build:\n[\s\S]*?\n    runs-on: \$\{\{ inputs\.macos_runner \}\}/);
 });
 
 test("workflow verifies version matches package.json", () => {

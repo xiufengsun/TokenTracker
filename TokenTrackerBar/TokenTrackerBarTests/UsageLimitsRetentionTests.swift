@@ -88,6 +88,129 @@ final class UsageLimitsRetentionTests: XCTestCase {
         XCTAssertFalse(response.hasAnyProviderWithoutError)
     }
 
+    func testCustomCreditCalendarRowsSurvivePublicationWithTheirBudgetSources() throws {
+        let response = try decodeResponse(overrides: [
+            "devin": ["configured": true],
+            "customCredits": [
+                "configured": true, "plan_label": "Team credits",
+                "primary_window": ["used_percent": 50, "used_credits": 75, "limit_credits": 150, "remaining_credits": 75],
+                "secondary_window": ["used_percent": 20, "derived_limit": true, "used_credits": 210, "limit_credits": 1050, "remaining_credits": 840],
+                "tertiary_window": ["used_percent": 10, "reset_at": "2026-07-01T00:00:00Z"],
+            ],
+        ]).applyingDevinSelection(false)
+
+        XCTAssertTrue(response.hasAnyProviderWithoutError)
+        XCTAssertEqual(response.customCredits?.planLabel, "Team credits")
+        let rows = response.customCreditWindows
+        XCTAssertEqual(rows.map(\.key), ["daily", "weekly", "monthly"])
+        XCTAssertEqual(rows.map { $0.window.usedPercent }, [50, 20, 10])
+        XCTAssertEqual(rows.map(\.label), [Strings.periodDayLabel, Strings.derivedCreditPeriod(Strings.periodWeekLabel), Strings.periodMonthLabel])
+        XCTAssertTrue(rows[1].window.creditsDetail?.contains(Strings.dailyCreditBudgetExplanation) == true)
+        let readings = response.limitWindowReadings().filter { $0.provider == "customCredits" }
+        XCTAssertEqual(readings.map(\.windowKey), ["customCredits.daily", "customCredits.weekly", "customCredits.monthly"])
+        XCTAssertNotNil(readings.last?.resetAt)
+    }
+
+    func testDisconnectRemovesTheLastCustomCreditReadingFromDisplayAndCache() throws {
+        let suite = "CustomCreditRetentionTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let current = try decodeResponse(overrides: [
+            "customCredits": ["configured": true, "primary_window": ["used_percent": 50]],
+        ])
+        UsageLimitsCache.save(current, defaults: defaults)
+        let disconnected = try decodeResponse(overrides: ["customCredits": ["configured": false]])
+        let displayed = UsageLimitsResponse.displayRecord(current: current, incoming: disconnected)
+        XCTAssertTrue(displayed.customCreditWindows.isEmpty)
+        UsageLimitsCache.save(displayed, defaults: defaults, devinSelected: true)
+        XCTAssertNil(UsageLimitsCache.load(defaults: defaults))
+    }
+
+    func testGatewayErrorKeepsOtherRetainedProvidersWithoutReusingOldAccountCredits() throws {
+        let current = try decodeResponse(overrides: [
+            "claude": ["configured": true],
+            "customCredits": ["configured": true, "primary_window": ["used_percent": 70]],
+        ])
+        let failed = try decodeResponse(overrides: [
+            "customCredits": ["configured": true, "error": "Unavailable"],
+        ])
+        let displayed = UsageLimitsResponse.displayRecord(current: current, incoming: failed)
+        XCTAssertTrue(displayed.claude.configured)
+        XCTAssertEqual(displayed.customCredits?.error, "Unavailable")
+        XCTAssertTrue(displayed.customCreditWindows.isEmpty)
+    }
+
+    func testConfiguredGatewayWithoutAReadingKeepsItsStatusAcrossRestart() throws {
+        let suite = "CustomCreditStatusTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let failed = try decodeResponse(overrides: [
+            "customCredits": ["configured": true, "plan_label": "Team credits", "error": "Unavailable"],
+        ])
+        UsageLimitsCache.save(failed, defaults: defaults, devinSelected: false)
+        let cached = try XCTUnwrap(UsageLimitsCache.load(defaults: defaults))
+        XCTAssertEqual(cached.customCredits?.planLabel, "Team credits")
+        XCTAssertEqual(cached.customCreditStatus, Strings.customCreditUsageUnavailable)
+        XCTAssertTrue(cached.customCreditWindows.isEmpty)
+        XCTAssertFalse(cached.hasAnyProviderWithoutError)
+
+        let disconnected = try decodeResponse(overrides: ["customCredits": ["configured": false]])
+        let displayed = UsageLimitsResponse.displayRecord(current: cached, incoming: disconnected)
+        XCTAssertNil(displayed.customCreditStatus)
+        UsageLimitsCache.save(displayed, defaults: defaults, devinSelected: true)
+        XCTAssertNil(UsageLimitsCache.load(defaults: defaults))
+    }
+
+    func testDiskCacheKeepsFreshGatewayReadingsButDoesNotReplayServerFallbacks() throws {
+        let name = "CustomCreditFallbackCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        var credits: [String: Any] = [
+            "configured": true, "plan_label": "Team credits",
+            "primary_window": ["used_percent": 48, "reset_at": "2026-06-11T16:00:00Z"],
+        ]
+        let other: [String: Any] = ["configured": true, "five_hour": ["utilization": 20]]
+        let fresh = try decodeResponse(overrides: ["customCredits": credits, "claude": other])
+        UsageLimitsCache.save(fresh, defaults: defaults)
+        let beforeReset = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-10T01:00:00Z"))
+        XCTAssertEqual(UsageLimitsCache.load(defaults: defaults, now: beforeReset), fresh)
+
+        credits["stale"] = true
+        credits["cached_at"] = "2026-06-10T00:00:00Z"
+        let fallback = try decodeResponse(overrides: ["customCredits": credits, "claude": other])
+        UsageLimitsCache.save(fallback, defaults: defaults)
+        let saved = try XCTUnwrap(defaults.data(forKey: UsageLimitsCache.defaultsKey))
+        XCTAssertTrue(try JSONDecoder().decode(UsageLimitsResponse.self, from: saved).customCreditWindows.isEmpty)
+
+        // Earlier clients could leave fallback amounts in a full snapshot.
+        defaults.set(try JSONEncoder().encode(fallback), forKey: UsageLimitsCache.defaultsKey)
+        let afterReset = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-12T12:00:00Z"))
+        let restored = try XCTUnwrap(UsageLimitsCache.load(defaults: defaults, now: afterReset))
+        XCTAssertEqual(restored.customCredits?.planLabel, "Team credits")
+        XCTAssertTrue(restored.customCreditWindows.isEmpty)
+        XCTAssertEqual(restored.customCreditStatus, Strings.customCreditUsageUnavailable)
+        XCTAssertEqual(restored.claude, fresh.claude)
+    }
+
+    func testPartialCustomCreditReadingKeepsAvailablePeriodsAndExplainsTheMissingOnes() throws {
+        let gateway: [String: Any] = ["configured": true, "primary_window": ["used_percent": 0]]
+        let complete = try decodeResponse(overrides: ["customCredits": gateway])
+        let partial = try decodeResponse(overrides: ["customCredits": gateway.merging(["partial": true]) { _, new in new }])
+        XCTAssertEqual(partial.customCreditWindows.map { $0.window.usedPercent }, [0])
+        XCTAssertEqual(partial.customCreditStatus, Strings.customCreditPeriodsUnavailable)
+        XCTAssertNil(complete.customCreditStatus)
+        XCTAssertNil(try decodeResponse().customCreditStatus)
+    }
+
+    func testMissingCustomCreditWindowsStayAbsent() throws {
+        let dayOnly = try decodeResponse(overrides: [
+            "customCredits": ["configured": true, "primary_window": ["used_percent": 0], "secondary_window": NSNull()],
+        ])
+        XCTAssertEqual(dayOnly.customCreditWindows.map(\.key), ["daily"])
+        XCTAssertTrue(try decodeResponse().customCreditWindows.isEmpty)
+    }
+
     func testSingleConfiguredErrorFreeProviderIsUsable() throws {
         let response = try decodeResponse(overrides: [
             "claude": ["configured": true],

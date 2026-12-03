@@ -7,14 +7,15 @@
 // this module keeps its own inventory and never reuses the omp row identity.
 //
 // Same privacy boundary as every other session source: token counters, times,
-// turn/edit/subagent counters and the session header's cwd only. Never prompts,
+// turn/edit/subagent counters, the backend each turn was routed through (pi's
+// own provider name), and the session header's cwd only. Never prompts,
 // assistant bodies, tool arguments, or command output.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { physicalJsonlRecords } = require("./jsonl-lines");
-const { resolvePiAgentDir, piAgentDirCollidesWithOmp } = require("./rollout");
+const { resolvePiAgentDir, piAgentDirCollidesWithOmp, piSourceForProvider } = require("./rollout");
 const { sessionIdFromFilename } = require("./omp-session");
 
 // Same ceiling as the hourly pi parser: tool results can be enormous and carry
@@ -79,6 +80,25 @@ function piUsage(usage) {
 
 function addUsage(target, delta) {
   for (const key of Object.keys(delta)) target[key] = count(target[key]) + count(delta[key]);
+}
+
+// pi is a router: one session can send the same model through several
+// backends, and the hourly queue keeps each turn's backend in its source
+// (piSourceForProvider: "pi-anthropic", "pi-github-copilot", …). The session
+// keeps its token totals whole and carries that split alongside, in the
+// backend_usage slot Claude rows use, so repricing bills each part by its own
+// backend (#1078). A turn whose backend is not recorded has no part.
+function backendOf(message) {
+  const source = piSourceForProvider(message?.provider);
+  return source === "pi" ? null : { backend: source.slice("pi-".length), source };
+}
+
+function addBackendUsage(map, model, identity, delta) {
+  const key = `${model}\0${identity.source}`;
+  const part = map.get(key) || { model, ...identity, ...emptyUsage(), usage_events: 0 };
+  addUsage(part, delta);
+  part.usage_events += 1;
+  map.set(key, part);
 }
 
 function modelAlias(value) {
@@ -460,6 +480,7 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
     const files = [mainPath, ...nested];
     const tokens = emptyUsage();
     const modelUsage = new Map();
+    const modelBackends = new Map();
     const buckets = new Map();
     const times = new Set();
     let turns = 0;
@@ -591,12 +612,18 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
           // The hourly parser only counts assistants that carry an entry id.
           if (delta && entryId && ts != null) {
             const modelRow = modelUsage.get(model) || { model, ...emptyUsage(), usage_events: 0 };
+            const backend = backendOf(message);
             const bucketTime = new Date(Math.floor(ts / 60000) * 60000).toISOString();
-            const key = `${model}\0${bucketTime}`;
-            const bucket = buckets.get(key) || { model, timestamp: bucketTime, ...emptyUsage(), usage_events: 0 };
+            // A bucket is one backend's minute of one model: the date-scoped
+            // view rebuilds its rows from buckets, and a part has to come out
+            // of them whole.
+            const key = `${model}\0${backend ? backend.source : ""}\0${bucketTime}`;
+            const bucket = buckets.get(key)
+              || { model, timestamp: bucketTime, ...(backend || {}), ...emptyUsage(), usage_events: 0 };
             addUsage(tokens, delta);
             addUsage(modelRow, delta);
             addUsage(bucket, delta);
+            if (backend) addBackendUsage(modelBackends, model, backend, delta);
             modelRow.usage_events += 1;
             bucket.usage_events += 1;
             modelUsage.set(model, modelRow);
@@ -643,10 +670,16 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
       const gap = orderedTimes[i] - orderedTimes[i - 1];
       if (gap <= 30 * 60 * 1000) activeMs += gap;
     }
-    const models = [...modelUsage.values()].map((row) => ({
-      ...row,
-      edit_turns: modelsForEdits.get(row.model) || 0,
-    }));
+    const models = [...modelUsage.values()].map((row) => {
+      const parts = [...modelBackends.values()]
+        .filter((part) => part.model === row.model)
+        .map(({ model: _model, ...part }) => part);
+      return {
+        ...row,
+        edit_turns: modelsForEdits.get(row.model) || 0,
+        ...(parts.length > 0 ? { backend_usage: parts } : {}),
+      };
+    });
     if (!tokens.total_tokens && !turns) continue;
 
     rows.push({
