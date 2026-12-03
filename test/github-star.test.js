@@ -9,6 +9,7 @@ const path = require("node:path");
 const {
   DEFAULT_GITHUB_REPO,
   githubRepoUrl,
+  resolveGhBinary,
   resolveGithubToken,
   createGithubStarService,
 } = require("../src/lib/github-star");
@@ -74,6 +75,117 @@ test("resolveGithubToken prefers env tokens before invoking gh CLI", async () =>
     execFileImpl: (_cmd, _args, _opts, cb) => cb(new Error("ENOENT")),
   });
   assert.equal(missing, null);
+});
+
+test("resolveGhBinary locates gh in Homebrew dir under minimal macOS GUI PATH", async () => {
+  let searchedDirs = [];
+  const binary = resolveGhBinary({
+    env: { PATH: "/usr/bin:/bin" },
+    platform: "darwin",
+    home: "/Users/tester",
+    statBinaryInDirsImpl: (name, dirs) => {
+      searchedDirs = dirs;
+      assert.equal(name, "gh");
+      return dirs.includes("/opt/homebrew/bin") ? "/opt/homebrew/bin/gh" : null;
+    },
+  });
+  assert.equal(binary, "/opt/homebrew/bin/gh");
+  assert.ok(searchedDirs.includes("/opt/homebrew/bin"));
+
+  let invokedCmd = null;
+  let invokedPath = null;
+  const token = await resolveGithubToken({
+    env: { PATH: "/usr/bin:/bin" },
+    platform: "darwin",
+    resolveGhBinaryImpl: () => "/opt/homebrew/bin/gh",
+    execFileImpl: (cmd, _args, opts, cb) => {
+      invokedCmd = cmd;
+      invokedPath = opts?.env?.PATH || "";
+      cb(null, "brew-gh-token\n");
+    },
+  });
+  assert.equal(token, "brew-gh-token");
+  assert.equal(invokedCmd, "/opt/homebrew/bin/gh");
+  assert.ok(invokedPath.includes("/opt/homebrew/bin"));
+});
+
+test("createGithubStarService does not let a stale in-flight getStatus overwrite a completed star", async () => {
+  let releaseInitialCount;
+  const initialCountPending = new Promise((resolve) => {
+    releaseInitialCount = resolve;
+  });
+
+  let getCountCalls = 0;
+  const service = createGithubStarService({
+    env: { GH_TOKEN: "test-token" },
+    fetchImpl: async (url, init) => {
+      if (init.method === "GET" && url.endsWith(`/user/starred/${DEFAULT_GITHUB_REPO}`)) {
+        return mockResponse(404);
+      }
+      if (init.method === "GET" && url.endsWith(`/repos/${DEFAULT_GITHUB_REPO}`)) {
+        getCountCalls += 1;
+        if (getCountCalls === 1) {
+          await initialCountPending;
+          return mockResponse(200, { stargazers_count: 100 });
+        }
+        return mockResponse(200, { stargazers_count: 101 });
+      }
+      if (init.method === "PUT" && url.endsWith(`/user/starred/${DEFAULT_GITHUB_REPO}`)) {
+        return mockResponse(204);
+      }
+      throw new Error(`Unexpected request: ${init.method} ${url}`);
+    },
+  });
+
+  const slowReadPromise = service.getStatus();
+  const starResult = await service.starRepo();
+  assert.equal(starResult.ok, true);
+  assert.equal(starResult.starred, true);
+  assert.equal(starResult.count, 101);
+
+  releaseInitialCount();
+  const slowReadResult = await slowReadPromise;
+  assert.equal(slowReadResult.starred, true);
+  assert.equal(slowReadResult.count, 101);
+
+  const cached = await service.getStatus();
+  assert.equal(cached.starred, true);
+  assert.equal(cached.count, 101);
+});
+
+test("createGithubStarService keeps abort timeout active while reading response JSON body", async () => {
+  const service = createGithubStarService({
+    env: { GH_TOKEN: "test-token" },
+    timeoutMs: 30,
+    fetchImpl: async (url, init) => {
+      if (init.method === "PUT" && url.endsWith(`/user/starred/${DEFAULT_GITHUB_REPO}`)) {
+        return mockResponse(204);
+      }
+      if (init.method === "GET" && url.endsWith(`/repos/${DEFAULT_GITHUB_REPO}`)) {
+        // Resolve headers immediately, then stall body until aborted.
+        return {
+          status: 200,
+          ok: true,
+          json() {
+            return new Promise((_resolve, reject) => {
+              init.signal.addEventListener("abort", () => {
+                reject(new Error("aborted"));
+              });
+            });
+          },
+        };
+      }
+      throw new Error(`Unexpected request: ${init.method} ${url}`);
+    },
+  });
+
+  const result = await service.starRepo();
+  assert.deepEqual(result, {
+    ok: true,
+    repo: DEFAULT_GITHUB_REPO,
+    starred: true,
+    count: null,
+  });
 });
 
 test("createGithubStarService reports unstarred/starred status and caches reads", async () => {

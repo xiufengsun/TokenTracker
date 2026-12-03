@@ -6,11 +6,19 @@ import { copy } from "../../lib/copy";
  * Dashboard / marketing header: single row — icon + Star + count (matches Shell header).
  */
 export function HeaderGithubStar({ repo = "xiufengsun/TokenTracker" }) {
-  const { stars, starred, starring, handleStarClick } = useGithubStar(repo, {
+  const { stars, starred, starring, fallbackLinkNeeded, handleStarClick } = useGithubStar(repo, {
     checkScreenshotCapture: true,
   });
-  const label = starred ? copy("shared.github.starred") : copy("shared.github.star");
-  const ariaBase = starred ? "Starred on GitHub" : "Star on GitHub";
+  const label = starred
+    ? copy("shared.github.starred")
+    : fallbackLinkNeeded
+      ? copy("shared.github.open_github")
+      : copy("shared.github.star");
+  const ariaBase = starred
+    ? copy("shared.github.starred_aria")
+    : fallbackLinkNeeded
+      ? copy("shared.github.open_github")
+      : copy("shared.github.star_aria");
 
   return (
     <a

@@ -651,5 +651,8 @@
   "settings.local_data.error.unknown_device": "Diese importierte Quelle ist nicht mehr vorhanden.",
   "settings.local_data.error.transfer_failed": "Übertragung fehlgeschlagen. Datei und lokale App prüfen und erneut versuchen.",
   "settings.local_data.local_history_only": "Offline-Snapshots enthalten keine Sitzungen. Für die Kontextanalyse dieses Gerät auswählen. Projekt-, Sitzungs- und Ergebnisanalysen verwenden immer nur Aufzeichnungen dieses Geräts.",
-  "shared.github.starred": "Markiert"
+  "shared.github.starred": "Markiert",
+  "shared.github.star_aria": "Auf GitHub mit Stern markieren",
+  "shared.github.starred_aria": "Auf GitHub mit Stern markiert",
+  "shared.github.open_github": "GitHub öffnen"
 }

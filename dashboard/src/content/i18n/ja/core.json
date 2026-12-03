@@ -653,5 +653,8 @@
   "settings.local_data.error.unknown_device": "このインポート元は存在しません。",
   "settings.local_data.error.transfer_failed": "転送に失敗しました。ファイルとローカルアプリを確認してください。",
   "settings.local_data.local_history_only": "オフラインスナップショットにセッション記録は含まれません。コンテキスト内訳はこの端末を選択してください。プロジェクト、セッション、成果の分析は常にこの端末の記録のみを使用します。",
-  "shared.github.starred": "スター済み"
+  "shared.github.starred": "スター済み",
+  "shared.github.star_aria": "GitHub でスターを付ける",
+  "shared.github.starred_aria": "GitHub でスター済み",
+  "shared.github.open_github": "GitHub を開く"
 }

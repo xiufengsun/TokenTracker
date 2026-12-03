@@ -187,9 +187,17 @@ function IconButton({ as = "button", buttonRef, title, onClick, href, children, 
  * `glassChrome`: Mac 侧栏毛玻璃上：gray-500 描边 — 亮色 /20 更淡，暗色 dark:/30 保持可见。
  */
 function StarPill({ repo = "xiufengsun/TokenTracker", glassChrome = false }) {
-  const { stars, starred, starring, handleStarClick } = useGithubStar(repo);
-  const label = starred ? copy("shared.github.starred") : copy("shared.github.star");
-  const ariaBase = starred ? "Starred on GitHub" : "Star on GitHub";
+  const { stars, starred, starring, fallbackLinkNeeded, handleStarClick } = useGithubStar(repo);
+  const label = starred
+    ? copy("shared.github.starred")
+    : fallbackLinkNeeded
+      ? copy("shared.github.open_github")
+      : copy("shared.github.star");
+  const ariaBase = starred
+    ? copy("shared.github.starred_aria")
+    : fallbackLinkNeeded
+      ? copy("shared.github.open_github")
+      : copy("shared.github.star_aria");
 
   return (
     <a
