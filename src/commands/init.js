@@ -2415,7 +2415,7 @@ async function runFirstSyncAndRead({ trackerBinPath, trackerDir, packageName }) 
         // detached so we can let it keep running past our timeout — the user
         // still gets data later via dashboard auto-refresh.
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "inherit"],
         env: process.env,
       });
     } catch (err) {

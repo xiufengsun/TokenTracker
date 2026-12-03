@@ -334,7 +334,7 @@ function startNativeBackgroundSync({
     const child = cp.spawn(
       process.execPath,
       [path.join(__dirname, "..", "..", "bin", "tracker.js"), "sync", ...args],
-      { stdio: "ignore", windowsHide: true, env },
+      { stdio: ["ignore", "ignore", "inherit"], windowsHide: true, env },
     );
     child.unref();
     child.once("error", reject);
