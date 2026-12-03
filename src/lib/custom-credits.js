@@ -299,6 +299,7 @@ let lastSnapshot;
 let configRevision = 0;
 const samplesBySnapshot = new WeakMap();
 const authorityByReading = new WeakMap();
+const authorityByWindow = new WeakMap();
 const retainedWindowsByReading = new WeakMap();
 const UNAVAILABLE_ERROR = "Gateway credit usage is unavailable. Check the connection, key, and model credit data.";
 const CREDIT_CACHE_MAX_AGE_MS = 12 * 3_600_000;
@@ -426,20 +427,23 @@ function retainCreditWindows(limits, results, windows, unpricedDates, nowMs) {
     const previous = windows.get(slot);
     // An unpriced day disqualifies even a successful by-model total from
     // becoming the fallback for a later poll.
-    if ([...unpricedDates].some((date) => date >= period.firstDate && date <= period.today)) {
-      if (previous) previous.authority.invalidated = true;
+    const unpriced = [...unpricedDates].some((date) => date >= period.firstDate && date <= period.today);
+    if (previous && (unpriced || !previous.usage)) {
+      previous.authority.invalidated = true;
       windows.delete(slot);
-      continue;
     }
     if (limits[slot]) {
-      // Older aggregate selections can still hold a fallback for this same
-      // billing period after a newer successful reading replaces it here.
+      // Fresh and retained readings from the same billing period can both
+      // outlive this poll in another aggregate selection.
       const usage = limits[slot];
-      const authority = previous?.usage.reset_at === usage.reset_at ? previous.authority : {};
-      windows.set(slot, { capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority });
+      const authority = !unpriced && previous?.usage?.reset_at === usage.reset_at ? previous.authority : {};
+      authorityByWindow.set(usage, authority);
+      // A by-model total with an unpriced day is displayable for this poll.
+      // Keep its revocation handle until the next poll, without a fallback.
+      windows.set(slot, unpriced ? { authority } : { capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority });
       continue;
     }
-    if (!previous) continue;
+    if (unpriced || !previous?.usage) continue;
     // A daily total reconstructed from model-days needs complete coverage
     // whenever those endpoints respond.
     const age = nowMs - previous.capturedAt;
@@ -474,7 +478,7 @@ function currentCreditReading(limits, nowMs) {
     const window = limits[slot];
     if (!window) continue;
     const previous = retained?.get(slot);
-    if (Date.parse(window.reset_at) <= nowMs || previous?.authority?.invalidated ||
+    if (Date.parse(window.reset_at) <= nowMs || authorityByWindow.get(window)?.invalidated ||
         (previous && (nowMs < previous.capturedAt || nowMs - previous.capturedAt >= CREDIT_CACHE_MAX_AGE_MS))) {
       current ??= { ...limits, partial: true };
       current[slot] = null;
