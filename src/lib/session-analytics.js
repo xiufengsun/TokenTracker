@@ -47,8 +47,9 @@ const {
   appendUniqueDirs,
   dedupeDirsByRealpath,
   expandHome,
+  extraScanRootPaths,
   loadScanRootsConfig,
-  normalizeScanRootsConfig,
+  resolveScanRoots,
   scanRootDirState,
 } = require("./scan-roots");
 
@@ -2226,15 +2227,13 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   // config.scanRoots (#657): read from the tracker config unless the caller
   // injects it (tests). A missing or malformed config yields no extras.
   const scanRootsConfig = deps.scanRootsConfig !== undefined
-    ? normalizeScanRootsConfig(deps.scanRootsConfig)
+    ? deps.scanRootsConfig
     : await loadScanRootsConfig({ home });
-  // expandHome resolves `~` and relative entries against `home` (never cwd);
-  // only readable directories are walked, absence and stat errors alike.
-  const extraRootsFor = (provider) => scanRootsConfig[provider]
-    .map((root) => expandHome(root, home))
-    .filter((root) => root && scanRootDirState(root).exists);
-  const claudeRoots = providerRoots(home, ".claude", env, { ...deps, extraRoots: extraRootsFor("claude") });
-  const codexRoots = providerRoots(home, ".codex", env, { ...deps, extraRoots: extraRootsFor("codex") });
+  // providerRoots handles the environment and WSL roots. Resolve the additional
+  // roots through the same discovery used by sync and its cursor store.
+  const extraRoots = resolveScanRoots({ home, env: {}, config: { scanRoots: scanRootsConfig }, platform: deps.platform });
+  const claudeRoots = providerRoots(home, ".claude", env, { ...deps, extraRoots: extraScanRootPaths(extraRoots.claude) });
+  const codexRoots = providerRoots(home, ".codex", env, { ...deps, extraRoots: extraScanRootPaths(extraRoots.codex) });
   // Two distinct roots may share one projects/ dir through a symlink; dedupe
   // the derived projects dirs by realpath (as sync does) so the browser never
   // lists the same transcript twice under two spellings.

@@ -153,6 +153,7 @@ function dedupeDirsByRealpath(dirs, deps = {}) {
 //   env:  CODEX_HOME / CLAUDE_CONFIG_DIR become origin "env" unless already
 //         covered by base.
 //   config.scanRoots.<provider>[] become origin "config".
+//   Cindy's macOS Codex homes are discovered after explicit roots.
 //
 // Every entry: { path, realPath, exists, error, origin }. `exists` is a
 // readable-directory check and `error` carries a stat error code other than
@@ -165,6 +166,7 @@ function resolveScanRoots({
   env = process.env,
   config = null,
   base = {},
+  platform = process.platform,
   deps = {},
 } = {}) {
   const configured = normalizeScanRootsConfig(config && typeof config === "object" ? config.scanRoots : null);
@@ -177,6 +179,14 @@ function resolveScanRoots({
     const envRoot = resolveEnvRoot(provider, { env, home });
     if (envRoot) candidates.push({ raw: envRoot, origin: "env" });
     for (const root of configured[provider]) candidates.push({ raw: root, origin: "config" });
+    if (provider === "codex" && platform === "darwin") {
+      for (const appName of ["Cindy", "CindyGlobal"]) {
+        const root = path.join(home, "Library", "Application Support", appName, "codex-home");
+        if (hasAnyScanChild(root, ["sessions", "archived_sessions"], deps)) {
+          candidates.push({ raw: root, origin: "cindy" });
+        }
+      }
+    }
 
     const seen = new Set();
     const entries = [];
@@ -242,6 +252,7 @@ function hasAnyScanChild(root, children, deps = {}) {
 function describeScanRootOrigin(entry, provider) {
   if (!entry || entry.origin === "native") return "native";
   if (entry.origin === "env") return PROVIDERS[provider]?.envVar || "env";
+  if (entry.origin === "cindy") return "Cindy";
   return "scanRoots";
 }
 
