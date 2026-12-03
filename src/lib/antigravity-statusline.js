@@ -42,6 +42,7 @@ function normalizeAntigravityQuota(quota, nowMs) {
     windows[field] = {
       used_percent: Math.round((1 - remaining) * 10_000) / 100,
       reset_at: resetAtMs === null ? null : new Date(resetAtMs).toISOString(),
+      limit_window_seconds: id.endsWith("-5h") ? 5 * 3600 : 7 * 86400,
     };
   }
   return Object.keys(windows).length > 0 ? windows : null;
