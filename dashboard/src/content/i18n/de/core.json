@@ -650,5 +650,6 @@
   "settings.local_data.error.too_many_devices": "Importgrenze erreicht. Zuerst eine ungenutzte Quelle entfernen.",
   "settings.local_data.error.unknown_device": "Diese importierte Quelle ist nicht mehr vorhanden.",
   "settings.local_data.error.transfer_failed": "Übertragung fehlgeschlagen. Datei und lokale App prüfen und erneut versuchen.",
-  "settings.local_data.local_history_only": "Offline-Snapshots enthalten keine Sitzungen. Für die Kontextanalyse dieses Gerät auswählen. Projekt-, Sitzungs- und Ergebnisanalysen verwenden immer nur Aufzeichnungen dieses Geräts."
+  "settings.local_data.local_history_only": "Offline-Snapshots enthalten keine Sitzungen. Für die Kontextanalyse dieses Gerät auswählen. Projekt-, Sitzungs- und Ergebnisanalysen verwenden immer nur Aufzeichnungen dieses Geräts.",
+  "shared.github.starred": "Markiert"
 }
