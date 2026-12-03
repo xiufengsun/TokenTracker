@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -45,32 +46,30 @@ test("serve treats Windows EACCES bind failures as port unavailable", () => {
   assert.equal(isPortUnavailableError({ code: "EINVAL" }), false);
 });
 
-test("serve default startup falls through to the next available port", async (t) => {
-  let occupied = null;
-  let occupiedPort = null;
-  for (let attempt = 0; attempt < 20; attempt++) {
-    occupied = http.createServer((_req, res) => res.end("occupied"));
-    await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
-    occupiedPort = occupied.address().port;
-    if (occupiedPort < 65535 && await canBind(occupiedPort + 1)) {
-      break;
-    }
-    await closeServer(occupied);
-    occupied = null;
-    occupiedPort = null;
-  }
-  assert.ok(occupied, "expected to find a free adjacent fallback port");
-  t.after(() => closeServer(occupied));
+test("serve default startup tries fallback ports in order", async () => {
+  const startPort = 7680;
+  const bindErrors = new Map([
+    [startPort, "EADDRINUSE"],
+    [startPort + 1, "EACCES"],
+  ]);
+  const attemptedPorts = [];
+  const server = new EventEmitter();
+  server.listen = (port) => {
+    attemptedPorts.push(port);
+    const code = bindErrors.get(port);
+    queueMicrotask(() => {
+      if (code) server.emit("error", Object.assign(new Error("Port unavailable"), { code }));
+      else server.emit("listening");
+    });
+  };
 
-  const server = http.createServer((_req, res) => res.end("fallback"));
-  t.after(() => closeServer(server));
-
-  const selectedPort = await listenOnAvailablePort(server, occupiedPort, {
+  const selectedPort = await listenOnAvailablePort(server, startPort, {
     allowFallback: true,
     maxAttempts: 3,
   });
 
-  assert.equal(selectedPort, occupiedPort + 1);
+  assert.deepEqual(attemptedPorts, [startPort, startPort + 1, startPort + 2]);
+  assert.equal(selectedPort, startPort + 2);
 });
 
 function closeServer(server) {
