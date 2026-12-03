@@ -41,7 +41,7 @@ const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQo
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
-const { creditCacheExpiresAtMs, withoutRevokedCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
@@ -4194,6 +4194,37 @@ function stripExpiredQoderUltimates(data, nowMs = Date.now()) {
   return next;
 }
 
+function providerProvenance(provider, fetchedAt, nowMs) {
+  const capturedAt = provider.primary_window?.observed_at
+    || provider.tertiary_window?.observed_at
+    || provider.secondary_window?.observed_at
+    || provider.cached_at
+    || fetchedAt;
+  const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
+  const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
+  const explicitSource = typeof provider.source === "string" ? provider.source : "";
+  const source = explicitSource || (stale ? "disk-cache" : "provider-api");
+  const confidence = /estimate|inferred/i.test(source)
+    ? "inferred"
+    : /local|database|sqlite|cache/i.test(source)
+      ? "observed"
+      : "official";
+  return {
+    source,
+    confidence,
+    captured_at: capturedAt,
+    stale,
+    age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
+  };
+}
+
+function currentUsageLimits(data, injectedNowMs) {
+  const nowMs = Number.isFinite(injectedNowMs) ? injectedNowMs : Date.now();
+  const credits = currentCreditReading(data.customCredits, nowMs);
+  if (credits === data.customCredits) return data;
+  return { ...data, customCredits: { ...credits, provenance: providerProvenance(credits, data.fetched_at, nowMs) } };
+}
+
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
 async function getUsageLimits(options = {}) {
   // Resolve current routing before any aggregate cache or in-flight selection.
@@ -4304,7 +4335,7 @@ async function getUsageLimits(options = {}) {
       // account's memory entry without replacing that disk record.
       if (data && inFlightSelectionsAtStart.has(selection) && !diskSupersedes) {
         cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
-        return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
+        return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
       }
       // If any visible edition's disk now belongs to a different account,
       // do not return that edition's stale memory just because another
@@ -4323,7 +4354,7 @@ async function getUsageLimits(options = {}) {
           })) {
             cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
           } else {
-            return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
+            return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
           }
         }
       }
@@ -4365,7 +4396,7 @@ async function getUsageLimits(options = {}) {
           })) {
             cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
           } else {
-            return withoutRevokedCreditReading(stripExpiredQoderUltimates(servedMerged));
+            return currentUsageLimits(stripExpiredQoderUltimates(servedMerged), options.nowMs);
           }
         }
       }
@@ -4383,7 +4414,7 @@ async function getUsageLimits(options = {}) {
       // aggregate TTL; refetch so fetchQoderLimits can read auth/status.
       cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
     } else {
-      return withoutRevokedCreditReading(stripExpiredQoderUltimates(cache.data));
+      return currentUsageLimits(stripExpiredQoderUltimates(cache.data), options.nowMs);
     }
   }
   if (!requestInvalidated && !qoderIdentityUnresolved && inFlightBySelection[selection]) {
@@ -4430,7 +4461,7 @@ async function getUsageLimits(options = {}) {
         cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
         return getUsageLimits({ ...options, env });
       }
-      return withoutRevokedCreditReading(stripExpiredQoderUltimates(data));
+      return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
     });
   }
   // Only a fetch that actually requests a Qoder edition may claim that
@@ -4517,7 +4548,7 @@ async function getUsageLimits(options = {}) {
     if (inFlightBySelection[selection] === promise) delete inFlightBySelection[selection];
   });
   if (!requestInvalidated) inFlightBySelection[selection] = promise;
-  return withoutRevokedCreditReading(await promise);
+  return currentUsageLimits(await promise, options.nowMs);
 }
 
 /**
@@ -5421,36 +5452,13 @@ async function fetchUsageLimitsUncached({
     if (provider.configured === false && Object.keys(provider).length === 1) continue;
     // These states have no quota observation to timestamp.
     if (["not_applicable", "disabled", "not_installed", "unavailable"].includes(provider.limits_status)) continue;
-    const capturedAt = provider.primary_window?.observed_at
-      || provider.tertiary_window?.observed_at
-      || provider.secondary_window?.observed_at
-      || provider.cached_at
-      || data.fetched_at;
-    const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
-    const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
+    provider.provenance = providerProvenance(provider, data.fetched_at, nowMs);
     // Qoder can rewrite a record while preserving an older window observation.
-    // Surface that age on the provider so the dashboard does not treat a
-    // cache rewrite as a fresh reading. An activity-only Ultimate balance
-    // keeps its age on the secondary window.
     if (provider.primary_window?.observed_at
       || provider.tertiary_window?.observed_at
       || provider.secondary_window?.observed_at) {
-      provider.stale = stale;
+      provider.stale = provider.provenance.stale;
     }
-    const explicitSource = typeof provider.source === "string" ? provider.source : "";
-    const source = explicitSource || (stale ? "disk-cache" : "provider-api");
-    const confidence = /estimate|inferred/i.test(source)
-      ? "inferred"
-      : /local|database|sqlite|cache/i.test(source)
-        ? "observed"
-        : "official";
-    provider.provenance = {
-      source,
-      confidence,
-      captured_at: capturedAt,
-      stale,
-      age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
-    };
   }
 
   // Strip expired Ultimates at response time, but keep ordinary expiry

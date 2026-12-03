@@ -396,6 +396,89 @@ test("an outage retains the latest confirmed daily total recovered from model-da
   assert.equal((await read()).primary_window.used_credits, 0.75);
 });
 
+test("an unpriced billed day invalidates fallback readings only for periods containing it", async (t) => {
+  const trackerDir = tempDir(t);
+  saveConfig({ trackerDir }, config);
+  let unpricedDay = null;
+  let offline = false;
+  const read = () => fetchCustomCreditLimits({ trackerDir, nowMs, fetchImpl: async (url) => {
+    if (offline) return new Response(null, { status: 503 });
+    const window = new URL(url).searchParams.get("window");
+    if (window) return Response.json({ window, data: [{ credit: 7 }] });
+    return Response.json({ data: [{ date: unpricedDay || "2024-02-29", credit: unpricedDay ? null : 7 }] });
+  } });
+
+  for (const [date, expected] of [
+    ["2024-02-29", [null, null, null]], // today
+    ["2024-02-28", [7, null, null]], // earlier this week
+    ["2024-02-20", [7, 7, null]], // before this week
+  ]) {
+    offline = false;
+    unpricedDay = null;
+    const clean = await read();
+    assert.deepEqual(slots.map((slot) => clean[slot].used_credits), [7, 7, 7]);
+    unpricedDay = date;
+    await read();
+    offline = true;
+    const fallback = await read();
+    assert.deepEqual(slots.map((slot) => fallback[slot]?.used_credits ?? null), expected, date);
+  }
+});
+
+test("an unpriced billed day invalidates matching fallback windows in other warm selections", async (t) => {
+  for (const [date, expected] of [
+    ["2026-11-29", [null, null, null]],
+    ["2026-11-28", [7, null, null]],
+  ]) {
+    await t.test(date, async (t) => {
+      const trackerDir = tempDir(t);
+      saveConfig({ trackerDir }, config);
+      resetUsageLimitsCache();
+      t.after(() => resetUsageLimitsCache());
+      let clock = Date.parse("2026-11-29T00:00:00Z");
+      t.mock.method(Date, "now", () => clock);
+      let offline = false;
+      let billedDays = [];
+      let credits = 7;
+      let calls = 0;
+      const options = {
+        home: trackerDir, trackerDir, env: {}, hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "customCredits"),
+        async fetchImpl(url) {
+          calls++;
+          if (offline) return new Response(null, { status: 503 });
+          const window = new URL(url).searchParams.get("window");
+          return Response.json({ window, data: window ? [{ credit: credits }] : billedDays });
+        },
+      };
+      const amounts = (row) => slots.map((slot) => row[slot]?.used_credits ?? null);
+      assert.deepEqual(amounts((await getUsageLimits(options)).customCredits), [7, 7, 7]);
+      clock += 180_000;
+      offline = true;
+      const fallback = (await getUsageLimits(options)).customCredits;
+      assert.equal(fallback.stale, true);
+      assert.deepEqual(amounts(fallback), [7, 7, 7]);
+
+      // An intervening successful reading under selection B does not revoke A.
+      offline = false;
+      credits = 8;
+      const refreshed = (await getUsageLimits({ ...options, devinEnabled: true })).customCredits;
+      assert.deepEqual(amounts(refreshed), [8, 8, 8]);
+      const callsAfterRefresh = calls;
+      assert.deepEqual(amounts((await getUsageLimits(options)).customCredits), [7, 7, 7]);
+      assert.equal(calls, callsAfterRefresh);
+
+      // Selection C learns that a billed day lacks a price. It must also
+      // revoke A's affected windows from before B's successful reading.
+      billedDays = [{ date, credit: null }];
+      await getUsageLimits({ ...options, hiddenProviders: options.hiddenProviders.filter((id) => id !== "deepseek") });
+      const callsBeforeCacheHit = calls;
+      const cached = (await getUsageLimits(options)).customCredits;
+      assert.equal(calls, callsBeforeCacheHit);
+      assert.deepEqual(amounts(cached), expected);
+    });
+  }
+});
+
 test("rejected or unpriced windows and a disconnected, replaced or different gateway never revive old readings", async (t) => {
   const trackerDir = tempDir(t);
   const options = { trackerDir, nowMs };
