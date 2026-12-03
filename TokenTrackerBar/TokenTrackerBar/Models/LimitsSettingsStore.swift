@@ -20,6 +20,14 @@ enum LimitDisplayMode: String, CaseIterable, Identifiable {
 
     /// Stable identifier used by the dashboard bridge payload.
     var bridgeKey: String { rawValue }
+
+    /// Mirror into the Foundation-only widget snapshot representation.
+    var widgetDisplayMode: WidgetLimitDisplayMode {
+        switch self {
+        case .used: return .used
+        case .remaining: return .remaining
+        }
+    }
 }
 
 struct LimitsPreferencesSnapshot: Equatable {

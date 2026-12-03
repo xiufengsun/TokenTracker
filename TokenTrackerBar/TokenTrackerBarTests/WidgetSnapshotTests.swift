@@ -195,6 +195,107 @@ final class WidgetSnapshotTests: XCTestCase {
         )
     }
 
+    // MARK: - Limits display mode (used vs remaining)
+
+    func testLimitPresentationInUsedMode() {
+        let low = LimitProvider(source: "codex", label: "Codex · 5h", fraction: 0.28, resetsAt: nil)
+            .presentation(for: .used)
+        XCTAssertEqual(low.usedFraction, 0.28, accuracy: 0.0001)
+        XCTAssertEqual(low.displayFraction, 0.28, accuracy: 0.0001)
+        XCTAssertFalse(low.isUrgent)
+
+        let urgent = LimitProvider(source: "codex", label: "Codex · 5h", fraction: 0.92, resetsAt: nil)
+            .presentation(for: .used)
+        XCTAssertEqual(urgent.usedFraction, 0.92, accuracy: 0.0001)
+        XCTAssertEqual(urgent.displayFraction, 0.92, accuracy: 0.0001)
+        XCTAssertTrue(urgent.isUrgent)
+
+        let negative = LimitProvider(source: "codex", label: "Codex · 5h", fraction: -0.2, resetsAt: nil)
+            .presentation(for: .used)
+        XCTAssertEqual(negative.usedFraction, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(negative.displayFraction, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(negative.isUrgent)
+
+        let over = LimitProvider(source: "codex", label: "Codex · 5h", fraction: 1.25, resetsAt: nil)
+            .presentation(for: .used)
+        XCTAssertEqual(over.usedFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(over.displayFraction, 1.0, accuracy: 0.0001)
+        XCTAssertTrue(over.isUrgent)
+    }
+
+    func testLimitPresentationInRemainingModeKeepsColorAndUrgencyAnchoredToUsage() {
+        let untouched = LimitProvider(source: "antigravity", label: "Antigravity · Gemini 5h", fraction: 0.0, resetsAt: nil)
+            .presentation(for: .remaining)
+        XCTAssertEqual(untouched.usedFraction, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(untouched.displayFraction, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(untouched.isUrgent)
+
+        let partial = LimitProvider(source: "antigravity", label: "Antigravity · Gemini 7d", fraction: 0.28, resetsAt: nil)
+            .presentation(for: .remaining)
+        XCTAssertEqual(partial.usedFraction, 0.28, accuracy: 0.0001)
+        XCTAssertEqual(partial.displayFraction, 0.72, accuracy: 0.0001)
+        XCTAssertFalse(partial.isUrgent)
+
+        let lowRemaining = LimitProvider(source: "antigravity", label: "Antigravity · Gemini 5h", fraction: 0.92, resetsAt: nil)
+            .presentation(for: .remaining)
+        XCTAssertEqual(lowRemaining.usedFraction, 0.92, accuracy: 0.0001)
+        XCTAssertEqual(lowRemaining.displayFraction, 0.08, accuracy: 0.0001)
+        XCTAssertTrue(lowRemaining.isUrgent)
+
+        let exhausted = LimitProvider(source: "antigravity", label: "Antigravity · Gemini 5h", fraction: 1.2, resetsAt: nil)
+            .presentation(for: .remaining)
+        XCTAssertEqual(exhausted.usedFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(exhausted.displayFraction, 0.0, accuracy: 0.0001)
+        XCTAssertTrue(exhausted.isUrgent)
+    }
+
+    func testWidgetSnapshotDecodesLegacyJSONWithoutLimitsDisplayModeAsUsed() throws {
+        let original = WidgetSnapshot(
+            generatedAt: fixedNow,
+            serverOnline: true,
+            limits: [LimitProvider(source: "codex", label: "Codex · 5h", fraction: 0.15, resetsAt: nil)],
+            limitsDisplayMode: .remaining
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(original)
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "limitsDisplayMode")
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(WidgetSnapshot.self, from: legacyData)
+
+        XCTAssertEqual(decoded.limitsDisplayMode, .used)
+        XCTAssertEqual(decoded.limits, original.limits)
+    }
+
+    func testWidgetSnapshotRoundTripsRemainingDisplayMode() throws {
+        let original = WidgetSnapshot(
+            generatedAt: fixedNow,
+            serverOnline: true,
+            limits: [LimitProvider(source: "antigravity", label: "Antigravity · Gemini 7d", fraction: 0.276, resetsAt: nil)],
+            limitsDisplayMode: .remaining
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(WidgetSnapshot.self, from: data)
+
+        XCTAssertEqual(decoded.limitsDisplayMode, .remaining)
+        XCTAssertEqual(decoded.limits, original.limits)
+    }
+
+    func testLimitDisplayModeMapsToWidgetDisplayMode() {
+        XCTAssertEqual(LimitDisplayMode.used.widgetDisplayMode, .used)
+        XCTAssertEqual(LimitDisplayMode.remaining.widgetDisplayMode, .remaining)
+    }
+
     private var fixedNow: Date {
         parseISO("2026-11-27T16:30:00Z")!
     }

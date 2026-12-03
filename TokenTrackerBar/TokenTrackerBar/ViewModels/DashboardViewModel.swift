@@ -109,12 +109,16 @@ class DashboardViewModel: ObservableObject {
     /// currently scoped to, so the observer also reacts to any visibility
     /// toggle that changes which providers the server may fetch.
     private var lastHiddenProvidersKey: String
+    /// Last seen Used/Remaining preference so toggling it immediately updates
+    /// the desktop Usage Limits widget snapshot without waiting for a poll.
+    private var lastLimitsDisplayMode: LimitDisplayMode
 
     init() {
         guard !NativeQAProfile.isQABuild else { fatalError("Native QA cannot construct the personal-data model") }
         let selected = LimitsSettingsStore.shared.isVisible("devin")
         lastDevinSelection = selected
         lastHiddenProvidersKey = Self.fetchGateKey()
+        lastLimitsDisplayMode = LimitsSettingsStore.shared.displayMode
         // A cache written while Devin was enabled must not reappear once the
         // user switched it off — strip retained rows before first publish.
         usageLimits = UsageLimitsCache.load()?.applyingDevinSelection(selected)
@@ -123,7 +127,10 @@ class DashboardViewModel: ObservableObject {
         }
         NotificationCenter.default.publisher(for: .nativeSettingsChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.handleDevinSelectionChanged() }
+            .sink { [weak self] _ in
+                self?.handleDevinSelectionChanged()
+                self?.handleLimitsDisplayModeChanged()
+            }
             .store(in: &cancellables)
     }
 
@@ -971,6 +978,13 @@ class DashboardViewModel: ObservableObject {
             }
         }
         Task { await refreshUsageLimits() }
+    }
+
+    private func handleLimitsDisplayModeChanged() {
+        let mode = LimitsSettingsStore.shared.displayMode
+        guard mode != lastLimitsDisplayMode else { return }
+        lastLimitsDisplayMode = mode
+        WidgetSnapshotWriter.syncDisplayMode(mode.widgetDisplayMode)
     }
 
     /// Fetch usage limits, update the display record, and run reset detection.

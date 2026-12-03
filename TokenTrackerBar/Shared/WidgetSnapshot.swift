@@ -47,6 +47,13 @@ public enum WidgetSharedConstants {
 
 // MARK: - Snapshot
 
+/// Rendering mode for rate-limit progress bars in the desktop widget,
+/// mirroring `LimitsSettingsStore.shared.displayMode` ("used" / "remaining").
+public enum WidgetLimitDisplayMode: String, Codable, Equatable {
+    case used
+    case remaining
+}
+
 public struct WidgetSnapshot: Codable, Equatable {
     public var schemaVersion: Int
     public var generatedAt: Date
@@ -76,8 +83,12 @@ public struct WidgetSnapshot: Codable, Equatable {
     /// array length is always 7 (Sun..Sat).
     public var heatmap: HeatmapPayload
 
-    /// Per-provider rate-limit windows.
+    /// Per-provider rate-limit windows (raw utilization fractions, 0.0 – 1.0+).
     public var limits: [LimitProvider]
+
+    /// Whether the Usage Limits widget displays used or remaining percentages.
+    /// Defaults to `.used` when decoding older snapshots that omit this field.
+    public var limitsDisplayMode: WidgetLimitDisplayMode
 
     public init(
         schemaVersion: Int = WidgetSharedConstants.snapshotSchemaVersion,
@@ -92,7 +103,8 @@ public struct WidgetSnapshot: Codable, Equatable {
         topModels: [SnapshotModelEntry] = [],
         sources: [SnapshotSourceEntry] = [],
         heatmap: HeatmapPayload = .empty,
-        limits: [LimitProvider] = []
+        limits: [LimitProvider] = [],
+        limitsDisplayMode: WidgetLimitDisplayMode = .used
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAt = generatedAt
@@ -107,6 +119,31 @@ public struct WidgetSnapshot: Codable, Equatable {
         self.sources = sources
         self.heatmap = heatmap
         self.limits = limits
+        self.limitsDisplayMode = limitsDisplayMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, generatedAt, serverOnline
+        case today, last7d, last30d, total, selected
+        case dailyTrend, topModels, sources, heatmap, limits, limitsDisplayMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        serverOnline = try c.decode(Bool.self, forKey: .serverOnline)
+        today = try c.decode(PeriodTotals.self, forKey: .today)
+        last7d = try c.decode(PeriodTotals.self, forKey: .last7d)
+        last30d = try c.decode(PeriodTotals.self, forKey: .last30d)
+        total = try c.decode(PeriodTotals.self, forKey: .total)
+        selected = try c.decode(PeriodTotals.self, forKey: .selected)
+        dailyTrend = try c.decode([DailyPoint].self, forKey: .dailyTrend)
+        topModels = try c.decode([SnapshotModelEntry].self, forKey: .topModels)
+        sources = try c.decode([SnapshotSourceEntry].self, forKey: .sources)
+        heatmap = try c.decode(HeatmapPayload.self, forKey: .heatmap)
+        limits = try c.decode([LimitProvider].self, forKey: .limits)
+        limitsDisplayMode = try c.decodeIfPresent(WidgetLimitDisplayMode.self, forKey: .limitsDisplayMode) ?? .used
     }
 
     public static let empty = WidgetSnapshot()
@@ -249,11 +286,20 @@ public struct HeatmapPayload: Codable, Equatable {
     public static let empty = HeatmapPayload()
 }
 
+public struct LimitBarPresentation: Equatable {
+    /// Clamped 0.0 – 1.0 raw utilization (drives bar color thresholds and urgency).
+    public let usedFraction: Double
+    /// Clamped 0.0 – 1.0 displayed fill width and percentage (inverted in `.remaining` mode).
+    public let displayFraction: Double
+    /// True when usage has reached the urgent threshold (≥90% used / ≤10% remaining).
+    public let isUrgent: Bool
+}
+
 public struct LimitProvider: Codable, Equatable, Identifiable {
     public var id: String { label }
     public var source: String
     public var label: String
-    /// 0.0 – 1.0+ (clamped at render time).
+    /// Raw utilization 0.0 – 1.0+ (clamped at render time).
     public var fraction: Double
     public var resetsAt: Date?
 
@@ -262,6 +308,20 @@ public struct LimitProvider: Codable, Equatable, Identifiable {
         self.label = label
         self.fraction = fraction
         self.resetsAt = resetsAt
+    }
+
+    /// Computes bar width, displayed percentage fraction, and urgency color driver
+    /// for the selected display mode. Mirrors `UsageLimitsView` and `DynamicIslandCompactPolicy`:
+    /// bar fill and percentage invert in `.remaining` mode, while color and urgency
+    /// stay anchored to raw utilization so a low remaining bar still warns red.
+    public func presentation(for mode: WidgetLimitDisplayMode) -> LimitBarPresentation {
+        let used = max(0, min(1, fraction))
+        let displayed = mode == .remaining ? (1.0 - used) : used
+        return LimitBarPresentation(
+            usedFraction: used,
+            displayFraction: displayed,
+            isUrgent: used >= 0.9
+        )
     }
 }
 

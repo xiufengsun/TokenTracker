@@ -121,6 +121,26 @@ enum WidgetSnapshotWriter {
         #endif // !DEBUG
     }
 
+    /// Updates `limitsDisplayMode` on the persisted snapshot immediately when
+    /// the user toggles Used ↔ Remaining, without waiting for the next poll
+    /// or issuing extra local API requests. Runs on the same serial `writeQueue`
+    /// as `update(from:capturedAt:)` so writes stay ordered.
+    static func syncDisplayMode(_ mode: WidgetLimitDisplayMode) {
+        #if !DEBUG // Dev variant: no widget snapshot writes, no timeline reloads, no container access (dev spec §4-3)
+        writeQueue.async {
+            guard var snapshot = WidgetSnapshotStore.read(),
+                  snapshot.limitsDisplayMode != mode else { return }
+            snapshot.limitsDisplayMode = mode
+            if WidgetSnapshotStore.write(snapshot) {
+                Task { @MainActor in
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+                logger.debug("Widget snapshot displayMode updated to \(mode.rawValue, privacy: .public)")
+            }
+        }
+        #endif // !DEBUG
+    }
+
     /// Serializes snapshot writes off the main actor.
     private static let writeQueue = DispatchQueue(label: "com.tokentracker.widget-snapshot-write", qos: .utility)
 
@@ -179,7 +199,8 @@ enum WidgetSnapshotWriter {
             topModels: topModelEntries(from: inputs.topModels),
             sources: sourceEntries(from: inputs.fleetData),
             heatmap: heatmapPayload(from: inputs.heatmap),
-            limits: limitProviders(from: inputs.usageLimits)
+            limits: limitProviders(from: inputs.usageLimits),
+            limitsDisplayMode: LimitsSettingsStore.shared.displayMode.widgetDisplayMode
         )
     }
 
