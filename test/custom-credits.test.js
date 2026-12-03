@@ -510,23 +510,34 @@ test("an unpriced billed day invalidates matching fresh and fallback windows in 
 });
 
 test("a partly rejected batch exposes fresh windows that remain revocable and cannot be used as fallback", async (t) => {
-  const trackerDir = tempDir(t);
-  saveConfig({ trackerDir }, config);
-  let mode = "partial";
-  const read = () => fetchCustomCreditLimits({ trackerDir, nowMs, async fetchImpl(url) {
-    const window = new URL(url).searchParams.get("window");
-    if (mode === "offline") return new Response(null, { status: 503 });
-    if (mode === "partial" && window === "today") return new Response(null, { status: 403 });
-    if (window) return Response.json({ window, data: [{ credit: 7 }] });
-    return Response.json({ data: mode === "unpriced" ? [{ date: "2024-02-29", credit: null }] : [] });
-  } });
-  const first = await read();
-  assert.equal(first.secondary_window.used_credits, 7);
-  mode = "offline";
-  assert.ok((await read()).error);
-  mode = "unpriced";
-  await read();
-  assert.equal(currentCreditReading(first, nowMs).secondary_window, null);
+  for (const correction of ["billed day", "weekly total without daily records"]) {
+    await t.test(correction, async (t) => {
+      const trackerDir = tempDir(t);
+      saveConfig({ trackerDir }, config);
+      let mode = "partial";
+      const read = () => fetchCustomCreditLimits({ trackerDir, nowMs, async fetchImpl(url) {
+        const window = new URL(url).searchParams.get("window");
+        if (mode === "offline") return new Response(null, { status: 503 });
+        if (mode === "partial" && window === "today") return new Response(null, { status: 403 });
+        if (window) {
+          const unpriced = mode === "corrected" && correction === "weekly total without daily records" && window === "week";
+          return Response.json({ window, data: unpriced ? [{ credit: null, total_tokens: 20 }] : [{ credit: 7 }] });
+        }
+        return Response.json({ data: mode === "corrected" && correction === "billed day" ? [{ date: "2024-02-29", credit: null }] : [] });
+      } });
+      const first = await read();
+      assert.equal(first.secondary_window.used_credits, 7);
+      mode = "offline";
+      assert.ok((await read()).error);
+      assert.equal(currentCreditReading(first, nowMs).secondary_window.used_credits, 7);
+      mode = "corrected";
+      await read();
+      assert.equal(currentCreditReading(first, nowMs).secondary_window, null);
+      if (correction === "weekly total without daily records") {
+        assert.equal(currentCreditReading(first, nowMs).tertiary_window.used_credits, 7);
+      }
+    });
+  }
 });
 
 test("replacing or clearing a gateway revokes a retained reading from the old configuration", async (t) => {

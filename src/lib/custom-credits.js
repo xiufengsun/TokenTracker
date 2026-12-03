@@ -455,7 +455,7 @@ function retainCreditWindows(limits, results, windows, unpricedDates, nowMs, can
       });
       continue;
     }
-    if (unpriced || !previous?.canRetain || !canRetain) continue;
+    if (unpriced || !previous?.usage) continue;
     // A daily total reconstructed from model-days needs complete coverage
     // whenever those endpoints respond.
     const age = nowMs - previous.capturedAt;
@@ -465,6 +465,7 @@ function retainCreditWindows(limits, results, windows, unpricedDates, nowMs, can
       windows.delete(slot);
       continue;
     }
+    if (!previous.canRetain || !canRetain) continue;
     limits[slot] = previous.usage;
     retained.set(slot, previous);
   }
