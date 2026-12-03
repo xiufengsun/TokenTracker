@@ -14361,9 +14361,12 @@ test("a PAT aggregate key includes the disk org used for fallback eligibility (#
   });
   assert.equal(first.qoder?.primary_window?.limit_credits, 100);
   writeEncryptedUser(home, { access_token: "disk-b", organization_id: "org-b" });
+  const diskCredentials = await readQoderCliCredentials({ home, env: {} });
+  assert.equal(diskCredentials?.organizationId, "org-b");
   const direct = await fetchQoderLimits({
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-shared" },
+    diskCredentials,
     rpcRequest: unavailableRpc,
     cliLimitsRequest: async () => { throw new Error("offline"); },
     fetchImpl: async () => { throw new Error("offline"); },
