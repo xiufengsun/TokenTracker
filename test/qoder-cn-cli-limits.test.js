@@ -13231,7 +13231,7 @@ test("a cookie 0/0 that only names the org does not adopt a named-user log (#120
   assert.notEqual(cached?.tertiary_window?.limit_credits, 987);
 });
 
-test("overlapping getUsageLimits callers for the same PAT still persist last-good cache (#1200)", async (t) => {
+test("overlapping getUsageLimits callers for the same PAT still persist last-good cache (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, null, ".qoder");
   try { fs.unlinkSync(path.join(home, ".qoder", ".auth", "user")); } catch (_error) {}
   resetUsageLimitsCache({ invalidateInFlight: true });
@@ -13239,12 +13239,14 @@ test("overlapping getUsageLimits callers for the same PAT still persist last-goo
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
+  t.after(release);
   let usageCalls = 0;
-  let started = 0;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
   const fetchImpl = async (_url, options = {}) => {
     if (options.method === "POST") return response({ token: "job-c" });
     usageCalls += 1;
-    started += 1;
+    signalStarted();
     await gate;
     return response({
       displayMode: "qoder",
@@ -13255,16 +13257,21 @@ test("overlapping getUsageLimits callers for the same PAT still persist last-goo
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-c" },
     hiddenProviders: hidden,
+    providerTimeoutMs: 1000,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
     fetchImpl,
   };
   const first = getUsageLimits(opts);
-  for (let i = 0; i < 100 && started === 0; i++) {
+  await started;
+  const joinsBefore = inFlightJoinCount();
+  const second = getUsageLimits(opts);
+  // Starting the second poll does not mean it has resolved the PAT selection.
+  for (let i = 0; i < 200 && inFlightJoinCount() === joinsBefore; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  const second = getUsageLimits(opts);
+  assert.equal(inFlightJoinCount() - joinsBefore, 1);
   release();
   const [fromFirst, fromSecond] = await Promise.all([first, second]);
   assert.equal(fromFirst.qoder?.primary_window?.limit_credits, 100);
@@ -13481,20 +13488,33 @@ test("a cached personal 0/0 does not expose its add-on to a new disk token (#120
   assert.notEqual(later.user_id, "user-a");
 });
 
-test("back-to-back getUsageLimits callers still persist when both start before identity resolves (#1200)", async (t) => {
+test("back-to-back getUsageLimits callers still persist when both start before identity resolves (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, { access_token: "disk-ignored" }, ".qoder");
   resetUsageLimitsCache({ invalidateInFlight: true });
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const fsp = require("node:fs/promises");
   const orig = fsp.readFile;
+  const authDir = path.join(home, ".qoder", ".auth");
+  const userPath = path.join(authDir, "user");
+  const machineIdPath = path.join(authDir, "machine_id");
+  const encryptedUser = fs.readFileSync(userPath, "utf8");
+  const machineId = fs.readFileSync(machineIdPath, "utf8");
   let releaseRead;
   const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  let ready;
+  const bothReading = new Promise((resolve) => { ready = resolve; });
+  let waiting = 0;
   fsp.readFile = async function (...args) {
-    if (String(args[0]).includes(`${path.sep}.qoder${path.sep}.auth${path.sep}`)) await readGate;
+    if (args[0] === userPath) {
+      if (++waiting === 2) ready();
+      await readGate;
+      return encryptedUser;
+    }
+    if (args[0] === machineIdPath) return machineId;
     return orig.apply(this, args);
   };
-  t.after(() => { fsp.readFile = orig; });
+  t.after(() => { fsp.readFile = orig; releaseRead(); });
   let usageCalls = 0;
   const fetchImpl = async (_url, options = {}) => {
     if (options.method === "POST") return response({ token: "job-c" });
@@ -13508,19 +13528,22 @@ test("back-to-back getUsageLimits callers still persist when both start before i
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-c" },
     hiddenProviders: hidden,
+    providerTimeoutMs: 1000,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
     fetchImpl,
   };
+  const joinsBefore = inFlightJoinCount();
   const first = getUsageLimits(opts);
   const second = getUsageLimits(opts);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await bothReading;
   releaseRead();
   const [fromFirst, fromSecond] = await Promise.all([first, second]);
   assert.equal(fromFirst.qoder?.primary_window?.limit_credits, 100);
   assert.equal(fromSecond.qoder?.primary_window?.limit_credits, 100);
   assert.equal(usageCalls, 1);
+  assert.equal(inFlightJoinCount() - joinsBefore, 1);
   resetUsageLimitsCache();
   const later = await getUsageLimits({
     ...opts,
@@ -18463,18 +18486,27 @@ test("a joiner does not keep a previous desktop user after disk moves mid-flight
   assert.notEqual(joined.qoder?.primary_window?.limit_credits, 100);
 });
 
-test("a stalled leftover credential read does not burn the provider budget when no PAT is set (#1200)", async (t) => {
+test("a stalled leftover credential read does not burn the provider budget when no PAT is set (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, { access_token: "personal-token" }, ".qoder");
   const fsp = require("node:fs/promises");
-  const orig = fsp.readFile;
-  fsp.readFile = async function (...args) {
-    if (String(args[0]).includes(`${path.sep}.qoder${path.sep}.auth${path.sep}user`)) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+  const userPath = path.join(home, ".qoder", ".auth", "user");
+  const encryptedUser = fs.readFileSync(userPath, "utf8");
+  const { access, readFile } = fsp;
+  let releaseRead;
+  const stalledRead = new Promise((resolve) => { releaseRead = resolve; });
+  t.after(releaseRead);
+  let readStarted = false;
+  t.mock.method(fsp, "access", async (...args) => {
+    if (args[0] !== userPath) return access(...args);
+  });
+  t.mock.method(fsp, "readFile", async (...args) => {
+    if (args[0] === userPath) {
+      readStarted = true;
+      await stalledRead;
+      return encryptedUser;
     }
-    return orig.apply(this, args);
-  };
-  t.after(() => { fsp.readFile = orig; });
-  const started = Date.now();
+    return readFile(...args);
+  });
   const result = await fetchQoderLimits({
     home, platform: "linux", env: {}, nowMs: Date.parse("2030-07-29T12:00:00.000Z"),
     providerTimeoutMs: 400,
@@ -18491,8 +18523,7 @@ test("a stalled leftover credential read does not burn the provider budget when 
     cliLimitsRequest: async () => { throw new Error("offline"); },
     fetchImpl: async () => { throw new Error("offline"); },
   });
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < 800, `credential retry burned the budget: ${elapsed}ms`);
+  assert.ok(readStarted, "the credential read must have started before the result returns");
   assert.equal(result.primary_window?.limit_credits, 100);
 });
 
