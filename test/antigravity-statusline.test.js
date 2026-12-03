@@ -49,8 +49,8 @@ test("automatic Antigravity quota works with the installed CLI and no status lin
     { command: cli, args: ["usage", "--json"], shell: false },
   ]);
   assert.equal(fetched.antigravity.source, "official-cli");
-  assert.deepEqual(fetched.antigravity.secondary_window, { used_percent: 0, reset_at: null });
-  assert.deepEqual(fetched.antigravity.tertiary_window, { used_percent: 7, reset_at: reset });
+  assert.deepEqual(fetched.antigravity.secondary_window, { used_percent: 0, reset_at: null, limit_window_seconds: 18000 });
+  assert.deepEqual(fetched.antigravity.tertiary_window, { used_percent: 7, reset_at: reset, limit_window_seconds: 604800 });
   assert.doesNotMatch(JSON.stringify(fetched.antigravity), /private account/);
   assert.equal(await getUsageLimits(options), fetched);
 
@@ -111,10 +111,10 @@ test("shows only supported official CLI quota fields through the limits aggregat
   };
   const { antigravity } = await getUsageLimits(opts);
   assert.equal(antigravity.source, "local-statusline");
-  assert.deepEqual(antigravity.primary_window, { used_percent: 0, reset_at: null });
+  assert.deepEqual(antigravity.primary_window, { used_percent: 0, reset_at: null, limit_window_seconds: 604800 });
   assert.equal(antigravity.secondary_window.used_percent, 10);
   assert.equal(antigravity.tertiary_window.used_percent, 2);
-  assert.deepEqual(antigravity.quaternary_window, { used_percent: 25.5, reset_at: reset });
+  assert.deepEqual(antigravity.quaternary_window, { used_percent: 25.5, reset_at: reset, limit_window_seconds: 18000 });
   assert.equal(cacheExpiresAtMs({ antigravity }, Date.parse(reset) - 1000), Date.parse(reset));
 
   const disabled = await getUsageLimits({ ...opts, env: { TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA: "1" } });

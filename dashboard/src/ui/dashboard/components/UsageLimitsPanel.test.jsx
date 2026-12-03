@@ -1265,6 +1265,24 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("Cursor")).toBeInTheDocument();
   });
 
+  it("renders Antigravity pace markers only for windows with a reset and known duration", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
+    render(<UsageLimitsPanel order={["antigravity"]} displayMode="used"
+      antigravity={{
+        configured: true,
+        secondary_window: { used_percent: 48, reset_at: "2026-08-20T12:22:00.000Z", limit_window_seconds: 18000 },
+        primary_window: { used_percent: 30, reset_at: "2026-08-22T12:00:00.000Z" },
+        quaternary_window: { used_percent: 0, reset_at: null, limit_window_seconds: 18000 },
+      }}
+    />);
+
+    const group = screen.getByText("Antigravity").closest("[role='button']");
+    const markers = group.querySelectorAll('div.absolute.top-0.h-full[style*="width: 2px"]');
+    expect(markers).toHaveLength(1);
+    expect(Number.parseFloat(markers[0].style.left.replace("calc(", ""))).toBeCloseTo((1 - 22 / 300) * 100);
+  });
+
   it("does not duplicate Antigravity cached status with the generic provenance badge", () => {
     render(
       <UsageLimitsPanel
