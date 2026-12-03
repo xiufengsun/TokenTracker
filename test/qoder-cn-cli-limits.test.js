@@ -13231,7 +13231,7 @@ test("a cookie 0/0 that only names the org does not adopt a named-user log (#120
   assert.notEqual(cached?.tertiary_window?.limit_credits, 987);
 });
 
-test("overlapping getUsageLimits callers for the same PAT still persist last-good cache (#1200)", async (t) => {
+test("overlapping getUsageLimits callers for the same PAT still persist last-good cache (#1200)", { timeout: 5000 }, async (t) => {
   const home = fixtureHome(t, null, ".qoder");
   try { fs.unlinkSync(path.join(home, ".qoder", ".auth", "user")); } catch (_error) {}
   resetUsageLimitsCache({ invalidateInFlight: true });
@@ -13239,12 +13239,14 @@ test("overlapping getUsageLimits callers for the same PAT still persist last-goo
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
+  t.after(release);
   let usageCalls = 0;
-  let started = 0;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
   const fetchImpl = async (_url, options = {}) => {
     if (options.method === "POST") return response({ token: "job-c" });
     usageCalls += 1;
-    started += 1;
+    signalStarted();
     await gate;
     return response({
       displayMode: "qoder",
@@ -13255,16 +13257,21 @@ test("overlapping getUsageLimits callers for the same PAT still persist last-goo
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-c" },
     hiddenProviders: hidden,
+    providerTimeoutMs: 1000,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
     fetchImpl,
   };
   const first = getUsageLimits(opts);
-  for (let i = 0; i < 100 && started === 0; i++) {
+  await started;
+  const joinsBefore = inFlightJoinCount();
+  const second = getUsageLimits(opts);
+  // Starting the second poll does not mean it has resolved the PAT selection.
+  for (let i = 0; i < 200 && inFlightJoinCount() === joinsBefore; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  const second = getUsageLimits(opts);
+  assert.equal(inFlightJoinCount() - joinsBefore, 1);
   release();
   const [fromFirst, fromSecond] = await Promise.all([first, second]);
   assert.equal(fromFirst.qoder?.primary_window?.limit_credits, 100);
