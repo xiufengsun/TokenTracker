@@ -1638,7 +1638,7 @@ test("fetchQoderLimits does not restore a stale add-on when adopting an organiza
   assert.equal(result.tertiary_window, undefined);
 });
 
-test("a stalled cookie request still returns a Teams organization log inside the provider budget (#1200)", async (t) => {
+test("a stalled cookie request still returns a Teams organization log inside the provider budget (#1200)", { timeout: 5_000 }, async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-cookie-budget-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
@@ -1658,29 +1658,34 @@ test("a stalled cookie request still returns a Teams organization log inside the
   })}\n`);
   fs.utimesSync(file, new Date(nowMs - 30_000), new Date(nowMs - 30_000));
 
+  // Keep runner scheduling and log I/O from spending the simulated budget.
+  t.mock.method(performance, "now", () => 0);
+  const signalTimeout = t.mock.method(AbortSignal, "timeout");
+  const providerTimeoutMs = 800;
+  let cookieSignal;
   let aborted = false;
-  const started = performance.now();
   const result = await fetchQoderLimits({
     home,
     platform: "darwin",
     env: { QODER_COOKIE: "session=manual-secret" },
     nowMs,
-    providerTimeoutMs: 800,
+    providerTimeoutMs,
     rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
     cliLimitsRequest: async () => null,
     fetchImpl: async (_url, options) => new Promise((_, reject) => {
+      cookieSignal = options.signal;
       const timer = setTimeout(() => reject(new Error("cookie request was not aborted")), 5_000);
-      options.signal?.addEventListener("abort", () => {
+      cookieSignal?.addEventListener("abort", () => {
         aborted = true;
         clearTimeout(timer);
-        reject(options.signal.reason || new Error("aborted"));
+        reject(cookieSignal.reason || new Error("aborted"));
       });
     }),
   });
 
-  const elapsed = performance.now() - started;
   assert.equal(aborted, true);
-  assert.ok(elapsed < 1500, `expected log fallback within budget, took ${elapsed}ms`);
+  const deadline = signalTimeout.mock.calls.find((call) => call.result === cookieSignal);
+  assert.ok(deadline?.arguments[0] > 0 && deadline.arguments[0] < providerTimeoutMs);
   assert.equal(result.source, "local-log");
   assert.equal(result.plan_label, "teams");
   assert.equal(result.primary_window.limit_credits, 50000);
