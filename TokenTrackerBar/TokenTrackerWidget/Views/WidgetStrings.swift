@@ -120,6 +120,10 @@ enum WidgetStrings {
             }
         case NativeLocalization.frenchLocale:
             switch kind {
+            case "Claude 5h": return "\(source) · Claude 5 h"
+            case "Claude 7d": return "\(source) · Claude 7 j"
+            case "Gemini 5h": return "\(source) · Gemini 5 h"
+            case "Gemini 7d": return "\(source) · Gemini 7 j"
             case "Spark 5h": return "\(source) · Spark 5 h"
             case "Spark 7d": return "\(source) · Spark 7 j"
             case "5h": return "\(source) · 5 h"

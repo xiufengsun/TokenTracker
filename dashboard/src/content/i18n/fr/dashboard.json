@@ -1,4 +1,11 @@
 {
+  "limits.antigravity.status.setup": "Afficher les quotas depuis le CLI officiel",
+  "limits.antigravity.status.disabled": "La vérification automatique des quotas est désactivée. Utilisez /usage dans le CLI Antigravity pour voir vos limites.",
+  "limits.antigravity.status.not_installed": "Le CLI Antigravity n'est pas installé.",
+  "limits.antigravity.status.powershell": "À exécuter dans PowerShell.",
+  "limits.antigravity.status.command_unix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  "limits.antigravity.status.command_windows": "irm https://antigravity.google/cli/install.ps1 | iex",
+  "limits.antigravity.status.unavailable": "Quota indisponible. Vérifiez votre connexion ou mettez à jour le CLI Antigravity.",
   "limits.cursor.connection.privacy": "Vos identifiants de connexion restent sur cet appareil et ne sont jamais envoyés aux serveurs de TokenTracker.",
   "limits.cursor.connection.description": "Cursor chiffre sa session enregistrée. Connectez-vous sur le site de Cursor pour lire votre utilisation et vos limites.",
   "limits.cursor.connection.retry": "Réessayer la connexion",

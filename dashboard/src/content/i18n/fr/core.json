@@ -261,7 +261,7 @@
   "qpd.card.et_tooltip": "Tokens effectifs : part des tokens ayant produit du travail accepté plutôt que des reprises",
   "qpd.card.sparse_notice": "Astuce : un jeu de résultats trop clairsemé peut fausser les ratios. Pour des mesures précises, choisissez une période plus courte.",
   "limits.tooltip.antigravity_live": "Limites en temps réel récupérées depuis votre compte Google Antigravity.",
-  "limits.tooltip.antigravity_cached": "Limites en cache. Actualisées depuis votre connexion Antigravity ; l'app n'a pas besoin d'être ouverte.",
+  "limits.tooltip.antigravity_cached": "Dernier relevé de quota du CLI Antigravity officiel.",
   "limits.tooltip.qoder_cached": "Limites en cache. Lancez Qoder pour les actualiser.",
   "limits.provenance.fresh": "Direct",
   "limits.provenance.stale": "Obsolète",
