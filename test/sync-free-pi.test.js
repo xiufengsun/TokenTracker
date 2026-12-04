@@ -3,9 +3,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const { execFileSync } = require("node:child_process");
+const { parsePiIncremental, parseFreePiIncremental } = require("../src/lib/rollout");
 
 for (const first of ["free-pi", "pi"]) {
   test(`CLI sync resumes shared Pi session after scoped ${first} sync`, (t) => {
@@ -63,7 +65,9 @@ for (const first of ["free-pi", "pi"]) {
     const state = cursors[first === "pi" ? "pi" : "freePi"];
     for (const offsets of [state.fileOffsets, state.projectFileOffsets]) {
       for (const entry of Object.values(offsets)) {
-        for (const field of ["dev", "birthtimeMs", "sequence", "messageIds"]) delete entry[field];
+        for (const field of ["dev", "birthtimeMs", "ctimeMs", "prefixHash", "sequence", "messageIds"]) {
+          delete entry[field];
+        }
       }
     }
     fs.writeFileSync(cursorFile, JSON.stringify(cursors));
@@ -128,3 +132,167 @@ for (const first of ["free-pi", "pi"]) {
     }
   });
 }
+
+
+function sessionHeader(cwd) {
+  return JSON.stringify({ type: "session", cwd }) + "\n";
+}
+
+function assistantMessage(id, input) {
+  const message = { role: "assistant", provider: "anthropic", model: "example", usage: { input } };
+  return JSON.stringify({ type: "message", id, timestamp: "2026-11-17T09:00:00.000Z", message }) + "\n";
+}
+
+function verifiedProject({ projectRef }) {
+  return { projectRef, projectKey: projectRef.replace("https://github.com/", ""), status: "public_verified" };
+}
+
+function parserFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-pi-file-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  function project(name) {
+    const cwd = path.join(dir, name);
+    fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".git", "config"), '[remote "origin"]\n url = https://github.com/example/' + name + '.git\n');
+    return cwd;
+  }
+
+  const queuePath = path.join(dir, "queue.jsonl");
+  const projectQueuePath = path.join(dir, "project.queue.jsonl");
+  const cursors = {};
+  const options = { cursors, queuePath, projectQueuePath, publicRepoResolver: verifiedProject };
+  function rows(file) {
+    return fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
+  }
+
+  return { dir, project, options, rows };
+}
+
+test("Pi and Free Pi share progress when birthtime follows ctime, until the session prefix changes", async (t) => {
+  const { dir, project, options, rows } = parserFixture(t);
+  const filePath = path.join(dir, "session.jsonl");
+  const oldProject = project("before");
+  const newProject = project("after");
+  fs.writeFileSync(filePath, sessionHeader(oldProject) + assistantMessage("a", 5));
+  const originalInode = fs.statSync(filePath).ino;
+  let inodeReused = false;
+
+  function fallbackBirthtime(stat) {
+    stat.ctimeMs = stat.size * 1000;
+    stat.birthtimeMs = stat.ctimeMs;
+    if (inodeReused) stat.ino = originalInode;
+    return stat;
+  }
+
+  const open = fsp.open;
+  t.mock.method(fsp, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === filePath) {
+      const stat = handle.stat.bind(handle);
+      handle.stat = async () => fallbackBirthtime(await stat());
+    }
+    return handle;
+  });
+  const statSync = fs.statSync;
+  t.mock.method(fs, "statSync", (file, ...args) => {
+    const result = statSync(file, ...args);
+    return file === filePath ? fallbackBirthtime(result) : result;
+  });
+  const stat = fsp.stat;
+  t.mock.method(fsp, "stat", async (file, ...args) => {
+    const result = await stat(file, ...args);
+    return file === filePath ? fallbackBirthtime(result) : result;
+  });
+
+  const scan = { ...options, sessionFiles: [filePath] };
+  await parsePiIncremental(scan);
+  fs.appendFileSync(filePath, assistantMessage("b", 7));
+  await parseFreePiIncremental(scan);
+
+  // Simulate a replacement reusing the same inode on a filesystem without
+  // creation timestamps. The new session header must invalidate the cursor.
+  fs.renameSync(filePath, path.join(dir, "old.jsonl"));
+  fs.writeFileSync(filePath, sessionHeader(newProject) + assistantMessage("c", 11));
+  inodeReused = true;
+  await parsePiIncremental(scan);
+
+  assert.deepEqual(rows(options.queuePath).map(row => [row.source, row.total_tokens]),
+    [["pi-anthropic", 5], ["free-pi", 7], ["pi-anthropic", 16]]);
+  assert.deepEqual(rows(options.projectQueuePath).map(row => [row.project_key, row.source, row.total_tokens]),
+    [["example/before", "pi-anthropic", 5], ["example/before", "free-pi", 7], ["example/after", "pi-anthropic", 11]]);
+});
+
+test("a legacy session removed after open leaves its cursors intact and other sessions still sync", async (t) => {
+  const { dir, project, options, rows } = parserFixture(t);
+  const cwd = project("repo");
+  const missing = path.join(dir, "missing.jsonl");
+  const next = path.join(dir, "next.jsonl");
+  fs.writeFileSync(missing, sessionHeader(cwd) + assistantMessage("prior", 5));
+  await parsePiIncremental({ ...options, sessionFiles: [missing] });
+  for (const offsets of [options.cursors.pi.fileOffsets, options.cursors.pi.projectFileOffsets]) {
+    const { size, mtimeMs, ino } = offsets[missing];
+    offsets[missing] = { size, mtimeMs, ino };
+  }
+  const previous = structuredClone(options.cursors.pi);
+  fs.appendFileSync(missing, assistantMessage("removed", 7));
+  fs.writeFileSync(next, sessionHeader(cwd) + assistantMessage("next", 11));
+
+  const open = fsp.open;
+  let removed = false;
+  t.mock.method(fsp, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === missing && !removed) {
+      await fsp.unlink(missing);
+      removed = true;
+    }
+    return handle;
+  });
+
+  const createReadStream = fs.createReadStream;
+  t.mock.method(fs, "createReadStream", (file, ...args) => {
+    if (file === missing && !removed) {
+      fs.unlinkSync(missing);
+      removed = true;
+    }
+    return createReadStream(file, ...args);
+  });
+
+  await parseFreePiIncremental({ ...options, sessionFiles: [missing, next] });
+  assert.equal(removed, true);
+  assert.deepEqual(options.cursors.pi, previous);
+  assert.equal(options.cursors.freePi.fileOffsets[missing], undefined);
+  assert.equal(options.cursors.freePi.projectFileOffsets[missing], undefined);
+  for (const file of [options.queuePath, options.projectQueuePath]) {
+    assert.deepEqual(rows(file).map(row => [row.source, row.total_tokens]), [["pi-anthropic", 5], ["free-pi", 11]]);
+  }
+});
+
+test("project scan retries a replaced session with the replacement's own header", async (t) => {
+  const { dir, project, options, rows } = parserFixture(t);
+  const oldProject = project("before");
+  const newProject = project("after");
+  const filePath = path.join(dir, "session.jsonl");
+  const renamed = path.join(dir, "rotated.jsonl");
+  fs.writeFileSync(filePath, sessionHeader(oldProject) + assistantMessage("old", 5));
+  let replaced = false;
+  const publicRepoResolver = async (meta) => {
+    if (!replaced && meta.projectRef.endsWith("/before")) {
+      await fsp.rename(filePath, renamed);
+      await fsp.writeFile(filePath, sessionHeader(newProject) + assistantMessage("new", 7));
+      replaced = true;
+    }
+    return verifiedProject(meta);
+  };
+
+  const scan = { ...options, publicRepoResolver };
+  await parsePiIncremental({ ...scan, sessionFiles: [filePath] });
+  assert.equal(replaced, true);
+  assert.deepEqual(options.cursors.pi.projectSeenIds, ["new"]);
+  assert.deepEqual(rows(options.projectQueuePath).map(row => [row.project_key, row.total_tokens]), [["example/after", 7]]);
+  assert.equal(options.cursors.projectHourly.projects["example/before"], undefined);
+
+  await parsePiIncremental({ ...scan, sessionFiles: [filePath, renamed] });
+  assert.deepEqual(rows(options.projectQueuePath).map(row => [row.project_key, row.total_tokens]),
+    [["example/after", 7], ["example/before", 5]]);
+});

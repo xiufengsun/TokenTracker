@@ -5236,6 +5236,7 @@ async function resolveProjectContextForPath({
   publicRepoCache,
   publicRepoResolver,
   projectState,
+  onProjectMeta = (meta) => recordProjectMeta(projectState, meta),
 }) {
   if (!startDir) return null;
   const projectMeta = await resolveProjectMetaForPath(startDir, projectMetaCache);
@@ -5258,7 +5259,7 @@ async function resolveProjectContextForPath({
     configMtimeMs: projectMeta.configMtimeMs ?? null,
     configSize: projectMeta.configSize ?? null,
   };
-  recordProjectMeta(projectState, normalized);
+  onProjectMeta(normalized);
   const configFields = {
     configPath: projectMeta.configPath || null,
     configMtimeMs: projectMeta.configMtimeMs ?? null,
@@ -12713,6 +12714,14 @@ function resolveOmpDefaultModel() {
 
 const PI_STYLE_HEADER_SCAN_MAX_BYTES = 65536;
 
+function piStyleCwdFromLine(line) {
+  if (!line || !line.includes('"session"')) return undefined;
+  let entry;
+  try { entry = JSON.parse(line); } catch { return undefined; }
+  if (entry?.type !== "session") return undefined;
+  return typeof entry.cwd === "string" && entry.cwd.trim() ? entry.cwd.trim() : null;
+}
+
 async function readPiStyleSessionCwd(filePath) {
   let stream;
   try {
@@ -12727,11 +12736,8 @@ async function readPiStyleSessionCwd(filePath) {
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of rl) {
-      if (!line || !line.includes('"session"')) continue;
-      let entry;
-      try { entry = JSON.parse(line); } catch { continue; }
-      if (entry?.type !== "session") continue;
-      return typeof entry.cwd === "string" && entry.cwd.trim() ? entry.cwd.trim() : null;
+      const cwd = piStyleCwdFromLine(line);
+      if (cwd !== undefined) return cwd;
     }
   } finally {
     rl.close();
@@ -18044,6 +18050,13 @@ function readPiMessageEntry(entry) {
   };
 }
 
+function piCreationTime(stat) {
+  // Some filesystems report ctime as birthtime. Appends change ctime.
+  return stat.birthtimeMs > 0 && Number.isFinite(stat.ctimeMs) && stat.birthtimeMs !== stat.ctimeMs
+    ? stat.birthtimeMs
+    : null;
+}
+
 // Cursors written before device IDs can still identify a renamed file when
 // the old directory confirms the device and the inode predates the cursor.
 function legacyPiCursorDevice(file, entry, stat) {
@@ -18053,7 +18066,8 @@ function legacyPiCursorDevice(file, entry, stat) {
   } catch (err) {
     if (err.code !== "ENOENT") return null;
   }
-  if (!stat.ino || !stat.birthtimeMs || !(stat.birthtimeMs <= entry.mtimeMs)) return null;
+  const birthtime = piCreationTime(stat);
+  if (!stat.ino || (birthtime !== null && !(birthtime <= entry.mtimeMs))) return null;
   try { return fssync.statSync(path.dirname(file)).dev; } catch { return null; }
 }
 
@@ -18073,7 +18087,8 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
   for (const [file, entry] of Object.entries(offsets)) remember(file, entry, seenIds);
   for (const [file, entry] of Object.entries(peerOffsets || {})) remember(file, entry, peerSeenIds);
 
-  function get(file, stat) {
+  function get(file, stat, prefixHash) {
+    const birthtime = piCreationTime(stat);
     let latest = null;
     for (const candidate of byInode.get(stat.ino) || []) {
       // Some filesystems expose zero for inode. Compare real paths there.
@@ -18085,7 +18100,12 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
       const entry = candidate.entry;
       const device = entry.dev ?? legacyPiCursorDevice(candidate.file, entry, stat);
       if (device !== stat.dev) continue;
-      if (entry.birthtimeMs != null && entry.birthtimeMs !== stat.birthtimeMs) continue;
+      const previousBirthtime = piCreationTime(entry);
+      if (birthtime !== null && previousBirthtime !== null) {
+        if (birthtime !== previousBirthtime) continue;
+      } else if (entry.prefixHash && prefixHash && entry.prefixHash !== prefixHash) {
+        continue;
+      }
       const currentSequence = entry.sequence || 0;
       const latestSequence = latest?.entry.sequence || 0;
       // A newer scan wins even after truncation or a backwards mtime change.
@@ -18105,10 +18125,10 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
       : { entry: {} };
   }
 
-  function save(file, stat, size, messageIds) {
+  function save(file, stat, size, messageIds, prefixHash) {
     const entry = {
       size, mtimeMs: stat.mtimeMs, ino: stat.ino,
-      dev: stat.dev, birthtimeMs: stat.birthtimeMs,
+      dev: stat.dev, birthtimeMs: stat.birthtimeMs, ctimeMs: stat.ctimeMs, prefixHash,
       sequence: ++sequence,
       messageIds,
     };
@@ -18118,7 +18138,7 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
   return { get, save };
 }
 
-async function recoverPiFileMessageIds(file, stat, previous, readEntry) {
+async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
   const { entry, legacySeenIds } = previous;
   const priorSize = Number(entry.size) || 0;
   const prefixSize = Math.min(priorSize, stat.size);
@@ -18128,19 +18148,164 @@ async function recoverPiFileMessageIds(file, stat, previous, readEntry) {
   // Migrate just the consumed portion of this file. If it already shrank,
   // only the previous reader's known IDs can establish a retained record.
   const shrank = stat.size < priorSize;
-  const stream = fssync.createReadStream(file, { end: prefixSize - 1 });
-  for await (const { line } of physicalJsonlRecords(stream, { invalidUtf8: "record" })) {
-    if (!line) continue;
-    let value;
-    try { value = JSON.parse(line); } catch { continue; }
-    const record = readEntry(value);
-    const message = record?.message;
-    if (record?.id && message?.role === "assistant" && message.usage && typeof message.usage === "object" &&
-        (!shrank || legacySeenIds?.has(record.id))) {
-      ids.add(record.id);
-    }
+  for await (const { line } of piSessionRecords(handle, 0, prefixSize)) {
+    const record = readPiUsageRecord(line, readEntry);
+    if (record && (!shrank || legacySeenIds?.has(record.id))) ids.add(record.id);
   }
   return [...ids];
+}
+
+async function* readPiSessionBytes(handle, start, end) {
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(0, end - start)));
+  let offset = start;
+  while (offset < end) {
+    const length = Math.min(buffer.length, end - offset);
+    const { bytesRead } = await handle.read(buffer, 0, length, offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
+function piSessionRecords(handle, start, end) {
+  return physicalJsonlRecords(readPiSessionBytes(handle, start, end), { invalidUtf8: "record" });
+}
+
+async function readPiSessionPrefixHash(handle, stat) {
+  const limit = 4096;
+  const buffer = Buffer.allocUnsafe(Math.min(stat.size, limit));
+  let size = 0;
+  for await (const chunk of readPiSessionBytes(handle, 0, buffer.length)) {
+    chunk.copy(buffer, size);
+    size += chunk.length;
+    const newline = buffer.subarray(0, size).indexOf(0x0a);
+    if (newline !== -1) {
+      return crypto.createHash("sha256").update(buffer.subarray(0, newline + 1)).digest("hex");
+    }
+  }
+  // A short, unfinished first record cannot identify the session yet.
+  return size === limit ? crypto.createHash("sha256").update(buffer).digest("hex") : null;
+}
+
+function readPiUsageRecord(line, readEntry) {
+  if (!line) return null;
+  let entry;
+  try { entry = JSON.parse(line); } catch { return null; }
+  const record = readEntry(entry);
+  const message = record?.message;
+  return record?.id && message?.role === "assistant" && message.usage && typeof message.usage === "object"
+    ? record
+    : null;
+}
+
+function piUsageDelta(record, { fallbackModel, separateReasoning, sourceForProvider }) {
+  const msg = record.message;
+  const usage = msg.usage;
+  const input = toNonNegativeInt(usage.input);
+  const output = toNonNegativeInt(usage.output);
+  const cacheRead = toNonNegativeInt(usage.cacheRead);
+  const cacheWrite = toNonNegativeInt(usage.cacheWrite);
+  const reasoningTokens = toNonNegativeInt(usage.reasoningTokens);
+  if (!input && !output && !cacheRead && !cacheWrite && !reasoningTokens) return null;
+
+  const timestamp = Number(msg.timestamp);
+  const tsMs = Number.isFinite(timestamp) && timestamp > 0
+    ? timestamp
+    : (typeof record.timestamp === "string" && record.timestamp ? Date.parse(record.timestamp) : NaN);
+  const bucketStart = toUtcHalfHourStart(tsMs);
+  if (!bucketStart) return null;
+  const totalTokens =
+    Number.isFinite(Number(usage.totalTokens)) && Number(usage.totalTokens) > 0
+      ? toNonNegativeInt(usage.totalTokens)
+      : input + output + cacheRead + cacheWrite + (separateReasoning ? reasoningTokens : 0);
+  return {
+    bucketStart,
+    model: normalizeModelInput(msg.model) || fallbackModel,
+    source: sourceForProvider(msg.provider),
+    delta: {
+      input_tokens: input,
+      cached_input_tokens: cacheRead,
+      cache_creation_input_tokens: cacheWrite,
+      output_tokens: output,
+      reasoning_output_tokens: reasoningTokens,
+      total_tokens: totalTokens,
+      conversation_count: 1,
+    },
+  };
+}
+
+async function readPiFileProjectContext(handle, size, resolveProject) {
+  for await (const { line } of piSessionRecords(handle, 0, Math.min(size, PI_STYLE_HEADER_SCAN_MAX_BYTES + 1))) {
+    const cwd = piStyleCwdFromLine(line);
+    if (cwd !== undefined) return cwd ? resolveProject(cwd) : null;
+  }
+  return null;
+}
+
+async function scanPiSessionFile({
+  filePath, offsets, physicalOffsets, seenIds, readEntry, usageOptions, resolveProject,
+}) {
+  // Retry a replacement once. A busy or removed file can wait for the next
+  // sync; neither its cursor nor any of its staged rows has been published.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let handle;
+    try {
+      handle = await fs.open(filePath, "r");
+      const stat = await handle.stat();
+      if (!stat.isFile()) return null;
+      const prefixHash = physicalOffsets ? await readPiSessionPrefixHash(handle, stat) : null;
+      const previous = physicalOffsets?.get(filePath, stat, prefixHash);
+      const prevEntry = previous ? previous.entry : offsets[filePath] || {};
+      const prevSize = Number(prevEntry.size) || 0;
+      const inodeChanged = typeof prevEntry.ino === "number" && prevEntry.ino !== stat.ino;
+      const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
+      const priorIds = previous && (Array.isArray(prevEntry.messageIds)
+        ? prevEntry.messageIds
+        : await recoverPiFileMessageIds(handle, stat, previous, readEntry));
+      if (!physicalOffsets && stat.size <= startOffset) return null;
+
+      const messageIds = previous ? new Set(priorIds) : null;
+      const records = new Map();
+      let project = null;
+      let size = startOffset;
+      if (stat.size > startOffset) {
+        if (resolveProject) project = await readPiFileProjectContext(handle, stat.size, resolveProject);
+        if (!resolveProject || (project?.context?.projectKey && project?.context?.projectRef)) {
+          let scanned = startOffset;
+          for await (const { line, physicalBytes, terminated } of piSessionRecords(handle, startOffset, stat.size)) {
+            scanned += physicalBytes;
+            // A valid final record can be counted before its newline arrives.
+            // Keep that fragment outside the byte cursor for the next read.
+            if (terminated) size = scanned;
+            const record = readPiUsageRecord(line, readEntry);
+            if (!record || messageIds?.has(record.id)) continue;
+            messageIds?.add(record.id);
+            if (seenIds.has(record.id) || records.has(record.id)) continue;
+            records.set(record.id, piUsageDelta(record, usageOptions));
+          }
+        }
+      }
+
+      const opened = await handle.stat();
+      const current = await fs.stat(filePath);
+      if (!current.isFile() || current.dev !== opened.dev || current.ino !== opened.ino ||
+          (!current.ino && (current.ctimeMs !== opened.ctimeMs || current.size !== opened.size)) ||
+          opened.size < stat.size || (opened.size === stat.size && opened.mtimeMs !== stat.mtimeMs)) {
+        continue;
+      }
+      if (prefixHash && opened.ctimeMs !== stat.ctimeMs &&
+          prefixHash !== await readPiSessionPrefixHash(handle, opened)) {
+        continue;
+      }
+      return { stat: opened, size, messageIds, prefixHash, records, project };
+    } catch (err) {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    } finally {
+      await handle?.close();
+    }
+  }
+  return null;
 }
 
 async function parsePiLikeIncremental({
@@ -18223,289 +18388,67 @@ async function parsePiLikeIncremental({
   let recordsProcessed = 0;
   let eventsAggregated = 0;
 
+  const usageOptions = { fallbackModel, separateReasoning, sourceForProvider };
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
     const filePath = files[fileIdx];
-    let stat;
-    try { stat = fssync.statSync(filePath); } catch { continue; }
-
-    const previous = usageOffset && usageOffset.get(filePath, stat);
-    const prevEntry = previous ? previous.entry : fileOffsets[filePath] || {};
-    const prevSize = Number(prevEntry.size) || 0;
-    const prevIno = prevEntry.ino;
-    const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
-    const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
-    const priorIds = previous && (Array.isArray(prevEntry.messageIds)
-      ? prevEntry.messageIds
-      : await recoverPiFileMessageIds(filePath, stat, previous, readEntry));
-    if (stat.size <= startOffset) {
-      usageOffset?.save(filePath, stat, startOffset, priorIds);
-      continue;
-    }
-    const messageIds = previous ? new Set(priorIds) : null;
-
-    let stream;
-    let streamedBytes = 0;
-    let lastCompleteOffset = startOffset;
-    try {
-      stream = fssync.createReadStream(filePath, {
-        encoding: "utf8",
-        start: startOffset,
-      });
-    } catch { continue; }
-    // readline emits an unterminated final fragment as if it were a line. If
-    // the producer is still writing that JSON object, parsing fails; advancing
-    // to stat.size here would then lose the completed record forever. Track the
-    // last physical newline and commit only through that byte boundary.
-    stream.on("data", (chunk) => {
-      let searchFrom = 0;
-      let newlineIndex;
-      while ((newlineIndex = chunk.indexOf("\n", searchFrom)) !== -1) {
-        lastCompleteOffset = startOffset
-          + streamedBytes
-          + Buffer.byteLength(chunk.slice(0, newlineIndex + 1), "utf8");
-        searchFrom = newlineIndex + 1;
-      }
-      streamedBytes += Buffer.byteLength(chunk, "utf8");
+    const scan = await scanPiSessionFile({
+      filePath, offsets: fileOffsets, physicalOffsets: usageOffset, seenIds, readEntry, usageOptions,
     });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
-      let entry;
-      try { entry = JSON.parse(line); } catch { continue; }
-
-      const record = readEntry(entry);
-      if (!record) continue;
-
-      const msg = record.message;
-      if (!msg || msg.role !== "assistant") continue;
-
-      const usage = msg.usage;
-      if (!usage || typeof usage !== "object") continue;
-
-      const entryId = record.id;
-      if (!entryId || messageIds?.has(entryId)) continue;
-      messageIds?.add(entryId);
-      if (seenIds.has(entryId)) continue;
-
+    if (!scan) continue;
+    for (const [id, usage] of scan.records) {
       recordsProcessed++;
-
-      const input = toNonNegativeInt(usage.input);
-      const output = toNonNegativeInt(usage.output);
-      const cacheRead = toNonNegativeInt(usage.cacheRead);
-      const cacheWrite = toNonNegativeInt(usage.cacheWrite);
-      const reasoningTokens = toNonNegativeInt(usage.reasoningTokens);
-
-      if (
-        input === 0 &&
-        output === 0 &&
-        cacheRead === 0 &&
-        cacheWrite === 0 &&
-        reasoningTokens === 0
-      ) {
-        seenIds.add(entryId);
-        continue;
-      }
-
-      let tsMs = null;
-      if (Number.isFinite(Number(msg.timestamp)) && Number(msg.timestamp) > 0) {
-        tsMs = Number(msg.timestamp);
-      } else if (typeof record.timestamp === "string" && record.timestamp) {
-        const parsed = Date.parse(record.timestamp);
-        if (Number.isFinite(parsed) && parsed > 0) tsMs = parsed;
-      }
-      if (tsMs == null) {
-        seenIds.add(entryId);
-        continue;
-      }
-
-      const tsIso = new Date(tsMs).toISOString();
-      const bucketStart = toUtcHalfHourStart(tsIso);
-      if (!bucketStart) continue;
-
-      const totalTokens =
-        Number.isFinite(Number(usage.totalTokens)) && Number(usage.totalTokens) > 0
-          ? toNonNegativeInt(usage.totalTokens)
-          : input + output + cacheRead + cacheWrite + (separateReasoning ? reasoningTokens : 0);
-
-      const model = normalizeModelInput(msg.model) || fallbackModel;
-      const source = sourceForProvider(msg.provider);
-
-      const delta = {
-        input_tokens: input,
-        cached_input_tokens: cacheRead,
-        cache_creation_input_tokens: cacheWrite,
-        output_tokens: output,
-        reasoning_output_tokens: reasoningTokens,
-        total_tokens: totalTokens,
-        conversation_count: 1,
-      };
-
+      seenIds.add(id);
+      if (!usage) continue;
+      const { source, model, bucketStart, delta } = usage;
       const bucket = getHourlyBucket(hourlyState, source, model, bucketStart);
       addTotals(bucket.totals, delta);
       touchedBuckets.add(bucketKey(source, model, bucketStart));
-      seenIds.add(entryId);
       eventsAggregated++;
-
-      if (cb) {
-        cb({
-          index: fileIdx + 1,
-          total: files.length,
-          recordsProcessed,
-          eventsAggregated,
-          bucketsQueued: touchedBuckets.size,
-        });
-      }
+      cb?.({
+        index: fileIdx + 1,
+        total: files.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
     }
-
-    let postStat = stat;
-    try { postStat = fssync.statSync(filePath); } catch {}
-    // A rename/replacement during parsing must not attach the old file's
-    // progress to the replacement's inode.
-    if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
-        postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
-    const size = Math.min(lastCompleteOffset, postStat.size);
-    if (usageOffset) usageOffset.save(filePath, postStat, size, [...messageIds]);
-    else fileOffsets[filePath] = { size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
+    const { stat, size, messageIds, prefixHash } = scan;
+    if (usageOffset) usageOffset.save(filePath, stat, size, [...messageIds], prefixHash);
+    else fileOffsets[filePath] = { size, mtimeMs: stat.mtimeMs, ino: stat.ino };
   }
 
-  // Project attribution has an independent cursor so upgrading an existing
-  // installation can backfill already-consumed Pi sessions without adding
-  // those messages to the total-usage buckets a second time. Current Pi
-  // session headers persist the real cwd; unlike the encoded session folder,
-  // it is lossless even when path components contain dashes.
+  // Project attribution has a separate cursor so a newly enabled project
+  // queue can backfill usage from the same file independently.
   if (projectEnabled) {
     for (const filePath of files) {
-      let stat;
-      try { stat = fssync.statSync(filePath); } catch { continue; }
-
-      const previous = projectOffset && projectOffset.get(filePath, stat);
-      const prevEntry = previous ? previous.entry : projectFileOffsets[filePath] || {};
-      const prevSize = Number(prevEntry.size) || 0;
-      const prevIno = prevEntry.ino;
-      const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
-      const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
-      const priorIds = previous && (Array.isArray(prevEntry.messageIds)
-        ? prevEntry.messageIds
-        : await recoverPiFileMessageIds(filePath, stat, previous, readEntry));
-      if (stat.size <= startOffset) {
-        projectOffset?.save(filePath, stat, startOffset, priorIds);
-        continue;
-      }
-      const messageIds = previous ? new Set(priorIds) : null;
-
-      const cwd = await resolveOmpFileCwd(filePath);
-      const projectContext = cwd
-        ? await resolveProjectContextForPath({
+      const scan = await scanPiSessionFile({
+        filePath, offsets: projectFileOffsets, physicalOffsets: projectOffset,
+        seenIds: projectSeenIds, readEntry, usageOptions,
+        resolveProject: async (cwd) => {
+          let meta;
+          const context = await resolveProjectContextForPath({
             startDir: wsl.mapWslCwdToUnc(cwd, filePath),
             projectMetaCache,
             publicRepoCache,
             publicRepoResolver,
-            projectState,
-          })
-        : null;
-      const projectRef = projectContext?.projectRef || null;
-      const projectKey = projectContext?.projectKey || null;
-
-      let lastCompleteOffset = startOffset;
-      if (projectKey && projectRef) {
-        let stream;
-        try {
-          stream = fssync.createReadStream(filePath, {
-            encoding: "utf8",
-            start: startOffset,
+            onProjectMeta: (resolved) => { meta = resolved; },
           });
-        } catch {
-          continue;
-        }
-        let streamedBytes = 0;
-        stream.on("data", (chunk) => {
-          const newlineIndex = chunk.lastIndexOf("\n");
-          if (newlineIndex !== -1) {
-            lastCompleteOffset = startOffset + streamedBytes
-              + Buffer.byteLength(chunk.slice(0, newlineIndex + 1), "utf8");
-          }
-          streamedBytes += Buffer.byteLength(chunk, "utf8");
-        });
-        const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-        for await (const line of rl) {
-          if (!line || !line.trim()) continue;
-          let entry;
-          try { entry = JSON.parse(line); } catch { continue; }
-          const record = readEntry(entry);
-          const msg = record ? record.message : null;
-          const usage = msg?.role === "assistant" ? msg.usage : null;
-          if (!usage || typeof usage !== "object") continue;
-
-          const entryId = record.id;
-          if (!entryId || messageIds?.has(entryId)) continue;
-          messageIds?.add(entryId);
-          if (projectSeenIds.has(entryId)) continue;
-
-          const input = toNonNegativeInt(usage.input);
-          const output = toNonNegativeInt(usage.output);
-          const cacheRead = toNonNegativeInt(usage.cacheRead);
-          const cacheWrite = toNonNegativeInt(usage.cacheWrite);
-          const reasoningTokens = toNonNegativeInt(usage.reasoningTokens);
-          if (
-            input === 0 &&
-            output === 0 &&
-            cacheRead === 0 &&
-            cacheWrite === 0 &&
-            reasoningTokens === 0
-          ) {
-            projectSeenIds.add(entryId);
-            continue;
-          }
-
-          let tsMs = null;
-          if (Number.isFinite(Number(msg.timestamp)) && Number(msg.timestamp) > 0) {
-            tsMs = Number(msg.timestamp);
-          } else if (typeof record.timestamp === "string" && record.timestamp) {
-            const parsed = Date.parse(record.timestamp);
-            if (Number.isFinite(parsed) && parsed > 0) tsMs = parsed;
-          }
-          const bucketStart = tsMs == null
-            ? null
-            : toUtcHalfHourStart(new Date(tsMs).toISOString());
-          if (!bucketStart) {
-            projectSeenIds.add(entryId);
-            continue;
-          }
-
-          const totalTokens =
-            Number.isFinite(Number(usage.totalTokens)) && Number(usage.totalTokens) > 0
-              ? toNonNegativeInt(usage.totalTokens)
-              : input + output + cacheRead + cacheWrite + (separateReasoning ? reasoningTokens : 0);
-          const delta = {
-            input_tokens: input,
-            cached_input_tokens: cacheRead,
-            cache_creation_input_tokens: cacheWrite,
-            output_tokens: output,
-            reasoning_output_tokens: reasoningTokens,
-            total_tokens: totalTokens,
-            conversation_count: 1,
-          };
-          const projectBucket = getProjectBucket(
-            projectState,
-            projectKey,
-            sourceForProvider(msg.provider),
-            bucketStart,
-            projectRef,
-          );
-          addTotals(projectBucket.totals, delta);
-          projectTouchedBuckets.add(projectBucketKey(projectKey, sourceForProvider(msg.provider), bucketStart));
-          projectSeenIds.add(entryId);
-        }
+          return { context, meta };
+        },
+      });
+      if (!scan) continue;
+      const { stat, size, messageIds, prefixHash, project } = scan;
+      if (project?.meta) recordProjectMeta(projectState, project.meta);
+      for (const [id, usage] of scan.records) {
+        projectSeenIds.add(id);
+        if (!usage) continue;
+        const { projectKey, projectRef } = project.context;
+        const { source, bucketStart, delta } = usage;
+        addTotals(getProjectBucket(projectState, projectKey, source, bucketStart, projectRef).totals, delta);
+        projectTouchedBuckets.add(projectBucketKey(projectKey, source, bucketStart));
       }
-
-      let postStat = stat;
-      try { postStat = fssync.statSync(filePath); } catch {}
-      if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
-          postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
-      const size = Math.min(lastCompleteOffset, postStat.size);
-      if (projectOffset) projectOffset.save(filePath, postStat, size, [...messageIds]);
-      else projectFileOffsets[filePath] = { size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
+      if (projectOffset) projectOffset.save(filePath, stat, size, [...messageIds], prefixHash);
+      else projectFileOffsets[filePath] = { size, mtimeMs: stat.mtimeMs, ino: stat.ino };
     }
   }
 
