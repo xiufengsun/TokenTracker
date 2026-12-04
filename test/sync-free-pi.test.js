@@ -174,8 +174,7 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
   const filePath = path.join(dir, "session.jsonl");
   const oldProject = project("before");
   const newProject = project("after");
-  fs.writeFileSync(filePath, sessionHeader(oldProject) + assistantMessage("a", 5));
-  const originalInode = fs.statSync(filePath).ino;
+  let originalInode;
   let inodeReused = false;
 
   function fallbackBirthtime(stat) {
@@ -206,14 +205,21 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
   });
 
   const scan = { ...options, sessionFiles: [filePath] };
-  await parsePiIncremental(scan);
-  fs.appendFileSync(filePath, assistantMessage("b", 7));
+  const session = fs.openSync(filePath, "ax");
+  try {
+    fs.writeFileSync(session, sessionHeader(oldProject) + assistantMessage("a", 5));
+    originalInode = fs.fstatSync(session).ino;
+    await parsePiIncremental(scan);
+    fs.appendFileSync(session, assistantMessage("b", 7));
+  } finally {
+    fs.closeSync(session);
+  }
   await parseFreePiIncremental(scan);
 
   // Simulate a replacement reusing the same inode on a filesystem without
   // creation timestamps. The new session header must invalidate the cursor.
   fs.renameSync(filePath, path.join(dir, "old.jsonl"));
-  fs.writeFileSync(filePath, sessionHeader(newProject) + assistantMessage("c", 11));
+  fs.writeFileSync(filePath, sessionHeader(newProject) + assistantMessage("c", 11), { flag: "wx" });
   inodeReused = true;
   await parsePiIncremental(scan);
 
