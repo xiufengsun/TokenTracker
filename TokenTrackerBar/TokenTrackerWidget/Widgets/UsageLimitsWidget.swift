@@ -61,7 +61,7 @@ struct UsageLimitsWidgetView: View {
                 Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: rowGap) {
                     ForEach(trimmed) { (limit: LimitProvider) in
-                        LimitRow(limit: limit)
+                        LimitRow(limit: limit, displayMode: entry.snapshot.limitsDisplayMode)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -76,12 +76,13 @@ struct UsageLimitsWidgetView: View {
 
 private struct LimitRow: View {
     let limit: LimitProvider
+    let displayMode: WidgetLimitDisplayMode
 
     var body: some View {
-        let f = max(0, min(1, limit.fraction))
+        let presentation = limit.presentation(for: displayMode)
         let reset = WidgetFormat.relativeReset(limit.resetsAt)
-        let urgent = f >= 0.9
-        let textColor: Color = urgent ? WidgetTheme.limitBarColor(f) : .primary
+        let barColor = WidgetTheme.limitBarColor(presentation.usedFraction)
+        let textColor: Color = presentation.isUrgent ? barColor : .primary
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -99,7 +100,7 @@ private struct LimitRow: View {
                         .foregroundColor(.secondary)
                         .monospacedDigit()
                 }
-                Text(WidgetFormat.percent(f * 100, decimals: 0))
+                Text(presentation.percentText)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(textColor)
                     .monospacedDigit()
@@ -109,8 +110,8 @@ private struct LimitRow: View {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(WidgetTheme.limitTrack)
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(WidgetTheme.limitBarColor(f))
-                        .frame(width: max(geo.size.width * f, f > 0 ? 4 : 0))
+                        .fill(barColor)
+                        .frame(width: max(geo.size.width * presentation.displayFraction, presentation.displayFraction > 0 ? 4 : 0))
                 }
             }
             .frame(height: 5)
