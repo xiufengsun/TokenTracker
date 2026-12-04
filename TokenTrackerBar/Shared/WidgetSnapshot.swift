@@ -289,8 +289,14 @@ public struct HeatmapPayload: Codable, Equatable {
 public struct LimitBarPresentation: Equatable {
     /// Clamped 0.0 – 1.0 raw utilization (drives bar color thresholds and urgency).
     public let usedFraction: Double
-    /// Clamped 0.0 – 1.0 displayed fill width and percentage (inverted in `.remaining` mode).
+    /// Clamped 0.0 – 1.0 unrounded bar fill width (inverted in `.remaining` mode).
     public let displayFraction: Double
+    /// Rounded integer percentage (0 – 100) computed in percentage units with
+    /// half-away-from-zero rounding to match `UsageLimitsView` and
+    /// `LimitsSettingsStore.formatPercentText`.
+    public let displayPercent: Int
+    /// Formatted percentage label (e.g. `"11%"`).
+    public var percentText: String { "\(displayPercent)%" }
     /// True when usage has reached the urgent threshold (≥90% used / ≤10% remaining).
     public let isUrgent: Bool
 }
@@ -310,16 +316,23 @@ public struct LimitProvider: Codable, Equatable, Identifiable {
         self.resetsAt = resetsAt
     }
 
-    /// Computes bar width, displayed percentage fraction, and urgency color driver
-    /// for the selected display mode. Mirrors `UsageLimitsView` and `DynamicIslandCompactPolicy`:
-    /// bar fill and percentage invert in `.remaining` mode, while color and urgency
-    /// stay anchored to raw utilization so a low remaining bar still warns red.
+    /// Computes bar width, displayed percentage, and urgency color driver for
+    /// the selected display mode. Mirrors `UsageLimitsView` and
+    /// `DynamicIslandCompactPolicy`: bar fill and percentage invert in
+    /// `.remaining` mode, while color and urgency stay anchored to raw
+    /// utilization so a low remaining bar still warns red.
     public func presentation(for mode: WidgetLimitDisplayMode) -> LimitBarPresentation {
         let used = max(0, min(1, fraction))
+        // Recover percentage units without 1-ULP binary scaling drift from
+        // `usedPercent / 100.0` (e.g. 89.5%, 54.5%, 14.5%), then round half
+        // away from zero to match `UsageLimitsView.displayPercentLabel`.
+        let usedPercent = ((used * 100.0) * 1_000_000).rounded() / 1_000_000
+        let displayPercentValue = mode == .remaining ? (100.0 - usedPercent) : usedPercent
         let displayed = mode == .remaining ? (1.0 - used) : used
         return LimitBarPresentation(
             usedFraction: used,
             displayFraction: displayed,
+            displayPercent: Int(displayPercentValue.rounded()),
             isUrgent: used >= 0.9
         )
     }
@@ -399,17 +412,22 @@ public enum WidgetSnapshotStore {
         return d
     }
 
+    /// All writable snapshot destinations for the host process.
+    private static func writeURLs() -> [URL] {
+        [
+            sharedSnapshotURL(),
+            fallbackSnapshotURL(),
+            widgetContainerSnapshotURL()
+        ].compactMap { $0 }
+    }
+
     /// Atomically writes the snapshot. Tries the App Group container first,
     /// falls back to Application Support. Returns `true` on success.
     @discardableResult
     public static func write(_ snapshot: WidgetSnapshot) -> Bool {
         do {
             let data = try encoder().encode(snapshot)
-            let urls = [
-                sharedSnapshotURL(),
-                fallbackSnapshotURL(),
-                widgetContainerSnapshotURL()
-            ].compactMap { $0 }
+            let urls = writeURLs()
             guard !urls.isEmpty else { return false }
             var anySuccess = false
             for url in urls {
@@ -424,6 +442,43 @@ public enum WidgetSnapshotStore {
         } catch {
             return false
         }
+    }
+
+    /// Updates `limitsDisplayMode` in each valid persisted snapshot copy
+    /// independently across all writable destinations (App Group, host
+    /// Application Support, and widget sandbox container). Updating each file
+    /// in place ensures a stale or missing host copy never overwrites newer
+    /// totals/limits in the widget container, and ad-hoc installs with only
+    /// a widget-container copy still reconcile.
+    ///
+    /// Returns `true` if at least one destination was updated on disk.
+    @discardableResult
+    public static func updateLimitsDisplayMode(
+        _ mode: WidgetLimitDisplayMode,
+        at urls: [URL]? = nil
+    ) -> Bool {
+        let targets = urls ?? writeURLs()
+        guard !targets.isEmpty else { return false }
+        let dec = decoder()
+        let enc = encoder()
+        var updatedAny = false
+        for url in targets {
+            guard let data = try? Data(contentsOf: url),
+                  var snapshot = try? dec.decode(WidgetSnapshot.self, from: data),
+                  snapshot.schemaVersion == WidgetSharedConstants.snapshotSchemaVersion,
+                  snapshot.limitsDisplayMode != mode
+            else { continue }
+            snapshot.limitsDisplayMode = mode
+            if let encoded = try? enc.encode(snapshot) {
+                do {
+                    try encoded.write(to: url, options: [.atomic])
+                    updatedAny = true
+                } catch {
+                    // Best-effort per destination
+                }
+            }
+        }
+        return updatedAny
     }
 
     /// Reads the most recent snapshot. Tries shared container first, then

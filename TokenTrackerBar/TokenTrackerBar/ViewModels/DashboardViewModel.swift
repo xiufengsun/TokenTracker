@@ -109,16 +109,16 @@ class DashboardViewModel: ObservableObject {
     /// currently scoped to, so the observer also reacts to any visibility
     /// toggle that changes which providers the server may fetch.
     private var lastHiddenProvidersKey: String
-    /// Last seen Used/Remaining preference so toggling it immediately updates
-    /// the desktop Usage Limits widget snapshot without waiting for a poll.
-    private var lastLimitsDisplayMode: LimitDisplayMode
 
     init() {
         guard !NativeQAProfile.isQABuild else { fatalError("Native QA cannot construct the personal-data model") }
         let selected = LimitsSettingsStore.shared.isVisible("devin")
         lastDevinSelection = selected
         lastHiddenProvidersKey = Self.fetchGateKey()
-        lastLimitsDisplayMode = LimitsSettingsStore.shared.displayMode
+        // Reconcile any legacy or out-of-sync widget snapshots on disk right
+        // at startup so users who already selected Remaining see it immediately
+        // even if the first loadAll() returns early (e.g. server down).
+        WidgetSnapshotWriter.syncDisplayMode(LimitsSettingsStore.shared.displayMode.widgetDisplayMode)
         // A cache written while Devin was enabled must not reappear once the
         // user switched it off — strip retained rows before first publish.
         usageLimits = UsageLimitsCache.load()?.applyingDevinSelection(selected)
@@ -981,10 +981,10 @@ class DashboardViewModel: ObservableObject {
     }
 
     private func handleLimitsDisplayModeChanged() {
-        let mode = LimitsSettingsStore.shared.displayMode
-        guard mode != lastLimitsDisplayMode else { return }
-        lastLimitsDisplayMode = mode
-        WidgetSnapshotWriter.syncDisplayMode(mode.widgetDisplayMode)
+        // Always enqueue against the persisted snapshots: `updateLimitsDisplayMode`
+        // skips writes when every destination already matches, while avoiding a
+        // stale local cache if rapid preference toggles race a full snapshot write.
+        WidgetSnapshotWriter.syncDisplayMode(LimitsSettingsStore.shared.displayMode.widgetDisplayMode)
     }
 
     /// Fetch usage limits, update the display record, and run reset detection.

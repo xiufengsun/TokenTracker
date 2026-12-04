@@ -100,7 +100,7 @@ private struct LimitRow: View {
                         .foregroundColor(.secondary)
                         .monospacedDigit()
                 }
-                Text(WidgetFormat.percent(presentation.displayFraction * 100, decimals: 0))
+                Text(presentation.percentText)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(textColor)
                     .monospacedDigit()

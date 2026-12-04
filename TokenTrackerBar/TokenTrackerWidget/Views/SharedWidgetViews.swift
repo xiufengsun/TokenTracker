@@ -262,7 +262,7 @@ struct LimitBarRow: View {
                     .foregroundColor(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(WidgetFormat.percent(presentation.displayFraction * 100, decimals: 0))
+                Text(presentation.percentText)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundColor(.secondary)
                     .monospacedDigit()

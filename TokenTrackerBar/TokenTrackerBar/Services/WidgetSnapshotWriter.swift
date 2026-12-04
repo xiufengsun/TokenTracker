@@ -121,17 +121,15 @@ enum WidgetSnapshotWriter {
         #endif // !DEBUG
     }
 
-    /// Updates `limitsDisplayMode` on the persisted snapshot immediately when
-    /// the user toggles Used ↔ Remaining, without waiting for the next poll
-    /// or issuing extra local API requests. Runs on the same serial `writeQueue`
-    /// as `update(from:capturedAt:)` so writes stay ordered.
+    /// Updates `limitsDisplayMode` in each valid persisted snapshot copy
+    /// independently when the user toggles Used ↔ Remaining or at startup
+    /// (reconciling legacy snapshots), without waiting for the next poll or
+    /// issuing local API requests. Runs on the same serial `writeQueue` as
+    /// `update(from:capturedAt:)` so writes stay ordered.
     static func syncDisplayMode(_ mode: WidgetLimitDisplayMode) {
         #if !DEBUG // Dev variant: no widget snapshot writes, no timeline reloads, no container access (dev spec §4-3)
         writeQueue.async {
-            guard var snapshot = WidgetSnapshotStore.read(),
-                  snapshot.limitsDisplayMode != mode else { return }
-            snapshot.limitsDisplayMode = mode
-            if WidgetSnapshotStore.write(snapshot) {
+            if WidgetSnapshotStore.updateLimitsDisplayMode(mode) {
                 Task { @MainActor in
                     WidgetCenter.shared.reloadAllTimelines()
                 }
