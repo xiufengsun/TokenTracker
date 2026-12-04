@@ -13415,6 +13415,62 @@ test("resolveAntigravityDbPath maps brain transcript logs to conversations datab
   assert.equal(resolveAntigravityDbPath("/var/tmp/other.jsonl"), null);
 });
 
+test("Antigravity backfills native-only steps once and keeps their history when the transcript catches up", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-native-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    protos: [buildAntigravityTestProto({
+      model: "gemini-3.8-flash", lastStepIndex: 0, uncachedInput: 20, outputTokens: 5,
+    })],
+  });
+  const created = encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000));
+  const usage = encodeAntigravityTestLd(9, Buffer.concat([
+    encodeAntigravityTestVi(2, 20),
+    encodeAntigravityTestVi(3, 5),
+    encodeAntigravityTestVi(4, 7),
+    encodeAntigravityTestVi(5, 13),
+    encodeAntigravityTestVi(9, 2),
+    encodeAntigravityTestVi(10, 3),
+  ]));
+  const generation = encodeAntigravityTestLd(20, Buffer.alloc(0));
+  const metadata = Buffer.concat([created, usage, generation]).toString("hex");
+  const fork = encodeAntigravityTestLd(20, encodeAntigravityTestLd(4, "12345678-1234-4321-b234-123456789abc"));
+  const borrowed = Buffer.concat([created, usage, fork]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES (1, 15, 3, X'${metadata}'),
+      (2, 15, 1, X'${metadata}'), (3, 15, 3, X'${borrowed}');`,
+  ]);
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  await sync();
+  const key = bucketKey("antigravity", "gemini-3.8-flash", "2026-04-05T13:00:00.000Z");
+  const first = cursors.hourly.buckets[key].totals;
+  assert.equal(first.total_tokens, 45);
+  assert.equal(first.cache_creation_input_tokens, 7);
+  assert.equal(first.reasoning_output_tokens, 2);
+  const queue = await fs.readFile(queuePath, "utf8");
+  assert.equal((await sync()).bucketsQueued, 0);
+  assert.equal(await fs.readFile(queuePath, "utf8"), queue);
+
+  const exported = JSON.stringify({
+    type: "PLANNER_RESPONSE", status: "DONE", step_index: 1,
+    created_at: "2026-04-05T13:00:00Z", model: "gemini-3.8-flash",
+    input_tokens: 20, output_tokens: 5, cache_read_tokens: 13, cache_write_tokens: 7,
+  }) + "\n";
+  await fs.writeFile(path.join(path.dirname(transcriptPath), "transcript_full.jsonl"), exported);
+  await sync();
+  assert.deepEqual(cursors.hourly.buckets[key].totals, first);
+
+  await fs.writeFile(transcriptPath, exported + exported);
+  await sync();
+  assert.deepEqual(cursors.hourly.buckets[key].totals, first);
+  assert.equal(Object.keys(cursors.files).length, 1);
+  assert.equal((await sync()).bucketsQueued, 0);
+});
+
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {
   const proto = buildAntigravityTestProto({
     model: "gemini-3.8-flash",
