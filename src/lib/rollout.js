@@ -18044,6 +18044,64 @@ function readPiMessageEntry(entry) {
   };
 }
 
+// Pi and Free Pi may discover one file through different mount paths. Reuse
+// only that file's progress, keeping per-provider message IDs and independent
+// project backfill offsets. Older cursors have no device ID, so verify their
+// original path before using them across readers.
+function piPhysicalOffsets(offsets, peerOffsets) {
+  const byInode = new Map();
+  let sequence = 0;
+  function remember(file, entry) {
+    if (typeof entry?.ino !== "number") return;
+    sequence = Math.max(sequence, entry.sequence || 0);
+    const matches = byInode.get(entry.ino) || [];
+    matches.push({ file, entry });
+    byInode.set(entry.ino, matches);
+  }
+  for (const entries of [offsets, peerOffsets]) {
+    for (const [file, entry] of Object.entries(entries || {})) remember(file, entry);
+  }
+  function get(file, stat) {
+    let latest = null;
+    for (const candidate of byInode.get(stat.ino) || []) {
+      // Some filesystems expose zero for inode. Compare real paths there.
+      if (!stat.ino && candidate.file !== file) {
+        try {
+          if (fssync.realpathSync.native(candidate.file) !== fssync.realpathSync.native(file)) continue;
+        } catch { continue; }
+      }
+      let device = candidate.entry.dev;
+      if (device == null) {
+        try {
+          const prior = fssync.statSync(candidate.file);
+          if (prior.ino !== stat.ino) continue;
+          device = prior.dev;
+        } catch { continue; }
+      }
+      if (device !== stat.dev) continue;
+      if (candidate.entry.birthtimeMs != null && candidate.entry.birthtimeMs !== stat.birthtimeMs) continue;
+      const currentSequence = candidate.entry.sequence || 0;
+      const latestSequence = latest?.sequence || 0;
+      // A newer scan wins even after truncation or a backwards mtime change.
+      // Legacy entries have no sequence; choose the newest observed mtime.
+      if (!latest || currentSequence > latestSequence ||
+          (currentSequence === latestSequence &&
+            (candidate.entry.mtimeMs > latest.mtimeMs ||
+              (candidate.entry.mtimeMs === latest.mtimeMs && candidate.entry.size > latest.size)))) {
+        latest = candidate.entry;
+      }
+    }
+    // Older path-only cursors can still be resumed on their original path.
+    const own = offsets[file];
+    return latest || (own && typeof own.ino !== "number" ? own : {});
+  }
+  function save(file, entry) {
+    offsets[file] = { ...entry, sequence: ++sequence };
+    remember(file, offsets[file]);
+  }
+  return { get, save };
+}
+
 async function parsePiLikeIncremental({
   sessionFiles,
   cursors,
@@ -18072,6 +18130,11 @@ async function parsePiLikeIncremental({
 
   const projectSeenIds = new Set(Array.isArray(providerState.projectSeenIds) ? providerState.projectSeenIds : []);
   const projectFileOffsets = { ...(providerState.projectFileOffsets || {}) };
+
+  const peerKey = stateKey === "pi" ? "freePi" : stateKey === "freePi" ? "pi" : null;
+  const peer = peerKey && cursors[peerKey];
+  const usageOffset = peerKey && piPhysicalOffsets(fileOffsets, peer?.fileOffsets);
+  const projectOffset = peerKey && piPhysicalOffsets(projectFileOffsets, peer?.projectFileOffsets);
 
   const files = Array.isArray(sessionFiles)
     ? sessionFiles
@@ -18121,12 +18184,20 @@ async function parsePiLikeIncremental({
     let stat;
     try { stat = fssync.statSync(filePath); } catch { continue; }
 
-    const prevEntry = fileOffsets[filePath] || {};
+    const prevEntry = usageOffset ? usageOffset.get(filePath, stat) : fileOffsets[filePath] || {};
     const prevSize = Number(prevEntry.size) || 0;
     const prevIno = prevEntry.ino;
     const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
     const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
-    if (stat.size <= startOffset) continue;
+    if (stat.size <= startOffset) {
+      if (usageOffset) {
+        usageOffset.save(filePath, {
+          size: startOffset, mtimeMs: stat.mtimeMs, ino: stat.ino,
+          dev: stat.dev, birthtimeMs: stat.birthtimeMs,
+        });
+      }
+      continue;
+    }
 
     let stream;
     let streamedBytes = 0;
@@ -18244,11 +18315,17 @@ async function parsePiLikeIncremental({
 
     let postStat = stat;
     try { postStat = fssync.statSync(filePath); } catch {}
+    // A rename/replacement during parsing must not attach the old file's
+    // progress to the replacement's inode.
+    if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
+        postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
     fileOffsets[filePath] = {
       size: Math.min(lastCompleteOffset, postStat.size),
       mtimeMs: postStat.mtimeMs,
       ino: postStat.ino,
+      ...(peerKey ? { dev: postStat.dev, birthtimeMs: postStat.birthtimeMs } : {}),
     };
+    usageOffset?.save(filePath, fileOffsets[filePath]);
   }
 
   // Project attribution has an independent cursor so upgrading an existing
@@ -18261,12 +18338,20 @@ async function parsePiLikeIncremental({
       let stat;
       try { stat = fssync.statSync(filePath); } catch { continue; }
 
-      const prevEntry = projectFileOffsets[filePath] || {};
+      const prevEntry = projectOffset ? projectOffset.get(filePath, stat) : projectFileOffsets[filePath] || {};
       const prevSize = Number(prevEntry.size) || 0;
       const prevIno = prevEntry.ino;
       const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
       const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
-      if (stat.size <= startOffset) continue;
+      if (stat.size <= startOffset) {
+        if (projectOffset) {
+          projectOffset.save(filePath, {
+            size: startOffset, mtimeMs: stat.mtimeMs, ino: stat.ino,
+            dev: stat.dev, birthtimeMs: stat.birthtimeMs,
+          });
+        }
+        continue;
+      }
 
       const cwd = await resolveOmpFileCwd(filePath);
       const projectContext = cwd
@@ -18373,11 +18458,15 @@ async function parsePiLikeIncremental({
 
       let postStat = stat;
       try { postStat = fssync.statSync(filePath); } catch {}
+      if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
+          postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
       projectFileOffsets[filePath] = {
         size: Math.min(lastCompleteOffset, postStat.size),
         mtimeMs: postStat.mtimeMs,
         ino: postStat.ino,
+        ...(peerKey ? { dev: postStat.dev, birthtimeMs: postStat.birthtimeMs } : {}),
       };
+      projectOffset?.save(filePath, projectFileOffsets[filePath]);
     }
   }
 
