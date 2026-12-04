@@ -218,8 +218,9 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
 
   // Simulate a replacement reusing the same inode on a filesystem without
   // creation timestamps. The new session header must invalidate the cursor.
-  fs.renameSync(filePath, path.join(dir, "old.jsonl"));
-  fs.writeFileSync(filePath, sessionHeader(newProject) + assistantMessage("c", 11), { flag: "wx" });
+  const replacement = path.join(dir, "replacement.jsonl");
+  fs.writeFileSync(replacement, sessionHeader(newProject) + assistantMessage("c", 11), { flag: "wx" });
+  fs.renameSync(replacement, filePath);
   inodeReused = true;
   await parsePiIncremental(scan);
 
