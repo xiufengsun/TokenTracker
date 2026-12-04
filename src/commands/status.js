@@ -1712,7 +1712,8 @@ function renderLightTable(summary) {
 
   for (const [name, info] of Object.entries(summary.providers || {})) {
     const detail = [];
-    if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
+    if (info.collides_with) detail.push(`skipped (shares sessions with ${info.collides_with})`);
+    else if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
     if (typeof info.files === "number") detail.push(`${info.files} file${info.files !== 1 ? "s" : ""}`);
     if (info.detail) detail.push(info.detail);
     if (info.error) detail.push(info.error);

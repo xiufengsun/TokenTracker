@@ -14,7 +14,7 @@ for (const first of ["free-pi", "pi"]) {
     const agent = path.join(home, ".pi", "agent");
     const alias = path.join(home, "free-agent");
     const dir = path.join(agent, "sessions", "--repo--");
-    const file = path.join(dir, "session.jsonl");
+    let file = path.join(dir, "session.jsonl");
     fs.mkdirSync(dir, { recursive: true });
     fs.symlinkSync(agent, alias, "junction");
     const repo = path.join(home, "repo");
@@ -27,12 +27,18 @@ for (const first of ["free-pi", "pi"]) {
       fs.appendFileSync(file, JSON.stringify({ type: "message", id, timestamp, message }) + "\n");
     }
     const data = path.join(home, ".tokentracker", "tracker");
-    function sync(source) {
-      execFileSync(process.execPath, [path.resolve(__dirname, "../bin/tracker.js"), "sync",
-        "--auto", "--from-notify", "--source=" + source], {
+    function tracker(...args) {
+      return execFileSync(process.execPath, [path.resolve(__dirname, "../bin/tracker.js"), ...args], {
+        encoding: "utf8",
         env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_PI_AGENT_DIR: agent,
           TOKENTRACKER_FREE_PI_AGENT_DIR: alias },
       });
+    }
+    function sync(source) {
+      tracker("sync", "--auto", "--from-notify", "--source=" + source);
+    }
+    if (first === "pi") {
+      assert.match(tracker("status", "--light"), /Provider · free_pi[^|]*\| skipped \(shares sessions with pi\)/);
     }
     const rows = (name) => fs.readFileSync(path.join(data, name), "utf8").trim().split("\n").map(JSON.parse);
     const second = first === "pi" ? "free-pi" : "pi";
@@ -43,8 +49,12 @@ for (const first of ["free-pi", "pi"]) {
       }
     }
     append("original", 11);
+    const originalSize = fs.statSync(file).size;
+    const legacyShrink = first === "pi";
+    if (legacyShrink) append("legacy-suffix", 2);
     sync(first);
-    const original = [[label(first), 11]];
+    const initialTotal = legacyShrink ? 13 : 11;
+    const original = [[label(first), initialTotal]];
     verify(original);
 
     // Upgrade from the previous release's path/size/inode cursors.
@@ -52,13 +62,28 @@ for (const first of ["free-pi", "pi"]) {
     const cursors = JSON.parse(fs.readFileSync(cursorFile));
     const state = cursors[first === "pi" ? "pi" : "freePi"];
     for (const offsets of [state.fileOffsets, state.projectFileOffsets]) {
-      for (const entry of Object.values(offsets)) delete entry.dev;
+      for (const entry of Object.values(offsets)) {
+        for (const field of ["dev", "birthtimeMs", "sequence", "messageIds"]) delete entry[field];
+      }
     }
     fs.writeFileSync(cursorFile, JSON.stringify(cursors));
+    const renamed = path.join(dir, "renamed.jsonl");
+    fs.renameSync(file, renamed);
+    file = renamed;
+    if (legacyShrink) fs.truncateSync(file, originalSize);
     sync(second);
     verify(original);
     append("appended", 7);
     sync(second);
+    sync(first);
+    verify([...original, [label(second), 7]]);
+
+    // A retained prefix belongs to the first reader, while the second reader
+    // must also remember its own suffix if that suffix is written again.
+    fs.truncateSync(file, originalSize);
+    sync(second);
+    verify([...original, [label(second), 7]]);
+    append("appended", 7);
     sync(first);
     verify([...original, [label(second), 7]]);
 
@@ -69,7 +94,7 @@ for (const first of ["free-pi", "pi"]) {
     append("replacement", 5);
     sync(first);
     sync(second);
-    verify([...original, [label(second), 7], [label(first), 16]]);
+    verify([...original, [label(second), 7], [label(first), initialTotal + 5]]);
 
     // A truncation observed by the second reader must supersede the older
     // offset even when the filesystem mtime moves backwards.
@@ -81,7 +106,7 @@ for (const first of ["free-pi", "pi"]) {
     append(resetId, 3);
     sync(first);
     sync(second);
-    verify([...original, [label(second), 7], [label(first), 16], [label(first), 19]]);
+    verify([...original, [label(second), 7], [label(first), initialTotal + 5], [label(first), initialTotal + 8]]);
 
     // Free Pi can also point to a genuinely independent install, even with
     // the same filename and message ID used by Pi.
@@ -91,10 +116,12 @@ for (const first of ["free-pi", "pi"]) {
     // Use an ID which belongs to Pi's namespace only.
     const independentFile = path.join(alias, "sessions", "--repo--", "session.jsonl");
     const piOnlyId = first === "pi" ? "original" : "appended";
-    const independent = fs.readFileSync(independentFile, "utf8").replace(JSON.stringify(resetId), JSON.stringify(piOnlyId));
+    const independent = fs.readFileSync(independentFile, "utf8")
+      .replace(JSON.stringify(resetId), JSON.stringify(piOnlyId))
+      .replace('"usage":{"input":3}', '"usage":{"input":3,"output":2,"reasoningTokens":1}');
     fs.writeFileSync(independentFile, independent);
     sync("free-pi");
-    const freeTotal = (first === "free-pi" ? 19 : 7) + 3;
+    const freeTotal = (first === "free-pi" ? initialTotal + 8 : 7) + 5;
     for (const name of ["queue.jsonl", "project.queue.jsonl"]) {
       assert.deepEqual(rows(name).at(-1).source, "free-pi");
       assert.equal(rows(name).at(-1).total_tokens, freeTotal);

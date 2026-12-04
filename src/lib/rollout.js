@@ -18044,23 +18044,35 @@ function readPiMessageEntry(entry) {
   };
 }
 
-// Pi and Free Pi may discover one file through different mount paths. Reuse
-// only that file's progress, keeping per-provider message IDs and independent
-// project backfill offsets. Older cursors have no device ID, so verify their
-// original path before using them across readers.
-function piPhysicalOffsets(offsets, peerOffsets) {
+// Cursors written before device IDs can still identify a renamed file when
+// the old directory confirms the device and the inode predates the cursor.
+function legacyPiCursorDevice(file, entry, stat) {
+  try {
+    const prior = fssync.statSync(file);
+    if (prior.ino === stat.ino && prior.dev === stat.dev) return prior.dev;
+  } catch (err) {
+    if (err.code !== "ENOENT") return null;
+  }
+  if (!stat.ino || !stat.birthtimeMs || !(stat.birthtimeMs <= entry.mtimeMs)) return null;
+  try { return fssync.statSync(path.dirname(file)).dev; } catch { return null; }
+}
+
+// Pi and Free Pi may discover one physical file through different mount paths.
+// Usage and project progress are independent, as are the providers' global IDs.
+function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
   const byInode = new Map();
+  const peerSeenIds = new Set(Array.isArray(peerSeen) ? peerSeen : []);
   let sequence = 0;
-  function remember(file, entry) {
+  function remember(file, entry, legacySeenIds) {
     if (typeof entry?.ino !== "number") return;
     sequence = Math.max(sequence, entry.sequence || 0);
     const matches = byInode.get(entry.ino) || [];
-    matches.push({ file, entry });
+    matches.push({ file, entry, legacySeenIds });
     byInode.set(entry.ino, matches);
   }
-  for (const entries of [offsets, peerOffsets]) {
-    for (const [file, entry] of Object.entries(entries || {})) remember(file, entry);
-  }
+  for (const [file, entry] of Object.entries(offsets)) remember(file, entry, seenIds);
+  for (const [file, entry] of Object.entries(peerOffsets || {})) remember(file, entry, peerSeenIds);
+
   function get(file, stat) {
     let latest = null;
     for (const candidate of byInode.get(stat.ino) || []) {
@@ -18070,36 +18082,65 @@ function piPhysicalOffsets(offsets, peerOffsets) {
           if (fssync.realpathSync.native(candidate.file) !== fssync.realpathSync.native(file)) continue;
         } catch { continue; }
       }
-      let device = candidate.entry.dev;
-      if (device == null) {
-        try {
-          const prior = fssync.statSync(candidate.file);
-          if (prior.ino !== stat.ino) continue;
-          device = prior.dev;
-        } catch { continue; }
-      }
+      const entry = candidate.entry;
+      const device = entry.dev ?? legacyPiCursorDevice(candidate.file, entry, stat);
       if (device !== stat.dev) continue;
-      if (candidate.entry.birthtimeMs != null && candidate.entry.birthtimeMs !== stat.birthtimeMs) continue;
-      const currentSequence = candidate.entry.sequence || 0;
-      const latestSequence = latest?.sequence || 0;
+      if (entry.birthtimeMs != null && entry.birthtimeMs !== stat.birthtimeMs) continue;
+      const currentSequence = entry.sequence || 0;
+      const latestSequence = latest?.entry.sequence || 0;
       // A newer scan wins even after truncation or a backwards mtime change.
       // Legacy entries have no sequence; choose the newest observed mtime.
       if (!latest || currentSequence > latestSequence ||
           (currentSequence === latestSequence &&
-            (candidate.entry.mtimeMs > latest.mtimeMs ||
-              (candidate.entry.mtimeMs === latest.mtimeMs && candidate.entry.size > latest.size)))) {
-        latest = candidate.entry;
+            (entry.mtimeMs > latest.entry.mtimeMs ||
+              (entry.mtimeMs === latest.entry.mtimeMs && entry.size > latest.entry.size)))) {
+        latest = candidate;
       }
     }
+    if (latest) return latest;
     // Older path-only cursors can still be resumed on their original path.
     const own = offsets[file];
-    return latest || (own && typeof own.ino !== "number" ? own : {});
+    return own && typeof own.ino !== "number"
+      ? { entry: own, legacySeenIds: seenIds }
+      : { entry: {} };
   }
-  function save(file, entry) {
-    offsets[file] = { ...entry, sequence: ++sequence };
-    remember(file, offsets[file]);
+
+  function save(file, stat, size, messageIds) {
+    const entry = {
+      size, mtimeMs: stat.mtimeMs, ino: stat.ino,
+      dev: stat.dev, birthtimeMs: stat.birthtimeMs,
+      sequence: ++sequence,
+      messageIds,
+    };
+    offsets[file] = entry;
+    remember(file, entry, seenIds);
   }
   return { get, save };
+}
+
+async function recoverPiFileMessageIds(file, stat, previous, readEntry) {
+  const { entry, legacySeenIds } = previous;
+  const priorSize = Number(entry.size) || 0;
+  const prefixSize = Math.min(priorSize, stat.size);
+  if (prefixSize <= 0) return [];
+  const ids = new Set();
+
+  // Migrate just the consumed portion of this file. If it already shrank,
+  // only the previous reader's known IDs can establish a retained record.
+  const shrank = stat.size < priorSize;
+  const stream = fssync.createReadStream(file, { end: prefixSize - 1 });
+  for await (const { line } of physicalJsonlRecords(stream, { invalidUtf8: "record" })) {
+    if (!line) continue;
+    let value;
+    try { value = JSON.parse(line); } catch { continue; }
+    const record = readEntry(value);
+    const message = record?.message;
+    if (record?.id && message?.role === "assistant" && message.usage && typeof message.usage === "object" &&
+        (!shrank || legacySeenIds?.has(record.id))) {
+      ids.add(record.id);
+    }
+  }
+  return [...ids];
 }
 
 async function parsePiLikeIncremental({
@@ -18133,8 +18174,11 @@ async function parsePiLikeIncremental({
 
   const peerKey = stateKey === "pi" ? "freePi" : stateKey === "freePi" ? "pi" : null;
   const peer = peerKey && cursors[peerKey];
-  const usageOffset = peerKey && piPhysicalOffsets(fileOffsets, peer?.fileOffsets);
-  const projectOffset = peerKey && piPhysicalOffsets(projectFileOffsets, peer?.projectFileOffsets);
+  const usageOffset = peerKey && piPhysicalOffsets(fileOffsets, peer?.fileOffsets, seenIds, peer?.seenIds);
+  const projectOffset = peerKey && piPhysicalOffsets(
+    projectFileOffsets, peer?.projectFileOffsets, projectSeenIds, peer?.projectSeenIds,
+  );
+  const separateReasoning = stateKey !== "freePi";
 
   const files = Array.isArray(sessionFiles)
     ? sessionFiles
@@ -18184,20 +18228,20 @@ async function parsePiLikeIncremental({
     let stat;
     try { stat = fssync.statSync(filePath); } catch { continue; }
 
-    const prevEntry = usageOffset ? usageOffset.get(filePath, stat) : fileOffsets[filePath] || {};
+    const previous = usageOffset && usageOffset.get(filePath, stat);
+    const prevEntry = previous ? previous.entry : fileOffsets[filePath] || {};
     const prevSize = Number(prevEntry.size) || 0;
     const prevIno = prevEntry.ino;
     const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
     const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
+    const priorIds = previous && (Array.isArray(prevEntry.messageIds)
+      ? prevEntry.messageIds
+      : await recoverPiFileMessageIds(filePath, stat, previous, readEntry));
     if (stat.size <= startOffset) {
-      if (usageOffset) {
-        usageOffset.save(filePath, {
-          size: startOffset, mtimeMs: stat.mtimeMs, ino: stat.ino,
-          dev: stat.dev, birthtimeMs: stat.birthtimeMs,
-        });
-      }
+      usageOffset?.save(filePath, stat, startOffset, priorIds);
       continue;
     }
+    const messageIds = previous ? new Set(priorIds) : null;
 
     let stream;
     let streamedBytes = 0;
@@ -18240,7 +18284,8 @@ async function parsePiLikeIncremental({
       if (!usage || typeof usage !== "object") continue;
 
       const entryId = record.id;
-      if (!entryId) continue;
+      if (!entryId || messageIds?.has(entryId)) continue;
+      messageIds?.add(entryId);
       if (seenIds.has(entryId)) continue;
 
       recordsProcessed++;
@@ -18281,7 +18326,7 @@ async function parsePiLikeIncremental({
       const totalTokens =
         Number.isFinite(Number(usage.totalTokens)) && Number(usage.totalTokens) > 0
           ? toNonNegativeInt(usage.totalTokens)
-          : input + output + cacheRead + cacheWrite + reasoningTokens;
+          : input + output + cacheRead + cacheWrite + (separateReasoning ? reasoningTokens : 0);
 
       const model = normalizeModelInput(msg.model) || fallbackModel;
       const source = sourceForProvider(msg.provider);
@@ -18319,13 +18364,9 @@ async function parsePiLikeIncremental({
     // progress to the replacement's inode.
     if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
         postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
-    fileOffsets[filePath] = {
-      size: Math.min(lastCompleteOffset, postStat.size),
-      mtimeMs: postStat.mtimeMs,
-      ino: postStat.ino,
-      ...(peerKey ? { dev: postStat.dev, birthtimeMs: postStat.birthtimeMs } : {}),
-    };
-    usageOffset?.save(filePath, fileOffsets[filePath]);
+    const size = Math.min(lastCompleteOffset, postStat.size);
+    if (usageOffset) usageOffset.save(filePath, postStat, size, [...messageIds]);
+    else fileOffsets[filePath] = { size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
   }
 
   // Project attribution has an independent cursor so upgrading an existing
@@ -18338,20 +18379,20 @@ async function parsePiLikeIncremental({
       let stat;
       try { stat = fssync.statSync(filePath); } catch { continue; }
 
-      const prevEntry = projectOffset ? projectOffset.get(filePath, stat) : projectFileOffsets[filePath] || {};
+      const previous = projectOffset && projectOffset.get(filePath, stat);
+      const prevEntry = previous ? previous.entry : projectFileOffsets[filePath] || {};
       const prevSize = Number(prevEntry.size) || 0;
       const prevIno = prevEntry.ino;
       const inodeChanged = typeof prevIno === "number" && prevIno !== stat.ino;
       const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
+      const priorIds = previous && (Array.isArray(prevEntry.messageIds)
+        ? prevEntry.messageIds
+        : await recoverPiFileMessageIds(filePath, stat, previous, readEntry));
       if (stat.size <= startOffset) {
-        if (projectOffset) {
-          projectOffset.save(filePath, {
-            size: startOffset, mtimeMs: stat.mtimeMs, ino: stat.ino,
-            dev: stat.dev, birthtimeMs: stat.birthtimeMs,
-          });
-        }
+        projectOffset?.save(filePath, stat, startOffset, priorIds);
         continue;
       }
+      const messageIds = previous ? new Set(priorIds) : null;
 
       const cwd = await resolveOmpFileCwd(filePath);
       const projectContext = cwd
@@ -18397,7 +18438,9 @@ async function parsePiLikeIncremental({
           if (!usage || typeof usage !== "object") continue;
 
           const entryId = record.id;
-          if (!entryId || projectSeenIds.has(entryId)) continue;
+          if (!entryId || messageIds?.has(entryId)) continue;
+          messageIds?.add(entryId);
+          if (projectSeenIds.has(entryId)) continue;
 
           const input = toNonNegativeInt(usage.input);
           const output = toNonNegativeInt(usage.output);
@@ -18433,7 +18476,7 @@ async function parsePiLikeIncremental({
           const totalTokens =
             Number.isFinite(Number(usage.totalTokens)) && Number(usage.totalTokens) > 0
               ? toNonNegativeInt(usage.totalTokens)
-              : input + output + cacheRead + cacheWrite + reasoningTokens;
+              : input + output + cacheRead + cacheWrite + (separateReasoning ? reasoningTokens : 0);
           const delta = {
             input_tokens: input,
             cached_input_tokens: cacheRead,
@@ -18460,13 +18503,9 @@ async function parsePiLikeIncremental({
       try { postStat = fssync.statSync(filePath); } catch {}
       if (peerKey && (postStat.ino !== stat.ino || postStat.dev !== stat.dev ||
           postStat.birthtimeMs !== stat.birthtimeMs)) postStat = stat;
-      projectFileOffsets[filePath] = {
-        size: Math.min(lastCompleteOffset, postStat.size),
-        mtimeMs: postStat.mtimeMs,
-        ino: postStat.ino,
-        ...(peerKey ? { dev: postStat.dev, birthtimeMs: postStat.birthtimeMs } : {}),
-      };
-      projectOffset?.save(filePath, projectFileOffsets[filePath]);
+      const size = Math.min(lastCompleteOffset, postStat.size);
+      if (projectOffset) projectOffset.save(filePath, postStat, size, [...messageIds]);
+      else projectFileOffsets[filePath] = { size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
     }
   }
 
