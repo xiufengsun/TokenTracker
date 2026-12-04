@@ -109,6 +109,12 @@ struct ClawdCompanionView: View {
             }
             lastTokens = newTokens
         }
+        .onChange(of: viewModel.isAgentWorking) { working in
+            // A working agent counts as life: wake the pet and re-arm its idle timer.
+            guard working else { return }
+            if petState.sleepState != nil { petState.sleepState = nil }
+            onKeepActive?()
+        }
         .onChange(of: viewModel.isSyncing) { syncing in
             if !syncing {
                 if viewModel.todayTokens <= lastTokens {
@@ -262,7 +268,7 @@ struct ClawdCompanionView: View {
     /// The floating bubble is shown while hovering (precise data) or briefly after a tap —
     /// but only when enough of the pet is on-screen (not edge-tucked or dragging off).
     private var floatingBubbleVisible: Bool {
-        (hoveringCharacter || floatingBubbleShown || modelStatusText != nil)
+        (hoveringCharacter || floatingBubbleShown || modelStatusText != nil || agentStatusText != nil)
             && petState.bubbleAllowed
     }
 
@@ -565,6 +571,7 @@ struct ClawdCompanionView: View {
                 case .workingJuggling: Self.drawWorkingJuggling(ctx: ctx, context: &context)
                 case .workingWizard:   Self.drawWorkingWizard(ctx: ctx, context: &context)
                 case .workingOverheated: Self.drawWorkingOverheated(ctx: ctx, context: &context)
+                case .attention:       Self.drawAttention(ctx: ctx, context: &context)
                 case .happy:           Self.drawHappy(ctx: ctx, context: &context)
                 case .disconnected:    Self.drawDisconnected(ctx: ctx, context: &context)
                 case .error:           Self.drawError(ctx: ctx, context: &context)
@@ -604,7 +611,7 @@ struct ClawdCompanionView: View {
     private var characterFrameInterval: TimeInterval {
         switch clawdState {
         case .workingTyping, .workingThinking, .workingUltrathink, .workingJuggling,
-             .workingWizard, .workingOverheated, .happy, .error, .yawning, .waking:
+             .workingWizard, .workingOverheated, .attention, .happy, .error, .yawning, .waking:
             return 1.0 / 15.0
         case .disconnected, .miniAlert, .miniPeek, .miniHappy:
             return 1.0 / 5.0
@@ -1028,6 +1035,21 @@ struct ClawdCompanionView: View {
         context.fill(Path(ctx.r(2, 11, 11, 3)), with: .color(.red.opacity(pulse * 0.18)))
     }
 
+    /// Waiting on the user: small hops, one claw waving and a blinking "!" overhead.
+    private static func drawAttention(ctx: DrawCtx, context: inout GraphicsContext) {
+        let hop = -abs(sin(ctx.t * 4)) * 1.2
+        drawBaseCharacterStatic(ctx: ctx, context: &context, dx: 0, dy: hop, eyeShift: 0, breathPhase: 0)
+
+        let waveUp = sin(ctx.t * 9) > 0
+        context.fill(Path(ctx.r(13, waveUp ? 6 : 7, 2, 2, dy: hop)), with: .color(ctx.bodyColor))
+
+        if sin(ctx.t * 6) > -0.3 {
+            // Same headroom as miniAlert's "!" so it never clips.
+            context.fill(Path(ctx.r(7, 3.1, 1, 2, dy: hop)), with: .color(.orange))
+            context.fill(Path(ctx.r(7, 5.4, 1, 0.8, dy: hop)), with: .color(.orange))
+        }
+    }
+
     private static func drawHappy(ctx: DrawCtx, context: inout GraphicsContext) {
         let bounce = -abs(sin(ctx.t * 5)) * 1.5
         drawBaseCharacterStatic(ctx: ctx, context: &context, dx: 0, dy: bounce, eyeShift: 0, breathPhase: 0)
@@ -1304,6 +1326,8 @@ struct ClawdCompanionView: View {
         case workingJuggling
         case workingWizard
         case workingOverheated
+        /// Claude is blocked on the user (permission prompt, question, plan approval).
+        case attention
         case happy
         case disconnected
         case error
@@ -1328,6 +1352,9 @@ struct ClawdCompanionView: View {
             if viewModel.error != nil { return .error }
             if viewModel.isSyncing { return .workingTyping }
             if modelStatusText != nil { return .happy }
+            if viewModel.agentWaitingSessions > 0 { return .attention }
+            if viewModel.activeAgentSessions > 1 { return .workingJuggling }
+            if viewModel.isAgentWorking { return .workingTyping }
             if viewModel.isLoading { return .workingThinking }
             if viewModel.todayTokens == 0 { return .sleeping }
             return idleVariant
@@ -1335,7 +1362,7 @@ struct ClawdCompanionView: View {
 
         // 1.5. Idle-timer sleep/wake override — but never mask an active
         //      working/error/disconnected state (the pet shouldn't doze mid-sync).
-        let isBusy = rawState == .workingTyping || rawState == .happy ||
+        let isBusy = rawState == .workingTyping || rawState == .workingJuggling || rawState == .attention || rawState == .happy ||
             rawState == .disconnected || rawState == .error
         if let sleepState = petState.sleepState, !isBusy {
             if petState.isTucked {
@@ -1351,7 +1378,8 @@ struct ClawdCompanionView: View {
 
         // 2. Mini mode redirection
         if petState.isTucked {
-            if rawState == .disconnected || rawState == .error {
+            // A tucked pet still flags Claude waiting on the user.
+            if rawState == .disconnected || rawState == .error || rawState == .attention {
                 return .miniAlert
             }
             if rawState == .happy {
@@ -1458,7 +1486,15 @@ struct ClawdCompanionView: View {
             }
             if let usage { return usage }
         }
+        if let agentStatusText { return agentStatusText }
         return currentQuip
+    }
+
+    /// What the working agent is doing, from Claude Code hooks (tool kind only).
+    private var agentStatusText: String? {
+        guard viewModel.activeAgentSessions > 0 else { return nil }
+        if viewModel.agentWaitingSessions > 0 { return Strings.agentWaiting }
+        return Strings.agentActivity(tool: viewModel.agentTool, sessions: viewModel.activeAgentSessions)
     }
 
     private struct PetLimitReading {
@@ -2147,6 +2183,7 @@ extension ClawdCompanionView.ClawdState {
         case .workingJuggling: return "working-juggling"
         case .workingWizard: return "working-wizard"
         case .workingOverheated: return "working-overheated"
+        case .attention: return "notification"
         case .happy: return "happy"
         case .disconnected: return "disconnected"
         case .error: return "error"
