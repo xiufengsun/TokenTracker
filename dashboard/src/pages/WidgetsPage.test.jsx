@@ -133,6 +133,45 @@ describe("WidgetsPage menu bar configurator", () => {
     expect(secondary).toHaveTextContent(copy("menubar.metric.codex_spark_7d"));
   });
 
+  it.each([
+    ["antigravityClaudeWeekly", "Antigravity Claude 7 天限额"],
+    ["antigravityClaude5h", "Antigravity Claude 5 小时限额"],
+    ["antigravityGeminiWeekly", "Antigravity Gemini 7 天限额"],
+    ["antigravityGemini5h", "Antigravity Gemini 5 小时限额"],
+  ])("localizes the Antigravity metric %s in Chinese", async (id, expectedLabel) => {
+    setCopyLocale(ZH_CN_LOCALE);
+    const user = userEvent.setup();
+    const bridge = installNativeBridge({
+      showStats: true,
+      menuBarItems: [id, "todayTokens"],
+      menuBarMaxItems: 2,
+      menuBarAvailableItems: [
+        { id: "todayTokens", label: "Today Tokens", category: "tokens" },
+        { id: "antigravityClaudeWeekly", label: "Antigravity Claude 7d Limit", category: "limits" },
+        { id: "antigravityClaude5h", label: "Antigravity Claude 5h Limit", category: "limits" },
+        { id: "antigravityGeminiWeekly", label: "Antigravity Gemini 7d Limit", category: "limits" },
+        { id: "antigravityGemini5h", label: "Antigravity Gemini 5h Limit", category: "limits" },
+      ],
+    });
+
+    render(<WidgetsPage />);
+    act(() => bridge.pushSettings());
+
+    const primaryLabel = copy("menubar.slot.primary");
+    const primary = await screen.findByRole("combobox", { name: primaryLabel });
+    expect(primary).toHaveTextContent(expectedLabel);
+    await act(async () => { await user.click(primary); });
+    const listbox = await screen.findByRole("listbox", { name: primaryLabel });
+    for (const label of [
+      "Antigravity Claude 7 天限额",
+      "Antigravity Claude 5 小时限额",
+      "Antigravity Gemini 7 天限额",
+      "Antigravity Gemini 5 小时限额",
+    ]) {
+      expect(within(listbox).getByRole("option", { name: label })).toBeInTheDocument();
+    }
+  });
+
   it("configures limit-reset toast and confetti independently", async () => {
     const user = userEvent.setup();
     const bridge = installNativeBridge({
