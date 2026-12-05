@@ -525,6 +525,7 @@
   "menubar.metric.codex_spark_5h": "Codex Spark 5 小时限额",
   "menubar.metric.codex_spark_7d": "Codex Spark 7 天限额",
   "menubar.metric.antigravity_claude_7d": "Antigravity Claude 7 天限额",
+  "menubar.metric.antigravity_claude_5h": "Antigravity Claude 5 小时限额",
   "menubar.metric.antigravity_gemini_7d": "Antigravity Gemini 7 天限额",
   "menubar.metric.antigravity_gemini_5h": "Antigravity Gemini 5 小时限额",
   "nav.ip_check": "Claude IP 检查",

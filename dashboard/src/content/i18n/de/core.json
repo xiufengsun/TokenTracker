@@ -464,6 +464,7 @@
   "menubar.metric.codex_spark_5h": "Codex Spark 5h-Limit",
   "menubar.metric.codex_spark_7d": "Codex Spark 7d-Limit",
   "menubar.metric.antigravity_claude_7d": "Antigravity Claude 7-Tage-Limit",
+  "menubar.metric.antigravity_claude_5h": "Antigravity Claude 5-Stunden-Limit",
   "menubar.metric.antigravity_gemini_7d": "Antigravity Gemini 7-Tage-Limit",
   "menubar.metric.antigravity_gemini_5h": "Antigravity Gemini 5-Stunden-Limit",
   "qpd.card.badge": "BETA",
