@@ -458,6 +458,9 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    cache_write = input. ──
   "step-3.7-flash": { input: 0.2, output: 1.15, cache_read: 0.04, cache_write: 0.2 },
   "step-3.5-flash": { input: 0.1, output: 0.3, cache_read: 0.02, cache_write: 0.1 },
+  // ── Antigravity GPT-OSS bridge alias (source-scoped to source === "antigravity";
+  //    mirrored from src/lib/pricing/curated-overrides.json). ──
+  "antigravity-gpt-oss-120b": { input: 2.5, output: 10, cache_read: 0 },
 };
 const ZERO_PRICING = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 // iFlytek MaaS prices used by the AStudio source: RMB per million tokens,
@@ -566,6 +569,11 @@ function getModelPricing(model: string, source = "") {
   // reports its own positive cost still wins earlier via
   // SOURCES_WITH_AUTHORITATIVE_COST.
   if (lower.includes("cline-free/") || lower.includes("cline-pass/")) return ZERO_PRICING;
+  // Antigravity bridge alias is strictly source-scoped so openrouter/other
+  // gpt-oss-120b rows stay unpriced unless an explicit key matches.
+  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b/.test(lower.trim())) {
+    return MODEL_PRICING["antigravity-gpt-oss-120b"];
+  }
   // Do not guess prices for unannounced GPT-6.2 SKUs or dated snapshots.
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
   if (gpt62) {
@@ -626,23 +634,26 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("gpt-5.1-codex-mini")) return MODEL_PRICING["gpt-5.1-codex-mini"];
   if (lower.includes("gpt-5.1")) return MODEL_PRICING["gpt-5.1-codex"];
   if (lower.includes("gpt-5")) return MODEL_PRICING["gpt-5"];
-  // Standard Gemini 4 SKUs and their effort levels; other variants have
+  // Standard Gemini 4 SKUs, their effort levels, and verified Antigravity
+  // backend serving-arm suffixes (-control, -tiered); other variants have
   // independent prices, including Carbon Cyber Permissive.
   if (lower.includes("gemini-4-argon") || lower.includes("gemini-4.argon")) return MODEL_PRICING["gemini-4-argon"];
-  const gemini4 = lower.trim().match(/(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:minimal|low|medium|high|xhigh))?$/);
+  const gemini4 = lower.trim().match(/(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/);
   if (gemini4) return MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (/(?:^|\/)muse-wonder-1[.-]0(?:-(?:minimal|low|medium|high|xhigh|extra-high|max))?$/.test(lower)) return MODEL_PRICING["muse-wonder-1.0"];
   // Gemini 3.8/3.7/3.6 Flash introductory Standard rates must precede the
   // gemini-3 catch-all (which bills at gemini-3-flash-preview). Alternate
-  // SKUs (cyber, tts, lite, image, live) have different published rates.
-  // Unknown suffixes such as -n have no published independent SKU — return
-  // zero rather than inventing a rate or inheriting preview (#1063).
-  // Reasoning-effort suffixes (high/medium/low/...) match the local
-  // normalizeAntigravityModel strip and keep the published Flash rate.
-  if (/gemini-3\.[876]-flash-(?!cyber|tts|lite|image|live|thinking|xhigh|high|medium|low|fast)[a-z0-9]/.test(lower)) return ZERO_PRICING;
-  if (/gemini-3\.8-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.8-flash"];
-  if (/gemini-3\.7-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.7-flash"];
-  if (/gemini-3\.6-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.6-flash"];
+  // SKUs (cyber, tts, lite, image, live) and unknown suffixes such as -n have
+  // no published rate here — return zero rather than inventing a rate or
+  // inheriting preview (#1063). Reasoning-effort suffixes and Antigravity
+  // serving-arm suffixes (-control, -tiered) keep the published Flash rate.
+  const gemini3Flash = lower.trim().match(/(?:^|[^a-z0-9])gemini-3[.-]([678])-flash(.*)$/);
+  if (gemini3Flash) {
+    if (!/^(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))*|(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))+(?:-(?:control|tiered))?)?$/.test(gemini3Flash[2])) {
+      return ZERO_PRICING;
+    }
+    return MODEL_PRICING[`gemini-3.${gemini3Flash[1]}-flash`];
+  }
   if (/gemini-3\.5-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.5-flash"];
   // gemini-3 pro tiers (gemini-3-pro, gemini-3.1-pro, -high, -customtools…)
   // must not fall through to the flash rate (4x undercount).
