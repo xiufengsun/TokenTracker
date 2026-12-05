@@ -299,7 +299,8 @@ export function publicRowCost(row: UsageRow) {
     row.source === "acode" ||
     row.source === "every-code" ||
     row.source === "cline" ||
-    row.source === "omo";
+    row.source === "omo" ||
+    row.source === "free-pi";
   const reasoningCost = reasoningIncludedInOutput
     ? 0
     : (row.reasoning_output_tokens || 0) * (p.output || 0);
