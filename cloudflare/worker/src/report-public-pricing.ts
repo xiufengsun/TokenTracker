@@ -140,6 +140,8 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5"))
     return PUBLIC_MODEL_PRICING["gemini-2.5-pro"];
+  if (lower.includes("minimax-m3.1-flash")) return PUBLIC_MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4")) return PUBLIC_MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return PUBLIC_MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed"))
     return PUBLIC_MODEL_PRICING["MiniMax-M2.7-highspeed"];
