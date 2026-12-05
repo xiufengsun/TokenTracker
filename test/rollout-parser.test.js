@@ -16424,8 +16424,13 @@ test("free-pi yields to active readers through symlinks in either direction", as
     for (const [source, label] of [["pi", "pi"], ["omp", "oh-my-pi"], ["omo", "OmO"]]) {
       const selected = { ...env, [`TOKENTRACKER_${source.toUpperCase()}_AGENT_DIR`]: link };
       assert.equal(resolveFreePiInstalls(selected, key => key === source).collision, label);
-      assert.deepEqual(resolveFreePiInstalls(selected, () => false).agentDirs,
-        [path.join(env.HOME, ".free-pi", "agent")]);
+      // Only pi shares per-file cursors with free-pi, so only an excluded pi
+      // hands the directory over. oh-my-pi and OmO keep ownership even when a
+      // scoped sync excludes them; otherwise a full sync would replay the file.
+      const excluded = resolveFreePiInstalls(selected, () => false);
+      const handoff = source === "pi";
+      assert.deepEqual(excluded.agentDirs, handoff ? [path.join(env.HOME, ".free-pi", "agent")] : []);
+      assert.equal(excluded.collision, handoff ? null : label);
     }
   }
 });

@@ -303,3 +303,67 @@ test("project scan retries a replaced session with the replacement's own header"
   assert.deepEqual(rows(options.projectQueuePath).map(row => [row.project_key, row.total_tokens]),
     [["example/after", 7], ["example/before", 5]]);
 });
+
+test("free-pi restarts a reused inode when the session header changed", async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), "tt-pi-rewrite-"));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".pi", "agent", "sessions", "--repo--");
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "session.jsonl");
+  const header = cwd => JSON.stringify({ type: "session", cwd });
+  const message = (id, input) => JSON.stringify({
+    type: "message",
+    id,
+    timestamp: "2026-11-17T09:00:00.000Z",
+    message: { role: "assistant", provider: "anthropic", model: "example", usage: { input } },
+  });
+  const cursors = {};
+  const queuePath = path.join(home, "queue.jsonl");
+
+  const original = header("/a") + "\n" + message("m1", 11) + "\n";
+  await fsp.writeFile(file, original);
+  // Move ctime away from the creation time so the cursor records a usable
+  // birthtime on filesystems that expose one.
+  const touched = new Date(Date.now() - 1000);
+  await fsp.utimes(file, touched, touched);
+  await parsePiIncremental({ sessionFiles: [file], cursors, queuePath, env: {} });
+
+  // Rewrite the same inode with a different header and an equally sized
+  // message. A birthtime-only check would resume at EOF and skip the message.
+  const rewritten = header("/b") + "\n" + message("m2", 22) + "\n";
+  assert.equal(Buffer.byteLength(rewritten), Buffer.byteLength(original));
+  await fsp.truncate(file, 0);
+  await fsp.writeFile(file, rewritten);
+  await parseFreePiIncremental({ sessionFiles: [file], cursors, queuePath, env: {} });
+
+  const rows = (await fsp.readFile(queuePath, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.filter(r => r.source === "free-pi").map(r => r.total_tokens), [22]);
+});
+
+test("one unreadable pi session does not abort the provider scan", async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), "tt-pi-unreadable-"));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const bad = path.join(home, "bad.jsonl");
+  const good = path.join(home, "good.jsonl");
+  const timestamp = "2026-11-17T09:00:00.000Z";
+  const record = JSON.stringify({
+    type: "message",
+    id: "good-1",
+    timestamp,
+    message: { role: "assistant", provider: "anthropic", model: "example", usage: { input: 5 } },
+  });
+  await fsp.writeFile(good, JSON.stringify({ type: "session", cwd: home }) + "\n" + record + "\n");
+
+  const originalOpen = fsp.open;
+  t.mock.method(fsp, "open", async (file, flags) => {
+    if (file === bad) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return originalOpen(file, flags);
+  });
+
+  const cursors = {};
+  const queuePath = path.join(home, "queue.jsonl");
+  const result = await parsePiIncremental({ sessionFiles: [bad, good], cursors, queuePath, env: {} });
+  assert.equal(result.recordsProcessed, 1);
+  const rows = (await fsp.readFile(queuePath, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.map(r => r.total_tokens), [5]);
+});

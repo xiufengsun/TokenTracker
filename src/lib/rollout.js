@@ -17972,14 +17972,20 @@ function resolveFreePiInstalls(env = process.env, sourceAllowed = () => true) {
   if (!installs.size) return { agentDirs, collision };
   // Match sync's reader gates before looking up ownership across installs.
   // An explicit override in one environment can alias the other install.
+  // Pi is the only reader that shares per-file cursors with free-pi, so only an
+  // out-of-scope pi may hand its directory over for one scan and resume from
+  // free-pi's offset later. oh-my-pi and OmO keep ownership even when a scoped
+  // sync excludes them; otherwise the next full scan would replay every
+  // transcript free-pi counted.
   const owners = new Map();
   const readers = [
-    ["omp", "oh-my-pi", resolveOmpAgentDir],
-    ["pi", "pi", resolvePiAgentDir, piAgentDirCollidesWithOmp],
-    ["omo", "OmO", resolveOmoAgentDir, omoAgentDirCollidesWithOmp],
+    ["omp", "oh-my-pi", resolveOmpAgentDir, null, false],
+    ["pi", "pi", resolvePiAgentDir, piAgentDirCollidesWithOmp, true],
+    ["omo", "OmO", resolveOmoAgentDir, omoAgentDirCollidesWithOmp, false],
   ];
-  for (const [source, label, resolveDir, skipped] of readers) {
-    if (!sourceAllowed(source) || skipped?.(env)) continue;
+  for (const [source, label, resolveDir, skipped, scopedHandoff] of readers) {
+    if (skipped?.(env)) continue;
+    if (scopedHandoff && !sourceAllowed(source)) continue;
     for (const selection of selections) {
       const sessions = sessionsDirectoryIdentity(resolveDir(selection));
       if (sessions && !owners.has(sessions)) owners.set(sessions, label);
@@ -18101,11 +18107,11 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
       const device = entry.dev ?? legacyPiCursorDevice(candidate.file, entry, stat);
       if (device !== stat.dev) continue;
       const previousBirthtime = piCreationTime(entry);
-      if (birthtime !== null && previousBirthtime !== null) {
-        if (birthtime !== previousBirthtime) continue;
-      } else if (entry.prefixHash && prefixHash && entry.prefixHash !== prefixHash) {
-        continue;
-      }
+      if (birthtime !== null && previousBirthtime !== null && birthtime !== previousBirthtime) continue;
+      // A matching birthtime does not prove the prefix is intact: rewriting the
+      // file in place keeps it but can replace the session header. Appends keep
+      // the first record, so a genuine resume still matches the saved hash.
+      if (entry.prefixHash && prefixHash && entry.prefixHash !== prefixHash) continue;
       const currentSequence = entry.sequence || 0;
       const latestSequence = latest?.entry.sequence || 0;
       // A newer scan wins even after truncation or a backwards mtime change.
@@ -18245,12 +18251,19 @@ async function readPiFileProjectContext(handle, size, resolveProject) {
 async function scanPiSessionFile({
   filePath, offsets, physicalOffsets, seenIds, readEntry, usageOptions, resolveProject,
 }) {
-  // Retry a replacement once. A busy or removed file can wait for the next
-  // sync; neither its cursor nor any of its staged rows has been published.
+  // Retry a replacement once. A busy, unreadable, or removed file can wait for
+  // the next sync; neither its cursor nor any of its staged rows has been
+  // published, and one bad session must not abort the rest of the provider.
   for (let attempt = 0; attempt < 2; attempt++) {
     let handle;
     try {
       handle = await fs.open(filePath, "r");
+    } catch {
+      // Leave the cursor untouched and move on to the next session file.
+      if (attempt === 0) continue;
+      return null;
+    }
+    try {
       const stat = await handle.stat();
       if (!stat.isFile()) return null;
       const prefixHash = physicalOffsets ? await readPiSessionPrefixHash(handle, stat) : null;
@@ -18456,14 +18469,29 @@ async function parsePiLikeIncremental({
   const cappedSeen =
     seenArr.length > 10_000 ? seenArr.slice(seenArr.length - 10_000) : seenArr;
 
-  const bucketsQueued = await enqueueTouchedBuckets({
-    queuePath,
-    hourlyState,
-    touchedBuckets,
-  });
+  // Append project attribution first and roll it back if the usage append
+  // fails. A failed project append then leaves no queued usage behind it, so a
+  // retry re-reads the same bytes instead of double-counting them; both queues
+  // still publish before the caller saves cursors.
+  const projectQueueSize = projectEnabled && projectTouchedBuckets.size > 0
+    ? ((await fs.stat(projectQueuePath).catch(() => null))?.size ?? 0)
+    : null;
   const projectBucketsQueued = projectEnabled
     ? await enqueueTouchedProjectBuckets({ projectQueuePath, projectState, projectTouchedBuckets })
     : 0;
+  let bucketsQueued;
+  try {
+    bucketsQueued = await enqueueTouchedBuckets({
+      queuePath,
+      hourlyState,
+      touchedBuckets,
+    });
+  } catch (err) {
+    if (projectQueueSize !== null) {
+      await fs.truncate(projectQueuePath, projectQueueSize).catch(() => {});
+    }
+    throw err;
+  }
   const updatedAt = new Date().toISOString();
   hourlyState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
