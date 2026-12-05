@@ -124,12 +124,24 @@ test("unpublished Neon suffixes and Batch/Flex/Priority SKUs stay unpriced", () 
     "gemini-4-neon-batch",
     "gemini-4-neon-flex",
     "gemini-4-neon-priority",
+    "gemini-4-neon-control-lite",
+    "gemini-4-neon-control-cyber",
+    "gemini-4-neon-control-priority",
+    "gemini-4-neon-tiered-lite",
+    "gemini-4-neon-tiered-batch",
+    "gemini-4-neon-control-foo",
+    "gemini-4-neon-control-control",
+    "gemini-4-neon-tiered-tiered",
+    "gemini-4-neon-control-tiered",
+    "gemini-4-neon-tiered-control",
+    "gemini-4-neon-control-high-control",
     "google/gemini-4-neon-lite",
     "google/gemini-4-neon-cyber",
     "google/gemini-4-neon-for-cyber",
     "google/gemini-4-neon-batch",
     "google/gemini-4-neon-flex",
     "google/gemini-4-neon-priority",
+    "google/gemini-4-neon-control-lite",
     "google/gemini-4.neon-lite",
     "openrouter/google/gemini-4-neon-batch",
   ];
@@ -147,6 +159,44 @@ test("unpublished Neon suffixes and Batch/Flex/Priority SKUs stay unpriced", () 
         cached_input_tokens: 1_000_000,
       }), 0, `${source} ${name}`);
     }
+  }
+});
+
+test("Antigravity -control and -tiered serving-arm variants price at Standard Gemini 4 rates", () => {
+  const cases = [
+    ["gemini-4-neon-control", neon],
+    ["gemini-4-neon-tiered", neon],
+    ["gemini-4-neon-xhigh-control", neon],
+    ["gemini-4-neon-control-xhigh", neon],
+    ["gemini-4-neon-tiered-high", neon],
+    ["gemini-4.neon-control", neon],
+    ["google/gemini-4-neon-control", neon],
+    ["google/gemini-4-neon-tiered", neon],
+    ["gemini-4-hydrogen-control", hydrogen],
+    ["gemini-4-hydrogen-tiered", hydrogen],
+    ["gemini-4-hydrogen-tiered-high", hydrogen],
+    ["gemini-4-hydrogen-minimal", hydrogen],
+    ["gemini-4-carbon-control", carbon],
+    ["gemini-4-carbon-tiered", carbon],
+    ["gemini-4-carbon-minimal", carbon],
+  ];
+  for (const source of ["antigravity", "cursor", undefined]) {
+    for (const [name, expected] of cases) {
+      const hit = lookupPricing(name, { curated, litellm: {}, source });
+      assert.equal(hit.hit, true, `${source || "default"} ${name}`);
+      assert.deepEqual(rates(hit.value), expected, `${source || "default"} ${name}`);
+      assert.equal(pricing.getModelPricingInfo(name, source ? { source } : {}).status, "priced", `${source || "default"} ${name}`);
+    }
+  }
+  for (const name of [
+    "cline-free/gemini-4-neon-control",
+    "cline-pass/gemini-4-neon-tiered",
+    "cline-free/gemini-4-hydrogen-control",
+    "cline-pass/gemini-4-hydrogen-tiered",
+  ]) {
+    const hit = lookupPricing(name, { curated, litellm: {}, source: "cline" });
+    assert.equal(hit.hit, true, name);
+    assert.equal(hit.value.input, 0, name);
   }
 });
 
@@ -188,10 +238,16 @@ for (const slug of EDGE_SLUGS) {
       "gemini-4-neon-high",
       "gemini-4-neon-xhigh",
       "gemini-4-neon-minimal",
+      "gemini-4-neon-control",
+      "gemini-4-neon-tiered",
+      "gemini-4-neon-xhigh-control",
+      "gemini-4-neon-control-xhigh",
       "gemini-4.neon",
       "gemini-4.neon-high",
+      "gemini-4.neon-control",
       "google/gemini-4-neon",
       "google/gemini-4-neon-xhigh",
+      "google/gemini-4-neon-control",
     ]) {
       const actual = context.getModelPricing(model);
       assert.deepEqual(rates(actual), neon, `${slug} ${model}`);
@@ -199,7 +255,14 @@ for (const slug of EDGE_SLUGS) {
 
     for (const [model, expected] of [
       ["gemini-4-hydrogen", hydrogen],
+      ["gemini-4-hydrogen-control", hydrogen],
+      ["gemini-4-hydrogen-tiered", hydrogen],
+      ["gemini-4-hydrogen-tiered-high", hydrogen],
+      ["gemini-4-hydrogen-minimal", hydrogen],
       ["gemini-4-carbon-high", carbon],
+      ["gemini-4-carbon-control", carbon],
+      ["gemini-4-carbon-tiered", carbon],
+      ["gemini-4-carbon-minimal", carbon],
       ["gemini-4-argon", argon],
     ]) {
       assert.deepEqual(rates(context.getModelPricing(model)), expected, `${slug} ${model} unchanged`);
@@ -210,6 +273,15 @@ for (const slug of EDGE_SLUGS) {
       "gemini-4-neon-cyber",
       "gemini-4-neon-for-cyber",
       "gemini-4-neon-batch",
+      "gemini-4-neon-control-lite",
+      "gemini-4-neon-control-cyber",
+      "gemini-4-neon-control-control",
+      "gemini-4-neon-tiered-control",
+      "gemini-4-neon-control-high-control",
+      "gemini-4-hydrogen-tiered-lite",
+      "gemini-4-hydrogen-tiered-high-tiered",
+      "gemini-4-carbon-control-cyber",
+      "gemini-4-carbon-control-low-tiered",
     ]) {
       assert.equal(context.getModelPricing(name).input, 0, `${slug} ${name}`);
     }
