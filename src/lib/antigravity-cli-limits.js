@@ -45,7 +45,7 @@ async function fetchAntigravityLimits({
     // Older CLIs can interpret a positional argument as a prompt. Confirm
     // that "usage" is a command before asking it to run.
     const help = await runCommand(commandRunner, binary, ["usage", "--help"], { ...options, timeout: 2000 });
-    if (help?.status !== 0 || !/^Usage:\s+agy usage\b/m.test(`${help.stdout}\n${help.stderr}`)) {
+    if (help?.status !== 0 || !/^Usage:\s+agy(?:\.exe)? usage\b/m.test(`${help.stdout}\n${help.stderr}`)) {
       return snapshot ?? UNAVAILABLE;
     }
     const result = await runCommand(commandRunner, binary, ["usage", "--json"], { ...options, timeout: 12_000 });
