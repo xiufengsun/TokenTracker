@@ -449,8 +449,8 @@ test("pricing covers production MiniMax and DeepSeek model ids used by leaderboa
   const cases = [
     ["MiniMax-M2.7", { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0.375 }],
     ["MiniMax-M2.7-highspeed", { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 }],
-    ["MiniMax-M4", { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0 }],
-    ["MiniMax-M3.1-Flash", { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0 }],
+    ["MiniMax-M4", { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 }],
+    ["MiniMax-M3.1-Flash", { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 }],
     ["deepseek-v4-flash", { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 }],
     ["deepseek-v4-pro", { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 }],
   ];
@@ -471,11 +471,12 @@ test("leaderboard-refresh edge pricing covers MiniMax and DeepSeek model ids", (
   for (const snippet of [
     '"MiniMax-M2.7": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0.375 },',
     '"MiniMax-M2.7-highspeed": { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 },',
-    '"MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0 },',
-    '"MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0 },',
+    '"MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 },',
+    '"MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 },',
     '"deepseek-v4-flash": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },',
     '"deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 },',
     'lower.includes("minimax-m3.1-flash")',
+    'lower.includes("minimax-m3-1-flash")',
     'lower.includes("minimax-m4")',
     'lower.includes("minimax-m2.7")',
     'lower.includes("deepseek-v4-flash")',

@@ -594,13 +594,13 @@
       "input": 0.8,
       "output": 3.1,
       "cache_read": 0.05,
-      "cache_write": 0
+      "cache_write": 0.8
     },
     "MiniMax-M3.1-Flash": {
       "input": 0.15,
       "output": 0.6,
       "cache_read": 0.015,
-      "cache_write": 0
+      "cache_write": 0.15
     },
     "deepseek-v4-flash": {
       "input": 0.44,
@@ -1225,6 +1225,10 @@
     },
     {
       "match": "minimax-m3.1-flash",
+      "ref": "MiniMax-M3.1-Flash"
+    },
+    {
+      "match": "minimax-m3-1-flash",
       "ref": "MiniMax-M3.1-Flash"
     },
     {

@@ -14,8 +14,8 @@ const curated = require("../src/lib/pricing/curated-overrides.json");
 // https://platform.minimax.io/docs/pricing/overview
 // https://platform.minimax.io/docs/guides/text-generation
 // https://platform.minimax.io/docs/api-reference/text-prompt-caching
-const m4 = { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0 };
-const m31 = { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0 };
+const m4 = { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 };
+const m31 = { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 };
 const m3 = { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0 };
 
 const rates = (model) => {
@@ -105,7 +105,9 @@ test("cache hit bills at cache_read; new input bills at input (official MiniMax 
   });
   assert.ok(Math.abs(costM4 - 3.95) < 1e-9, `got ${costM4}`);
 
-  // cache_write stays 0 like minimax-m3; creation tokens must not invent a write premium
+  // cache_write equals input: no write premium, but separately recorded
+  // creation tokens (MiniMax Code / pi-shaped usage) still bill once at the
+  // standard input rate. 1M new input + 1M cache creation = $1.60.
   const withWrite = pricing.computeRowCost({
     source: "minimax-code",
     model: "MiniMax-M4",
@@ -113,7 +115,7 @@ test("cache hit bills at cache_read; new input bills at input (official MiniMax 
     cache_creation_input_tokens: 1_000_000,
     output_tokens: 0,
   });
-  assert.ok(Math.abs(withWrite - 0.8) < 1e-9, `got ${withWrite}`);
+  assert.ok(Math.abs(withWrite - 1.6) < 1e-9, `got ${withWrite}`);
 });
 
 test("edge getModelPricing covers MiniMax-M4 and MiniMax-M3.1-Flash before minimax-m3", () => {
@@ -139,4 +141,52 @@ test("curated fuzzy lists MiniMax-M3.1-Flash before minimax-m3", () => {
   assert.ok(idxs["minimax-m4"] < idxs["minimax-m3"]);
   assert.equal(curated.fuzzy[idxs["minimax-m3.1-flash"]].ref, "MiniMax-M3.1-Flash");
   assert.equal(curated.fuzzy[idxs["minimax-m4"]].ref, "MiniMax-M4");
+});
+
+test("Droid's dashed MiniMax-M3.1-Flash id does not inherit MiniMax-M3 rates", () => {
+  assert.deepEqual(rates(pricing.getModelPricing("minimax-m3-1-flash")), m31);
+  assert.deepEqual(rates(pricing.getModelPricing("minimax-m3-1-flash", { source: "droid" })), m31);
+  for (const slug of EDGE_SLUGS) {
+    const { getModelPricing } = loadEdgePricing(slug);
+    assert.deepEqual(rates(getModelPricing("minimax-m3-1-flash")), m31, slug);
+    assert.notDeepEqual(rates(getModelPricing("minimax-m3-1-flash")), m3, slug);
+  }
+});
+
+function loadWorkerPricing(name, pricingIdent) {
+  const src = fs.readFileSync(
+    path.join(__dirname, "..", "cloudflare", "worker", "src", name),
+    "utf8",
+  );
+  const start = src.indexOf(`const ${pricingIdent}`);
+  const fn = src.indexOf("\nfunction getModelPricing(", start);
+  const end = src.indexOf("\n}", fn);
+  assert.ok(start >= 0 && fn >= 0 && end >= 0, `${name}: pricing block missing`);
+  const block = src.slice(start, end + 3);
+  const { code } = transformSync(block, { loader: "ts", format: "cjs" });
+  const sandbox = {
+    module: { exports: {} },
+    exports: {},
+    console,
+    MODEL_PRICING: undefined,
+    ZERO_PRICING: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    IFLYTEK_MAAS_MODEL_PRICING: {},
+    normalizeIFlytekMaasModel(model) { return String(model || "").toLowerCase(); },
+  };
+  if (name === "report-public-pricing.ts") {
+    sandbox.MODEL_PRICING = loadWorkerPricing("report-pricing.ts", "MODEL_PRICING").MODEL_PRICING;
+  }
+  vm.runInNewContext(`${code}\nmodule.exports = { ${pricingIdent}, getModelPricing };`, sandbox);
+  return sandbox.module.exports;
+}
+
+test("cloud matchers accept the dashed M3.1-Flash id and treat minimax-m4-free as unpaid", () => {
+  const account = loadWorkerPricing("report-pricing.ts", "MODEL_PRICING");
+  const pub = loadWorkerPricing("report-public-pricing.ts", "PUBLIC_MODEL_PRICING");
+  assert.deepEqual(rates(account.getModelPricing("minimax-m3-1-flash")), m31);
+  assert.deepEqual(rates(pub.getModelPricing("minimax-m3-1-flash")), m31);
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  assert.deepEqual(rates(account.getModelPricing("minimax-m4-free")), zero);
+  assert.deepEqual(rates(pub.getModelPricing("minimax-m4-free")), zero);
+  assert.deepEqual(rates(pricing.getModelPricing("minimax-m4-free")), zero);
 });

@@ -259,6 +259,7 @@ test("canonical pricing block retains regression-prone entries and matcher order
   // MiniMax-M3.1-Flash contains the minimax-m3 needle; M4 must also resolve
   // before the bare m3 matcher.
   order('lower.includes("minimax-m3.1-flash")', 'lower.includes("minimax-m3")');
+  order('lower.includes("minimax-m3-1-flash")', 'lower.includes("minimax-m3")');
   order('lower.includes("minimax-m4")', 'lower.includes("minimax-m3")');
   // Fable 5.2 ($8/$40) must beat the broad fable matcher (Fable 5, $10/$50),
   // and the fast SKU must beat the 5.2 needle it starts with.
