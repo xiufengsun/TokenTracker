@@ -658,6 +658,10 @@ menubar.metric.codex_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_7d,"Codex
 menubar.metric.codex_credits,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_credits,"Codex Credit Limit",,active
 menubar.metric.codex_spark_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_spark_5h,"Codex Spark 5h Limit",,active
 menubar.metric.codex_spark_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_spark_7d,"Codex Spark 7d Limit",,active
+menubar.metric.antigravity_claude_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_claude_7d,"Antigravity Claude 7d Limit",,active
+menubar.metric.antigravity_claude_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_claude_5h,"Antigravity Claude 5h Limit",,active
+menubar.metric.antigravity_gemini_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_7d,"Antigravity Gemini 7d Limit",,active
+menubar.metric.antigravity_gemini_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_5h,"Antigravity Gemini 5h Limit",,active
 share.modal.title,share,DashboardPage,ShareModal,title,"Share your stats",,active
 share.modal.subtitle,share,DashboardPage,ShareModal,subtitle,"Generate a poster-style card and share anywhere.",,active
 share.modal.close,share,DashboardPage,ShareModal,close,"Close",,active

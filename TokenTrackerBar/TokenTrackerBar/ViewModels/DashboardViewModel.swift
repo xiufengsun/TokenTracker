@@ -115,6 +115,10 @@ class DashboardViewModel: ObservableObject {
         let selected = LimitsSettingsStore.shared.isVisible("devin")
         lastDevinSelection = selected
         lastHiddenProvidersKey = Self.fetchGateKey()
+        // Reconcile any legacy or out-of-sync widget snapshots on disk right
+        // at startup so users who already selected Remaining see it immediately
+        // even if the first loadAll() returns early (e.g. server down).
+        WidgetSnapshotWriter.syncDisplayMode(LimitsSettingsStore.shared.displayMode.widgetDisplayMode)
         // A cache written while Devin was enabled must not reappear once the
         // user switched it off — strip retained rows before first publish.
         usageLimits = UsageLimitsCache.load()?.applyingDevinSelection(selected)
@@ -123,7 +127,10 @@ class DashboardViewModel: ObservableObject {
         }
         NotificationCenter.default.publisher(for: .nativeSettingsChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.handleDevinSelectionChanged() }
+            .sink { [weak self] _ in
+                self?.handleDevinSelectionChanged()
+                self?.handleLimitsDisplayModeChanged()
+            }
             .store(in: &cancellables)
     }
 
@@ -971,6 +978,13 @@ class DashboardViewModel: ObservableObject {
             }
         }
         Task { await refreshUsageLimits() }
+    }
+
+    private func handleLimitsDisplayModeChanged() {
+        // Always enqueue against the persisted snapshots: `updateLimitsDisplayMode`
+        // skips writes when every destination already matches, while avoiding a
+        // stale local cache if rapid preference toggles race a full snapshot write.
+        WidgetSnapshotWriter.syncDisplayMode(LimitsSettingsStore.shared.displayMode.widgetDisplayMode)
     }
 
     /// Fetch usage limits, update the display record, and run reset detection.

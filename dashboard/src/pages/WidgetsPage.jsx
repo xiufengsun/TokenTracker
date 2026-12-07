@@ -291,6 +291,14 @@ function metricLabel(id, fallback) {
       return copy("menubar.metric.codex_spark_5h");
     case "codexSpark7d":
       return copy("menubar.metric.codex_spark_7d");
+    case "antigravityClaude5h":
+      return copy("menubar.metric.antigravity_claude_5h");
+    case "antigravityClaudeWeekly":
+      return copy("menubar.metric.antigravity_claude_7d");
+    case "antigravityGeminiWeekly":
+      return copy("menubar.metric.antigravity_gemini_7d");
+    case "antigravityGemini5h":
+      return copy("menubar.metric.antigravity_gemini_5h");
     default:
       return fallback;
   }

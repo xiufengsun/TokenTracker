@@ -73,6 +73,57 @@ test("automatic Antigravity quota works with the installed CLI and no status lin
   assert.deepEqual(unsupportedCalls, [["usage", "--help"]]);
 });
 
+test("automatic Antigravity quota accepts Windows agy.exe usage help", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-antigravity-cli-winhelp-"));
+  t.after(() => {
+    resetUsageLimitsCache();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  resetUsageLimitsCache();
+  const cli = path.join(home, "AppData", "Local", "agy", "bin", "agy.exe");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "", { mode: 0o700 });
+  const reset = new Date(Date.now() + 300_000).toISOString();
+  const report = {
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [
+      { buckets: [{ id: "gemini-weekly", remaining_fraction: 0.93, reset_time: reset }] },
+    ] } },
+  };
+  const calls = [];
+  const options = {
+    home,
+    env: { LOCALAPPDATA: path.join(home, "AppData", "Local") },
+    platform: "win32",
+    hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
+    commandRunner(command, args, opts) {
+      calls.push({ command, args, shell: opts.useShell });
+      if (args.includes("--help")) return { status: 0, stderr: "Usage: agy.exe usage [flags]" };
+      return { status: 0, stdout: JSON.stringify(report) };
+    },
+    fetchImpl() { assert.fail("Only the vendor CLI should make quota requests"); },
+  };
+  const fetched = await getUsageLimits(options);
+  assert.deepEqual(calls, [
+    { command: cli, args: ["usage", "--help"], shell: false },
+    { command: cli, args: ["usage", "--json"], shell: false },
+  ]);
+  assert.equal(fetched.antigravity.source, "official-cli");
+  assert.deepEqual(fetched.antigravity.tertiary_window, { used_percent: 7, reset_at: reset, limit_window_seconds: 604800 });
+
+  resetUsageLimitsCache();
+  const rootHelpCalls = [];
+  const rootHelp = await getUsageLimits({
+    ...options,
+    commandRunner(_command, args) {
+      rootHelpCalls.push(args);
+      return { status: 0, stderr: "Usage: agy.exe [flags]" };
+    },
+  });
+  assert.equal(rootHelp.antigravity.limits_status, "unavailable");
+  assert.deepEqual(rootHelpCalls, [["usage", "--help"]]);
+});
+
 test("shows only supported official CLI quota fields through the limits aggregate", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-antigravity-statusline-"));
   t.after(() => {
