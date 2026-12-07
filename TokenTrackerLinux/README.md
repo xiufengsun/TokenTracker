@@ -152,19 +152,25 @@ instead of being treated as zero.
 
 ### The window is blank, or the app exits immediately
 
-WebKitGTK renders through DMA-BUF by default. On some Wayland setups — most
-reliably NVIDIA's proprietary driver — that path either paints a permanently
-blank webview or loses the Wayland connection outright, exiting non-zero with:
+WebKitGTK renders through DMA-BUF by default. When the compositor itself draws
+through NVIDIA's proprietary driver on Wayland, that path either paints a
+permanently blank webview or loses the Wayland connection outright, exiting
+non-zero with:
 
 ```
 Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display.
 ```
 
-The client therefore sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` before starting
-GTK. To retry the accelerated renderer, set it explicitly — an explicit value is
-never overridden:
+The client only forces the compatibility renderer for that combination (Wayland
+plus an NVIDIA-owned connected output). Everywhere else it leaves the
+accelerated path alone. If display-GPU detection cannot read `/sys/class/drm`
+on a Wayland session, it fails closed and keeps the compatibility renderer.
+
+An explicit `WEBKIT_DISABLE_DMABUF_RENDERER` value is never overridden. Force
+the compatibility renderer with `=1`, or retry the accelerated path with `=0`:
 
 ```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 tokentracker-linux
 WEBKIT_DISABLE_DMABUF_RENDERER=0 tokentracker-linux
 ```
 

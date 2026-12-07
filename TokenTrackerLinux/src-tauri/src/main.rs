@@ -157,8 +157,11 @@ fn set_ui_zoom(window: WebviewWindow, value: f64) -> f64 {
 /// it loaded while rendering on another card, and the accelerated renderer is
 /// fine there. The deciding signal is which card owns a connected output.
 fn nvidia_drives_the_display() -> bool {
+    // Fail closed when the DRM class cannot be enumerated: on Wayland that is
+    // the failure mode this guard exists for (blank webview / Error 71). Prefer
+    // the compatibility renderer unless the user set WEBKIT_DISABLE_DMABUF_RENDERER.
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return false;
+        return true;
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name();
@@ -188,6 +191,9 @@ fn nvidia_drives_the_display() -> bool {
 /// The compatibility renderer is therefore selected only for that combination,
 /// not for every machine: it costs the accelerated path, which is worth about
 /// 2x the frame rate while scrolling (28 vs 61 fps on a tested hybrid laptop).
+/// If `/sys/class/drm` cannot be read on a Wayland session, detection fails
+/// closed and the compatibility renderer stays on — blank webview / Error 71
+/// orphans the Node server on 17680, which is worse than losing acceleration.
 /// An explicit user value stays authoritative either way, so
 /// `WEBKIT_DISABLE_DMABUF_RENDERER=1` can force the fallback and `=0` can force
 /// the accelerated path. Called as
