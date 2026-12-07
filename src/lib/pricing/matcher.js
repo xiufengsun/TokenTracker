@@ -35,7 +35,7 @@ function normalizeAntigravityModel(model) {
   let lower = model
     .trim()
     .replace(/\([^)]*\)/g, " ")
-    .replace(/\b(thinking|xhigh|high|medium|low|fast)\b/gi, " ")
+    .replace(/\b(thinking|minimal|xhigh|high|medium|low|fast)\b/gi, " ")
     .toLowerCase()
     .replace(/[^a-z0-9.]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -55,7 +55,7 @@ function normalizeAntigravityModel(model) {
   if (/^claude-(sonnet|opus|haiku)-4\.\d+/.test(lower)) {
     return lower.replace(/^claude-(sonnet|opus|haiku)-4\.(\d+)/, "claude-$1-4-$2");
   }
-  if (lower.startsWith("gpt-oss-120b")) return "antigravity-gpt-oss-120b";
+  if (lower.startsWith("gpt-oss-120b") && !lower.endsWith("-free")) return "antigravity-gpt-oss-120b";
 
   return lower;
 }
@@ -492,17 +492,23 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
 
   // Gemini 4's Cyber Permissive SKU and future variants must not inherit
   // the cheaper introductory Standard rate through contained-key matching.
+  // Allow only published thinking-effort tiers plus verified Antigravity
+  // backend serving-arm suffixes (-control, -tiered) on the Standard SKUs.
   // Also match after a flattened provider prefix (google/gemini-4-neon-lite -> google-gemini-4-neon-lite).
   const gemini4 = lower.trim().match(/(?:^|[^a-z0-9])gemini-4[.-](carbon|hydrogen|neon)(.*)$/);
   if (gemini4) {
-    if (!/^(?:-(?:minimal|low|medium|high|xhigh))?$/.test(gemini4[2])) {
+    if (!/^(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/.test(gemini4[2])) {
       return { hit: false, source: "miss", value: null };
     }
-    // Official Neon Standard aliases, including provider-qualified ids, share
-    // the exact list rate. Carbon/hydrogen already had this miss-on-unknown
-    // guard; this run only adds Neon positive resolution so existing lookups
-    // stay unchanged.
-    if (gemini4[1] === "neon" && curated.exact && curated.exact["gemini-4-neon"]) {
+    const family = gemini4[1];
+    const key = `gemini-4-${family}`;
+    const hasPrefix = gemini4.index > 0 || !/^gemini-4[.-]/.test(lower.trim());
+    // Bare Gemini 4 Standard ids (including effort tiers like -minimal and
+    // Antigravity backend serving suffixes -control / -tiered) resolve directly
+    // to their curated base rate across all sources. Provider-qualified Neon
+    // ids also resolve here; sibling provider-qualified Carbon/Hydrogen stay on
+    // their pre-existing miss path unless matched by exact keys above.
+    if ((!hasPrefix || family === "neon") && curated.exact && curated.exact[key]) {
       // Cline free/pass gateways bill at zero; do not apply the Standard API
       // rate after a flattened or slash-qualified prefix.
       const raw = model.toLowerCase();
@@ -513,7 +519,29 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
           value: curated.exact["cline-gateway-models"] || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
         };
       }
-      return { hit: true, source: "curated:gemini-4-neon", value: curated.exact["gemini-4-neon"] };
+      return { hit: true, source: `curated:${key}`, value: curated.exact[key] };
+    }
+  }
+  // Gemini 3.6/3.7/3.8 Flash Standard introductory rates cover only published
+  // reasoning/effort decorations and verified Antigravity serving-arm suffixes
+  // (-control, -tiered). Keep undocumented suffixes (-n) and alternate SKUs
+  // (-cyber, -tts, -lite, -image, -live) from inheriting the base Flash rate
+  // through live LiteLLM reverse-substring matching (#1063).
+  const gemini3Flash = (dotForm || lower).trim().match(/(?:^|[^a-z0-9])(gemini-3\.[678]-flash)(.*)$/);
+  if (gemini3Flash) {
+    const raw = model.toLowerCase();
+    if (/(?:^|\/)cline-(?:free|pass)\//.test(raw) || /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower)) {
+      return {
+        hit: true,
+        source: "curated:cline-gateway",
+        value: curated.exact?.["cline-gateway-models"] || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+      };
+    }
+    if (!/^(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))*|(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))+(?:-(?:control|tiered))?)?$/.test(gemini3Flash[2])) {
+      return { hit: false, source: "miss", value: null };
+    }
+    if (curated.exact && curated.exact[gemini3Flash[1]]) {
+      return { hit: true, source: `curated:${gemini3Flash[1]}`, value: curated.exact[gemini3Flash[1]] };
     }
   }
   // General Astra/Sol and the specialist Astra Law / Healthcare configs have confirmed rates. Do not let

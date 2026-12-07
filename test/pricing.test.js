@@ -303,6 +303,34 @@ test("index: Antigravity Gemini 3.6/3.7/3.8 Flash use published Standard promo r
   const effort = pricing.getModelPricingInfo("gemini-3.8-flash-high", { source: "antigravity" });
   assert.equal(effort.status, "priced");
   assert.equal(effort.input, 0.75);
+  for (const variant of [
+    "gemini-3.8-flash-control",
+    "gemini-3.7-flash-control",
+    "gemini-3.6-flash-control",
+    "gemini-3.7-flash-tiered",
+    "gemini-3.7-flash-tiered-high",
+    "gemini-3.8-flash-minimal",
+  ]) {
+    const info = pricing.getModelPricingInfo(variant, { source: "antigravity" });
+    assert.equal(info.status, "priced", variant);
+    assert.equal(info.input, 0.75, variant);
+    assert.equal(info.output, 3.75, variant);
+    assert.equal(info.cache_read, 0.075, variant);
+  }
+  // Cline gateway namespaces bill at zero even when the Flash suffix is
+  // otherwise unpriced (e.g. -n), while ordinary gemini-3.8-flash-n stays unpriced.
+  for (const gatewayId of [
+    "cline-free/gemini-3.8-flash-n",
+    "cline-pass/gemini-3.8-flash-n",
+    "cline-free/gemini-3.8-flash-control",
+    "cline-pass/google/gemini-3.7-flash-lite",
+  ]) {
+    const info = pricing.getModelPricingInfo(gatewayId, { source: "cline" });
+    assert.equal(info.status, "free", gatewayId);
+    assert.equal(info.source, "curated:cline-gateway", gatewayId);
+    assert.equal(info.input, 0, gatewayId);
+    assert.equal(info.output, 0, gatewayId);
+  }
 });
 
 test("matcher: lookupPricing fuzzy match restores `digit-digit` to `digit.digit` (droid GLM parity)", () => {
@@ -511,6 +539,13 @@ test("matcher: Antigravity Gemini 3.x Flash keeps published names and rates (#10
   // No independent official SKU was published for the -n suffix; do not invent
   // a dedicated rate or a special alias. The raw normalized id is preserved.
   assert.equal(matcher.normalizeAntigravityModel("gemini-3.8-flash-n"), "gemini-3.8-flash-n");
+  // Effort level `minimal` strips cleanly like low/medium/high/xhigh.
+  assert.equal(matcher.normalizeAntigravityModel("gemini-4-hydrogen-minimal"), "gemini-4-hydrogen");
+  assert.equal(matcher.normalizeAntigravityModel("gemini-4-carbon-minimal"), "gemini-4-carbon");
+  assert.equal(matcher.normalizeAntigravityModel("gemini-4-neon-minimal"), "gemini-4-neon");
+  // -free suffix must survive normalization so the free-suffix guard runs.
+  assert.equal(matcher.normalizeAntigravityModel("gpt-oss-120b-free"), "gpt-oss-120b-free");
+  assert.equal(matcher.normalizeAntigravityModel("gemini-gpt-oss-120b-free"), "gpt-oss-120b-free");
   // Confirmed Claude / gpt-oss aliases are unchanged.
   assert.equal(matcher.normalizeAntigravityModel("Gemini 3.5 Pro"), "gemini-2.5-pro");
 });
