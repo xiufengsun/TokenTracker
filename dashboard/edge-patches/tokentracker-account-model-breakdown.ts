@@ -358,6 +358,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "MiniMax-M2.7": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0.375 },
   "MiniMax-M2.7-highspeed": { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 },
   "minimax-m3": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0 },
+  "MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 },
+  "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 },
   "deepseek-v4-flash": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
   "deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 },
   "deepseek-v4-flash-vision-exp": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
@@ -649,6 +651,8 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("gemini-3") && lower.includes("pro")) return MODEL_PRICING["gemini-3-pro-preview"];
   if (lower.includes("gemini-3")) return MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5")) return MODEL_PRICING["gemini-2.5-pro"];
+  if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4")) return MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed")) return MODEL_PRICING["MiniMax-M2.7-highspeed"];
   if (lower.includes("minimax-m2.7")) return MODEL_PRICING["MiniMax-M2.7"];

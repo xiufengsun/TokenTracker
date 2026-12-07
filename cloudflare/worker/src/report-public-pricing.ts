@@ -64,6 +64,10 @@ function getModelPricing(model: string, source = "") {
   const lower = model.toLowerCase();
   if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
+  // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
+  // minimax-m2.5-free, Muse *-contributor-free). Exact PUBLIC_MODEL_PRICING hits
+  // above still win; this only blocks fuzzy/base-name inheritance (issue #744).
+  if (lower.endsWith("-free")) return ZERO_PRICING;
   if (lower.includes("cline-free/") || lower.includes("cline-pass/"))
     return ZERO_PRICING;
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
@@ -140,6 +144,8 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5"))
     return PUBLIC_MODEL_PRICING["gemini-2.5-pro"];
+  if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return PUBLIC_MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4")) return PUBLIC_MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return PUBLIC_MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed"))
     return PUBLIC_MODEL_PRICING["MiniMax-M2.7-highspeed"];

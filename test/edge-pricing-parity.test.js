@@ -188,6 +188,8 @@ test("canonical pricing block retains regression-prone entries and matcher order
     '"glm-5.3-flash"',
     '"deepseek-v4.1-flash"',
     '"deepseek-flash"',
+    '"MiniMax-M4"',
+    '"MiniMax-M3.1-Flash"',
     '"claude-haiku-5-5"',
     // #929: LiteLLM-only models promoted into curated + edge so cloud account
     // views price them; these entries must never silently disappear again.
@@ -254,6 +256,11 @@ test("canonical pricing block retains regression-prone entries and matcher order
   // and glm-5.3 must precede glm-5, or flash rows bill at 6.7x.
   order('lower.includes("glm-5.3-flash")', 'lower.includes("glm-5.3")');
   order('lower.includes("glm-5.3")', 'lower.includes("glm-5")');
+  // MiniMax-M3.1-Flash contains the minimax-m3 needle; M4 must also resolve
+  // before the bare m3 matcher.
+  order('lower.includes("minimax-m3.1-flash")', 'lower.includes("minimax-m3")');
+  order('lower.includes("minimax-m3-1-flash")', 'lower.includes("minimax-m3")');
+  order('lower.includes("minimax-m4")', 'lower.includes("minimax-m3")');
   // Fable 5.2 ($8/$40) must beat the broad fable matcher (Fable 5, $10/$50),
   // and the fast SKU must beat the 5.2 needle it starts with.
   order('/fable-5[.-]2-fast(?:$|[^0-9])/', '/fable-5[.-]2(?:$|[^0-9])/');
