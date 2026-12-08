@@ -140,3 +140,18 @@ test("curated fuzzy lists glm-5.4 before glm-5", () => {
   assert.ok(idxs["glm-5.4"] < idxs["glm-5"]);
   assert.equal(curated.fuzzy[idxs["glm-5.4"]].ref, "glm-5.4");
 });
+
+test("Droid-style dashed glm-5-4 id resolves to the official GLM-5.4 rate in every copy", () => {
+  for (const name of ["glm-5-4", "GLM-5-4", "zcode/glm-5-4"]) {
+    assert.deepEqual(rates(pricing.getModelPricing(name)), glm54, `local ${name}`);
+  }
+  for (const slug of EDGE_SLUGS) {
+    const { getModelPricing } = loadEdgePricing(slug);
+    assert.deepEqual(rates(getModelPricing("glm-5-4")), glm54, slug);
+    assert.deepEqual(rates(getModelPricing("glm-5")), glm5, slug);
+  }
+  const account = loadWorkerPricing("report-pricing.ts", "MODEL_PRICING");
+  const pub = loadWorkerPricing("report-public-pricing.ts", "PUBLIC_MODEL_PRICING");
+  assert.deepEqual(rates(account.getModelPricing("glm-5-4")), glm54);
+  assert.deepEqual(rates(pub.getModelPricing("glm-5-4")), glm54);
+});
