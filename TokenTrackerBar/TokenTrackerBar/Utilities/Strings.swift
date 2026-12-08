@@ -683,7 +683,7 @@ enum Strings {
 
     /// Pet bubble while an AI agent is blocked on the user.
     static var agentWaiting: String {
-        t("Claude is waiting for you 👋", "Claude 在等你回复 👋", "Claude 在等你回覆 👋", "Claude があなたを待っています 👋", "Claude가 답을 기다려요 👋")
+        t("Claude is waiting for you 👋", "Claude 在等你回复 👋", "Claude 在等你回覆 👋", "Claude があなたを待っています 👋", "Claude가 답을 기다려요 👋", "Claude t'attend 👋")
     }
 
     /// Pet bubble while an AI agent works: what kind of tool it is using (never its input).
@@ -691,19 +691,19 @@ enum Strings {
         let label: String
         switch tool {
         case nil:
-            label = t("Claude is thinking…", "Claude 正在思考…", "Claude 正在思考…", "Claude が考え中…", "Claude가 생각 중…")
+            label = t("Claude is thinking…", "Claude 正在思考…", "Claude 正在思考…", "Claude が考え中…", "Claude가 생각 중…", "Claude réfléchit…")
         case "Bash":
-            label = t("Running a command 💻", "正在运行命令 💻", "正在執行指令 💻", "コマンド実行中 💻", "명령 실행 중 💻")
+            label = t("Running a command 💻", "正在运行命令 💻", "正在執行指令 💻", "コマンド実行中 💻", "명령 실행 중 💻", "Exécution d'une commande 💻")
         case "Edit", "Write", "MultiEdit", "NotebookEdit":
-            label = t("Writing code ✍️", "正在写代码 ✍️", "正在寫程式 ✍️", "コードを書いています ✍️", "코드 작성 중 ✍️")
+            label = t("Writing code ✍️", "正在写代码 ✍️", "正在寫程式 ✍️", "コードを書いています ✍️", "코드 작성 중 ✍️", "Écriture de code ✍️")
         case "Read", "Grep", "Glob", "LS":
-            label = t("Reading files 📖", "正在阅读文件 📖", "正在閱讀檔案 📖", "ファイルを読んでいます 📖", "파일 읽는 중 📖")
+            label = t("Reading files 📖", "正在阅读文件 📖", "正在閱讀檔案 📖", "ファイルを読んでいます 📖", "파일 읽는 중 📖", "Lecture de fichiers 📖")
         case "WebFetch", "WebSearch":
-            label = t("Searching the web 🌐", "正在搜索网络 🌐", "正在搜尋網路 🌐", "ウェブ検索中 🌐", "웹 검색 중 🌐")
+            label = t("Searching the web 🌐", "正在搜索网络 🌐", "正在搜尋網路 🌐", "ウェブ検索中 🌐", "웹 검색 중 🌐", "Recherche sur le web 🌐")
         case "Task", "Agent":
-            label = t("Delegating to a sub-agent 🤝", "正在委派子代理 🤝", "正在委派子代理 🤝", "サブエージェントに委任中 🤝", "하위 에이전트에 위임 중 🤝")
+            label = t("Delegating to a sub-agent 🤝", "正在委派子代理 🤝", "正在委派子代理 🤝", "サブエージェントに委任中 🤝", "하위 에이전트에 위임 중 🤝", "Délégation à un sous-agent 🤝")
         default:
-            label = t("Using a tool 🔧", "正在使用工具 🔧", "正在使用工具 🔧", "ツールを使用中 🔧", "도구 사용 중 🔧")
+            label = t("Using a tool 🔧", "正在使用工具 🔧", "正在使用工具 🔧", "ツールを使用中 🔧", "도구 사용 중 🔧", "Utilisation d'un outil 🔧")
         }
         return sessions > 1 ? "×\(sessions) · \(label)" : label
     }
