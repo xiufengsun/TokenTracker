@@ -180,6 +180,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    Code-compatible GLM endpoints never match. Curate them here. ──
   // GLM-5.3: flagship keeps the 5.2 list rate; Flash is a distinct cheap SKU
   // (LiteLLM `zai/glm-5.3-flash`: $0.15/$0.50/$0.03 per MTok in/out/cache-read).
+  // GLM-5.4: official Z.ai API list price (https://docs.z.ai/guides/overview/pricing, USD), verified 2026-12-08 17:11 Asia/Singapore: input $1.4 / cached input $0.26 / output $4.4 per MTok; cached-input storage limited-time free. Same list rate as GLM-5.3, but must be matched before the broad glm-5 fallback ($1/$3.2/$0.2).
+  "glm-5.4": { input: 1.4, output: 4.4, cache_read: 0.26 },
   "glm-5.3": { input: 1.4, output: 4.4, cache_read: 0.26 },
   "glm-5.3-flash": { input: 0.15, output: 0.5, cache_read: 0.03 },
   "glm-5.2": { input: 1.4, output: 4.4, cache_read: 0.26 },
@@ -558,6 +560,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("glm-4.7-flash")) return MODEL_PRICING["glm-4.7-flash"];
   if (lower.includes("glm-4.7")) return MODEL_PRICING["glm-4.7"];
   if (lower.includes("glm-4.6")) return MODEL_PRICING["glm-4.6"];
+  if (lower.includes("glm-5.4")) return MODEL_PRICING["glm-5.4"];
   if (lower.includes("glm-5.3-flash")) return MODEL_PRICING["glm-5.3-flash"];
   if (lower.includes("glm-5.3")) return MODEL_PRICING["glm-5.3"];
   if (lower.includes("glm-5-turbo")) return MODEL_PRICING["glm-5-turbo"];

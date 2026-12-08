@@ -207,6 +207,7 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["glm-4.7-flash"];
   if (lower.includes("glm-4.7")) return PUBLIC_MODEL_PRICING["glm-4.7"];
   if (lower.includes("glm-4.6")) return PUBLIC_MODEL_PRICING["glm-4.6"];
+  if (lower.includes("glm-5.4")) return PUBLIC_MODEL_PRICING["glm-5.4"];
   if (lower.includes("glm-5.3-flash"))
     return PUBLIC_MODEL_PRICING["glm-5.3-flash"];
   if (lower.includes("glm-5.3")) return PUBLIC_MODEL_PRICING["glm-5.3"];
