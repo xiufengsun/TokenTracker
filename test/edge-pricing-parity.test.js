@@ -638,6 +638,11 @@ for (const name of [CANONICAL, ...MIRRORS]) {
         assert.equal(edgeCost(omo), localCost(omo), `${name}: OmO reasoning remains a subset`);
         const claude = { ...row, source: "claude", output_tokens: 10, reasoning_output_tokens: 10 };
         assert.equal(edgeCost(claude), localCost(claude), `${name}: Claude reasoning remains disjoint`);
+        for (const local of ["ollama", "mlx"]) {
+          const localRow = { ...row, source: local };
+          assert.equal(edgeCost(localRow), 0, `${name}: ${local} rows are never priced`);
+          assert.equal(localCost(localRow), 0, `local: ${local} rows are never priced`);
+        }
       }
     }
   });

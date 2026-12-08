@@ -964,6 +964,9 @@ function computeRowCost(row: GroupedRow): number {
   // WorkBuddy's auto-router logs model="auto"; price it as its default Hunyuan
   // model (hy3-preview-agent) so it isn't billed as Cursor's composer-1. Mirrors
   // normalizeWorkbuddyModel in src/lib/pricing/matcher.js.
+  // Local runtimes (Ollama, MLX) run on the user's machine: never priced per
+  // token. Mirrors the local-runtime rule in src/lib/pricing/matcher.js.
+  if (row.source === "ollama" || row.source === "mlx") return 0;
   const rawModel = String(row.model || "").trim();
   const unslothUnpriced =
     row.source === "unsloth" && /^(local|unpriced)\//i.test(rawModel);

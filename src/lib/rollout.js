@@ -15273,6 +15273,85 @@ async function parseUnslothIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Usage ledgers written by TokenTracker itself for runtimes that keep no
+// history: Ollama (proxy, src/lib/ollama-proxy.js -> ollama-usage.jsonl) and
+// MLX-LM (Python hook, src/lib/mlx-hook.js -> mlx-usage.jsonl).
+//
+// Append-only, one line per response: { at, model, input_tokens,
+// output_tokens, endpoint }. Cursor = byte offset + inode; a replaced or
+// truncated file restarts at 0.
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function parseUsageLedgerIncremental({ source, ledgerPath, cursors, queuePath, onProgress } = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const prior = cursors[source] && typeof cursors[source] === "object" ? cursors[source] : {};
+  let stat = null;
+  try {
+    stat = fssync.statSync(ledgerPath);
+  } catch (_e) {}
+  if (!stat) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  const sameFile = prior.inode === stat.ino && Number(prior.offset) <= stat.size;
+  const start = sameFile ? Number(prior.offset) || 0 : 0;
+  if (start >= stat.size) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+
+  const fd = fssync.openSync(ledgerPath, "r");
+  let text;
+  try {
+    const buffer = Buffer.alloc(stat.size - start);
+    fssync.readSync(fd, buffer, 0, buffer.length, start);
+    text = buffer.toString("utf8");
+  } finally {
+    fssync.closeSync(fd);
+  }
+  // Only consume complete lines; a line still being appended waits for next sync.
+  const lastNewline = text.lastIndexOf("\n");
+  if (lastNewline < 0) return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  const consumed = Buffer.byteLength(text.slice(0, lastNewline + 1), "utf8");
+  const lines = text.slice(0, lastNewline).split("\n");
+
+  // Work on a copy: if the queue write below fails, the live cursor state must
+  // not keep totals whose ledger lines will be read again on the next sync.
+  const hourlyState = normalizeHourlyState(cursors?.hourly ? structuredClone(cursors.hourly) : cursors?.hourly);
+  const touchedBuckets = new Set();
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+  for (let index = 0; index < lines.length; index++) {
+    recordsProcessed += 1;
+    let row = null;
+    try {
+      row = JSON.parse(lines[index]);
+    } catch (_e) {}
+    const totals = row ? normalizeLocalStudioTokens(row) : null;
+    const bucketStart = row && typeof row.at === "string" ? toUtcHalfHourStart(row.at) : null;
+    const model = row && typeof row.model === "string" ? row.model.trim() : "";
+    if (totals && bucketStart && model) {
+      addTotals(getHourlyBucket(hourlyState, source, model, bucketStart).totals, totals);
+      touchedBuckets.add(bucketKey(source, model, bucketStart));
+      eventsAggregated += 1;
+    }
+    if (cb) {
+      cb({ index: index + 1, total: lines.length, recordsProcessed, eventsAggregated, bucketsQueued: touchedBuckets.size });
+    }
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets });
+  const updatedAt = new Date().toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors[source] = { inode: stat.ino, offset: start + consumed, updatedAt };
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+
+function parseOllamaIncremental(options) {
+  return parseUsageLedgerIncremental({ ...options, source: "ollama" });
+}
+
+function parseMlxIncremental(options) {
+  return parseUsageLedgerIncremental({ ...options, source: "mlx" });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // AnythingLLM Desktop (Mintplex Labs)
 //
 // Data: SQLite at
@@ -27298,6 +27377,8 @@ module.exports = {
   readUnslothUsageRows,
   normalizeUnslothUsageRow,
   parseUnslothIncremental,
+  parseOllamaIncremental,
+  parseMlxIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmTimestamp,
   readAnythingllmUsageRows,
