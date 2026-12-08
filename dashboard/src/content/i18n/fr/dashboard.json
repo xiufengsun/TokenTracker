@@ -421,6 +421,8 @@
   "pet.state.multitask": "Multi-modèle",
   "pet.state.streak": "Série",
   "pet.state.celebrate": "Nouvelle utilisation",
+  "pet.state.agent_working": "Agent au travail",
+  "pet.state.agent_waiting": "En attente de toi",
   "pet.state.rest": "Repos",
   "pet.size.small": "Petit",
   "pet.size.medium": "Moyen",

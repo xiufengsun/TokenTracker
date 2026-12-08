@@ -422,6 +422,8 @@
   "pet.state.streak": "连续活跃",
   "pet.state.celebrate": "新增用量",
   "pet.state.rest": "休息",
+  "pet.state.agent_working": "代理工作中",
+  "pet.state.agent_waiting": "等你回复",
   "pet.size.small": "小",
   "pet.size.medium": "中",
   "pet.size.large": "大",
