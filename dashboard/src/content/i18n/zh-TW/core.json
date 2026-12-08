@@ -550,6 +550,7 @@
   "settings.appearance.language.japanese": "日語",
   "settings.appearance.language.korean": "韓語",
   "settings.appearance.language.german": "德語",
+  "settings.appearance.language.french": "法語",
   "settings.appearance.currency.label": "貨幣",
   "settings.appearance.currency.hint": "選擇用量成本的顯示幣種。",
   "settings.appearance.token_format.label": "Token 數字顯示",

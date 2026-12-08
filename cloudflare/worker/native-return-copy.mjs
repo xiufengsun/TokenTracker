@@ -12,7 +12,7 @@ function select(dictionary) {
   });
 }
 const messages = { en: select(english) };
-for (const locale of ["zh", "zh-TW", "ja", "ko", "de"]) {
+for (const locale of ["zh", "zh-TW", "ja", "ko", "de", "fr"]) {
   const read = name => JSON.parse(readFileSync(new URL(`i18n/${locale}/${name}.json`, content), "utf8"));
   messages[locale === "zh" ? "zh-CN" : locale] = select({ ...read("core"), ...read("dashboard") });
 }

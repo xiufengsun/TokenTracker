@@ -496,6 +496,7 @@
   "settings.appearance.language.japanese": "日本語",
   "settings.appearance.language.korean": "韓国語",
   "settings.appearance.language.german": "ドイツ語",
+  "settings.appearance.language.french": "フランス語",
   "settings.appearance.currency.label": "通貨",
   "settings.appearance.currency.hint": "使用コストの表示通貨を選択します。",
   "settings.appearance.token_format.label": "Token 数値表示",
