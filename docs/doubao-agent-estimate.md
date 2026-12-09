@@ -1,21 +1,25 @@
-# 豆包桌面端「工作任务」Agent 模式的用量估算
+# Doubao desktop "work-task" agent: estimated usage
 
-## 结论先说
+## TL;DR
 
-豆包桌面端不把 token 用量写到本地。模型返回的用量统计只用于界面展示和额度扣减，落不到任何能读的文件里。所以 TokenTracker 对这个来源给的是**估算值**，而且默认关闭，需要手动打开。
+The Doubao desktop app does not write token usage to disk. The usage numbers the
+app shows are rendered in the client and used for quota accounting; none of them
+reach a file that can be read afterwards. TokenTracker therefore treats this
+source as an **estimate**, and it is **opt-in** (`TOKENTRACKER_DOUBAO_ESTIMATE=1`).
 
-估算对象是豆包桌面端的工作任务 / Agent 模式（`agent_mode`），不是网页版聊天，也不是火山方舟 API。
+The source covers the desktop app's work-task / Agent mode (`agent_mode`). It
+does not cover the web chat, and it does not cover the Volcano Ark API.
 
-## 唯一能读到的数据：会话轨迹
+## The only readable input: session trajectories
 
-Agent 每次干活都会在下面这个路径留一份追加写入的对话记录：
+Every agent run appends to a transcript under:
 
 ```
 %LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace
-  \.sessions\<会话ID>\agents\<agent名>\system\trajectory.jsonl
+  \.sessions\<session-id>\agents\<agent-name>\system\trajectory.jsonl
 ```
 
-每行一条 JSON，只有三个角色：
+Each line is one JSON record with a role of `user`, `assistant` or `tool`:
 
 ```json
 {"role":"user","content":"..."}
@@ -23,102 +27,148 @@ Agent 每次干活都会在下面这个路径留一份追加写入的对话记�
 {"role":"tool","content":"...","tool_call_id":"..."}
 ```
 
-没有时间戳，没有 token 字段。这是估算的全部原料。
+There are no timestamps and no `usage` fields. That is the entire raw material.
 
-## 估算口径
+## Estimation model
 
-Agent 的每一轮工具调用都是一次完整的模型请求：系统提示、工具说明、到目前为止的全部对话（含工具输出）都会重新发一遍。所以：
+Each tool round-trip in Agent mode is a full model request: system prompt, tool
+schemas and the whole conversation so far (including tool output) are re-sent.
+So, per assistant record:
 
-- **输入** = 固定开销 + 到这一轮为止累计的对话内容，超过上下文窗口的部分按窗口上限截断
-- **输出** = 本条 assistant 文本 + 工具调用的函数名和参数
-- **字符换算**：中文按 1 字 ≈ 1 token，其它字符按 3.6 字符 ≈ 1 token
+- **input** = fixed overhead + the accumulated conversation up to that turn,
+  truncated at the context window
+- **output** = this assistant message plus its tool-call names and arguments
+- **token conversion** = 1 token per CJK character, 1 token per 3.6 characters
+  otherwise
 
-固定开销分两块：
+The fixed overhead has two parts:
 
-- **指令 + 工具 schema**：服务端拼装，落不到磁盘。桌面端安装包里只有给客户端执行的那几个工具留了说明片段，没有主提示词。这部分保留 8000 的保守底数。
-- **技能目录**：每装一个技能，运行时都会把「名字 + 约 100 字描述 + 位置」塞进系统提示，逐轮重发。这部分本地能读到，所以直接实测：内置技能读运行时 manifest 的 `skill_meta_list`，本地技能读各根目录下 `SKILL.md` 的 YAML 头。
+- **Instructions + tool schema**: assembled server-side and never written to
+  disk. The desktop bundle only contains the client-side tool blurbs (for
+  example the full `create_agent` description), not the main system prompt.
+  This part keeps a conservative floor of 8000 tokens.
+- **Skill catalog**: every installed skill contributes "name + ~100-character
+  description + location" to the system prompt on every request. This part is
+  readable locally, so it is measured: built-in skills come from
+  `skill_meta_list` in the runtime bundle manifest, user skills come from the
+  YAML front matter of each `SKILL.md` under the known skill roots.
 
-实测下来，这台机器技能目录约 2.9 万 token，加上 8000 底数，每轮固定开销约 3.7 万。技能装得越多，这个数越大，估算器每次同步会重新测。
+On a development machine with a large skill collection the catalog measured
+about 29k tokens, giving roughly 37k tokens of fixed overhead per request. The
+estimator re-measures the catalog on every sync, so the number follows what is
+actually installed.
 
-## 打开方式
+## Enabling it
 
 ```powershell
 $env:TOKENTRACKER_DOUBAO_ESTIMATE = "1"
 tokentracker sync
 ```
 
-其它可选变量：
+Optional variables:
 
-| 变量 | 作用 | 默认 |
+| Variable | Purpose | Default |
 | --- | --- | --- |
-| `TOKENTRACKER_DOUBAO_HOME` | 指定工作区根目录（换机器、换用户配置时用） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace` |
-| `TOKENTRACKER_DOUBAO_MODEL` | 写进队列的模型名 | `doubao-agent` |
-| `TOKENTRACKER_DOUBAO_SYSTEM_TOKENS` | 直接覆盖每轮固定开销，设了就不再算技能目录 | 不设 |
-| `TOKENTRACKER_DOUBAO_SKILL_CATALOG` | 设为 `0` 关掉技能目录实测，只留 8000 底数 | 开启 |
-| `TOKENTRACKER_DOUBAO_IMAGE_TOKENS` | 每张附图折多少 token | `1000` |
-| `TOKENTRACKER_DOUBAO_CONTEXT_LIMIT` | 上下文窗口上限，超过按上限算；`0` 关闭截断 | `256000` |
+| `TOKENTRACKER_DOUBAO_HOME` | Workspace root (another user profile, another machine) | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace` |
+| `TOKENTRACKER_DOUBAO_MODEL` | Model name written to the queue | `doubao-agent` |
+| `TOKENTRACKER_DOUBAO_SYSTEM_TOKENS` | Override the per-request fixed overhead; disables catalog measurement | unset |
+| `TOKENTRACKER_DOUBAO_SKILL_CATALOG` | `0` disables catalog measurement and keeps only the 8000 floor | on |
+| `TOKENTRACKER_DOUBAO_IMAGE_TOKENS` | Tokens per attached image | `1000` |
+| `TOKENTRACKER_DOUBAO_CONTEXT_LIMIT` | Context window cap; `0` disables truncation | `256000` |
 
-数据以 `source=doubao`、`model=doubao-agent` 写进 `queue.jsonl`，成本和账单数据没有关系，`total_cost_usd` 固定为 0。
+Rows are written with `source=doubao` and `model=doubao-agent`. They carry no
+billing relationship: `total_cost_usd` is always 0.
 
-## 增量与去重
+## Incrementality and de-duplication
 
-- 按字节记游标，只读文件新增的部分；没写完的最后一行留到下次再读。
-- 同一个会话只算一次 `conversation_count`，后续同步不再加。
-- 轨迹文件被运行时重写变短时，会从头扫但跳过已经算过的前缀，不会重复计数。
-- 游标按文件路径保存，最多保留 5000 个；被淘汰的旧会话如果再次出现，会从头再算一遍。
-- 只在手动同步和桌面端刷新里跑，5 分钟一次的后台轻量同步会跳过它，避免估算值频繁进出队列。
+- A byte cursor tracks how much of each transcript has been read; the trailing
+  partial line is left for the next run.
+- `conversation_count` counts a session once.
+- If a transcript shrinks (the runtime rewrote it), it is rescanned from the
+  start but the already-counted prefix is skipped, so nothing is double-billed.
+- Cursors are keyed by absolute path and capped at 5000 entries; an evicted
+  session that reappears is re-counted from scratch.
+- The parser runs on manual sync and on the desktop refresh loop, but is skipped
+  by the 5-minute lightweight background sync to keep estimates from churning
+  in and out of the queue.
 
-## 时间归属
+## Time attribution
 
-轨迹里没有时间戳，所以一次同步里新读到的若干轮对话，统一归到**文件最后写入时间**所在的那个半小时。边用边同步（比如每 5 分钟或每小时）时基本等于实时；一次性回填历史时，会集中到每个会话结束的那个时间点。
+Transcripts have no timestamps, so rounds discovered in one sync are attributed
+to the half-hour bucket of the **file's last write time**. With frequent syncs
+this is close to real time; a one-off backfill concentrates each session into
+the bucket where the session ended.
 
-桶的键是「来源 + 模型 + 半小时」，行里存的是那半小时的累计值，不是限量。多个会话如果在同一个半小时里结束，会合并成一行，所以行数少于会话数是正常的。同步越勤，桶随时间继续增加，没有上限。
+Buckets are keyed by source + model + half-hour and hold cumulative values for
+that window, not a limit. Several sessions ending in the same half-hour merge
+into one row, so there are fewer rows than sessions. Buckets keep growing over
+time; there is no cap.
 
-## 已知局限
+## Known limitations
 
-1. 不是账单数据。真实计费还包含缓存命中、工具调用服务端开销，这里对不上。
-2. 指令和工具 schema 仍是 8000 的底数，不是实测值；这是目前最大的单项误差。
-3. 推理 / 思考 token 不在轨迹里，完全没算，输出会偏低。
-4. 缓存命中没建模，全部按未缓存输入算，输入会偏高。
-5. 图片按每张 1000 token 估，没按实际分辨率算；附件文件不计。
-6. 只扫 `Default` 这一个配置目录。
-7. 时间只落到半小时，轨迹本身没有逐条时间戳。
-8. 技能目录按「全部已安装技能都会进提示」计算；如果某天运行时改成按需加载，这里会偏高。
-9. 超长会话按 256k 窗口截断；如果运行时实际是压缩摘要而不是截断，长会话的输入会偏高。
+1. Not billing data. Real invoices include cache hits and server-side tool
+   overhead that this cannot reproduce.
+2. The 8000-token instruction/schema floor is a constant, not a measurement;
+   it is the single largest error term.
+3. Reasoning / thinking tokens are not in the transcript and are not counted,
+   so output is understated.
+4. Cache hits are not modeled; everything is priced as uncached input, so input
+   is overstated.
+5. Images are estimated at 1000 tokens each regardless of resolution; attached
+   files are not counted at all.
+6. Only the `Default` profile directory is scanned.
+7. Time resolution is half an hour because the transcript has no per-record
+   timestamps.
+8. The catalog assumes every installed skill is injected into every prompt. If
+   the runtime ever switches to on-demand loading, this will overstate.
+9. Long sessions are truncated at a 256k window. If the runtime actually
+   compacts (summarizes) instead of truncating, long sessions are overstated.
 
-## 系统提示词到底能不能读到
+## Can the system prompt be read?
 
-能读到一部分，读不全：
+Partly, but not fully:
 
-- 桌面端安装目录 `Application\app\local_webcontents\extensions\ai-views\static\js\39371.js` 里有 Agent 工具的说明文本（例如 `create_agent` 的整段描述），这些是本地拼进请求的。
-- 但主提示词（身份、安全规则、协作流程）不在安装包里，是服务端下发的，本地任何日志、数据库、LevelDB 都没有落盘。安装包里还有一个 `base-*.tar.zst` 运行时包，解开只有 node / python / pwsh 这些执行环境，没有提示词。
+- The installed bundle at
+  `Application\app\local_webcontents\extensions\ai-views\static\js\39371.js`
+  contains the client-side tool descriptions that are assembled locally, such
+  as the full `create_agent` blurb.
+- The main prompt (identity, safety rules, collaboration protocol) is delivered
+  by the server. It is not in the bundle: logs, LevelDB, IndexedDB and the
+  `saman_*` stores contain no request bodies. The `base-*.tar.zst` runtime
+  bundle only ships node, python and pwsh; there is no prompt inside.
 
-所以「精确值」只能做到技能目录这一层：这部分占了固定开销的大头，而且是本地可测的。剩下的指令和工具 schema 只能保留底数，或者你用 `TOKENTRACKER_DOUBAO_SYSTEM_TOKENS` 按经验覆盖。
+So the best local accuracy is at the skill-catalog layer, which is the bulk of
+the fixed overhead and is measurable. The rest stays a documented floor, or can
+be overridden with `TOKENTRACKER_DOUBAO_SYSTEM_TOKENS`.
 
-## 验证
+## Verifying
 
 ```powershell
-# 看当前机器上有多少份轨迹、开关是否打开
+# How many transcripts exist on this machine, and is the switch on
 tokentracker status
 
-# 全量同步（开关打开时会顺带解析豆包轨迹）
+# Full sync (parses Doubao transcripts when the switch is on)
 tokentracker sync
 ```
 
-`status` 的 Sources 段会显示：
+`status` shows a line such as:
 
 ```
 - Doubao work-task agent: passive ESTIMATE (42 agent transcripts found, enabled, ~37.0k system tokens/request)
 ```
 
-## 为什么不做“真数”
+## Why not real numbers
 
-写这个解析器之前把这些地方都翻过一遍，全都没有 token 明细：
+Before writing the parser these locations were checked and none carry token
+detail:
 
-- `User Data\sdk_storage\log\saman_*.log`、`agent_infra_*.log`：只有事件和路径，没有请求体或用量。
-- `User Data\Tea\tea.db`：埋点数据库，没有 token 字段。
-- `User Data\Default\IndexedDB\chrome_doubao-chat_*`：会话元数据，没有用量。
-- `saman_shell_db_storage`、`saman_shell_persistent_storage_v1`：应用配置和缓存，没有用量。
-- `trajectory.jsonl`：完整对话，但没有时间戳和用量。
+- `User Data\sdk_storage\log\saman_*.log`, `agent_infra_*.log`: events and
+  paths only, no request bodies or usage.
+- `User Data\Tea\tea.db`: telemetry database, no token fields.
+- `User Data\Default\IndexedDB\chrome_doubao-chat_*`: chat metadata, no usage.
+- `saman_shell_db_storage`, `saman_shell_persistent_storage_v1`: app config and
+  caches, no usage.
+- `trajectory.jsonl`: full conversation, no timestamps and no usage.
 
-要拿真数只能抓包或改客户端，这两条都不适合做成常驻功能。
+Real numbers would require packet capture or patching the client, neither of
+which belongs in a passive reader.
