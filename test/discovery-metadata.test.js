@@ -45,6 +45,12 @@ const README_EXPECTATIONS = [
     /레이트 제한 추적.*✅ 18개 프로바이더/,
   ],
   [
+    "README.fr.md",
+    () => new RegExp(`${TOOL_COUNT} outils de code IA`),
+    () => new RegExp(`\\|\\s+\\*\\*Outils IA pris en charge\\*\\*\\s+\\|\\s+\\*\\*${TOOL_COUNT}\\*\\*`),
+    /Suivi des limites d'utilisation.*✅ 18 fournisseurs/,
+  ],
+  [
     "README.de.md",
     () => new RegExp(`${TOOL_COUNT} KI-Coding-Tools`),
     () => new RegExp(`\\|\\s+\\*\\*Unterstützte KI-Tools\\*\\*\\s+\\|\\s+\\*\\*${TOOL_COUNT}\\*\\*`),
