@@ -1319,3 +1319,200 @@ for (const timestamp of [undefined, "invalid-date"]) {
     assert.equal((await parse()).eventsAggregated, 0);
   });
 }
+
+// ── #1242: unreadable Qoder JSONL must not zero previously recorded usage ──
+function latestQoderTokens(queuePath, source = "qoder") {
+  const latest = new Map();
+  for (const row of queueRows(queuePath)) {
+    if (row.source !== source) continue;
+    latest.set(`${row.model}|${row.hour_start}`, row);
+  }
+  return [...latest.values()].reduce((s, r) => s + (r.total_tokens || 0), 0);
+}
+
+// Simulate macOS EPERM/EACCES on selected paths by wrapping the shared fs
+// modules (rollout.js holds the same module objects). Works on Windows and as
+// root, where chmod 000 does not make a file unreadable.
+function denyAccess(t, deniedPaths, code = "EPERM") {
+  const fsp = require("node:fs/promises");
+  const denied = new Set(deniedPaths);
+  const fail = (p) => Object.assign(new Error(`${code}: operation not permitted, '${p}'`), { code, path: p });
+  const orig = {
+    readFile: fsp.readFile,
+    stat: fsp.stat,
+    readdir: fsp.readdir,
+    readFileSync: fs.readFileSync,
+  };
+  fsp.readFile = async (p, ...rest) => { if (denied.has(p)) throw fail(p); return orig.readFile(p, ...rest); };
+  fsp.stat = async (p, ...rest) => { if (denied.has(p)) throw fail(p); return orig.stat(p, ...rest); };
+  fsp.readdir = async (p, ...rest) => { if (denied.has(p)) throw fail(p); return orig.readdir(p, ...rest); };
+  fs.readFileSync = (p, ...rest) => { if (denied.has(p)) throw fail(p); return orig.readFileSync(p, ...rest); };
+  const restore = () => {
+    fsp.readFile = orig.readFile;
+    fsp.stat = orig.stat;
+    fsp.readdir = orig.readdir;
+    fs.readFileSync = orig.readFileSync;
+  };
+  t.after(restore);
+  return restore;
+}
+
+test("#1242 unreadable session files keep previously recorded Qoder usage", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const file = path.join(tmp, "proj", "sess1.jsonl");
+  writeJsonl(file, [
+    qRec({ input_tokens: 100, output_tokens: 20 }, { id: "a" }),
+    qRec({ input_tokens: 50, output_tokens: 10 }, { id: "b", ts: "2026-09-10T08:05:00.000Z" }),
+  ]);
+  const cursors = {};
+  await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 180);
+  const stateBefore = JSON.stringify(cursors.qoderNew.messages);
+  const queueBefore = fs.readFileSync(queuePath, "utf8");
+
+  denyAccess(t, [file]);
+  const second = await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(second.unreadableFiles, 1);
+  assert.equal(second.unreadableCode, "EPERM");
+  assert.equal(JSON.stringify(cursors.qoderNew.messages), stateBefore, "cursor message state must be preserved");
+  assert.equal(fs.readFileSync(queuePath, "utf8"), queueBefore, "no retraction rows may be queued");
+  assert.equal(latestQoderTokens(queuePath), 180);
+});
+
+test("#1242 partial scan neither retracts unreadable rows nor admits new ones", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  const locked = path.join(tmp, "proj", "locked.jsonl");
+  const readable = path.join(tmp, "proj", "readable.jsonl");
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  writeJsonl(locked, [qRec({ input_tokens: 100, output_tokens: 0 }, { id: "a", sessionId: "s-locked" })]);
+  writeJsonl(readable, [qRec({ input_tokens: 10, output_tokens: 0 }, { id: "b", sessionId: "s-readable" })]);
+  const cursors = {};
+  await parseQoderNewIncremental({ sessionFiles: [locked, readable], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 110);
+
+  const restoreLocked = denyAccess(t, [locked]);
+  writeJsonl(readable, [
+    qRec({ input_tokens: 10, output_tokens: 0 }, { id: "b", sessionId: "s-readable" }),
+    qRec({ input_tokens: 7, output_tokens: 0 }, { id: "c", sessionId: "s-readable", ts: "2026-09-10T09:00:00.000Z" }),
+  ]);
+  const res = await parseQoderNewIncremental({ sessionFiles: [locked, readable], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(res.unreadableFiles, 1);
+  assert.ok(cursors.qoderNew.messages["jsonl:s-locked|a"], "unreadable file's message kept");
+  assert.equal(cursors.qoderNew.messages["jsonl:s-readable|c"], undefined, "new rows wait for a complete scan");
+  assert.equal(latestQoderTokens(queuePath), 110);
+
+  restoreLocked();
+  const recovered = await parseQoderNewIncremental({ sessionFiles: [locked, readable], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(recovered.unreadableFiles, 0);
+  assert.ok(cursors.qoderNew.messages["jsonl:s-readable|c"], "complete scan admits the deferred row");
+  assert.equal(latestQoderTokens(queuePath), 117);
+});
+
+test("#1242 a no-id row whose line shifts during a partial scan is not counted twice", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  const locked = path.join(tmp, "proj", "locked.jsonl");
+  const readable = path.join(tmp, "proj", "readable.jsonl");
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const noId = (ts) => ({
+    type: "assistant", timestamp: ts, sessionId: "s-noid", cwd: "/tmp/proj",
+    message: { role: "assistant", model: "qfmodel", usage: { input_tokens: 100, output_tokens: 0 } },
+  });
+  writeJsonl(locked, [qRec({ input_tokens: 5, output_tokens: 0 }, { id: "l", sessionId: "s-locked" })]);
+  writeJsonl(readable, [noId("2026-09-10T08:00:00.000Z")]);
+  const cursors = {};
+  await parseQoderNewIncremental({ sessionFiles: [locked, readable], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 105);
+
+  denyAccess(t, [locked]);
+  // Prepend an unrelated record so the no-id row moves from line 0 to line 1.
+  writeJsonl(readable, [
+    { type: "user", timestamp: "2026-09-10T07:59:00.000Z", sessionId: "s-noid", message: { role: "user" } },
+    noId("2026-09-10T08:00:00.000Z"),
+  ]);
+  await parseQoderNewIncremental({ sessionFiles: [locked, readable], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 105, "shifted no-id row must not be booked again");
+});
+
+test("#1242 an unreadable projects root is reported instead of looking empty", async (t) => {
+  const tmp = tempDir();
+  const root = path.join(tmp, "projects");
+  fs.mkdirSync(path.join(root, "proj"), { recursive: true });
+  fs.writeFileSync(path.join(root, "proj", "s.jsonl"), "{}\n");
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  denyAccess(t, [root]);
+  const unreadable = [];
+  const files = await listQoderNewSessionFiles(root, { unreadable });
+  assert.deepEqual(files, []);
+  assert.equal(unreadable.length, 1);
+  assert.equal(unreadable[0].code, "EPERM");
+
+  const missing = [];
+  assert.deepEqual(await listQoderNewSessionFiles(path.join(tmp, "does-not-exist"), { unreadable: missing }), []);
+  assert.equal(missing.length, 0, "an absent directory is not an unreadable one");
+});
+
+test("#1242 a genuinely deleted session file still retracts its usage", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const keep = path.join(tmp, "proj", "keep.jsonl");
+  const gone = path.join(tmp, "proj", "gone.jsonl");
+  writeJsonl(keep, [qRec({ input_tokens: 10, output_tokens: 0 }, { id: "k", sessionId: "s-keep" })]);
+  writeJsonl(gone, [qRec({ input_tokens: 100, output_tokens: 0 }, { id: "g", sessionId: "s-gone" })]);
+  const cursors = {};
+  await parseQoderNewIncremental({ sessionFiles: [keep, gone], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 110);
+  fs.rmSync(gone);
+  const res = await parseQoderNewIncremental({ sessionFiles: [keep, gone], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(res.unreadableFiles, 0, "ENOENT is a deletion, not an unreadable file");
+  assert.equal(cursors.qoderNew.messages["jsonl:s-gone|g"], undefined);
+  assert.equal(latestQoderTokens(queuePath), 10);
+});
+
+test("#1242 a partial scan migrates legacy namespaced keys instead of blocking migration", async (t) => {
+  const { ensureNamespacedCursors, ensureFlatCursor } = require("../src/lib/install-resolver");
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const file = path.join(tmp, "proj", "sess1.jsonl");
+  writeJsonl(file, [qRec({ input_tokens: 100, output_tokens: 0 }, { id: "m" })]);
+  const cursors = {};
+  await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 100);
+  // Simulate a pre-#549 cursor parked under install namespaces.
+  cursors.qoder = cursors.qoderNew;
+  delete cursors.qoderNew;
+  ensureNamespacedCursors(cursors, "qoder");
+
+  const restore = denyAccess(t, [file]);
+  await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.ok(cursors.qoderNew?.messages?.["jsonl:sess-1|m"], "legacy namespaced key migrated, not replaced by an empty namespace");
+  assert.equal(latestQoderTokens(queuePath), 100);
+
+  // Access returns: the complete scan sees the migrated key and books nothing again.
+  restore();
+  ensureFlatCursor(cursors, "qoder", {}, "native");
+  await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
+  assert.equal(latestQoderTokens(queuePath), 100, "recovery scan must not double-count migrated legacy usage");
+});

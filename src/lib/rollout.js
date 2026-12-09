@@ -7128,6 +7128,18 @@ async function parseQoderDbIncremental({
 // cursor namespaces (qoder vs qoderNew) via disjoint messageKey prefixes
 // (row: vs jsonl:) but upload under the same source="qoder".
 
+// existsSync() cannot tell a missing path from one that exists but cannot be
+// accessed. Callers that must not silently drop a WSL root use this instead.
+function probePathAccess(p, statSync = fssync.statSync) {
+  try {
+    statSync(p);
+    return { exists: true, unreadable: false, code: null };
+  } catch (e) {
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return { exists: false, unreadable: false, code: e.code };
+    return { exists: true, unreadable: true, code: e?.code || null };
+  }
+}
+
 function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {} } = {}) {
   const override = typeof env.QODER_PROJECTS_DIR === "string" && env.QODER_PROJECTS_DIR.trim()
     ? path.resolve(env.QODER_PROJECTS_DIR.trim())
@@ -7141,7 +7153,11 @@ function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platf
     const wslRoot = wsl.shouldProbeWsl(env) ? discoverWslHome(".qoder", { ...deps, env }) : null;
     if (wslRoot) {
       const wslProjects = path.join(wslRoot, "projects");
-      if ((deps.existsSync || fssync.existsSync)(wslProjects)) return wslProjects;
+      const probe = probePathAccess(wslProjects, deps.statSync);
+      // An existing-but-unreadable WSL root is still the root: returning it
+      // lets the listing report it as partial instead of falling back to the
+      // native root and retracting WSL-only history (#1242).
+      if (probe.exists) return wslProjects;
     }
   }
   return path.join(home, ".qoder", "projects");
@@ -7163,17 +7179,42 @@ function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, pla
     const wslRoot = wsl.shouldProbeWsl(env) ? discoverWslHome(".qoder-cn", { ...deps, env }) : null;
     if (wslRoot) {
       const wslProjects = path.join(wslRoot, "projects");
-      if ((deps.existsSync || fssync.existsSync)(wslProjects)) return wslProjects;
+      const probe = probePathAccess(wslProjects, deps.statSync);
+      if (probe.exists) return wslProjects;
     }
   }
   return path.join(home, ".qoder-cn", "projects");
 }
 
-async function listQoderNewSessionFiles(projectsDir) {
+async function listQoderNewSessionFiles(projectsDir, { unreadable = null } = {}) {
   const out = [];
-  if (!projectsDir || !fssync.existsSync(projectsDir)) return out;
+  // existsSync() is also false when the directory exists but cannot be
+  // accessed, so probe with stat to tell "absent" from "unreadable" (#1242).
+  if (!projectsDir) return out;
+  try {
+    await fs.stat(projectsDir);
+  } catch (e) {
+    if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR" && Array.isArray(unreadable)) {
+      unreadable.push({ path: projectsDir, code: e?.code || null });
+    }
+    return out;
+  }
   async function walk(dir) {
-    const entries = await safeReadDir(dir);
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      // A directory that vanished between checks is simply gone; any other
+      // failure (EPERM/EACCES from macOS privacy controls, EIO) means the
+      // listing is partial, so callers must not treat it as a full snapshot.
+      // readdir({ withFileTypes: true }) can also reject with ENOENT when a
+      // single entry disappears while Node lstats it, so only an ENOENT whose
+      // path is this directory itself counts as "directory deleted".
+      const dirGone = (e?.code === "ENOENT" || e?.code === "ENOTDIR")
+        && (typeof e?.path !== "string" || path.resolve(e.path) === path.resolve(dir));
+      if (!dirGone && Array.isArray(unreadable)) unreadable.push({ path: dir, code: e?.code || null });
+      return;
+    }
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
@@ -7226,13 +7267,14 @@ function qoderRuntimeSessionId(record) {
 // Assistant rows that only say "auto" inherit the latest config at or before
 // their timestamp (#1092). A later config in the same session must not rewrite
 // earlier turns, and a session that really selected Auto stays "auto".
-function collectQoderRuntimeModels(files) {
+function collectQoderRuntimeModels(files, unreadable = null) {
   const bySession = new Map();
   for (const filePath of files) {
     let raw;
     try {
       raw = fssync.readFileSync(filePath, "utf8");
-    } catch (_e) {
+    } catch (e) {
+      if (e?.code !== "ENOENT" && Array.isArray(unreadable)) unreadable.push({ path: filePath, code: e?.code || null });
       continue;
     }
     const lines = raw.split("\n");
@@ -7398,6 +7440,43 @@ function qoderRowCountsAsUsage(totals) {
   return (totals?.total_tokens || 0) > 0 || (totals?.conversation_count || 0) > 0;
 }
 
+// Legacy JSONL keys can sit either at the top level of the legacy cursor or,
+// on multi-install Windows setups, inside its `native` / `wsl` install
+// namespaces. Collect every container that may hold them (#1242).
+function legacyQoderCursorContainers(legacyCursor) {
+  if (!legacyCursor || typeof legacyCursor !== "object") return [];
+  const out = [legacyCursor];
+  for (const key of ["native", "wsl"]) {
+    const ns = legacyCursor[key];
+    if (ns && typeof ns === "object") out.push(ns);
+  }
+  return out;
+}
+
+function migrateLegacyQoderJsonlKeys(cursors, legacyName, newName) {
+  if (!cursors?.[legacyName]) return;
+  // Merge legacy JSONL keys the new namespace does not have yet; on a
+  // collision the new namespace's entry wins.
+  const existing = cursors?.[newName] && typeof cursors[newName] === "object"
+    ? normalizeQoderState(cursors[newName])
+    : null;
+  const migrated = {};
+  for (const container of legacyQoderCursorContainers(cursors[legacyName])) {
+    const state = normalizeQoderState(container);
+    for (const [k, v] of Object.entries(state.messages)) {
+      if (!k.startsWith("jsonl:")) continue;
+      if (!(k in migrated)) migrated[k] = v;
+      delete state.messages[k];
+    }
+  }
+  if (Object.keys(migrated).length > 0) {
+    cursors[newName] = {
+      messages: { ...migrated, ...(existing ? existing.messages : {}) },
+      updatedAt: (existing && existing.updatedAt) || new Date().toISOString(),
+    };
+  }
+}
+
 async function parseQoderNewIncremental({
   sessionFiles,
   cursors,
@@ -7407,36 +7486,18 @@ async function parseQoderNewIncremental({
   sourceKey = "qoder",
   cursorKey = "qoderNew",
   publicRepoResolver,
+  listingUnreadable = null,
 } = {}) {
   await ensureDir(path.dirname(queuePath));
   const files = Array.isArray(sessionFiles) ? sessionFiles : [];
   // One-time migration: pre-#549 stored JSONL keys under the legacy "qoder"
   // cursor (same namespace as SQLite). Move them to the new isolated namespace
   // so history is not double-counted and legacy multi-install state is preserved.
-  if (cursorKey === "qoderNew" && cursors?.qoder && !cursors?.qoderNew) {
-    const legacy = normalizeQoderState(cursors.qoder);
-    const jsonlEntries = Object.entries(legacy.messages).filter(([k]) => k.startsWith("jsonl:"));
-    if (jsonlEntries.length > 0) {
-      const migrated = {};
-      for (const [k, v] of jsonlEntries) {
-        migrated[k] = v;
-        delete legacy.messages[k];
-      }
-      cursors.qoderNew = { messages: migrated, updatedAt: legacy.updatedAt || new Date().toISOString() };
-    }
-  }
-  if (cursorKey === "qoderCnNew" && cursors?.["qoder-cn"] && !cursors?.["qoderCnNew"]) {
-    const legacy = normalizeQoderState(cursors["qoder-cn"]);
-    const jsonlEntries = Object.entries(legacy.messages).filter(([k]) => k.startsWith("jsonl:"));
-    if (jsonlEntries.length > 0) {
-      const migrated = {};
-      for (const [k, v] of jsonlEntries) {
-        migrated[k] = v;
-        delete legacy.messages[k];
-      }
-      cursors["qoderCnNew"] = { messages: migrated, updatedAt: legacy.updatedAt || new Date().toISOString() };
-    }
-  }
+  if (cursorKey === "qoderNew") migrateLegacyQoderJsonlKeys(cursors, "qoder", "qoderNew");
+  if (cursorKey === "qoderCnNew") migrateLegacyQoderJsonlKeys(cursors, "qoder-cn", "qoderCnNew");
+  const hadCursorNamespace = Boolean(
+    cursors?.[cursorKey] && typeof cursors[cursorKey] === "object",
+  );
   const hourlyState = normalizeHourlyState(cursors?.hourly);
   const qoderState = normalizeQoderState(cursors?.[cursorKey]);
   const projectEnabled = typeof projectQueuePath === "string" && projectQueuePath.length > 0;
@@ -7446,7 +7507,12 @@ async function parseQoderNewIncremental({
   const publicRepoCache = projectEnabled ? new Map() : null;
   const touchedBuckets = new Set();
   const cb = typeof onProgress === "function" ? onProgress : null;
-  const runtimeModels = collectQoderRuntimeModels(files);
+  // Files/directories that exist but could not be read (e.g. EPERM from the
+  // macOS provenance sandbox on the embedded Node, #1242). When non-empty the
+  // scan below is partial: previously recorded messages missing from it were
+  // not deleted, they were unreadable, so they must be kept as-is.
+  const unreadableFiles = Array.isArray(listingUnreadable) ? [...listingUnreadable] : [];
+  const runtimeModels = collectQoderRuntimeModels(files, unreadableFiles);
 
   // Build current snapshot from all JSONL files
   const currentByKey = new Map();
@@ -7456,7 +7522,8 @@ async function parseQoderNewIncremental({
     let raw;
     try {
       raw = await fs.readFile(filePath, "utf8");
-    } catch (_e) {
+    } catch (e) {
+      if (e?.code !== "ENOENT") unreadableFiles.push({ path: filePath, code: e?.code || null });
       continue;
     }
     // Separator-agnostic: WSL installs are walked over \\wsl$ UNC paths where
@@ -7572,9 +7639,16 @@ async function parseQoderNewIncremental({
   let messagesProcessed = currentByKey.size;
   let eventsAggregated = 0;
 
+  // A partial scan cannot tell "deleted" from "unreadable", and a missing
+  // runtime-config in an unreadable file could re-attribute "auto" rows, so
+  // keep every previously recorded message untouched, and do not admit new
+  // keys either (see below) (#1242).
+  const snapshotIncomplete = unreadableFiles.length > 0;
+
   // Subtract contributions that disappeared or changed
   for (const [key, prev] of Object.entries(qoderState.messages)) {
     if (!key.startsWith("jsonl:")) continue;
+    if (snapshotIncomplete) continue;
     const cur = currentByKey.get(key);
     const unchanged = cur
       && totalsKey(prev.totals) === totalsKey(cur.totals)
@@ -7622,9 +7696,13 @@ async function parseQoderNewIncremental({
     }
   }
 
-  // Add brand-new keys
+  // Add brand-new keys. Not during a partial scan: a record without ids is
+  // keyed by file path + line number, so inserting a line above it (or a
+  // legacy key stored without the line suffix) yields a new key for an
+  // already-counted row, and admitting it would double-count (#1242).
   for (const [key, cur] of currentByKey.entries()) {
     if (qoderState.messages[key]) continue;
+    if (snapshotIncomplete) break;
     if (qoderRowCountsAsUsage(cur.totals)) {
       const bucket = getHourlyBucket(hourlyState, sourceKey, cur.model, cur.bucketStart);
       addTotals(bucket.totals, cur.totals);
@@ -7657,12 +7735,30 @@ async function parseQoderNewIncremental({
   hourlyState.updatedAt = updatedAt;
   qoderState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
-  cursors[cursorKey] = qoderState;
-  if (projectState) {
+  // A partial scan that recorded nothing must not create an empty cursor
+  // namespace: legacy JSONL keys parked under an install namespace
+  // (qoder.native / qoder.wsl) would then never migrate, and once flattened
+  // the same rows would be booked again (#1242).
+  const skipEmptyNamespace = snapshotIncomplete
+    && !hadCursorNamespace
+    && Object.keys(qoderState.messages).length === 0;
+  if (!skipEmptyNamespace) cursors[cursorKey] = qoderState;
+  // Same for project metadata: while reading rows, project resolution records
+  // each project's status, and an unreadable .git/config reads as "blocked",
+  // which schedules a purge of that project's rows. A partial scan keeps the
+  // previously recorded project attribution, so it must not publish that.
+  if (projectState && !snapshotIncomplete) {
     projectState.updatedAt = updatedAt;
     cursors.projectHourly = projectState;
   }
-  return { messagesProcessed, eventsAggregated, bucketsQueued, projectBucketsQueued };
+  return {
+    messagesProcessed,
+    eventsAggregated,
+    bucketsQueued,
+    projectBucketsQueued,
+    unreadableFiles: new Set(unreadableFiles.map((u) => u.path)).size,
+    unreadableCode: unreadableFiles[0]?.code || null,
+  };
 }
 
 // ── Claude Science (Anthropic's local research workbench, issue #246) ──
