@@ -1516,3 +1516,148 @@ test("#1242 a partial scan migrates legacy namespaced keys instead of blocking m
   await parseQoderNewIncremental({ sessionFiles: [file], cursors, queuePath, sourceKey: "qoder", cursorKey: "qoderNew" });
   assert.equal(latestQoderTokens(queuePath), 100, "recovery scan must not double-count migrated legacy usage");
 });
+
+function qoderSyncFixture(t) {
+  const home = tempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const trackerDir = path.join(home, "tracker");
+  const savedEnv = process.env;
+  process.env = {
+    PATH: savedEnv.PATH,
+    SystemRoot: savedEnv.SystemRoot,
+    HOME: home, USERPROFILE: home,
+    APPDATA: path.join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(home, "AppData", "Local"),
+    TOKENTRACKER_WSL_MODE: "native-only",
+    QODER_DB_PATH: path.join(home, "qoder.db"),
+    QODER_CN_DB_PATH: path.join(home, "qoder-cn.db"),
+  };
+  t.after(() => { process.env = savedEnv; });
+  t.mock.method(os, "homedir", () => home);
+  const { cmdSync } = require("../src/commands/sync");
+  const sync = (args = []) => cmdSync(["--auto", ...args], {
+    home, trackerDataDir: trackerDir, scanSources: ["qoder", "qoder-cn"],
+  });
+  return { home, trackerDir, sync };
+}
+
+test("#1242 full sync preserves both sources' project history through a Git config access failure", async (t) => {
+  const { home, trackerDir, sync } = qoderSyncFixture(t);
+  const repo = path.join(home, "repo");
+  const config = path.join(repo, ".git", "config");
+  const intlFile = path.join(home, ".qoder", "projects", "intl.jsonl");
+  const cnFile = path.join(home, ".qoder-cn", "projects", "cn.jsonl");
+  const queue = path.join(trackerDir, "project.queue.jsonl");
+  const projectKey = "fixture/shared";
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, '[remote "origin"]\nurl = https://example.com/fixture/shared.git\n');
+  writeJsonl(intlFile, [{ ...qRec({ input_tokens: 100 }), cwd: repo }]);
+  writeJsonl(cnFile, [{ ...qRec({ input_tokens: 10 }), cwd: repo }]);
+  await sync();
+  const rows = queueRows(queue);
+  assert.deepEqual(rows.map(r => [r.source, r.total_tokens]), [["qoder", 100], ["qoder-cn", 10]]);
+
+  const restore = denyAccess(t, [intlFile]);
+  const fsp = require("node:fs/promises");
+  for (const method of ["readFile", "stat"]) {
+    const original = fsp[method];
+    const mock = t.mock.method(fsp, method, async (p, ...args) => {
+      if (p === config) throw Object.assign(new Error("config access denied"), { code: "EPERM", path: p });
+      return original(p, ...args);
+    });
+    await sync();
+    assert.ok(mock.mock.calls.some(call => call.arguments[0] === config));
+    mock.mock.restore();
+    const state = JSON.parse(fs.readFileSync(path.join(trackerDir, "cursors.json"), "utf8"));
+    const project = state.projectHourly.projects[projectKey];
+    assert.equal(project.status, "public_verified");
+    assert.equal(project.purge_pending, false);
+    assert.equal(state.qoderCnNew.messages["jsonl:sess-1|m1"].projectKey, projectKey);
+    for (const row of rows) {
+      const bucket = state.projectHourly.buckets[[projectKey, row.source, row.hour_start].join("|")];
+      assert.equal(bucket.totals.total_tokens, row.total_tokens);
+    }
+    assert.deepEqual(queueRows(queue), rows);
+  }
+  restore();
+  await sync();
+  assert.deepEqual(queueRows(queue), rows);
+
+  fs.writeFileSync(config, "[core]\n");
+  await sync();
+  const state = JSON.parse(fs.readFileSync(path.join(trackerDir, "cursors.json"), "utf8"));
+  assert.equal(state.projectHourly.projects[projectKey].status, "blocked");
+  assert.deepEqual(queueRows(queue), [], "a confirmed missing remote still purges the project");
+});
+
+for (const [providerDir, resolveProjects] of [
+  [".qoder", resolveQoderProjectsDir],
+  [".qoder-cn", resolveQoderCnProjectsDir],
+]) {
+  test(`#1242 WSL discovery retains an inaccessible ${providerDir} home ahead of readable native sessions`, async (t) => {
+    const home = tempDir();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const nativeProjects = path.join(home, providerDir, "projects");
+    const nativeFile = path.join(nativeProjects, "native.jsonl");
+    writeJsonl(nativeFile, [qRec({ input_tokens: 10 })]);
+    const wslHome = `\\\\wsl$\\Fixture\\home\\user\\${providerDir}`;
+    const projects = path.join(wslHome, "projects");
+    let homeError = "EPERM";
+    const deps = {
+      runWsl: args => args[0] === "-l" ? "* Fixture Running 2" : "user",
+      existsSync: () => false, // Both missing and denied UNC paths look absent to existsSync.
+      statSync(p) {
+        throw Object.assign(new Error("WSL stat"), { code: p === wslHome ? homeError : "ENOENT", path: p });
+      },
+    };
+    denyAccess(t, [projects]);
+    const resolve = () => resolveProjects({ home, env: {}, platform: "win32", deps });
+    assert.equal(resolve(), projects);
+    const unreadable = [];
+    assert.deepEqual(await listQoderNewSessionFiles(resolve(), { unreadable }), []);
+    assert.deepEqual(unreadable, [{ path: projects, code: "EPERM" }]);
+    homeError = "ENOENT";
+    assert.equal(resolve(), nativeProjects);
+    assert.deepEqual(await listQoderNewSessionFiles(resolve()), [nativeFile]);
+  });
+}
+
+test("#1242 sync migrates each edition's WSL JSONL cursor before the native DB flattens it", async (t) => {
+  const { home, trackerDir, sync } = qoderSyncFixture(t);
+  const { openCursorStore } = require("../src/lib/cursor-store");
+  const { runSql } = require("./helpers/sqlite-write");
+  const queue = path.join(trackerDir, "queue.jsonl");
+  const openStore = () => openCursorStore({ trackerDir, forceV2: true });
+  for (const [source, cursorKey, db] of [
+    ["qoder", "qoderNew", process.env.QODER_DB_PATH],
+    ["qoder-cn", "qoderCnNew", process.env.QODER_CN_DB_PATH],
+  ]) {
+    runSql(db, `
+      CREATE TABLE chat_message (id, session_id, request_id, token_info, model_info, gmt_create, role);
+      CREATE TABLE chat_record (request_id, extra);
+      CREATE TABLE chat_session (session_id, preferred_model_info, project_uri, project_name);
+    `);
+    const projects = path.join(home, "." + source, "projects");
+    const file = path.join(projects, "previous.jsonl");
+    writeJsonl(file, [{ ...qRec({ input_tokens: 100 }), cwd: home }]);
+    const scopedSync = () => sync(["--from-notify", "--source", source]);
+    await scopedSync();
+    const store = await openStore();
+    const cursors = store.cursors;
+    const previous = cursors[cursorKey];
+    cursors[source] = { native: { messages: {} }, wsl: previous };
+    delete cursors[cursorKey];
+    await store.commit(cursors);
+
+    const restore = denyAccess(t, [projects]);
+    await scopedSync();
+    restore();
+    const migrated = (await openStore()).cursors;
+    assert.deepEqual(migrated[cursorKey]?.messages, previous.messages);
+    assert.deepEqual(migrated[source].messages, {});
+    assert.equal(migrated[source].wsl, undefined);
+    await scopedSync();
+    await scopedSync();
+    assert.equal(latestQoderTokens(queue, source), 100);
+  }
+});
