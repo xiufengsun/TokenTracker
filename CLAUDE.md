@@ -36,6 +36,7 @@ node bin/tracker.js serve --no-sync       # local dashboard server on :7680
 | Need to... | Look here |
 |---|---|
 | Add / modify a provider parser | `src/lib/rollout.js` — search `parse*Incremental` |
+| Add an estimated provider (the tool keeps no usage on disk) | Model it on `parseDoubaoIncremental` + `docs/doubao-agent-estimate.md`: transcript-derived deltas, env-var opt-in, `bucket.usage_precision = "estimated"`, and an `estimate_enabled` flag in `status` |
 | Install / uninstall a provider hook | `src/lib/<provider>-hook.js` + register in `src/commands/init.js` + `uninstall.js` |
 | Add a local API endpoint | `src/lib/local-api.js` — search `/functions/tokentracker-` |
 | Wire a provider into sync | `src/commands/sync.js` (call site + totals aggregation) + `src/commands/status.js` (status reporting) |

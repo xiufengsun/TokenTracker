@@ -110,6 +110,9 @@ const {
   parseMinimaxCodeIncremental,
   resolveCraftSessionFiles,
   parseCraftIncremental,
+  isDoubaoEstimateEnabled,
+  resolveDoubaoSessionFiles,
+  parseDoubaoIncremental,
   resolveReasonixTelemetryFiles,
   parseReasonixIncremental,
   resolveMuseSessionFiles,
@@ -379,6 +382,7 @@ const AUTO_SYNC_SOURCES = new Set([
   "craft",
   "cursor",
   "devin",
+  "doubao",
   "droid",
   "dumate",
   "dsh",
@@ -3083,6 +3087,41 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // ── Doubao desktop work-task agent — session-transcript ESTIMATE ──
+    // The app keeps no token ledger (see docs/doubao-agent-estimate.md), so
+    // this reader rebuilds per-turn prompt/output counts from the agent
+    // transcripts. Opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1.
+    let doubaoResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (
+      !isBackgroundLightweightSync &&
+      isDoubaoEstimateEnabled(process.env) &&
+      sourceAllowed("doubao")
+    ) {
+      const doubaoFiles = resolveDoubaoSessionFiles(process.env);
+      if (doubaoFiles.length > 0) {
+        if (progress?.enabled) {
+          progress.start(`Parsing Doubao ${renderBar(0)} | buckets 0`);
+        }
+        try {
+          doubaoResult = await parseDoubaoIncremental({
+            sessionFiles: doubaoFiles,
+            cursors,
+            queuePath,
+            env: process.env,
+            onProgress: (p) => {
+              if (!progress?.enabled) return;
+              const pct = p.total > 0 ? p.index / p.total : 1;
+              progress.update(
+                `Parsing Doubao ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(p.total)} files | buckets ${formatNumber(p.bucketsQueued)}`,
+              );
+            },
+          });
+        } catch (err) {
+          warnProviderParseFailure("Doubao", err, opts);
+        }
+      }
+    }
+
     // Reasonix — content-free cumulative telemetry sidecars only.
     let reasonixResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     const reasonixFiles = sourceAllowed("reasonix")
@@ -3582,6 +3621,7 @@ async function cmdSync(argv, context = {}) {
       deepaiResult.recordsProcessed +
       minimaxCodeResult.recordsProcessed +
       craftResult.recordsProcessed +
+      doubaoResult.recordsProcessed +
       reasonixResult.recordsProcessed +
       museResult.recordsProcessed +
       grokResult.recordsProcessed +
@@ -3633,6 +3673,7 @@ async function cmdSync(argv, context = {}) {
       deepaiResult.bucketsQueued +
       minimaxCodeResult.bucketsQueued +
       craftResult.bucketsQueued +
+      doubaoResult.bucketsQueued +
       reasonixResult.bucketsQueued +
       museResult.bucketsQueued +
       grokResult.bucketsQueued +
