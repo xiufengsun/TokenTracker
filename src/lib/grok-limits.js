@@ -124,14 +124,18 @@ function grokIsoReset(value) {
 function grokEpochMsToIso(value) {
   if (value === null || value === undefined || value === "") return null;
   if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
+    if (!Number.isFinite(value) || value <= 0) return null;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return null;
     if (/^\d+$/.test(trimmed)) {
       const n = Number(trimmed);
-      return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : null;
+      if (!Number.isFinite(n) || n <= 0) return null;
+      const date = new Date(n);
+      return Number.isFinite(date.getTime()) ? date.toISOString() : null;
     }
     return grokIsoReset(trimmed);
   }
@@ -578,6 +582,7 @@ async function resolveGrokAccessToken({
   forceRefresh = false,
   nowMs = Date.now(),
   kind = null,
+  timeoutMs,
 } = {}) {
   const loaded = loadGrokAuthEntry({ home, env, nowMs, kind });
   if (!loaded) {
@@ -657,6 +662,7 @@ async function resolveGrokAccessToken({
     clientId,
     tokenEndpoint: resolveGrokTokenEndpoint(loaded.entry, env),
     fetchImpl,
+    timeoutMs,
   });
   const persisted = await persistGrokRefreshedAuth(
     loaded.authPath,
@@ -1144,8 +1150,10 @@ async function fetchGrokCursorBilling(
   const deadlineMs = Date.now() + normalizedTimeoutMs;
 
   const siblingsController = new AbortController();
-  let planInfoPromise;
-  let hardLimitPromise;
+  let planInfoRes = { ok: false, status: null };
+  let hardLimitRes = { ok: false, status: null };
+  let planInfoTrack;
+  let hardLimitTrack;
   let currentUsageRes;
   try {
     currentUsageRes = await runBeforeBillingDeadline(async (signal) => {
@@ -1153,20 +1161,28 @@ async function fetchGrokCursorBilling(
         typeof AbortSignal.any === "function"
           ? AbortSignal.any([signal, siblingsController.signal])
           : siblingsController.signal;
-      planInfoPromise = fetchGrokCursorDashboardRpc(
+      planInfoTrack = fetchGrokCursorDashboardRpc(
         fetchImpl,
         root,
         "GetPlanInfo",
         accessToken,
         siblingSignal,
-      ).catch(() => ({ ok: false, status: null }));
-      hardLimitPromise = fetchGrokCursorDashboardRpc(
+      )
+        .then((res) => {
+          planInfoRes = res;
+        })
+        .catch(() => {});
+      hardLimitTrack = fetchGrokCursorDashboardRpc(
         fetchImpl,
         root,
         "GetHardLimit",
         accessToken,
         siblingSignal,
-      ).catch(() => ({ ok: false, status: null }));
+      )
+        .then((res) => {
+          hardLimitRes = res;
+        })
+        .catch(() => {});
 
       return fetchGrokCursorDashboardRpc(
         fetchImpl,
@@ -1188,20 +1204,19 @@ async function fetchGrokCursorBilling(
 
   const remainingMs = Math.max(0, Math.min(deadlineMs - Date.now(), DEFAULT_SETTINGS_TIMEOUT_MS));
   let siblingTimer;
-  const [planInfoRes, hardLimitRes] = await Promise.race([
-    Promise.all([planInfoPromise, hardLimitPromise]),
-    new Promise((resolve) => {
-      siblingTimer = setTimeout(() => {
-        siblingsController.abort();
-        resolve([
-          { ok: false, status: null },
-          { ok: false, status: null },
-        ]);
-      }, remainingMs);
-    }),
-  ]).finally(() => {
+  try {
+    await Promise.race([
+      Promise.all([planInfoTrack, hardLimitTrack]),
+      new Promise((resolve) => {
+        siblingTimer = setTimeout(() => {
+          siblingsController.abort();
+          resolve();
+        }, remainingMs);
+      }),
+    ]);
+  } finally {
     clearTimeout(siblingTimer);
-  });
+  }
 
   return {
     currentUsage: currentUsageRes.body,
@@ -1264,6 +1279,7 @@ function normalizeGrokCursorUsageResponse({ currentUsage, planInfo = null, hardL
       (periodStart || resetAt) &&
       planUsage.totalPercentUsed === undefined &&
       planUsage.limit === undefined &&
+      planUsage.includedSpend === undefined &&
       planUsage.autoPercentUsed === undefined &&
       planUsage.apiPercentUsed === undefined
     ) {
@@ -1330,15 +1346,42 @@ function normalizeGrokCursorUsageResponse({ currentUsage, planInfo = null, hardL
   };
 }
 
-async function fetchGrokXaiLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs } = {}) {
+async function fetchGrokXaiLimits({
+  home,
+  env,
+  fetchImpl = fetch,
+  timeoutMs,
+  deadlineMs,
+  nowMs,
+} = {}) {
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const initialLoaded = loadGrokAuthEntry({ home, env, nowMs: effectiveNowMs, kind: "xai_oidc" });
+  if (!initialLoaded) {
+    return { configured: false };
+  }
+  const legacyCacheIdentity = grokTokenSubject(grokEntryAccessToken(initialLoaded.entry));
+
+  const effectiveDeadlineMs = Number.isFinite(deadlineMs)
+    ? deadlineMs
+    : Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Date.now() + timeoutMs
+      : null;
+  const remainingBudgetMs = () => {
+    if (effectiveDeadlineMs === null) return undefined;
+    const remaining = Math.ceil(effectiveDeadlineMs - Date.now());
+    if (remaining <= 0) throw grokBillingTimeoutError();
+    return remaining;
+  };
+
   let resolved;
   try {
     resolved = await resolveGrokAccessToken({
       home,
       env,
       fetchImpl,
-      nowMs,
+      nowMs: effectiveNowMs,
       kind: "xai_oidc",
+      timeoutMs: remainingBudgetMs(),
     });
   } catch (error) {
     return {
@@ -1348,6 +1391,7 @@ async function fetchGrokXaiLimits({ home, env, fetchImpl = fetch, timeoutMs, now
       // behind the stale disk-cache fallback. Internal marker — stripped
       // before the payload is served.
       ...(isGrokAuthErrorCode(error) ? { auth_error: true } : {}),
+      cache_identity: legacyCacheIdentity,
     };
   }
 
@@ -1359,17 +1403,21 @@ async function fetchGrokXaiLimits({ home, env, fetchImpl = fetch, timeoutMs, now
       configured: true,
       error: resolved.error?.message || grokAuthError().message,
       ...(isGrokAuthErrorCode(resolved.error) ? { auth_error: true } : {}),
+      cache_identity: legacyCacheIdentity,
     };
   }
 
-  const startedAtMs = Date.now();
   // Hoisted so the catch below can still derive the cache identity from the
   // token the failing attempt used.
   let accessToken = resolved.accessToken;
   try {
     let body;
     try {
-      body = await fetchGrokBilling(resolved.accessToken, { fetchImpl, env, timeoutMs });
+      body = await fetchGrokBilling(resolved.accessToken, {
+        fetchImpl,
+        env,
+        timeoutMs: remainingBudgetMs(),
+      });
     } catch (error) {
       // Access token rejected — refresh once when a refresh_token is available.
       if (
@@ -1382,26 +1430,36 @@ async function fetchGrokXaiLimits({ home, env, fetchImpl = fetch, timeoutMs, now
           env,
           fetchImpl,
           forceRefresh: true,
-          nowMs,
+          nowMs: effectiveNowMs,
           kind: "xai_oidc",
+          timeoutMs: remainingBudgetMs(),
         });
         if (!retry.accessToken) {
           throw retry.error || grokReauthError();
         }
         accessToken = retry.accessToken;
-        body = await fetchGrokBilling(retry.accessToken, { fetchImpl, env, timeoutMs });
+        body = await fetchGrokBilling(retry.accessToken, {
+          fetchImpl,
+          env,
+          timeoutMs: remainingBudgetMs(),
+        });
       } else {
         throw error;
       }
     }
     const limits = normalizeGrokBillingResponse(body);
     if (!limits.plan_label) {
-      const remainingMs = Number.isFinite(timeoutMs)
-        ? timeoutMs - (Date.now() - startedAtMs) - 100
-        : DEFAULT_SETTINGS_TIMEOUT_MS;
-      limits.plan_label = await fetchGrokPlanLabel(accessToken, {
-        fetchImpl, env, timeoutMs: remainingMs,
-      });
+      const settingsBudgetMs =
+        effectiveDeadlineMs === null
+          ? DEFAULT_SETTINGS_TIMEOUT_MS
+          : Math.min(effectiveDeadlineMs - Date.now(), DEFAULT_SETTINGS_TIMEOUT_MS);
+      if (settingsBudgetMs > 0) {
+        limits.plan_label = await fetchGrokPlanLabel(accessToken, {
+          fetchImpl,
+          env,
+          timeoutMs: settingsBudgetMs,
+        });
+      }
     }
     return {
       configured: true,
@@ -1519,12 +1577,13 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs 
       // entry is also present in auth.json, fall back to the xAI path before
       // surfacing a re-login error.
       if (isGrokAuthErrorCode(error) && xaiOidc) {
+        const legacyCacheIdentity = grokTokenSubject(grokEntryAccessToken(xaiOidc.entry));
         const legacyBudgetMs = remainingMs();
         if (legacyBudgetMs <= 0) {
           return {
             configured: true,
             error: grokBillingTimeoutError().message,
-            cache_identity: cacheIdentity,
+            cache_identity: legacyCacheIdentity,
           };
         }
         return fetchGrokXaiLimits({
@@ -1532,6 +1591,7 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs 
           env,
           fetchImpl,
           timeoutMs: legacyBudgetMs,
+          deadlineMs,
           nowMs: effectiveNowMs,
         });
       }

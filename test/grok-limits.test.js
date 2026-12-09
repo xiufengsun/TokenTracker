@@ -1387,6 +1387,20 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
     return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
   }
 
+  function isCursorOauthTokenUrl(rawUrl) {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === "https://cursor.com" && parsed.pathname === "/oauth2/token";
+  }
+
+  function isGrokBillingOrigin(rawUrl) {
+    return new URL(rawUrl).origin === "https://cli-chat-proxy.grok.com";
+  }
+
+  function isGrokBillingEndpoint(rawUrl) {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === "https://cli-chat-proxy.grok.com" && parsed.pathname === "/v1/billing";
+  }
+
   it("normalizes Grok 2.0 weekly usage and uses includedUsageResetsAt over monthly billingCycleEnd", () => {
     const result = normalizeGrokCursorUsageResponse({
       currentUsage: {
@@ -1718,8 +1732,8 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       assert.deepEqual(result.products, []);
       assert.equal(result.cache_identity, "google-oauth2|user_01TEST");
       assert.ok(seenUrls.includes(CURSOR_XAI_EXCHANGE));
-      assert.ok(!seenUrls.some((u) => u.includes("cursor.com/oauth2/token")));
-      assert.ok(!seenUrls.some((u) => u.includes("cli-chat-proxy.grok.com")));
+      assert.ok(!seenUrls.some(isCursorOauthTokenUrl));
+      assert.ok(!seenUrls.some(isGrokBillingOrigin));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -1778,7 +1792,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
                 },
               };
             }
-            if (href.startsWith("https://cli-chat-proxy.grok.com/v1/billing")) {
+            if (isGrokBillingEndpoint(href)) {
               if (scenario.billingNetworkError) throw new TypeError("proxy down");
               return {
                 ok: false,
@@ -1961,7 +1975,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
             if (href === CURSOR_XAI_EXCHANGE) {
               return { ok: false, status, body: { async cancel() {} } };
             }
-            if (href.includes("/v1/billing")) {
+            if (isGrokBillingEndpoint(href)) {
               assert.equal(options.headers.Authorization, "Bearer valid-xai-token");
               return {
                 ok: true,
@@ -1988,8 +2002,12 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
         assert.equal(result.error, null);
         assert.equal(result.plan_label, "SuperGrok");
         assert.equal(result.primary_window.used_percent, 21);
-        assert.ok(!urls.some((u) => u.includes("GetCurrentPeriodUsage")));
-        assert.ok(!urls.some((u) => u.includes("cursor.com/oauth2/token")));
+        assert.ok(
+          !urls.some(
+            (u) => new URL(u).pathname === "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+          ),
+        );
+        assert.ok(!urls.some(isCursorOauthTokenUrl));
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -2034,7 +2052,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
           if (href.startsWith(CURSOR_DASHBOARD)) {
             return { ok: false, status: 401, body: { async cancel() {} } };
           }
-          if (href.includes("/v1/billing")) {
+          if (isGrokBillingEndpoint(href)) {
             assert.equal(options.headers.Authorization, "Bearer valid-xai-token");
             return {
               ok: true,
@@ -2061,7 +2079,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       assert.equal(result.error, null);
       assert.equal(result.plan_label, "SuperGrok");
       assert.equal(result.primary_window.used_percent, 21);
-      assert.ok(!urls.some((u) => u.includes("cursor.com/oauth2/token")));
+      assert.ok(!urls.some(isCursorOauthTokenUrl));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -2351,5 +2369,293 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       }),
       (err) => err.message === "Grok GetCurrentPeriodUsage failed",
     );
+  });
+
+  it("returns null for out-of-range epoch ms timestamps instead of throwing RangeError", () => {
+    const outOfRange = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "9223372036854775807",
+        billingCycleEnd: 8640000000000001,
+        planUsage: { totalPercentUsed: 42 },
+        enabled: true,
+      },
+      planInfo: {
+        planInfo: {
+          planName: "Premium",
+          includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+          includedUsageResetsAt: "9223372036854775807",
+          billingCycleEnd: 8640000000000001,
+        },
+      },
+    });
+    assert.equal(outOfRange.billing_period_start, null);
+    assert.deepEqual(outOfRange.primary_window, { used_percent: 42, reset_at: null });
+
+    const fallbackReset = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "1796229129185",
+        billingCycleEnd: "1796833929185",
+        planUsage: { totalPercentUsed: 15 },
+        enabled: true,
+      },
+      planInfo: {
+        planInfo: {
+          planName: "Pro",
+          includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+          includedUsageResetsAt: "9223372036854775807",
+        },
+      },
+    });
+    assert.equal(fallbackReset.primary_window.reset_at, "2026-12-09T16:32:09.185Z");
+  });
+
+  it("rejects nonzero includedSpend when limit is omitted instead of reporting 0%", () => {
+    assert.throws(
+      () =>
+        normalizeGrokCursorUsageResponse({
+          currentUsage: {
+            billingCycleStart: "1796229129185",
+            billingCycleEnd: "1796833929185",
+            planUsage: { includedSpend: 500 },
+            enabled: true,
+          },
+        }),
+      /no quota windows/i,
+    );
+  });
+
+  it("preserves completed GetPlanInfo when GetHardLimit hangs past sibling timeout (and vice versa)", async () => {
+    let abortedHardLimit = 0;
+    const preservedPlanInfo = await fetchGrokCursorBilling("tok", {
+      timeoutMs: 40,
+      fetchImpl: (url, options) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname.endsWith("/GetCurrentPeriodUsage")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                billingCycleStart: "1796229129185",
+                billingCycleEnd: "1796833929185",
+                planUsage: { totalPercentUsed: 54.78 },
+                enabled: true,
+              };
+            },
+          });
+        }
+        if (pathname.endsWith("/GetPlanInfo")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                planInfo: {
+                  planName: "Premium",
+                  includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+                  includedUsageResetsAt: "1796833929185",
+                },
+              };
+            },
+          });
+        }
+        return new Promise((_, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => {
+              abortedHardLimit += 1;
+              reject(options.signal.reason || new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    assert.equal(preservedPlanInfo.currentUsage.planUsage.totalPercentUsed, 54.78);
+    assert.equal(preservedPlanInfo.planInfo?.planInfo?.planName, "Premium");
+    assert.equal(preservedPlanInfo.hardLimit, null);
+    assert.equal(abortedHardLimit, 1);
+
+    let abortedPlanInfo = 0;
+    const preservedHardLimit = await fetchGrokCursorBilling("tok", {
+      timeoutMs: 40,
+      fetchImpl: (url, options) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname.endsWith("/GetCurrentPeriodUsage")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                billingCycleStart: "1796229129185",
+                billingCycleEnd: "1796833929185",
+                planUsage: { totalPercentUsed: 20 },
+                enabled: true,
+              };
+            },
+          });
+        }
+        if (pathname.endsWith("/GetHardLimit")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return { hardLimit: 50, noUsageBasedAllowed: false };
+            },
+          });
+        }
+        return new Promise((_, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => {
+              abortedPlanInfo += 1;
+              reject(options.signal.reason || new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    assert.equal(preservedHardLimit.currentUsage.planUsage.totalPercentUsed, 20);
+    assert.equal(preservedHardLimit.planInfo, null);
+    assert.equal(preservedHardLimit.hardLimit?.hardLimit, 50);
+    assert.equal(abortedPlanInfo, 1);
+  });
+
+  it("shares the remaining Cursor deadline across legacy fallback refresh and billing", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-legacy-deadline-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const authPath = path.join(grokHome, "auth.json");
+      const cursorToken = encodeJwt({ sub: "google-oauth2|user_01CURSOR_REVOKED" });
+      const legacyToken = encodeJwt({ sub: "xai-user-legacy-B" });
+      const initialAuth = JSON.stringify({
+        "cursor::session": {
+          key: cursorToken,
+          refresh_token: "cursor-rt",
+          oidc_issuer: "https://cursor.com",
+          expires_at: "2099-01-01T00:00:00Z",
+        },
+        "https://auth.x.ai::client-abc": {
+          key: legacyToken,
+          refresh_token: "xai-rt",
+          oidc_issuer: "https://auth.x.ai",
+          oidc_client_id: "client-abc",
+          expires_at: "2020-01-01T00:00:00Z",
+        },
+      });
+      fs.writeFileSync(authPath, initialAuth, "utf8");
+
+      // Case 1: Slow legacy OAuth refresh aborts within the remaining Cursor deadline
+      // instead of resetting to 8s/15s, and attaches legacy B's cache_identity (never Cursor A).
+      let refreshAborted = false;
+      const started1 = Date.now();
+      const res1 = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        timeoutMs: 70,
+        nowMs: Date.parse("2026-12-09T03:00:00Z"),
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            await new Promise((r) => setTimeout(r, 20));
+            return { ok: false, status: 401, body: { async cancel() {} } };
+          }
+          if (href === DEFAULT_TOKEN_ENDPOINT) {
+            return new Promise((_, reject) => {
+              options.signal.addEventListener(
+                "abort",
+                () => {
+                  refreshAborted = true;
+                  reject(options.signal.reason || new Error("aborted"));
+                },
+                { once: true },
+              );
+            });
+          }
+          throw new Error(`unexpected URL: ${href}`);
+        },
+      });
+      const elapsed1 = Date.now() - started1;
+
+      assert.equal(refreshAborted, true);
+      assert.ok(elapsed1 < 500, `expected shared deadline abort well under 500ms, took ${elapsed1}ms`);
+      assert.equal(res1.configured, true);
+      assert.match(res1.error, /timed out/i);
+      assert.equal(res1.cache_identity, "xai-user-legacy-B");
+      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuth);
+
+      // Case 2: Legacy refresh completes near the deadline and subsequent billing
+      // inherits only the remaining budget instead of resetting to 15s.
+      let billingAborted = false;
+      const started2 = Date.now();
+      const res2 = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        timeoutMs: 80,
+        nowMs: Date.parse("2026-12-09T03:00:00Z"),
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            await new Promise((r) => setTimeout(r, 20));
+            return { ok: false, status: 401, body: { async cancel() {} } };
+          }
+          if (href === DEFAULT_TOKEN_ENDPOINT) {
+            await new Promise((r) => setTimeout(r, 20));
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return { access_token: legacyToken, expires_in: 3600 };
+              },
+            };
+          }
+          if (isGrokBillingEndpoint(href)) {
+            return new Promise((_, reject) => {
+              options.signal.addEventListener(
+                "abort",
+                () => {
+                  billingAborted = true;
+                  reject(options.signal.reason || new Error("aborted"));
+                },
+                { once: true },
+              );
+            });
+          }
+          throw new Error(`unexpected URL: ${href}`);
+        },
+      });
+      const elapsed2 = Date.now() - started2;
+
+      assert.equal(billingAborted, true);
+      assert.ok(elapsed2 < 500, `expected shared billing abort well under 500ms, took ${elapsed2}ms`);
+      assert.equal(res2.configured, true);
+      assert.match(res2.error, /timed out/i);
+      assert.equal(res2.cache_identity, "xai-user-legacy-B");
+
+      // Case 3: resolveGrokAccessToken forwards timeoutMs directly to refreshGrokTokens.
+      fs.writeFileSync(authPath, initialAuth, "utf8");
+      await assert.rejects(
+        resolveGrokAccessToken({
+          home: tmp,
+          env: { GROK_HOME: grokHome },
+          kind: "xai_oidc",
+          nowMs: Date.parse("2026-12-09T03:00:00Z"),
+          timeoutMs: 25,
+          fetchImpl: (_url, options) =>
+            new Promise((_, reject) => {
+              options.signal.addEventListener("abort", () => reject(options.signal.reason), {
+                once: true,
+              });
+            }),
+        }),
+        (err) => err && err.code === "GROK_REFRESH_TIMEOUT",
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
