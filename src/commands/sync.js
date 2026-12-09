@@ -2973,7 +2973,7 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    // ── free-pi (npx free-pi-cli) — passive ~/.free-pi/agent/sessions/**/*.jsonl reader ──
+    // ── free-pi (npx free-pi-cli) — passive ~/.free-pi/agent/sessions/<project>/*.jsonl reader ──
     // free-pi runs the pi coding agent in its own agent dir, so the sessions are
     // pi JSONL under a separate root with a separate cursor namespace.
     let freePiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };

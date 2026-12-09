@@ -18035,10 +18035,14 @@ function sessionsDirectoryIdentity(agentDir) {
   }
 }
 
-function resolveFreePiInstalls(env = process.env, sourceAllowed = () => true) {
-  const selections = process.platform === "win32" && wsl.getWslMode(env) === "both"
+function piInstallSelections(env) {
+  return process.platform === "win32" && wsl.getWslMode(env) === "both"
     ? ["native-only", "wsl-only"].map(mode => ({ ...env, TOKENTRACKER_WSL_MODE: mode }))
     : [env];
+}
+
+function resolveFreePiInstalls(env = process.env, sourceAllowed = () => true) {
+  const selections = piInstallSelections(env);
   const installs = new Map();
   for (const selection of selections) {
     const agentDir = resolveFreePiAgentDir(selection);
@@ -18088,8 +18092,8 @@ function resolveFreePiSessionFiles(env = process.env, installs = resolveFreePiIn
 async function parseFreePiIncremental(options = {}) {
   return parsePiLikeIncremental({
     ...options,
-    // Own state key: free-pi must never share pi's seenIds/offsets, or
-    // alternating syncs between the two roots would drop or replay messages.
+    // Distinct attribution and provider-wide IDs; only a physical file or
+    // copied turn from the same sessions root can cross a Pi/Free Pi handoff.
     stateKey: "freePi",
     resolveSessionFiles: resolveFreePiSessionFiles,
     resolveDefaultModel: () => `${FREE_PI_SOURCE}-unknown`,
@@ -18400,6 +18404,105 @@ async function scanPiSessionFile({
   return null;
 }
 
+// Track the physical sessions root that produced an ID, not just the inode
+// of its transcript: Pi forks copy old turns into a genuinely new file.
+// Classify paths using the same native/WSL selections as discovery. Pi's
+// extra Multica directory is not a Free Pi install and gets no shared scope.
+function piRootForFile(env, key) {
+  const resolve = key === "pi" ? resolvePiAgentDir : resolveFreePiAgentDir;
+  const roots = [];
+  for (const selection of piInstallSelections(env)) {
+    const dir = resolve(selection);
+    const identity = sessionsDirectoryIdentity(dir);
+    if (identity) roots.push({ dir: path.resolve(dir, "sessions"), identity });
+  }
+  roots.sort((a, b) => b.dir.length - a.dir.length);
+  return file => roots.find(root => {
+    const relative = path.relative(root.dir, file);
+    return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+  })?.identity;
+}
+
+async function loadPiIdOrigins(state, key, roots, readEntry) {
+  const origins = new Map();
+  if (!state) return origins;
+  const stored = state[key + "ByRoot"];
+  if (stored) {
+    for (const [root, ids] of Object.entries(stored)) {
+      if (Array.isArray(ids)) for (const id of ids) origins.set(id, root);
+    }
+    return origins;
+  }
+
+  // Pre-upgrade cursors have provider-wide IDs but no root labels. Recover
+  // only IDs evidenced by a consumed file in that root. Never import the
+  // whole global set: the peer may have also scanned unrelated installs.
+  const seen = new Set(Array.isArray(state[key]) ? state[key] : []);
+  if (!seen.size) return origins;
+  const offsets = key === "seenIds" ? state.fileOffsets : state.projectFileOffsets;
+  for (const [file, entry] of Object.entries(offsets || {})) {
+    let root = roots(file) || null;
+    let ids = Array.isArray(entry?.messageIds) ? entry.messageIds : null;
+    if (root && Number.isFinite(entry?.ino)) {
+      let handle;
+      try {
+        const flags = fssync.constants.O_RDONLY | fssync.constants.O_NONBLOCK | fssync.constants.O_NOFOLLOW;
+        handle = await fs.open(file, flags);
+        const stat = await handle.stat();
+        const birth = piCreationTime(stat);
+        const savedBirth = piCreationTime(entry);
+        if (!stat.isFile() || stat.ino !== entry.ino || (entry.dev != null && entry.dev !== stat.dev) ||
+            (birth !== null && savedBirth !== null && birth !== savedBirth) ||
+            (entry.prefixHash && await readPiSessionPrefixHash(handle, stat) !== entry.prefixHash)) {
+          root = null;
+        } else if (!ids) {
+          ids = await recoverPiFileMessageIds(handle, stat, { entry, legacySeenIds: seen }, readEntry);
+        }
+      } catch {
+        root = null; // Removed, unreadable or replaced: do not guess its origin.
+      } finally {
+        await handle?.close();
+      }
+    } else {
+      root = null;
+    }
+    // An untraceable old offset may own any of the legacy global IDs.
+    // It is safer to leave them unlabelled than to drop unrelated usage.
+    if (!ids) return new Map();
+    for (const id of ids) {
+      if (!seen.has(id)) continue;
+      // Per-file history also contains skipped duplicates. If two different
+      // roots saw the same ID, it does not establish *which* root counted it.
+      if (!origins.has(id)) origins.set(id, root);
+      else if (origins.get(id) !== root) origins.set(id, null);
+    }
+  }
+  return origins;
+}
+
+async function piScopedDedupe(state, peer, key, roots, peerRoots, readEntry) {
+  const own = await loadPiIdOrigins(state, key, roots, readEntry);
+  const other = await loadPiIdOrigins(peer, key, peerRoots, readEntry);
+  return {
+    accept(id, root) {
+      if (!root) return true;
+      if (other.get(id) === root) return false;
+      own.set(id, root);
+      return true;
+    },
+    // Keep root provenance on exactly the same bounded horizon as seenIds.
+    // Group by root so its path or device/inode isn't repeated for every ID.
+    byRoot(cappedIds) {
+      const grouped = Object.create(null);
+      for (const id of cappedIds) {
+        const root = own.get(id);
+        if (root) (grouped[root] ??= []).push(id);
+      }
+      return { ...grouped };
+    },
+  };
+}
+
 async function parsePiLikeIncremental({
   sessionFiles,
   cursors,
@@ -18452,6 +18555,13 @@ async function parsePiLikeIncremental({
     return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };
   }
 
+  const currentEnv = env || process.env;
+  const roots = peerKey && piRootForFile(currentEnv, stateKey);
+  const peerRoots = peerKey && piRootForFile(currentEnv, peerKey);
+  const usageScope = peerKey && await piScopedDedupe(providerState, peer, "seenIds", roots, peerRoots, readEntry);
+  const projectScope = peerKey && projectEnabled &&
+    await piScopedDedupe(providerState, peer, "projectSeenIds", roots, peerRoots, readEntry);
+
   const hourlyState = normalizeHourlyState(cursors?.hourly);
   const touchedBuckets = new Set();
   const projectState = projectEnabled ? normalizeProjectState(cursors?.projectHourly) : null;
@@ -18487,7 +18597,9 @@ async function parsePiLikeIncremental({
       filePath, offsets: fileOffsets, physicalOffsets: usageOffset, seenIds, readEntry, usageOptions,
     });
     if (!scan) continue;
+    const root = roots?.(filePath);
     for (const [id, usage] of scan.records) {
+      if (usageScope && !usageScope.accept(id, root)) continue;
       recordsProcessed++;
       seenIds.add(id);
       if (!usage) continue;
@@ -18531,7 +18643,9 @@ async function parsePiLikeIncremental({
       if (!scan) continue;
       const { stat, size, messageIds, prefixHash, project } = scan;
       if (project?.meta) recordProjectMeta(projectState, project.meta);
+      const root = roots?.(filePath);
       for (const [id, usage] of scan.records) {
+        if (projectScope && !projectScope.accept(id, root)) continue;
         projectSeenIds.add(id);
         if (!usage) continue;
         const { projectKey, projectRef } = project.context;
@@ -18544,6 +18658,7 @@ async function parsePiLikeIncremental({
     }
   }
 
+  const cappedProjectSeen = projectEnabled ? Array.from(projectSeenIds).slice(-10_000) : [];
   const seenArr = Array.from(seenIds);
   const cappedSeen =
     seenArr.length > 10_000 ? seenArr.slice(seenArr.length - 10_000) : seenArr;
@@ -18581,9 +18696,11 @@ async function parsePiLikeIncremental({
   cursors[stateKey] = {
     ...providerState,
     seenIds: cappedSeen,
+    ...(usageScope ? { seenIdsByRoot: usageScope.byRoot(cappedSeen) } : {}),
     fileOffsets,
     ...(projectEnabled ? {
-      projectSeenIds: Array.from(projectSeenIds).slice(-10_000),
+      projectSeenIds: cappedProjectSeen,
+      ...(projectScope ? { projectSeenIdsByRoot: projectScope.byRoot(cappedProjectSeen) } : {}),
       projectFileOffsets,
     } : {}),
     updatedAt,

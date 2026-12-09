@@ -143,6 +143,58 @@ function assistantMessage(id, input) {
   return JSON.stringify({ type: "message", id, timestamp: "2026-11-17T09:00:00.000Z", message }) + "\n";
 }
 
+for (const [first, second] of [["pi", "free-pi"], ["free-pi", "pi"]]) {
+  test(`scoped ${first} to ${second} counts a fork's new turn but not its copied parent`, (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-pi-fork-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const agent = path.join(home, ".pi", "agent");
+    const alias = path.join(home, ".free-pi", "agent");
+    const sessions = path.join(agent, "sessions", "--repo--");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.symlinkSync(agent, alias, "junction");
+    const cwd = path.join(home, "repo");
+    fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".git", "config"), '[remote "origin"]\n url = https://github.com/example/repo.git\n');
+    const data = path.join(home, ".tokentracker", "tracker");
+    function sync(source) {
+      execFileSync(process.execPath, [path.resolve(__dirname, "../bin/tracker.js"),
+        "sync", "--auto", "--from-notify", "--source=" + source], {
+        env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_PI_AGENT_DIR: agent,
+          TOKENTRACKER_FREE_PI_AGENT_DIR: alias },
+      });
+    }
+    const parent = sessionHeader(cwd) + assistantMessage("m1", 100);
+    fs.writeFileSync(path.join(sessions, "parent.jsonl"), parent);
+    sync(first);
+    if (first === "pi") {
+      // Upgrade one queue from the main branch's offsets (no message IDs)
+      // and the other from the preceding PR (per-file IDs, no origin map).
+      const cursorFile = path.join(data, "cursors.json");
+      const cursors = JSON.parse(fs.readFileSync(cursorFile));
+      delete cursors.pi.seenIdsByRoot;
+      delete cursors.pi.projectSeenIdsByRoot;
+      for (const entry of Object.values(cursors.pi.fileOffsets)) {
+        for (const field of ["dev", "birthtimeMs", "ctimeMs", "prefixHash", "sequence", "messageIds"]) delete entry[field];
+      }
+      fs.writeFileSync(cursorFile, JSON.stringify(cursors));
+    }
+    // The fork sorts before its parent, so correctness cannot depend on
+    // rediscovering the original file's cursor earlier in the same scan.
+    fs.writeFileSync(path.join(sessions, "fork.jsonl"), parent + assistantMessage("m2", 30));
+    sync(second);
+    sync(first);
+    sync(second);
+    for (const queue of ["queue.jsonl", "project.queue.jsonl"]) {
+      const rows = fs.readFileSync(path.join(data, queue), "utf8").trim().split("\n").map(JSON.parse);
+      assert.deepEqual(rows.map(row => [row.source, row.total_tokens]), [
+        [first === "pi" ? "pi-anthropic" : first, 100],
+        [second === "pi" ? "pi-anthropic" : second, 30],
+      ], queue);
+    }
+  });
+}
+
 function verifiedProject({ projectRef }) {
   return { projectRef, projectKey: projectRef.replace("https://github.com/", ""), status: "public_verified" };
 }
@@ -167,6 +219,44 @@ function parserFixture(t) {
   }
 
   return { dir, project, options, rows };
+}
+
+for (const legacy of [false, true]) {
+  test(`copied-turn dedupe with ${legacy ? "legacy" : "new"} cursors isolates roots and project backfill`, async t => {
+    const { dir, project, options, rows } = parserFixture(t);
+    const cwd = project("repo");
+    const solo = path.join(dir, "solo");
+    const shared = path.join(dir, "shared");
+    const files = {};
+    for (const [key, root] of Object.entries({ solo, shared })) {
+      const projectDir = path.join(root, "sessions", "--repo--");
+      fs.mkdirSync(projectDir, { recursive: true });
+      files[key] = path.join(projectDir, "parent.jsonl");
+    }
+    const env = { TOKENTRACKER_PI_AGENT_DIR: solo, TOKENTRACKER_FREE_PI_AGENT_DIR: shared };
+    fs.writeFileSync(files.solo, sessionHeader(cwd) + assistantMessage("same-id-independent", 5));
+    const usageOnly = { ...options, env, projectQueuePath: undefined };
+    await parsePiIncremental({ ...usageOnly, sessionFiles: [files.solo] });
+    env.TOKENTRACKER_PI_AGENT_DIR = shared;
+    const parent = sessionHeader(cwd) + assistantMessage("shared-parent", 100) + assistantMessage("same-id-independent", 30);
+    fs.writeFileSync(files.shared, parent);
+    await parsePiIncremental({ ...usageOnly, sessionFiles: [files.shared] });
+    const fork = path.join(path.dirname(files.shared), "fork.jsonl");
+    fs.copyFileSync(files.shared, fork);
+    if (legacy) {
+      // No root labels: both old per-file histories contain the same ID, but
+      // only the solo install actually counted it. Don't guess it was shared.
+      delete options.cursors.pi.seenIdsByRoot;
+    } else {
+      // Stored root provenance survives the original file's disappearance.
+      fs.unlinkSync(files.shared);
+    }
+    await parseFreePiIncremental({ ...options, env, sessionFiles: [fork] });
+    assert.deepEqual(rows(options.queuePath).map(r => [r.source, r.total_tokens]),
+      [["pi-anthropic", 5], ["pi-anthropic", 105], ["free-pi", 30]]);
+    assert.deepEqual(rows(options.projectQueuePath).map(r => [r.source, r.total_tokens]),
+      [["free-pi", 130]]);
+  });
 }
 
 test("Pi and Free Pi share progress when birthtime follows ctime, until the session prefix changes", async (t) => {
