@@ -46,6 +46,12 @@ final class StatusBarController: NSObject {
         settleDelay: BackgroundRefreshPolicy.defaultAccountUploadVisibilityDelay,
         publishInitialState: true
     )
+    private let agentActivityMonitor = QueueActivityMonitor(
+        queueURL: AgentActivity.fileURL,
+        settleDelay: 0.2,
+        publishInitialState: true
+    )
+    private var agentActivityRecheck: Task<Void, Never>?
     private let confettiController = ScreenConfettiOverlayController()
     private var cancellables = Set<AnyCancellable>()
     /// While the status-item menu is open, refreshes the “Check for Updates” row when download/check status changes.
@@ -296,6 +302,7 @@ final class StatusBarController: NSObject {
         // Real-time activity: queue.jsonl appends make the runner icon sprint.
         queueActivityMonitor.onActivity = { [weak self] in
             self?.animator?.noteActivity()
+            self?.viewModel.noteAgentBurst()
         }
         // Publish committed usage without turning every queue write into a full
         // dashboard + widget refresh. QueueActivityMonitor coalesces bursts.
@@ -309,6 +316,12 @@ final class StatusBarController: NSObject {
         }
         queueActivityMonitor.start()
 
+        // Claude Code turn start/stop hooks keep the pet working for the whole turn.
+        agentActivityMonitor.onSettledActivity = { [weak self] in
+            self?.refreshAgentActivity()
+        }
+        agentActivityMonitor.start()
+
         // Cross-device account summaries are authoritative only after upload
         // advances queue.state.json. Local queue writes happen earlier.
         accountUploadMonitor.onSettledActivity = { [weak self] in
@@ -321,6 +334,22 @@ final class StatusBarController: NSObject {
         accountUploadMonitor.start()
 
         updateStatsDisplay()
+    }
+
+    private func refreshAgentActivity() {
+        let summary = (try? Data(contentsOf: AgentActivity.fileURL))
+            .map { AgentActivity.summary(data: $0) } ?? AgentActivity.Summary()
+        let count = summary.activeSessions
+        viewModel.updateAgentActivity(summary)
+        agentActivityRecheck?.cancel()
+        agentActivityRecheck = nil
+        // A missing Stop hook must not keep the pet busy forever: re-read so stale sessions expire.
+        guard count > 0 else { return }
+        agentActivityRecheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshAgentActivity()
+        }
     }
 
     private func selectedMenuBarSummaries() -> MenuBarSummarySelection {

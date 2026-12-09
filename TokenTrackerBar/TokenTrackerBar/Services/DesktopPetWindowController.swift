@@ -258,8 +258,13 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
             height: petSize.height
         )
         if let screen = panel.screen ?? NSScreen.main {
+            // Only the sprite must stay below the screen top: the transparent bubble
+            // band may overflow upward. Clamping the whole panel pushed the pet down
+            // every time the bubble grew (hover limits, live agent captions), so it
+            // could never reach the top of the screen.
             let visibleFrame = screen.visibleFrame
-            let highestAllowedOrigin = max(visibleFrame.minY, visibleFrame.maxY - nextFrame.height)
+            let spriteBand = sizePreset.panelHeight - PetWindowState.minimumBubbleHeight
+            let highestAllowedOrigin = max(visibleFrame.minY, visibleFrame.maxY - spriteBand)
             nextFrame.origin.y = min(nextFrame.origin.y, highestAllowedOrigin)
         }
         panel.setFrame(nextFrame, display: true)
@@ -478,7 +483,14 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
         // Width unchanged → horizontal center unchanged; grow/shrink height in place.
         let old = panel.frame
         let newSize = petSize
-        panel.setFrame(NSRect(x: old.origin.x, y: old.origin.y, width: newSize.width, height: newSize.height), display: true)
+        var originY = old.origin.y
+        // A larger preset grows the sprite band upward; keep it below the screen top
+        // (the panel no longer gets AppKit's top-edge constraint).
+        if let screen = panel.screen ?? NSScreen.main {
+            let spriteBand = preset.panelHeight - PetWindowState.minimumBubbleHeight
+            originY = min(originY, max(screen.visibleFrame.minY, screen.visibleFrame.maxY - spriteBand))
+        }
+        panel.setFrame(NSRect(x: old.origin.x, y: originY, width: newSize.width, height: newSize.height), display: true)
         panel.saveFrame(usingName: Self.frameAutosaveName)
         updateBubbleAllowed()
         // Re-pin to the edge with the new sprite geometry (peek/inset changed with scale).
@@ -548,6 +560,9 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
 private final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    // The upper part of the panel is a transparent bubble band; AppKit's default
+    // "keep the top on screen" rule would stop the pet halfway down the screen.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 /// The three desktop-pet sizes (parity with the Windows pet). `medium` is the original

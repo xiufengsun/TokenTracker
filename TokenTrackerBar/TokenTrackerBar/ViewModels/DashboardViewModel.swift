@@ -55,6 +55,15 @@ class DashboardViewModel: ObservableObject {
 
     @Published var isLoading = false
     @Published var isSyncing = false
+    /// Claude Code sessions mid-turn (agent-activity.json), drives the pet's working state.
+    @Published private(set) var activeAgentSessions = 0
+    /// Tool the most recent active agent session is using (nil while it thinks).
+    @Published private(set) var agentTool: String?
+    /// Sessions blocked on the user (permission prompt, question, plan approval).
+    @Published private(set) var agentWaitingSessions = 0
+    /// Short working burst after any queue write, for agents without start hooks.
+    @Published private(set) var isAgentBursting = false
+    private var agentBurstTask: Task<Void, Never>?
     @Published var error: String?
     @Published var serverOnline = false
     @Published var lastRefreshed: Date?
@@ -530,6 +539,24 @@ class DashboardViewModel: ObservableObject {
     /// the menu bar while the popover is closed; a visible popover gets the
     /// normal complete load. Concurrent loads are serialized so an older
     /// response cannot overwrite data fetched after the queue event.
+    var isAgentWorking: Bool { activeAgentSessions > 0 || isAgentBursting }
+
+    func updateAgentActivity(_ summary: AgentActivity.Summary) {
+        if activeAgentSessions != summary.activeSessions { activeAgentSessions = summary.activeSessions }
+        if agentTool != summary.latestTool { agentTool = summary.latestTool }
+        if agentWaitingSessions != summary.waitingSessions { agentWaitingSessions = summary.waitingSessions }
+    }
+
+    func noteAgentBurst() {
+        if !isAgentBursting { isAgentBursting = true }
+        agentBurstTask?.cancel()
+        agentBurstTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(AgentActivity.queueBurstDuration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.isAgentBursting = false
+        }
+    }
+
     func refreshAfterQueueChange(menuBarSummaries summaries: MenuBarSummarySelection) async {
         await refreshAfterUsagePublication(.localQueue, menuBarSummaries: summaries)
     }

@@ -956,6 +956,7 @@ settings.appearance.language.traditional_chinese,ui,SettingsPage,SettingsPage,la
 settings.appearance.language.japanese,ui,SettingsPage,SettingsPage,language_japanese,Japanese,,active
 settings.appearance.language.korean,ui,SettingsPage,SettingsPage,language_korean,Korean,,active
 settings.appearance.language.german,ui,SettingsPage,SettingsPage,language_german,German,,active
+settings.appearance.language.french,ui,SettingsPage,SettingsPage,language_french,French,,active
 dashboard.context_breakdown.heading,dashboard,DashboardPage,UsageOverview,heading,"Context Breakdown",,active
 dashboard.context_breakdown.heading_claude,dashboard,DashboardPage,UsageOverview,heading_claude,"Claude Context Breakdown",,active
 dashboard.context_breakdown.heading_codex,dashboard,DashboardPage,UsageOverview,heading_codex,"Codex Context Breakdown",,active
@@ -1375,6 +1376,8 @@ pet.state.multitask,dashboard,PetPage,PetPage,state_multitask,"Multi-model",,act
 pet.state.streak,dashboard,PetPage,PetPage,state_streak,"Streak",,active
 pet.state.celebrate,dashboard,PetPage,PetPage,state_celebrate,"New usage",,active
 pet.state.rest,dashboard,PetPage,PetPage,state_rest,"Rest",,active
+pet.state.agent_working,dashboard,PetPage,PetPage,state_agent_working,"Agent at work",,active
+pet.state.agent_waiting,dashboard,PetPage,PetPage,state_agent_waiting,"Waiting for you",,active
 pet.size.small,dashboard,PetPage,PetPage,size_small,"Small",,active
 pet.size.medium,dashboard,PetPage,PetPage,size_medium,"Medium",,active
 pet.size.large,dashboard,PetPage,PetPage,size_large,"Large",,active

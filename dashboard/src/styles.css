@@ -71,6 +71,8 @@
   /* Provider accents */
   --provider-anythingllm: #0ba5ec;
   --provider-lmstudio: #6e7ef3;
+  --provider-ollama: #8a8a8a;
+  --provider-mlx: #5b6b7f;
   --provider-unsloth: #58cc02;
 
   /* Global metrics data visualization */

@@ -144,6 +144,8 @@ const {
   parseOpenSquillaIncremental,
   resolveUnslothDbPath,
   parseUnslothIncremental,
+  parseOllamaIncremental,
+  parseMlxIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmIncremental,
   resolveDevinDbPath,
@@ -213,6 +215,8 @@ const {
   openCursorStore,
 } = require("../lib/cursor-store");
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
+const { resolveOllamaLedgerPath } = require("../lib/ollama-proxy");
+const { resolveMlxLedgerPath } = require("../lib/mlx-hook");
 const { readCloudSyncEnabled } = require("../lib/cloud-sync-prefs");
 const {
   appendUniqueDirs,
@@ -409,6 +413,8 @@ const AUTO_SYNC_SOURCES = new Set([
   "roocode",
   "trae-cn",
   "trae",
+  "mlx",
+  "ollama",
   "unsloth",
   "workbuddy",
   "workbuddy-ai",
@@ -2020,6 +2026,42 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // Ollama keeps no history; the TokenTracker proxy writes this ledger.
+    let ollamaResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (sourceAllowed("ollama")) {
+      const ollamaLedgerPath = resolveOllamaLedgerPath(trackerDir);
+      if (fssync.existsSync(ollamaLedgerPath)) {
+        try {
+          ollamaResult = await parseOllamaIncremental({
+            ledgerPath: ollamaLedgerPath,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("Ollama"),
+          });
+        } catch (err) {
+          warnProviderParseFailure("Ollama", err, opts);
+        }
+      }
+    }
+
+    // MLX-LM keeps no history; the TokenTracker Python hook writes this ledger.
+    let mlxResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (sourceAllowed("mlx")) {
+      const mlxLedgerPath = resolveMlxLedgerPath(trackerDir);
+      if (fssync.existsSync(mlxLedgerPath)) {
+        try {
+          mlxResult = await parseMlxIncremental({
+            ledgerPath: mlxLedgerPath,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("MLX"),
+          });
+        } catch (err) {
+          warnProviderParseFailure("MLX", err, opts);
+        }
+      }
+    }
+
     let opensquillaResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opensquilla")) {
       const opensquillaDbPaths = resolveOpenSquillaDbPaths(process.env)
@@ -3585,6 +3627,8 @@ async function cmdSync(argv, context = {}) {
       copilotResult.recordsProcessed +
       lmstudioResult.recordsProcessed +
       unslothResult.recordsProcessed +
+      ollamaResult.recordsProcessed +
+      mlxResult.recordsProcessed +
       opensquillaResult.recordsProcessed +
       anythingllmResult.recordsProcessed +
       devinResult.recordsProcessed +
@@ -3635,6 +3679,8 @@ async function cmdSync(argv, context = {}) {
       copilotResult.bucketsQueued +
       lmstudioResult.bucketsQueued +
       unslothResult.bucketsQueued +
+      ollamaResult.bucketsQueued +
+      mlxResult.bucketsQueued +
       opensquillaResult.bucketsQueued +
       anythingllmResult.bucketsQueued +
       devinResult.bucketsQueued +

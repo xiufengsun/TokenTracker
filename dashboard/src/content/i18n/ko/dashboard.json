@@ -401,6 +401,8 @@
   "pet.state.streak": "연속 활동",
   "pet.state.celebrate": "새 사용량",
   "pet.state.rest": "휴식",
+  "pet.state.agent_working": "에이전트 작업 중",
+  "pet.state.agent_waiting": "답을 기다리는 중",
   "pet.size.small": "작게",
   "pet.size.medium": "보통",
   "pet.size.large": "크게",

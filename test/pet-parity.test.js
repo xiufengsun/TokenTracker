@@ -412,7 +412,9 @@ test("macOS floating pet grows its host for multi-row usage bubbles", () => {
   );
   assert.match(
     macControllerSource,
-    /let highestAllowedOrigin = max\(visibleFrame\.minY, visibleFrame\.maxY - nextFrame\.height\)/,
+    // Only the sprite band must stay below the screen top: clamping the whole
+    // panel (transparent bubble band included) kept the pet from reaching the top.
+    /let highestAllowedOrigin = max\(visibleFrame\.minY, visibleFrame\.maxY - spriteBand\)/,
   );
   assert.match(
     macControllerSource,
@@ -481,14 +483,17 @@ test("macOS floating pet grows its host for multi-row usage bubbles", () => {
   assert.equal(expandedPanelHeight, 384);
   assert.equal(expandedPanelHeight - basePanelHeight, bubbleHeight - minimumBubbleHeight);
 
+  // Only the sprite band (base panel minus the minimum bubble slot) must stay
+  // below the screen top; the transparent bubble band may overflow upward.
   const visibleFrame = { minY: 25, maxY: 900 };
-  const oldOriginY = 600;
-  const highestAllowedOrigin = Math.max(
-    visibleFrame.minY,
-    visibleFrame.maxY - expandedPanelHeight,
-  );
-  const nextOriginY = Math.min(oldOriginY, highestAllowedOrigin);
-  assert.equal(nextOriginY + expandedPanelHeight, visibleFrame.maxY);
+  const spriteBand = basePanelHeight - minimumBubbleHeight;
+  const highestAllowedOrigin = Math.max(visibleFrame.minY, visibleFrame.maxY - spriteBand);
+  assert.equal(highestAllowedOrigin, 788);
+  // Bubble growth no longer pushes a pet that sits below that limit.
+  assert.equal(Math.min(600, highestAllowedOrigin), 600);
+  // A pet above the limit is clamped so its sprite stays on screen.
+  assert.equal(Math.min(850, highestAllowedOrigin), 788);
+  assert.equal(highestAllowedOrigin + spriteBand, visibleFrame.maxY);
 });
 
 test("macOS edge tuck keeps a visible handle and restores every preset", () => {

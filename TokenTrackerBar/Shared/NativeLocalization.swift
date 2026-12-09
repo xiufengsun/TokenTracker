@@ -8,6 +8,7 @@ public enum NativeLocalization {
     public static let traditionalChineseLocale = "zh-TW"
     public static let japaneseLocale = "ja"
     public static let koreanLocale = "ko"
+    public static let frenchLocale = "fr"
 
     private static var sharedDefaults: UserDefaults? {
         UserDefaults(suiteName: WidgetSharedConstants.appGroupIdentifier)
@@ -27,6 +28,7 @@ public enum NativeLocalization {
         }
         if lower.range(of: #"^ja([-_]|$)"#, options: .regularExpression) != nil { return japaneseLocale }
         if lower.range(of: #"^ko([-_]|$)"#, options: .regularExpression) != nil { return koreanLocale }
+        if lower.range(of: #"^fr([-_]|$)"#, options: .regularExpression) != nil { return frenchLocale }
         return englishLocale
     }
 
