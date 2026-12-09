@@ -4585,3 +4585,29 @@ describe("OpenCode Go limits cache credential provenance", () => {
     }
   });
 });
+
+describe("cursorSandDuplicatesGrokPool", () => {
+  const { cursorSandDuplicatesGrokPool } = require("../src/lib/usage-limits");
+
+  it("hides Cursor Sand when Grok 2.0 shares the same Cursor account and weekly pool", () => {
+    const cursor = {
+      quaternary_window: { used_percent: 54.8, reset_at: "2026-12-09T16:32:09.185Z" },
+    };
+    const grokV2 = {
+      primary_window: { used_percent: 54.78, reset_at: "2026-12-09T16:32:09.185Z" },
+      products: [],
+    };
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2, { sameAccount: true }), true);
+    // Without sameAccount (and without GrokBot product share), keep Sand visible.
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2), false);
+    // Different reset instant still keeps Sand visible even on the same account.
+    assert.equal(
+      cursorSandDuplicatesGrokPool(
+        cursor,
+        { ...grokV2, primary_window: { used_percent: 54.78, reset_at: "2026-12-16T16:32:09.185Z" } },
+        { sameAccount: true },
+      ),
+      false,
+    );
+  });
+});

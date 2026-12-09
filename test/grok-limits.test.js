@@ -6,18 +6,24 @@ const path = require("node:path");
 
 const {
   normalizeGrokBillingResponse,
+  normalizeGrokCursorUsageResponse,
   normalizeGrokPeriodType,
   inferGrokPeriodTypeFromDates,
   sumProductUsagePercent,
   deriveGrokPlanLabel,
   fetchGrokBilling,
+  exchangeGrokCursorTokenForXai,
+  fetchGrokCursorBilling,
   fetchGrokLimits,
+  loadGrokAuthEntry,
   readGrokAccessToken,
   isGrokInstalled,
   isGrokAccessTokenExpired,
+  resolveGrokOidcClientId,
   refreshGrokTokens,
   persistGrokRefreshedAuth,
   resolveGrokAccessToken,
+  DEFAULT_CURSOR_RPC_BASE_URL,
   DEFAULT_TOKEN_ENDPOINT,
   ACCESS_TOKEN_EXPIRY_SKEW_MS,
 } = require("../src/lib/grok-limits");
@@ -1214,5 +1220,1136 @@ describe("deriveGrokPlanLabel", () => {
       null,
     );
     assert.equal(normalizeGrokBillingResponse(base).plan_label, null);
+  });
+
+  it("maps Grok Build 2.0 unified plan names including Pro+", () => {
+    assert.equal(deriveGrokPlanLabel("Premium"), "Premium");
+    assert.equal(deriveGrokPlanLabel("Super"), "Super");
+    assert.equal(deriveGrokPlanLabel("Pro"), "Pro");
+    assert.equal(deriveGrokPlanLabel("Pro+"), "Pro+");
+    assert.equal(deriveGrokPlanLabel("Ultra"), "Ultra");
+    assert.equal(deriveGrokPlanLabel("Teams"), "Teams");
+    assert.equal(deriveGrokPlanLabel("Enterprise"), "Enterprise");
+  });
+});
+
+describe("exchangeGrokCursorTokenForXai", () => {
+  it("exchanges a cursor::session token via GET /auth/grok-build-xai-token with expected headers", async () => {
+    let observedUrl = null;
+    let observedOptions = null;
+    const result = await exchangeGrokCursorTokenForXai("cursor-jwt-123", {
+      env: { TOKENTRACKER_GROK_CURSOR_API_BASE_URL: "https://cursor-proxy.example/" },
+      fetchImpl: async (url, options) => {
+        observedUrl = String(url);
+        observedOptions = options;
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              outcome: "token",
+              accessToken: "  xai-short-lived-jwt  ",
+              expiresInSeconds: 21600,
+            };
+          },
+        };
+      },
+    });
+
+    assert.equal(observedUrl, "https://cursor-proxy.example/auth/grok-build-xai-token");
+    assert.equal(observedOptions.method, "GET");
+    assert.equal(observedOptions.redirect, "error");
+    assert.equal(observedOptions.headers.Authorization, "Bearer cursor-jwt-123");
+    assert.equal(observedOptions.headers.Accept, "application/json");
+    assert.equal(observedOptions.headers["x-cursor-client-type"], "cli");
+    assert.ok(observedOptions.signal);
+    assert.deepEqual(result, {
+      ok: true,
+      accessToken: "xai-short-lived-jwt",
+      expiresInSeconds: 21600,
+    });
+  });
+
+  it("cancels body and throws GROK_REAUTH_REQUIRED on 401, 403, or auth error envelopes", async () => {
+    for (const status of [401, 403]) {
+      let canceled = 0;
+      await assert.rejects(
+        exchangeGrokCursorTokenForXai("revoked-token", {
+          fetchImpl: async () => ({
+            ok: false,
+            status,
+            body: {
+              async cancel() {
+                canceled += 1;
+              },
+            },
+          }),
+        }),
+        (err) => err && err.code === "GROK_REAUTH_REQUIRED",
+      );
+      assert.equal(canceled, 1);
+    }
+
+    for (const code of ["unauthenticated", "permission_denied"]) {
+      await assert.rejects(
+        exchangeGrokCursorTokenForXai("revoked-token", {
+          fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            async json() {
+              return { code, message: "Session revoked" };
+            },
+          }),
+        }),
+        (err) => err && err.code === "GROK_REAUTH_REQUIRED",
+      );
+    }
+  });
+
+  it("returns { ok: false } cleanly on non-ok statuses, non-token outcomes, non-JSON, and network errors", async () => {
+    for (const status of [404, 500, 503]) {
+      let canceled = 0;
+      const res = await exchangeGrokCursorTokenForXai("cursor-jwt", {
+        fetchImpl: async () => ({
+          ok: false,
+          status,
+          body: {
+            async cancel() {
+              canceled += 1;
+            },
+          },
+        }),
+      });
+      assert.deepEqual(res, { ok: false });
+      assert.equal(canceled, 1);
+    }
+
+    for (const payload of [
+      { outcome: "refusal" },
+      { outcome: "use_browser_sign_in" },
+      { outcome: "retry_later" },
+      { outcome: "token", accessToken: "   " },
+      null,
+    ]) {
+      const res = await exchangeGrokCursorTokenForXai("cursor-jwt", {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          async json() {
+            return payload;
+          },
+        }),
+      });
+      assert.deepEqual(res, { ok: false });
+    }
+
+    const htmlRes = await exchangeGrokCursorTokenForXai("cursor-jwt", {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          JSON.parse("<!DOCTYPE html><html></html>");
+        },
+      }),
+    });
+    assert.deepEqual(htmlRes, { ok: false });
+
+    const netRes = await exchangeGrokCursorTokenForXai("cursor-jwt", {
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    assert.deepEqual(netRes, { ok: false });
+  });
+
+  it("rethrows GROK_BILLING_TIMEOUT when exchange stalls past timeoutMs", async () => {
+    await assert.rejects(
+      exchangeGrokCursorTokenForXai("cursor-jwt", {
+        timeoutMs: 25,
+        fetchImpl: (_url, options) =>
+          new Promise((_, reject) => {
+            options.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          }),
+      }),
+      (err) => err && err.code === "GROK_BILLING_TIMEOUT",
+    );
+  });
+});
+
+describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () => {
+  const CURSOR_DASHBOARD = `${DEFAULT_CURSOR_RPC_BASE_URL}/aiserver.v1.DashboardService`;
+  const CURSOR_XAI_EXCHANGE = `${DEFAULT_CURSOR_RPC_BASE_URL}/auth/grok-build-xai-token`;
+
+  function encodeJwt(payload) {
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
+  }
+
+  it("normalizes Grok 2.0 weekly usage and uses includedUsageResetsAt over monthly billingCycleEnd", () => {
+    const result = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "1796229129185",
+        billingCycleEnd: "1796833929185",
+        planUsage: {
+          remainingBonus: false,
+          autoPercentUsed: 54.78,
+          totalPercentUsed: 54.78,
+        },
+        spendLimitUsage: { limitType: "user" },
+        enabled: true,
+      },
+      planInfo: {
+        planInfo: {
+          planName: "Premium",
+          billingCycleEnd: "1797579157772",
+          includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+          includedUsageResetsAt: "1796833929185",
+        },
+        isMerged: true,
+      },
+      hardLimit: { hardLimit: 2147483647 },
+    });
+
+    assert.equal(result.plan_label, "Premium");
+    assert.equal(result.period_type, "weekly");
+    assert.equal(result.credit_usage_percent, 54.78);
+    assert.equal(result.billing_period_start, "2026-12-02T16:32:09.185Z");
+    assert.deepEqual(result.primary_window, {
+      used_percent: 54.78,
+      reset_at: "2026-12-09T16:32:09.185Z",
+    });
+    assert.equal(result.secondary_window, null);
+    assert.deepEqual(result.products, []);
+  });
+
+  it("falls back to includedSpend/limit and maps fixed on-demand caps", () => {
+    const result = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "1796229129185",
+        billingCycleEnd: "1796833929185",
+        planUsage: { limit: 2000 },
+        spendLimitUsage: { limitType: "user", individualUsed: 1250 },
+        enabled: true,
+      },
+      planInfo: {
+        planInfo: {
+          planName: "Pro+",
+          billingCycleEnd: "1797579157772",
+          includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+          includedUsageResetsAt: "1796833929185",
+        },
+      },
+      hardLimit: { hardLimit: 50, noUsageBasedAllowed: false },
+    });
+
+    assert.equal(result.plan_label, "Pro+");
+    assert.equal(result.primary_window.used_percent, 0);
+    assert.equal(result.on_demand_cap, 5000);
+    assert.equal(result.on_demand_used, 1250);
+    assert.deepEqual(result.secondary_window, {
+      used_percent: 25,
+      reset_at: "2026-12-18T07:32:37.772Z",
+    });
+  });
+
+  it("ignores personal hardLimit for team spend limits without an individualLimit", () => {
+    const result = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "1796229129185",
+        billingCycleEnd: "1796833929185",
+        planUsage: { totalPercentUsed: 15 },
+        spendLimitUsage: { limitType: "team", individualUsed: 100 },
+        enabled: true,
+      },
+      hardLimit: { hardLimit: 50 },
+    });
+
+    assert.equal(result.primary_window.used_percent, 15);
+    assert.equal(result.period_type, "weekly");
+    assert.equal(result.secondary_window, null);
+  });
+
+  it("treats proto3-omitted zero usage on an enabled period as 0% and rejects malformed values", () => {
+    const zero = normalizeGrokCursorUsageResponse({
+      currentUsage: {
+        billingCycleStart: "1796229129185",
+        billingCycleEnd: "1796833929185",
+        planUsage: { remainingBonus: false },
+        enabled: true,
+      },
+    });
+    assert.equal(zero.primary_window.used_percent, 0);
+
+    assert.throws(
+      () =>
+        normalizeGrokCursorUsageResponse({
+          currentUsage: {
+            billingCycleStart: "1796229129185",
+            billingCycleEnd: "1796833929185",
+            planUsage: { totalPercentUsed: "55%" },
+            enabled: true,
+          },
+        }),
+      /no quota windows/i,
+    );
+  });
+
+  it("never derives an OIDC client_id from cursor:: scopes or cursor.com issuers", () => {
+    assert.equal(
+      resolveGrokOidcClientId({ oidc_issuer: "https://cursor.com", refresh_token: "rt" }, "cursor::session"),
+      null,
+    );
+    assert.equal(resolveGrokOidcClientId({}, "cursor::api_key"), null);
+    assert.equal(resolveGrokOidcClientId({}, "cursor::xai_api_key"), null);
+    assert.equal(resolveGrokOidcClientId({ oidc_issuer: "https://authentication.cursor.sh" }, "a::b"), null);
+  });
+
+  it("exchanges cursor::session for an xAI token to fetch product breakdown and preserves cursor::session cache_identity without mutating auth.json", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-exchange-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const authPath = path.join(grokHome, "auth.json");
+      const cursorToken = encodeJwt({ sub: "google-oauth2|user_01CURSOR" });
+      const mintedXaiToken = encodeJwt({ sub: "xai-sub-different-from-cursor" });
+      const initialAuthRaw = JSON.stringify({
+        "cursor::session": {
+          key: cursorToken,
+          refresh_token: "cursor-rt",
+          oidc_issuer: "https://cursor.com",
+          expires_at: "2099-01-01T00:00:00Z",
+        },
+      });
+      fs.writeFileSync(authPath, initialAuthRaw, "utf8");
+
+      const seenUrls = [];
+      const result = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        nowMs: Date.parse("2026-12-09T03:00:00Z"),
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          seenUrls.push(href);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            assert.equal(options.method, "GET");
+            assert.equal(options.redirect, "error");
+            assert.equal(options.headers.Authorization, `Bearer ${cursorToken}`);
+            assert.equal(options.headers.Accept, "application/json");
+            assert.equal(options.headers["x-cursor-client-type"], "cli");
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  outcome: "token",
+                  accessToken: mintedXaiToken,
+                  expiresInSeconds: 21600,
+                };
+              },
+            };
+          }
+          if (href === "https://cli-chat-proxy.grok.com/v1/billing?format=credits") {
+            assert.equal(options.headers.Authorization, `Bearer ${mintedXaiToken}`);
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  config: {
+                    currentPeriod: {
+                      type: "USAGE_PERIOD_TYPE_WEEKLY",
+                      start: "2026-12-02T16:32:09.185Z",
+                      end: "2026-12-09T16:32:09.185Z",
+                    },
+                    creditUsagePercent: 54.78,
+                    onDemandCap: { val: 0 },
+                    onDemandUsed: { val: 0 },
+                    productUsage: [
+                      { product: "GrokBot", usagePercent: 21.5 },
+                      { product: "GrokChat", usagePercent: 12.28 },
+                      { product: "GrokVoice", usagePercent: 4.0 },
+                      { product: "Cursor", usagePercent: 10.0 },
+                      { product: "GrokBuild", usagePercent: 5.0 },
+                      { product: "GrokImagine", usagePercent: 2.0 },
+                    ],
+                  },
+                };
+              },
+            };
+          }
+          if (href === "https://cli-chat-proxy.grok.com/v1/settings") {
+            assert.equal(options.headers.Authorization, `Bearer ${mintedXaiToken}`);
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return { subscription_tier_display: "SuperGrok" };
+              },
+            };
+          }
+          throw new Error(`unexpected URL: ${href}`);
+        },
+      });
+
+      assert.deepEqual(seenUrls, [
+        CURSOR_XAI_EXCHANGE,
+        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+        "https://cli-chat-proxy.grok.com/v1/settings",
+      ]);
+      assert.equal(result.configured, true);
+      assert.equal(result.error, null);
+      assert.equal(result.plan_label, "SuperGrok");
+      assert.equal(result.period_type, "weekly");
+      assert.equal(result.primary_window.used_percent, 54.78);
+      assert.equal(result.primary_window.reset_at, "2026-12-09T16:32:09.185Z");
+      assert.deepEqual(
+        result.products.map((p) => [p.product, p.label, p.window.used_percent]),
+        [
+          ["GrokBot", "Grok Bot", 21.5],
+          ["GrokChat", "Chat", 12.28],
+          ["GrokVoice", "Voice", 4],
+          ["Cursor", "Cursor", 10],
+          ["GrokBuild", "Grok Build", 5],
+          ["GrokImagine", "Imagine", 2],
+        ],
+      );
+      // Critical: cache_identity stays aligned with cursor::session JWT sub, not the minted xAI JWT sub.
+      assert.equal(result.cache_identity, "google-oauth2|user_01CURSOR");
+      // Minted xAI token must never be persisted to auth.json.
+      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuthRaw);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to Cursor DashboardService RPCs when exchange returns non-token outcome alongside legacy auth.x.ai", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-cursor-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const cursorToken = encodeJwt({ sub: "google-oauth2|user_01TEST" });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({
+          "cursor::session": {
+            key: cursorToken,
+            refresh_token: "cursor-rt",
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+          "https://auth.x.ai::client-abc": {
+            key: "legacy-xai-token",
+            refresh_token: "xai-rt",
+            oidc_issuer: "https://auth.x.ai",
+            oidc_client_id: "client-abc",
+            expires_at: "2020-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const seenUrls = [];
+      const result = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        nowMs: Date.parse("2026-12-09T03:00:00Z"),
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          seenUrls.push(href);
+          assert.equal(options.headers.Authorization, `Bearer ${cursorToken}`);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            assert.equal(options.method, "GET");
+            assert.equal(options.redirect, "error");
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return { outcome: "use_browser_sign_in" };
+              },
+            };
+          }
+          assert.equal(options.headers["Connect-Protocol-Version"], "1");
+          assert.equal(options.method, "POST");
+          if (href === `${CURSOR_DASHBOARD}/GetCurrentPeriodUsage`) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  billingCycleStart: "1796229129185",
+                  billingCycleEnd: "1796833929185",
+                  planUsage: { totalPercentUsed: 54.78 },
+                  spendLimitUsage: { limitType: "user" },
+                  enabled: true,
+                };
+              },
+            };
+          }
+          if (href === `${CURSOR_DASHBOARD}/GetPlanInfo`) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  planInfo: {
+                    planName: "Premium",
+                    includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+                    includedUsageResetsAt: "1796833929185",
+                  },
+                };
+              },
+            };
+          }
+          if (href === `${CURSOR_DASHBOARD}/GetHardLimit`) {
+            return { ok: true, status: 200, async json() { return { hardLimit: 2147483647 }; } };
+          }
+          throw new Error(`unexpected URL: ${href}`);
+        },
+      });
+
+      assert.equal(result.configured, true);
+      assert.equal(result.error, null);
+      assert.equal(result.plan_label, "Premium");
+      assert.equal(result.period_type, "weekly");
+      assert.equal(result.primary_window.used_percent, 54.78);
+      assert.equal(result.primary_window.reset_at, "2026-12-09T16:32:09.185Z");
+      assert.deepEqual(result.products, []);
+      assert.equal(result.cache_identity, "google-oauth2|user_01TEST");
+      assert.ok(seenUrls.includes(CURSOR_XAI_EXCHANGE));
+      assert.ok(!seenUrls.some((u) => u.includes("cursor.com/oauth2/token")));
+      assert.ok(!seenUrls.some((u) => u.includes("cli-chat-proxy.grok.com")));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to Cursor DashboardService when exchange returns 404/500 or cli-chat-proxy billing fails", async () => {
+    const cursorToken = encodeJwt({ sub: "google-oauth2|user_01FALLBACK" });
+    const scenarios = [
+      { name: "exchange 404", exchangeStatus: 404 },
+      { name: "exchange 500", exchangeStatus: 500 },
+      { name: "cli-chat-proxy 500", exchangeStatus: 200, billingStatus: 500 },
+      { name: "cli-chat-proxy 401", exchangeStatus: 200, billingStatus: 401 },
+      { name: "cli-chat-proxy network error", exchangeStatus: 200, billingNetworkError: true },
+    ];
+
+    for (const scenario of scenarios) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-fallback-"));
+      try {
+        const grokHome = path.join(tmp, ".grok");
+        fs.mkdirSync(grokHome, { recursive: true });
+        fs.writeFileSync(
+          path.join(grokHome, "auth.json"),
+          JSON.stringify({
+            "cursor::session": {
+              key: cursorToken,
+              oidc_issuer: "https://cursor.com",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+          }),
+          "utf8",
+        );
+
+        let canceledExchangeBody = 0;
+        const result = await fetchGrokLimits({
+          home: tmp,
+          env: { GROK_HOME: grokHome },
+          fetchImpl: async (url) => {
+            const href = String(url);
+            if (href === CURSOR_XAI_EXCHANGE) {
+              if (scenario.exchangeStatus !== 200) {
+                return {
+                  ok: false,
+                  status: scenario.exchangeStatus,
+                  body: {
+                    async cancel() {
+                      canceledExchangeBody += 1;
+                    },
+                  },
+                };
+              }
+              return {
+                ok: true,
+                status: 200,
+                async json() {
+                  return { outcome: "token", accessToken: "minted-xai-jwt", expiresInSeconds: 21600 };
+                },
+              };
+            }
+            if (href.startsWith("https://cli-chat-proxy.grok.com/v1/billing")) {
+              if (scenario.billingNetworkError) throw new TypeError("proxy down");
+              return {
+                ok: false,
+                status: scenario.billingStatus,
+                body: { async cancel() {} },
+              };
+            }
+            if (href === `${CURSOR_DASHBOARD}/GetCurrentPeriodUsage`) {
+              return {
+                ok: true,
+                status: 200,
+                async json() {
+                  return {
+                    billingCycleStart: "1796229129185",
+                    billingCycleEnd: "1796833929185",
+                    planUsage: { totalPercentUsed: 47.5 },
+                    enabled: true,
+                  };
+                },
+              };
+            }
+            if (href === `${CURSOR_DASHBOARD}/GetPlanInfo`) {
+              return {
+                ok: true,
+                status: 200,
+                async json() {
+                  return {
+                    planInfo: {
+                      planName: "Pro",
+                      includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+                      includedUsageResetsAt: "1796833929185",
+                    },
+                  };
+                },
+              };
+            }
+            if (href === `${CURSOR_DASHBOARD}/GetHardLimit`) {
+              return { ok: true, status: 200, async json() { return { hardLimit: 2147483647 }; } };
+            }
+            throw new Error(`unexpected URL (${scenario.name}): ${href}`);
+          },
+        });
+
+        assert.equal(result.error, null, scenario.name);
+        assert.equal(result.plan_label, "Pro", scenario.name);
+        assert.equal(result.period_type, "weekly", scenario.name);
+        assert.equal(result.primary_window.used_percent, 47.5, scenario.name);
+        assert.equal(result.cache_identity, "google-oauth2|user_01FALLBACK", scenario.name);
+        if (scenario.exchangeStatus !== 200) {
+          assert.equal(canceledExchangeBody, 1, scenario.name);
+        }
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("keeps Grok 2.0 quota when GetPlanInfo and GetHardLimit fail", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-partial-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({
+          "cursor::session": {
+            key: "cursor-session-token",
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const result = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        fetchImpl: async (url) => {
+          if (String(url) === `${CURSOR_DASHBOARD}/GetCurrentPeriodUsage`) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  billingCycleStart: "1796229129185",
+                  billingCycleEnd: "1796833929185",
+                  planUsage: { totalPercentUsed: 33 },
+                  enabled: true,
+                };
+              },
+            };
+          }
+          return { ok: false, status: 503, body: { async cancel() {} } };
+        },
+      });
+
+      assert.equal(result.error, null);
+      assert.equal(result.plan_label, null);
+      assert.equal(result.period_type, "weekly");
+      assert.equal(result.primary_window.used_percent, 33);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces reauth without calling GetCurrentPeriodUsage or oauth2/token when /auth/grok-build-xai-token returns 401 or 403", async () => {
+    for (const status of [401, 403]) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-401-"));
+      try {
+        const grokHome = path.join(tmp, ".grok");
+        fs.mkdirSync(grokHome, { recursive: true });
+        const cursorToken = encodeJwt({ sub: "google-oauth2|user_01REVOKED" });
+        fs.writeFileSync(
+          path.join(grokHome, "auth.json"),
+          JSON.stringify({
+            "cursor::session": {
+              key: cursorToken,
+              refresh_token: "cursor-rt",
+              oidc_issuer: "https://cursor.com",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+          }),
+          "utf8",
+        );
+
+        const urls = [];
+        const result = await fetchGrokLimits({
+          home: tmp,
+          env: { GROK_HOME: grokHome },
+          fetchImpl: async (url) => {
+            urls.push(String(url));
+            return { ok: false, status, body: { async cancel() {} } };
+          },
+        });
+
+        assert.equal(result.configured, true);
+        assert.equal(result.auth_error, true);
+        assert.equal(result.cache_identity, "google-oauth2|user_01REVOKED");
+        assert.match(result.error, /Grok session expired/i);
+        assert.deepEqual(urls, [CURSOR_XAI_EXCHANGE]);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("falls back directly to legacy auth.x.ai without calling GetCurrentPeriodUsage when /auth/grok-build-xai-token returns 401 or 403", async () => {
+    for (const status of [401, 403]) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-exchange-401-fallback-"));
+      try {
+        const grokHome = path.join(tmp, ".grok");
+        fs.mkdirSync(grokHome, { recursive: true });
+        fs.writeFileSync(
+          path.join(grokHome, "auth.json"),
+          JSON.stringify({
+            "cursor::session": {
+              key: "revoked-cursor-token",
+              refresh_token: "cursor-rt",
+              oidc_issuer: "https://cursor.com",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+            "https://auth.x.ai::client-abc": {
+              key: "valid-xai-token",
+              refresh_token: "xai-rt",
+              oidc_issuer: "https://auth.x.ai",
+              oidc_client_id: "client-abc",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+          }),
+          "utf8",
+        );
+
+        const urls = [];
+        const result = await fetchGrokLimits({
+          home: tmp,
+          env: { GROK_HOME: grokHome },
+          fetchImpl: async (url, options) => {
+            const href = String(url);
+            urls.push(href);
+            if (href === CURSOR_XAI_EXCHANGE) {
+              return { ok: false, status, body: { async cancel() {} } };
+            }
+            if (href.includes("/v1/billing")) {
+              assert.equal(options.headers.Authorization, "Bearer valid-xai-token");
+              return {
+                ok: true,
+                status: 200,
+                async json() {
+                  return {
+                    subscriptionTier: "SuperGrok",
+                    config: {
+                      currentPeriod: {
+                        type: "USAGE_PERIOD_TYPE_WEEKLY",
+                        start: "2026-12-02T00:00:00Z",
+                        end: "2026-12-09T00:00:00Z",
+                      },
+                      creditUsagePercent: 21,
+                    },
+                  };
+                },
+              };
+            }
+            throw new Error(`unexpected URL: ${href}`);
+          },
+        });
+
+        assert.equal(result.error, null);
+        assert.equal(result.plan_label, "SuperGrok");
+        assert.equal(result.primary_window.used_percent, 21);
+        assert.ok(!urls.some((u) => u.includes("GetCurrentPeriodUsage")));
+        assert.ok(!urls.some((u) => u.includes("cursor.com/oauth2/token")));
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("falls back to legacy auth.x.ai when DashboardService fallback returns 401", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-401-fallback-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({
+          "cursor::session": {
+            key: "revoked-cursor-token",
+            refresh_token: "cursor-rt",
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+          "https://auth.x.ai::client-abc": {
+            key: "valid-xai-token",
+            refresh_token: "xai-rt",
+            oidc_issuer: "https://auth.x.ai",
+            oidc_client_id: "client-abc",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const urls = [];
+      const result = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          urls.push(href);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            return { ok: false, status: 404, body: { async cancel() {} } };
+          }
+          if (href.startsWith(CURSOR_DASHBOARD)) {
+            return { ok: false, status: 401, body: { async cancel() {} } };
+          }
+          if (href.includes("/v1/billing")) {
+            assert.equal(options.headers.Authorization, "Bearer valid-xai-token");
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  subscriptionTier: "SuperGrok",
+                  config: {
+                    currentPeriod: {
+                      type: "USAGE_PERIOD_TYPE_WEEKLY",
+                      start: "2026-12-02T00:00:00Z",
+                      end: "2026-12-09T00:00:00Z",
+                    },
+                    creditUsagePercent: 21,
+                  },
+                };
+              },
+            };
+          }
+          throw new Error(`unexpected URL: ${href}`);
+        },
+      });
+
+      assert.equal(result.error, null);
+      assert.equal(result.plan_label, "SuperGrok");
+      assert.equal(result.primary_window.used_percent, 21);
+      assert.ok(!urls.some((u) => u.includes("cursor.com/oauth2/token")));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("shares one overall timeout deadline across exchange, xAI billing, and DashboardService fallback", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-deadline-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({
+          "cursor::session": {
+            key: encodeJwt({ sub: "google-oauth2|user_01TIMEOUT" }),
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      // Case 1: cli-chat-proxy hangs past shared timeout -> times out without calling DashboardService.
+      const urls1 = [];
+      const res1 = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        timeoutMs: 40,
+        fetchImpl: async (url, options) => {
+          const href = String(url);
+          urls1.push(href);
+          if (href === CURSOR_XAI_EXCHANGE) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return { outcome: "token", accessToken: "minted-xai", expiresInSeconds: 21600 };
+              },
+            };
+          }
+          return new Promise((_, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      });
+
+      assert.equal(res1.configured, true);
+      assert.match(res1.error, /timed out/i);
+      assert.equal(res1.cache_identity, "google-oauth2|user_01TIMEOUT");
+      assert.deepEqual(urls1, [
+        CURSOR_XAI_EXCHANGE,
+        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+      ]);
+
+      // Case 2: exchange hangs past shared timeout -> times out without calling cli-chat-proxy or DashboardService.
+      const urls2 = [];
+      const res2 = await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        timeoutMs: 30,
+        fetchImpl: async (url, options) => {
+          urls2.push(String(url));
+          return new Promise((_, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      });
+
+      assert.equal(res2.configured, true);
+      assert.match(res2.error, /timed out/i);
+      assert.deepEqual(urls2, [CURSOR_XAI_EXCHANGE]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers legacy auth.x.ai directly when cursor::session is already expired", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-expired-fallback-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({
+          "cursor::session": {
+            key: "expired-cursor-token",
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2026-01-01T00:00:00Z",
+          },
+          "https://auth.x.ai::client-abc": {
+            key: "valid-xai-token",
+            oidc_issuer: "https://auth.x.ai",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const loaded = loadGrokAuthEntry({
+        home: tmp,
+        env: { GROK_HOME: grokHome },
+        nowMs: Date.parse("2026-12-09T00:00:00Z"),
+      });
+      assert.equal(loaded.scopeKey, "https://auth.x.ai::client-abc");
+      assert.equal(loaded.kind, "xai_oidc");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores cursor::api_key and cursor::xai_api_key entries", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-cursor-apikey-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const authPath = path.join(grokHome, "auth.json");
+
+      // Only API key entries → unconfigured, no broken refresh
+      fs.writeFileSync(
+        authPath,
+        JSON.stringify({
+          "cursor::api_key": { key: "key_123" },
+          "cursor::xai_api_key": { key: "xai-key-123" },
+        }),
+        "utf8",
+      );
+      assert.equal(loadGrokAuthEntry({ home: tmp, env: { GROK_HOME: grokHome } }), null);
+      assert.deepEqual(
+        await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome } }),
+        { configured: false },
+      );
+
+      // Alongside legacy xAI OIDC → selects legacy xAI OIDC
+      fs.writeFileSync(
+        authPath,
+        JSON.stringify({
+          "cursor::api_key": { key: "key_123" },
+          "https://auth.x.ai::client-abc": { key: "xai-token" },
+        }),
+        "utf8",
+      );
+      const loaded = loadGrokAuthEntry({ home: tmp, env: { GROK_HOME: grokHome } });
+      assert.equal(loaded.scopeKey, "https://auth.x.ai::client-abc");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("wraps non-JSON 200 HTML responses in refreshGrokTokens and fetchGrokCursorBilling", async () => {
+    await assert.rejects(
+      refreshGrokTokens({
+        refreshToken: "rt-1",
+        clientId: "client-1",
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          async json() {
+            JSON.parse("<!DOCTYPE html><html></html>");
+          },
+        }),
+      }),
+      (err) => {
+        assert.equal(err.code, "REFRESH_INVALID_RESPONSE");
+        assert.match(err.message, /expected JSON/i);
+        assert.doesNotMatch(err.message, /DOCTYPE/);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      fetchGrokCursorBilling("tok", {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          async json() {
+            JSON.parse("<!DOCTYPE html><html></html>");
+          },
+        }),
+      }),
+      /expected JSON/i,
+    );
+  });
+
+  it("degrades gracefully when GetPlanInfo or GetHardLimit hangs past the remaining budget", async () => {
+    let abortedSiblings = 0;
+    const payload = await fetchGrokCursorBilling("tok", {
+      timeoutMs: 40,
+      fetchImpl: (url, options) => {
+        if (String(url).endsWith("/GetCurrentPeriodUsage")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                billingCycleStart: "1796229129185",
+                billingCycleEnd: "1796833929185",
+                planUsage: { totalPercentUsed: 54.78 },
+                enabled: true,
+              };
+            },
+          });
+        }
+        return new Promise((_, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => {
+              abortedSiblings += 1;
+              reject(options.signal.reason || new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    assert.equal(payload.currentUsage.planUsage.totalPercentUsed, 54.78);
+    assert.equal(payload.planInfo, null);
+    assert.equal(payload.hardLimit, null);
+    assert.equal(abortedSiblings, 2);
+  });
+
+  it("passes redirect: 'error' on fetchGrokBilling requests", async () => {
+    const seenRedirects = [];
+    const body = await fetchGrokBilling("bearer-token", {
+      fetchImpl: async (url, options) => {
+        seenRedirects.push([String(url), options.redirect]);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              config: {
+                currentPeriod: {
+                  type: "USAGE_PERIOD_TYPE_WEEKLY",
+                  start: "2026-12-02T00:00:00Z",
+                  end: "2026-12-09T00:00:00Z",
+                },
+                creditUsagePercent: 10,
+              },
+            };
+          },
+        };
+      },
+    });
+    assert.equal(body.config.creditUsagePercent, 10);
+    assert.deepEqual(seenRedirects, [
+      ["https://cli-chat-proxy.grok.com/v1/billing?format=credits", "error"],
+    ]);
+  });
+
+  it("sanitizes newlines and caps overly long ConnectRPC error messages in fetchGrokCursorBilling", async () => {
+    const longMessage = `  line one\n\tline two\r\n${"x".repeat(300)}  `;
+    await assert.rejects(
+      fetchGrokCursorBilling("tok", {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          async json() {
+            return { code: "internal", message: longMessage };
+          },
+        }),
+      }),
+      (err) => {
+        const prefix = "Grok GetCurrentPeriodUsage failed: ";
+        assert.ok(err.message.startsWith(prefix));
+        const detail = err.message.slice(prefix.length);
+        assert.doesNotMatch(detail, /[\r\n\t]/);
+        assert.ok(detail.startsWith("line one line two xxx"));
+        assert.ok(detail.length <= 160);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      fetchGrokCursorBilling("tok", {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          async json() {
+            return { code: "internal", message: "  \n\t  " };
+          },
+        }),
+      }),
+      (err) => err.message === "Grok GetCurrentPeriodUsage failed",
+    );
   });
 });

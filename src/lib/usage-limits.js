@@ -26,6 +26,7 @@ const {
   fetchCursorSandAccessStatus,
   fetchCursorSandUsageStatus,
 } = require("./cursor-config");
+const { normalizeCursorSubject } = require("./cursor-login");
 const { fetchGrokLimits, grokTokenSubject, loadGrokAuthEntry } = require("./grok-limits");
 const {
   createLimitsCache,
@@ -1934,15 +1935,18 @@ function normalizeCursorUsageSummary(body) {
  * Grok Bot limit of its own, separate from the SuperGrok pool and with its own
  * reset, so the Sand bar normally stays. It is hidden only when it is
  * indistinguishable from the Grok pool, so the same numbers are not drawn
- * twice: Grok billing lists a GrokBot product share, and the two windows reset
- * at the same instant and sit within a point of each other.
+ * twice: either Grok billing lists a GrokBot product share, or Grok Build 2.0
+ * is authenticated as the same Cursor account, and the two windows reset at
+ * the same instant and sit within a point of each other.
  */
-function cursorSandDuplicatesGrokPool(cursor, grok) {
+function cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount = false } = {}) {
   const sand = cursor?.quaternary_window;
   const pool = grok?.primary_window;
   if (!sand || !pool || cursor?.error || grok?.error) return false;
   const products = Array.isArray(grok.products) ? grok.products : [];
-  if (!products.some((entry) => entry?.product === "GrokBot" && entry.window)) return false;
+  if (!sameAccount && !products.some((entry) => entry?.product === "GrokBot" && entry.window)) {
+    return false;
+  }
   const sandReset = Date.parse(sand.reset_at || "");
   const poolReset = Date.parse(pool.reset_at || "");
   // Same instant. Two seconds covers one side dropping milliseconds.
@@ -5259,7 +5263,18 @@ async function fetchUsageLimitsUncached({
     passthrough: (slot) => slot.auth_error === true,
   });
 
-  const cursorLimits = cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache)
+  const cursorDedupRawId = typeof cursor.cache_identity === "string"
+    ? cursor.cache_identity
+    : resolveCursorCacheIdentity({ home, env, trackerDir });
+  const grokDedupRawId = typeof grok.cache_identity === "string"
+    ? grok.cache_identity
+    : resolveGrokCacheIdentity({ home, env });
+  const cursorDedupId = normalizeCursorSubject(cursorDedupRawId) || cursorDedupRawId;
+  const grokDedupId = normalizeCursorSubject(grokDedupRawId) || grokDedupRawId;
+  const sameCursorAccount = Boolean(cursorDedupId && grokDedupId && cursorDedupId === grokDedupId);
+  const cursorLimits = cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache, {
+    sameAccount: sameCursorAccount,
+  })
     ? { ...cursorWithCache, quaternary_window: null }
     : cursorWithCache;
 
