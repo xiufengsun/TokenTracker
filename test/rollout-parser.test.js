@@ -11249,6 +11249,31 @@ test("resolveFreePiSessionFiles reads ~/.free-pi/agent/sessions and honors TOKEN
   }
 });
 
+test("free-pi accounts for direct project sessions but not nested pi-style subagent files", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-layout-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const agent = path.join(home, ".free-pi", "agent");
+  const projectDir = path.join(agent, "sessions", "--example--");
+  const main = path.join(projectDir, "session.jsonl");
+  const nested = path.join(projectDir, "session", "agent", "run-1", "session.jsonl");
+  await fs.mkdir(path.dirname(nested), { recursive: true });
+  for (const [file, id, input] of [[main, "parent-turn", 50], [nested, "child-turn", 20]]) {
+    await fs.writeFile(file, [
+      buildOmpSessionHeader(),
+      buildOmpAssistantLine({ id, model: "example", input, output: 0, timestamp: Date.UTC(2026, 10, 17, 9) }),
+      "",
+    ].join("\n"));
+  }
+
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
+  assert.deepEqual(resolveFreePiSessionFiles(env), [main]);
+  // A Pi reader pointed at the same fixture recognizes the nested transcript.
+  assert.deepEqual(new Set(resolvePiSessionFiles({ ...env, TOKENTRACKER_PI_AGENT_DIR: agent })), new Set([main, nested]));
+  const queuePath = path.join(home, "queue.jsonl");
+  await parseFreePiIncremental({ env, cursors: {}, queuePath });
+  assert.deepEqual((await readJsonLines(queuePath)).map(row => [row.source, row.total_tokens]), [["free-pi", 50]]);
+});
+
 test("freePiAgentDirCollision stands free-pi down when pi/oh-my-pi/OmO resolve to its agent dir", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-collide-"));
   try {

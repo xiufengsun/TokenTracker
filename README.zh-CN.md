@@ -190,7 +190,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Kilo CLI** (kilo.ai) | ✅ 自动 | 被动读取 SQLite（`~/.local/share/kilo/kilo.db`，OpenCode-fork schema） |
 | **Kilo Code** (VS Code 插件) | ✅ 自动 | 被动读取 `ui_messages.json`（Cursor / VS Code / CodeBuddy / Windsurf 的 globalStorage） |
 | **pi** (`@mariozechner/pi-coding-agent`) | ✅ 自动 | 被动读取（`~/.pi/agent/sessions/**/*.jsonl`） |
-| **free-pi** (`npx free-pi-cli`) | ✅ 自动 | 被动读取 pi 格式会话（`~/.free-pi/agent/sessions/**/*.jsonl`） |
+| **free-pi** (`npx free-pi-cli`) | ✅ 自动 | 被动读取 pi 格式会话（`~/.free-pi/agent/sessions/<project>/*.jsonl`） |
 | **Dots** | ✅ 自动 | 通过 pi 的 provider 拆分路由（`pi-dots` source，复用同一被动读取器）—— 无需额外 hook |
 | **Prime Agent** | ✅ 自动 | 仅元数据的被动用量读取（`~/.prime/agent/sessions/*.jsonl`，不读取提示词或回复） |
 | **Craft Agents** | ✅ 自动 | 被动读取 session（`~/.craft-agent` + workspace session logs） |

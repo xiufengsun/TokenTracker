@@ -187,7 +187,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Kilo Code** (VS Code 확장) | ✅ 자동 | 패시브 `ui_messages.json` 리더 (Cursor/Code/CodeBuddy/Windsurf globalStorage) |
 | **Antigravity** | ✅ 자동 | 패시브 트랜스크립트 리더 (`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`, 그리고 T3 Code 프로필 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`) |
 | **pi** (`@mariozechner/pi-coding-agent`) | ✅ 자동 | 패시브 리더 (`~/.pi/agent/sessions/**/*.jsonl`) |
-| **free-pi** (`npx free-pi-cli`) | ✅ 자동 | pi 형식 세션 패시브 리더 (`~/.free-pi/agent/sessions/**/*.jsonl`) |
+| **free-pi** (`npx free-pi-cli`) | ✅ 자동 | pi 형식 세션 패시브 리더 (`~/.free-pi/agent/sessions/<project>/*.jsonl`) |
 | **Dots** | ✅ 자동 | pi의 provider 분리를 통해 라우팅 (`pi-dots` source, 동일한 패시브 리더 재사용) — 별도 hook 없음 |
 | **Prime Agent** | ✅ 자동 | 메타데이터 전용 패시브 사용량 리더 (`~/.prime/agent/sessions/*.jsonl`) |
 | **Craft Agents** | ✅ 자동 | 패시브 세션 리더 (`~/.craft-agent` + workspace session logs) |

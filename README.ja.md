@@ -187,7 +187,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Kilo Code** (VS Code 拡張) | ✅ 自動 | パッシブな `ui_messages.json` リーダー (Cursor/Code/CodeBuddy/Windsurf の globalStorage) |
 | **Antigravity** | ✅ 自動 | パッシブなトランスクリプトリーダー (`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`、および T3 Code プロファイル `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`) |
 | **pi** (`@mariozechner/pi-coding-agent`) | ✅ 自動 | パッシブリーダー (`~/.pi/agent/sessions/**/*.jsonl`) |
-| **free-pi** (`npx free-pi-cli`) | ✅ 自動 | pi 形式のセッション (`~/.free-pi/agent/sessions/**/*.jsonl`) のパッシブリーダー |
+| **free-pi** (`npx free-pi-cli`) | ✅ 自動 | pi 形式のセッション (`~/.free-pi/agent/sessions/<project>/*.jsonl`) のパッシブリーダー |
 | **Dots** | ✅ 自動 | pi のプロバイダー分割経由 (`pi-dots` source、同じパッシブリーダーを再利用) — 追加フックなし |
 | **Prime Agent** | ✅ 自動 | メタデータのみのパッシブ使用量リーダー (`~/.prime/agent/sessions/*.jsonl`) |
 | **Craft Agents** | ✅ 自動 | パッシブなセッションリーダー (`~/.craft-agent` + workspace session logs) |
