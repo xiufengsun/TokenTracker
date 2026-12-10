@@ -19,7 +19,7 @@ import { accountUsage, reportClock } from "../src/report-usage";
 import { dispatchReports } from "../src/reports";
 import { profileReport } from "../src/report-profile";
 import {publicRowCost} from "../src/report-public-pricing";
-import { computeRowCost } from "../src/report-pricing";
+import { computeRowCost, getUsageModelPricing } from "../src/report-pricing";
 import legacyPricing from "../../../dashboard/edge-patches/tokentracker-account-daily.ts?raw";
 import workerPricing from "../src/report-pricing.ts?raw";
 
@@ -153,6 +153,63 @@ it("keeps the source pricing table and matching rules in parity", () => {
       input_tokens: 1000,
     } as Parameters<typeof computeRowCost>[0]),
   ).toBe(0);
+});
+
+it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b across Worker account and public pricing", () => {
+  const row = (model: string, source = "antigravity") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+    }) as Parameters<typeof computeRowCost>[0];
+  for (const [model, expected] of [
+    ["gemini-4-neon-control", 18.15],
+    ["gemini-4-neon-tiered", 18.15],
+    ["gemini-4-neon-control-xhigh", 18.15],
+    ["gemini-4-neon-xhigh-control", 18.15],
+    ["gemini-4-carbon-control", 12.1],
+    ["gemini-4-hydrogen-tiered", 9.075],
+  ] as const) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(expected, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(expected, 9);
+    expect(getUsageModelPricing(model, "antigravity").status, model).toBe("priced");
+  }
+  for (const model of ["gemini-3.8-flash-control", "gemini-3.8-flash-tiered"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(4.575, 9);
+    // Public leaderboard/profile intentionally omits gemini-3.6/3.7/3.8-flash
+    // and routes gemini-3.* to gemini-3-flash-preview ($0.5/$3/$0.05).
+    expect(publicRowCost(row(model)), model).toBeCloseTo(3.55, 9);
+  }
+  expect(computeRowCost(row("gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(publicRowCost(row("gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(computeRowCost(row("gemini-gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(publicRowCost(row("gemini-gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(computeRowCost(row("gpt-oss-120b", "openrouter"))).toBe(0);
+  expect(publicRowCost(row("gpt-oss-120b", "openrouter"))).toBe(0);
+  for (const [model, source] of [
+    ["gemini-4-neon-control-control", "antigravity"],
+    ["gemini-4-neon-tiered-control", "antigravity"],
+    ["gemini-4-neon-lite", "antigravity"],
+    ["gemini-4-neon-cyber", "antigravity"],
+    ["gemini-4-neon-batch", "antigravity"],
+    ["gemini-4-neon-flex", "antigravity"],
+    ["gemini-4-neon-priority", "antigravity"],
+    ["gemini-4-neon-control-free", "antigravity"],
+    ["gpt-oss-120b-free", "antigravity"],
+    ["cline-free/gemini-4-neon-control", "cline"],
+    ["cline-pass/gemini-3.8-flash-control", "cline"],
+  ] as const) {
+    expect(computeRowCost(row(model, source)), model).toBe(0);
+    expect(publicRowCost(row(model, source)), model).toBe(0);
+  }
+  for (const model of ["gemini-3.8-flash-n", "gemini-3.8-flash-control-control"]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(getUsageModelPricing(model, "antigravity").status, model).toBe("unpriced");
+  }
 });
 
 it("serves all account usage representations and enforces older history and membership", async () => {
