@@ -3555,7 +3555,10 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
     }
   });
 
-  it("finds kiro-cli in ~/.local/bin when a GUI launch has a minimal PATH (#1245)", async () => {
+  it("finds kiro-cli in ~/.local/bin when a GUI launch has a minimal PATH (#1245)", {
+    // Windows keeps the `where`-only lookup, so the directory fallback is POSIX-only.
+    skip: process.platform === "win32",
+  }, async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-local-bin-"));
     try {
       const localBin = path.join(tmp, ".local", "bin");
@@ -3585,6 +3588,11 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
         globalBinDirs: [localBin],
       });
 
+      const { commonGlobalBinDirectories } = require("../src/lib/command-runner");
+      assert.ok(
+        commonGlobalBinDirectories({ home: tmp, platform: "darwin" }).includes(localBin),
+        "production search dirs should include ~/.local/bin",
+      );
       assert.equal(result.error, null);
       assert.equal(result.plan_name, "KIRO PRO");
       assert.ok(result.primary_window, "quota window should be populated");
