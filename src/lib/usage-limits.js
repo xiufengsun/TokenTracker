@@ -52,7 +52,7 @@ const {
   runCommand,
   whichBinary,
   isBinaryAvailable,
-  resolveBinaryPath,
+  commonGlobalBinDirectories,
 } = require("./command-runner");
 
 const execFileAsync = promisify(cp.execFile);
@@ -3441,11 +3441,27 @@ async function fetchCopilotLimits({
   }
 }
 
+// Like statBinaryInDirs, but skips regular files without execute permission so
+// a stale non-executable copy earlier in the search order cannot shadow a
+// working kiro-cli later on.
+function findExecutableInDirs(binary, searchDirs) {
+  for (const dir of searchDirs) {
+    const candidate = path.join(dir, binary);
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch (_error) {}
+  }
+  return null;
+}
+
 async function fetchKiroLimits({
   commandRunner,
   now = new Date(),
   platform = process.platform,
   home = os.homedir(),
+  globalBinDirs,
 } = {}) {
   // Identity captured BEFORE the CLI runs: if the account switches while
   // /usage is in flight, the write side can compare against a fresh read and
@@ -3455,8 +3471,16 @@ async function fetchKiroLimits({
   const trackedCredits = readKiroCreditsSummary({ home });
   // Finder/login-item launches of TokenTracker.app inherit a minimal PATH
   // (/usr/bin:/bin:...), so `which kiro-cli` misses installs in ~/.local/bin.
-  // resolveBinaryPath falls back to probing the common global bin directories.
-  const binaryPath = await resolveBinaryPath("kiro-cli", { commandRunner, home, platform });
+  // The fallback below probes the common global bin directories.
+  let binaryPath = await whichBinary("kiro-cli", { commandRunner });
+  if (!binaryPath && process.platform !== "win32") {
+    // Windows keeps the previous `where`-only lookup: the fallback there can
+    // pick an extensionless or .cmd shim that a direct spawn cannot launch.
+    const searchDirs = Array.isArray(globalBinDirs)
+      ? globalBinDirs
+      : commonGlobalBinDirectories({ home });
+    binaryPath = findExecutableInDirs("kiro-cli", searchDirs);
+  }
   if (!binaryPath) {
     return trackedCredits
       ? { configured: true, error: null, cache_identity: cacheIdentity, ...trackedCredits }
