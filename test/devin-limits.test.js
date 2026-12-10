@@ -517,6 +517,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     try {
       const data = await getUsageLimits({
+        // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+        globalBinDirs: [],
         home,
         env: { CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         fetchImpl: async (url) => {
@@ -542,6 +544,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     try {
       const data = await getUsageLimits({
+        // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+        globalBinDirs: [],
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -575,6 +579,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     let devinFetches = 0;
     const base = {
+      // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+      globalBinDirs: [],
       home,
       env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
       fetchImpl: async (url) => {
@@ -615,6 +621,8 @@ describe("devin inside the aggregated usage-limits round", () => {
       resolveDevin = resolve;
     });
     const base = {
+      // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+      globalBinDirs: [],
       home,
       env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
       fetchImpl: async (url) => {
@@ -649,6 +657,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     try {
       const data = await getUsageLimits({
+        // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+        globalBinDirs: [],
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -670,6 +680,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     try {
       const data = await getUsageLimits({
+        // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+        globalBinDirs: [],
         home,
         env: { CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -690,6 +702,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     resetUsageLimitsCache();
     try {
       const data = await getUsageLimits({
+        // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+        globalBinDirs: [],
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,

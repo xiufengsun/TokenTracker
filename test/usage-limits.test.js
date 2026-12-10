@@ -3537,6 +3537,7 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
 
       const result = await fetchKiroLimits({
         home: tmp,
+        globalBinDirs: [],
         commandRunner(command, args) {
           assert.equal(command, binaryProbe);
           assert.deepEqual(args, ["kiro-cli"]);
@@ -3549,6 +3550,97 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
       assert.equal(result.tracked_credits, 12.75);
       assert.equal(result.tracked_credit_records, 4);
       assert.equal(result.tracked_credit_sessions, 2);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("finds kiro-cli in ~/.local/bin when a GUI launch has a minimal PATH (#1245)", {
+    // Windows keeps the `where`-only lookup, so the directory fallback is POSIX-only.
+    skip: process.platform === "win32",
+  }, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-local-bin-"));
+    try {
+      const localBin = path.join(tmp, ".local", "bin");
+      fs.mkdirSync(localBin, { recursive: true });
+      const kiroPath = path.join(localBin, "kiro-cli");
+      fs.writeFileSync(kiroPath, "#!/bin/sh\n", { encoding: "utf8", mode: 0o755 });
+      const calls = [];
+      const commandRunner = (command, args) => {
+        calls.push([command, ...args]);
+        // Minimal GUI PATH: `which kiro-cli` finds nothing.
+        if (command === binaryProbe) return { status: 1, stdout: "", stderr: "" };
+        if (command === kiroPath && args[0] === "--version") {
+          return { status: 0, stdout: "kiro-cli 3.10.0\n", stderr: "" };
+        }
+        if (command === "/usr/bin/script" && args.includes(kiroPath)) {
+          return { status: 0, stdout: kiro371UsageOutput, stderr: "" };
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const result = await fetchKiroLimits({
+        commandRunner,
+        now,
+        platform: "darwin",
+        home: tmp,
+        // Only probe the fixture dir so a host install (Homebrew, /usr/local) cannot interfere.
+        globalBinDirs: [localBin],
+      });
+
+      const { commonGlobalBinDirectories } = require("../src/lib/command-runner");
+      assert.ok(
+        commonGlobalBinDirectories({ home: tmp, platform: "darwin" }).includes(localBin),
+        "production search dirs should include ~/.local/bin",
+      );
+      assert.equal(result.error, null);
+      assert.equal(result.plan_name, "KIRO PRO");
+      assert.ok(result.primary_window, "quota window should be populated");
+      assert.ok(
+        calls.some(([command, ...args]) => command === "/usr/bin/script" && args.includes(kiroPath)),
+        "usage should be read through the ~/.local/bin kiro-cli",
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a non-executable kiro-cli earlier in the search order (#1245)", {
+    skip: process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0 && "root ignores execute bits"),
+  }, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-nonexec-"));
+    try {
+      const staleDir = path.join(tmp, "stale-bin");
+      const localBin = path.join(tmp, ".local", "bin");
+      fs.mkdirSync(staleDir, { recursive: true });
+      fs.mkdirSync(localBin, { recursive: true });
+      fs.writeFileSync(path.join(staleDir, "kiro-cli"), "not executable\n", { encoding: "utf8", mode: 0o644 });
+      const kiroPath = path.join(localBin, "kiro-cli");
+      fs.writeFileSync(kiroPath, "#!/bin/sh\n", { encoding: "utf8", mode: 0o755 });
+      const used = [];
+      const commandRunner = (command, args) => {
+        if (command === binaryProbe) return { status: 1, stdout: "", stderr: "" };
+        used.push(command === "/usr/bin/script" ? args.find((a) => String(a).endsWith("kiro-cli")) : command);
+        if (command === kiroPath && args[0] === "--version") {
+          return { status: 0, stdout: "kiro-cli 3.10.0\n", stderr: "" };
+        }
+        if (command === "/usr/bin/script" && args.includes(kiroPath)) {
+          return { status: 0, stdout: kiro371UsageOutput, stderr: "" };
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const result = await fetchKiroLimits({
+        commandRunner,
+        now,
+        platform: "darwin",
+        home: tmp,
+        globalBinDirs: [staleDir, localBin],
+      });
+
+      assert.equal(result.error, null);
+      assert.ok(used.length > 0);
+      assert.ok(used.every((p) => p === kiroPath), `expected only ${kiroPath}, got ${used.join(", ")}`);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
