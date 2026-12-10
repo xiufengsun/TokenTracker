@@ -1539,6 +1539,10 @@ limits.provenance.tooltip,limits,LimitsPage,UsageLimitsPanel,provenance_tooltip,
 limits.reauth.badge,limits,LimitsPage,UsageLimitsPanel,reauth_badge,"Re-auth",,active
 limits.reauth.tooltip,limits,LimitsPage,UsageLimitsPanel,reauth_tooltip,"Sign-in expired — run `{{command}}` in a terminal once to sign in again, then refresh.",,active
 shared.github.star,shared,*,GithubStar,star,"Star",,active
+shared.github.starred,shared,*,GithubStar,starred,"Starred",,active
+shared.github.star_aria,shared,*,GithubStar,star_aria,"Star on GitHub",,active
+shared.github.starred_aria,shared,*,GithubStar,starred_aria,"Starred on GitHub",,active
+shared.github.open_github,shared,*,GithubStar,open_github,"Open GitHub",,active
 device.approval.title,ui,DevicePage,DevicePage,title,"Approve your CLI",,active
 device.approval.description,ui,DevicePage,DevicePage,description,"Enter the code shown by your CLI. It will link this machine to your account so its token usage appears in your leaderboard profile.",,active
 device.approval.sign_in_banner,ui,DevicePage,DevicePage,sign_in_banner,"Sign in first, then return to this page.",,active
