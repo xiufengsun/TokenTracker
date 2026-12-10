@@ -11196,6 +11196,7 @@ test("parseFreePiIncremental queues free-pi-cli sessions under the free-pi sourc
     const queuePath = path.join(tmp, "queue.jsonl");
     const cursors = { version: 1, files: {}, updatedAt: null };
 
+    const env = { HOME: tmp, TOKENTRACKER_WSL_MODE: "native-only", TOKENTRACKER_FREE_PI_AGENT_DIR: tmp };
     const ts = Date.UTC(2026, 10, 17, 9, 10, 0);
     const lines = [
       buildOmpSessionHeader(),
@@ -11203,7 +11204,7 @@ test("parseFreePiIncremental queues free-pi-cli sessions under the free-pi sourc
     ];
     await fs.writeFile(filePath, lines.join("\n") + "\n", "utf8");
 
-    const res = await parseFreePiIncremental({ sessionFiles: [filePath], cursors, queuePath });
+    const res = await parseFreePiIncremental({ env, sessionFiles: [filePath], cursors, queuePath });
     assert.equal(res.eventsAggregated, 1);
 
     const queued = await readJsonLines(queuePath);
@@ -11216,7 +11217,7 @@ test("parseFreePiIncremental queues free-pi-cli sessions under the free-pi sourc
     assert.ok(cursors.freePi.seenIds.includes("fp-1"));
     assert.equal(cursors.pi, undefined, "free-pi keeps its own cursor namespace");
 
-    const res2 = await parseFreePiIncremental({ sessionFiles: [filePath], cursors, queuePath });
+    const res2 = await parseFreePiIncremental({ env, sessionFiles: [filePath], cursors, queuePath });
     assert.equal(res2.eventsAggregated, 0);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
@@ -11225,25 +11226,26 @@ test("parseFreePiIncremental queues free-pi-cli sessions under the free-pi sourc
 
 test("resolveFreePiSessionFiles reads ~/.free-pi/agent/sessions and honors TOKENTRACKER_FREE_PI_AGENT_DIR", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-home-"));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
   try {
     const cwdDir = path.join(home, ".free-pi", "agent", "sessions", "--myproject--");
     await fs.mkdir(cwdDir, { recursive: true });
     const sessionFile = path.join(cwdDir, "2026-11-17T09-00-00-000Z_abcd.jsonl");
     await fs.writeFile(sessionFile, buildOmpSessionHeader() + "\n", "utf8");
 
-    assert.equal(resolveFreePiAgentDir({ HOME: home }), path.join(home, ".free-pi", "agent"));
-    assert.deepEqual(resolveFreePiSessionFiles({ HOME: home }), [sessionFile]);
+    assert.equal(resolveFreePiAgentDir(env), path.join(home, ".free-pi", "agent"));
+    assert.deepEqual(resolveFreePiSessionFiles(env), [sessionFile]);
 
     const overrideDir = path.join(home, "custom-agent");
     const overrideSession = path.join(overrideDir, "sessions", "--other--", "s.jsonl");
     await fs.mkdir(path.dirname(overrideSession), { recursive: true });
     await fs.writeFile(overrideSession, buildOmpSessionHeader() + "\n", "utf8");
     assert.deepEqual(
-      resolveFreePiSessionFiles({ HOME: home, TOKENTRACKER_FREE_PI_AGENT_DIR: overrideDir }),
+      resolveFreePiSessionFiles({ ...env, TOKENTRACKER_FREE_PI_AGENT_DIR: overrideDir }),
       [overrideSession],
     );
 
-    assert.deepEqual(resolveFreePiSessionFiles({ HOME: path.join(home, "no-free-pi") }), []);
+    assert.deepEqual(resolveFreePiSessionFiles({ ...env, HOME: path.join(home, "no-free-pi") }), []);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
@@ -11276,18 +11278,19 @@ test("free-pi accounts for direct project sessions but not nested pi-style subag
 
 test("freePiAgentDirCollision stands free-pi down when pi/oh-my-pi/OmO resolve to its agent dir", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-collide-"));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
   try {
     const freePiAgentDir = path.join(home, ".free-pi", "agent");
     await fs.mkdir(path.join(freePiAgentDir, "sessions", "--myproject--"), { recursive: true });
 
     // Default roots never overlap.
-    assert.equal(freePiAgentDirCollision({ HOME: home }), null);
+    assert.equal(freePiAgentDirCollision(env), null);
 
     // pi installed (~/.pi signal) + PI_CODING_AGENT_DIR pointed at free-pi's dir:
     // pi would scan these transcripts, so free-pi must yield.
     await fs.mkdir(path.join(home, ".pi", "agent", "sessions"), { recursive: true });
     assert.equal(
-      freePiAgentDirCollision({ HOME: home, PI_CODING_AGENT_DIR: freePiAgentDir }),
+      freePiAgentDirCollision({ ...env, PI_CODING_AGENT_DIR: freePiAgentDir }),
       "pi",
       "pi reading free-pi's agent dir must make free-pi stand down",
     );
@@ -11296,6 +11299,7 @@ test("freePiAgentDirCollision stands free-pi down when pi/oh-my-pi/OmO resolve t
     const noPiSignalHome = path.join(home, "no-pi-signal");
     assert.equal(
       freePiAgentDirCollision({
+        ...env,
         HOME: noPiSignalHome,
         TOKENTRACKER_FREE_PI_AGENT_DIR: freePiAgentDir,
         PI_CODING_AGENT_DIR: freePiAgentDir,
@@ -11306,26 +11310,26 @@ test("freePiAgentDirCollision stands free-pi down when pi/oh-my-pi/OmO resolve t
 
     // Explicit overrides on either side of the pair.
     assert.equal(
-      freePiAgentDirCollision({ HOME: home, TOKENTRACKER_PI_AGENT_DIR: freePiAgentDir }),
+      freePiAgentDirCollision({ ...env, TOKENTRACKER_PI_AGENT_DIR: freePiAgentDir }),
       "pi",
     );
     assert.equal(
       freePiAgentDirCollision({
-        HOME: home,
+        ...env,
         TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(home, ".pi", "agent"),
       }),
       "pi",
       "free-pi pointed at pi's agent dir must stand down too",
     );
     assert.equal(
-      freePiAgentDirCollision({ HOME: home, TOKENTRACKER_OMO_AGENT_DIR: freePiAgentDir }),
+      freePiAgentDirCollision({ ...env, TOKENTRACKER_OMO_AGENT_DIR: freePiAgentDir }),
       "OmO",
     );
 
     // A relocated free-pi root that nothing else claims is fine.
     assert.equal(
       freePiAgentDirCollision({
-        HOME: home,
+        ...env,
         TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(home, "relocated-free-pi", "agent"),
       }),
       null,
@@ -16439,7 +16443,7 @@ test("free-pi yields to active readers through symlinks in either direction", as
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-links-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   for (const [real, alias] of [[".free-pi", ".pi"], [".pi", ".free-pi"]]) {
-    const env = { HOME: path.join(home, real) };
+    const env = { HOME: path.join(home, real), TOKENTRACKER_WSL_MODE: "native-only" };
     const target = path.join(env.HOME, real, "agent");
     const link = path.join(env.HOME, alias, "agent");
     await fs.mkdir(path.join(target, "sessions"), { recursive: true });
@@ -16458,6 +16462,37 @@ test("free-pi yields to active readers through symlinks in either direction", as
       assert.equal(excluded.collision, handoff ? null : label);
     }
   }
+});
+
+test("free-pi wsl-first prefers a sessions directory without redirecting explicit overrides", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-first-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "wsl-first" };
+  const native = path.join(home, ".free-pi");
+  const wslHome = path.join(home, "wsl", ".free-pi");
+  const relativeFile = path.join("agent", "sessions", "project", "session.jsonl");
+  await fs.mkdir(path.dirname(path.join(native, relativeFile)), { recursive: true });
+  await fs.writeFile(path.join(native, relativeFile), "");
+  await fs.mkdir(path.join(wslHome, "agent"), { recursive: true });
+
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  t.mock.method(require("../src/lib/wsl-probe"), "discoverWslHome", (name, { existsSync }) =>
+    name === ".free-pi" && (existsSync || fssync.existsSync)(wslHome) ? wslHome : null);
+
+  // Incomplete WSL installs are skipped, but never redirect an explicit path.
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, relativeFile)]);
+  for (const override of [{ TOKENTRACKER_FREE_PI_HOME: wslHome },
+    { TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(wslHome, "agent") }]) {
+    assert.deepEqual(resolveFreePiSessionFiles({ ...env, ...override }), []);
+  }
+  await fs.writeFile(path.join(wslHome, "agent", "sessions"), "");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, relativeFile)]);
+  await fs.unlink(path.join(wslHome, "agent", "sessions"));
+  await fs.mkdir(path.dirname(path.join(wslHome, relativeFile)), { recursive: true });
+  await fs.writeFile(path.join(wslHome, relativeFile), "");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(wslHome, relativeFile)]);
 });
 
 test("free-pi discovers, gates and deduplicates each Windows both-mode install", async (t) => {

@@ -457,3 +457,106 @@ test("one unreadable pi session does not abort the provider scan", async (t) => 
   const rows = (await fsp.readFile(queuePath, "utf8")).trim().split("\n").map(JSON.parse);
   assert.deepEqual(rows.map(r => r.total_tokens), [5]);
 });
+
+test("missing legacy transcript does not erase a readable parent's usage or project provenance", async (t) => {
+  const { dir, project, options, rows } = parserFixture(t);
+  const cwd = project("repo");
+  const agent = path.join(dir, "agent");
+  const sessions = path.join(agent, "sessions", "--repo--");
+  fs.mkdirSync(sessions, { recursive: true });
+  const env = { TOKENTRACKER_PI_AGENT_DIR: agent, TOKENTRACKER_FREE_PI_AGENT_DIR: agent };
+  const parent = path.join(sessions, "parent.jsonl");
+  const deleted = path.join(sessions, "deleted.jsonl");
+  const fork = path.join(sessions, "fork.jsonl");
+  const parentText = sessionHeader(cwd) + assistantMessage("parent-turn", 20);
+  fs.writeFileSync(parent, parentText);
+  fs.writeFileSync(deleted, sessionHeader(cwd) + assistantMessage("deleted-turn", 3));
+  await parsePiIncremental({ ...options, env, sessionFiles: [parent, deleted] });
+  const state = options.cursors.pi;
+  delete state.seenIdsByRoot;
+  delete state.projectSeenIdsByRoot;
+  for (const offsets of [state.fileOffsets, state.projectFileOffsets]) {
+    for (const entry of Object.values(offsets)) delete entry.messageIds;
+  }
+  // Create the fork before unlinking the stale path, so inode reuse can't
+  // disguise this newly forked transcript as a previously consumed file.
+  fs.writeFileSync(fork, parentText + assistantMessage("new-turn", 7));
+  fs.unlinkSync(deleted);
+  await parseFreePiIncremental({ ...options, env, sessionFiles: [fork] });
+  for (const file of [options.queuePath, options.projectQueuePath]) {
+    assert.deepEqual(rows(file).map(r => [r.source, r.total_tokens]), [["pi-anthropic", 23], ["free-pi", 7]]);
+  }
+});
+
+test("an unchanged Pi transcript reuses saved replay IDs in both cursors", async (t) => {
+  const { dir, project, options } = parserFixture(t);
+  const cwd = project("repo");
+  const file = path.join(dir, "parent.jsonl");
+  fs.writeFileSync(file, sessionHeader(cwd) + assistantMessage("seen", 5));
+  const parse = () => parsePiIncremental({ ...options, sessionFiles: [file] });
+  await parse();
+  const state = options.cursors.pi;
+  const histories = ["fileOffsets", "projectFileOffsets"].map(key => state[key][file].messageIds);
+  for (const ids of histories) {
+    assert.deepEqual(ids, ["seen"]);
+    Object.defineProperty(ids, Symbol.iterator, { value() { throw new Error("unchanged replay history traversed"); } });
+  }
+  const result = await parse();
+  assert.equal(result.eventsAggregated, 0);
+  assert.equal(result.projectBucketsQueued, 0);
+  assert.strictEqual(options.cursors.pi.fileOffsets[file].messageIds, histories[0]);
+  assert.strictEqual(options.cursors.pi.projectFileOffsets[file].messageIds, histories[1]);
+});
+
+for (const failing of ["projectQueuePath", "queuePath"]) {
+  test("a partial append to " + failing + " restores both queues before retry", async (t) => {
+    const { dir, project, options, rows } = parserFixture(t);
+    const cwd = project("repo");
+    const file = path.join(dir, "session.jsonl");
+    fs.writeFileSync(file, sessionHeader(cwd) + assistantMessage("first", 5));
+    const parse = () => parsePiIncremental({ ...options, sessionFiles: [file] });
+    await parse();
+    const paths = [options.queuePath, options.projectQueuePath];
+    const before = paths.map(p => fs.readFileSync(p));
+    const saved = JSON.stringify(options.cursors);
+    fs.appendFileSync(file, assistantMessage("second", 7));
+    const append = fsp.appendFile;
+    const mock = t.mock.method(fsp, "appendFile", async (p, data, ...args) => {
+      if (p !== options[failing]) return append(p, data, ...args);
+      await append(p, data.slice(0, 10), ...args);
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    await assert.rejects(parse(), { code: "ENOSPC" });
+    mock.mock.restore();
+    assert.equal(JSON.stringify(options.cursors), saved);
+    for (const [i, p] of paths.entries()) assert.deepEqual(fs.readFileSync(p), before[i]);
+    await parse();
+    for (const p of paths) assert.deepEqual(rows(p).map(r => r.total_tokens), [5, 12]);
+  });
+}
+
+test("Pi reports a failed rollback together with the original partial append error", async (t) => {
+  const { dir, project, options } = parserFixture(t);
+  const file = path.join(dir, "session.jsonl");
+  fs.writeFileSync(file, sessionHeader(project("repo")) + assistantMessage("first", 5));
+  await fsp.writeFile(options.projectQueuePath, '{"existing":true}\n');
+  const append = fsp.appendFile;
+  const originalError = new Error("injected partial append");
+  const rollbackError = new Error("injected truncate failure");
+  t.mock.method(fsp, "appendFile", async (p, data, ...args) => {
+    assert.equal(p, options.projectQueuePath);
+    await append(p, data.slice(0, 5), ...args);
+    throw originalError;
+  });
+  t.mock.method(fsp, "truncate", async (p) => {
+    assert.equal(p, options.projectQueuePath);
+    throw rollbackError;
+  });
+  await assert.rejects(parsePiIncremental({ ...options, sessionFiles: [file] }), (err) => {
+    assert.ok(err instanceof AggregateError);
+    assert.equal(err.cause, originalError);
+    assert.deepEqual(err.errors, [originalError, rollbackError]);
+    return true;
+  });
+  assert.deepEqual(options.cursors, {});
+});

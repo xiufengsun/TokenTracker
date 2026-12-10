@@ -1406,7 +1406,7 @@ async function cmdStatus(argv = []) {
         ? `- pi: passive reader (${piFiles.length} session jsonl file${piFiles.length !== 1 ? "s" : ""} found)`
         : null,
       freePiCollidesWith
-        ? `- free-pi: skipped (its agent dir also resolves for ${freePiCollidesWith}; those sessions are counted once there)`
+        ? `- free-pi: skipped (its agent dir also resolves for ${freePiCollidesWith}; a full sync uses the existing reader for new usage in the shared directory)`
         : freePiInstalled
           ? `- free-pi: passive reader (${freePiFiles.length} session jsonl file${freePiFiles.length !== 1 ? "s" : ""} found)`
           : null,

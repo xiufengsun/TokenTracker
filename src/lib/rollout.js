@@ -18000,11 +18000,14 @@ function resolveFreePiHome(env = process.env) {
   }
   const home = env.HOME || require("node:os").homedir();
   if (process.platform === "win32") {
-    return pickWin32ProviderPath({
-      env,
+    // A settings-only WSL home must not hide a native sessions directory.
+    // Qualify during discovery so another WSL distro can also be selected.
+    const paths = resolveInstallPaths({
       nativeValue: path.join(home, ".free-pi"),
-      wslProviderDir: ".free-pi",
-    });
+      wslDir: ".free-pi",
+      requireAnyChild: [path.join("agent", "sessions")],
+    }, env, { existsSync: p => fssync.statSync(p, { throwIfNoEntry: false })?.isDirectory() });
+    return paths.native || paths.wsl;
   }
   return path.join(home, ".free-pi");
 }
@@ -18360,13 +18363,16 @@ async function scanPiSessionFile({
         : await recoverPiFileMessageIds(handle, stat, previous, readEntry));
       if (!physicalOffsets && stat.size <= startOffset) return null;
 
-      const messageIds = previous ? new Set(priorIds) : null;
+      // An unchanged physical cursor can share its immutable history with the
+      // next cursor. Only build a lookup when there are new bytes to scan.
+      let messageIds = priorIds;
       const records = new Map();
       let project = null;
       let size = startOffset;
       if (stat.size > startOffset) {
         if (resolveProject) project = await readPiFileProjectContext(handle, stat.size, resolveProject);
         if (!resolveProject || (project?.context?.projectKey && project?.context?.projectRef)) {
+          const replayIds = previous ? new Set(priorIds) : null;
           let scanned = startOffset;
           for await (const { line, physicalBytes, terminated } of piSessionRecords(handle, startOffset, stat.size)) {
             scanned += physicalBytes;
@@ -18374,11 +18380,12 @@ async function scanPiSessionFile({
             // Keep that fragment outside the byte cursor for the next read.
             if (terminated) size = scanned;
             const record = readPiUsageRecord(line, readEntry);
-            if (!record || messageIds?.has(record.id)) continue;
-            messageIds?.add(record.id);
+            if (!record || replayIds?.has(record.id)) continue;
+            replayIds?.add(record.id);
             if (seenIds.has(record.id) || records.has(record.id)) continue;
             records.set(record.id, piUsageDelta(record, usageOptions));
           }
+          if (replayIds) messageIds = [...replayIds];
         }
       }
 
@@ -18466,9 +18473,9 @@ async function loadPiIdOrigins(state, key, roots, readEntry) {
     } else {
       root = null;
     }
-    // An untraceable old offset may own any of the legacy global IDs.
-    // It is safer to leave them unlabelled than to drop unrelated usage.
-    if (!ids) return new Map();
+    // A missing transcript with no saved IDs offers no evidence either way.
+    // Do not erase the provenance independently verified in other files.
+    if (!ids) continue;
     for (const id of ids) {
       if (!seen.has(id)) continue;
       // Per-file history also contains skipped duplicates. If two different
@@ -18617,7 +18624,7 @@ async function parsePiLikeIncremental({
       });
     }
     const { stat, size, messageIds, prefixHash } = scan;
-    if (usageOffset) usageOffset.save(filePath, stat, size, [...messageIds], prefixHash);
+    if (usageOffset) usageOffset.save(filePath, stat, size, messageIds, prefixHash);
     else fileOffsets[filePath] = { size, mtimeMs: stat.mtimeMs, ino: stat.ino };
   }
 
@@ -18653,7 +18660,7 @@ async function parsePiLikeIncremental({
         addTotals(getProjectBucket(projectState, projectKey, source, bucketStart, projectRef).totals, delta);
         projectTouchedBuckets.add(projectBucketKey(projectKey, source, bucketStart));
       }
-      if (projectOffset) projectOffset.save(filePath, stat, size, [...messageIds], prefixHash);
+      if (projectOffset) projectOffset.save(filePath, stat, size, messageIds, prefixHash);
       else projectFileOffsets[filePath] = { size, mtimeMs: stat.mtimeMs, ino: stat.ino };
     }
   }
@@ -18663,26 +18670,44 @@ async function parsePiLikeIncremental({
   const cappedSeen =
     seenArr.length > 10_000 ? seenArr.slice(seenArr.length - 10_000) : seenArr;
 
-  // Append project attribution first and roll it back if the usage append
-  // fails. A failed project append then leaves no queued usage behind it, so a
-  // retry re-reads the same bytes instead of double-counting them; both queues
-  // still publish before the caller saves cursors.
-  const projectQueueSize = projectEnabled && projectTouchedBuckets.size > 0
-    ? ((await fs.stat(projectQueuePath).catch(() => null))?.size ?? 0)
-    : null;
-  const projectBucketsQueued = projectEnabled
-    ? await enqueueTouchedProjectBuckets({ projectQueuePath, projectState, projectTouchedBuckets })
-    : 0;
-  let bucketsQueued;
-  try {
-    bucketsQueued = await enqueueTouchedBuckets({
-      queuePath,
-      hourlyState,
-      touchedBuckets,
+  // The sync lock serializes queue writers. Record each target's actual size
+  // before the first write, including the queue whose append itself rejects:
+  // appendFile can write part of a JSONL row before reporting an error.
+  const undo = [];
+  async function publishQueue(kind, file, touched, enqueue) {
+    if (!touched?.size) return 0;
+    const before = await fs.stat(file).catch((err) => {
+      if (err.code === "ENOENT") return null;
+      throw err; // An unknown size isn't a safe rollback checkpoint.
     });
+    if (before && !before.isFile()) throw new Error("Not a regular " + kind + " queue file");
+    undo.push(async () => {
+      if (before) {
+        const current = await fs.stat(file);
+        if (current.dev !== before.dev || current.ino !== before.ino || current.size < before.size) {
+          throw new Error("Cannot roll back changed " + kind + " queue");
+        }
+        if (current.size !== before.size) await fs.truncate(file, before.size);
+      } else {
+        await fs.unlink(file).catch((err) => { if (err.code !== "ENOENT") throw err; });
+      }
+    });
+    return enqueue();
+  }
+
+  let projectBucketsQueued, bucketsQueued;
+  try {
+    projectBucketsQueued = await publishQueue("project", projectQueuePath, projectTouchedBuckets, () =>
+      enqueueTouchedProjectBuckets({ projectQueuePath, projectState, projectTouchedBuckets }));
+    bucketsQueued = await publishQueue("usage", queuePath, touchedBuckets, () =>
+      enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets }));
   } catch (err) {
-    if (projectQueueSize !== null) {
-      await fs.truncate(projectQueuePath, projectQueueSize).catch(() => {});
+    const failures = [];
+    for (const restore of undo.reverse()) {
+      try { await restore(); } catch (failure) { failures.push(failure); }
+    }
+    if (failures.length) {
+      throw new AggregateError([err, ...failures], "Pi queue rollback failed", { cause: err });
     }
     throw err;
   }
