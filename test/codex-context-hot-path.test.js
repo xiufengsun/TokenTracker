@@ -392,6 +392,7 @@ test("cross-midnight Context keeps cumulative baseline and pending tool state be
 });
 
 test("Context local-day boundaries are exact in Asia/Shanghai and America/Los_Angeles", async (t) => {
+  // offsetMinutes is what the dashboard sends as tz_offset_minutes: positive east of UTC.
   const scenarios = [
     {
       name: "Asia/Shanghai",
@@ -400,7 +401,7 @@ test("Context local-day boundaries are exact in Asia/Shanghai and America/Los_An
       baselineAt: "2030-06-01T15:30:00.000Z",
       pendingAt: "2030-06-01T15:45:00.000Z",
       targetAt: "2030-06-01T16:30:00.000Z",
-      timeZoneContext: { timeZone: "Asia/Shanghai", offsetMinutes: -480 },
+      timeZoneContext: { timeZone: "Asia/Shanghai", offsetMinutes: 480 },
     },
     {
       name: "America/Los_Angeles",
@@ -409,7 +410,34 @@ test("Context local-day boundaries are exact in Asia/Shanghai and America/Los_An
       baselineAt: "2030-06-01T06:30:00.000Z",
       pendingAt: "2030-06-01T06:45:00.000Z",
       targetAt: "2030-06-01T07:30:00.000Z",
-      timeZoneContext: { timeZone: "America/Los_Angeles", offsetMinutes: 420 },
+      timeZoneContext: { timeZone: "America/Los_Angeles", offsetMinutes: -420 },
+    },
+    {
+      name: "offset only, UTC+8",
+      pathDay: "2030-06-01",
+      targetDay: "2030-06-02",
+      baselineAt: "2030-06-01T15:30:00.000Z",
+      pendingAt: "2030-06-01T15:45:00.000Z",
+      targetAt: "2030-06-01T16:30:00.000Z",
+      timeZoneContext: { timeZone: null, offsetMinutes: 480 },
+    },
+    {
+      name: "offset only, UTC-7",
+      pathDay: "2030-05-31",
+      targetDay: "2030-06-01",
+      baselineAt: "2030-06-01T06:30:00.000Z",
+      pendingAt: "2030-06-01T06:45:00.000Z",
+      targetAt: "2030-06-01T07:30:00.000Z",
+      timeZoneContext: { timeZone: null, offsetMinutes: -420 },
+    },
+    {
+      name: "Pacific/Pago_Pago, written on a UTC+14 host",
+      pathDay: "2030-06-03",
+      targetDay: "2030-06-01",
+      baselineAt: "2030-06-01T10:30:00.000Z",
+      pendingAt: "2030-06-01T10:45:00.000Z",
+      targetAt: "2030-06-02T10:30:00.000Z",
+      timeZoneContext: { timeZone: "Pacific/Pago_Pago", offsetMinutes: -660 },
     },
   ];
 
