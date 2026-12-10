@@ -52,6 +52,7 @@ const {
   runCommand,
   whichBinary,
   isBinaryAvailable,
+  resolveBinaryPath,
 } = require("./command-runner");
 
 const execFileAsync = promisify(cp.execFile);
@@ -3452,7 +3453,10 @@ async function fetchKiroLimits({
   // login. Internal marker — stripped before the payload is served.
   const cacheIdentity = resolveKiroAuthIdentity({ home });
   const trackedCredits = readKiroCreditsSummary({ home });
-  const binaryPath = await whichBinary("kiro-cli", { commandRunner });
+  // Finder/login-item launches of TokenTracker.app inherit a minimal PATH
+  // (/usr/bin:/bin:...), so `which kiro-cli` misses installs in ~/.local/bin.
+  // resolveBinaryPath falls back to probing the common global bin directories.
+  const binaryPath = await resolveBinaryPath("kiro-cli", { commandRunner, home, platform });
   if (!binaryPath) {
     return trackedCredits
       ? { configured: true, error: null, cache_identity: cacheIdentity, ...trackedCredits }

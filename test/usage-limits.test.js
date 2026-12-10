@@ -3553,6 +3553,46 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("finds kiro-cli in ~/.local/bin when a GUI launch has a minimal PATH (#1245)", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-local-bin-"));
+    try {
+      const localBin = path.join(tmp, ".local", "bin");
+      fs.mkdirSync(localBin, { recursive: true });
+      const kiroPath = path.join(localBin, "kiro-cli");
+      fs.writeFileSync(kiroPath, "#!/bin/sh\n", "utf8");
+      const calls = [];
+      const commandRunner = (command, args) => {
+        calls.push([command, ...args]);
+        // Minimal GUI PATH: `which kiro-cli` finds nothing.
+        if (command === binaryProbe) return { status: 1, stdout: "", stderr: "" };
+        if (command === kiroPath && args[0] === "--version") {
+          return { status: 0, stdout: "kiro-cli 3.10.0\n", stderr: "" };
+        }
+        if (command === "/usr/bin/script" && args.includes(kiroPath)) {
+          return { status: 0, stdout: kiro371UsageOutput, stderr: "" };
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const result = await fetchKiroLimits({
+        commandRunner,
+        now,
+        platform: "darwin",
+        home: tmp,
+      });
+
+      assert.equal(result.error, null);
+      assert.equal(result.plan_name, "KIRO PRO");
+      assert.ok(result.primary_window, "quota window should be populated");
+      assert.ok(
+        calls.some(([command, ...args]) => command === "/usr/bin/script" && args.includes(kiroPath)),
+        "usage should be read through the ~/.local/bin kiro-cli",
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("runCommand completion", () => {
