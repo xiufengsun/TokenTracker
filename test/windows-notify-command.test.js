@@ -7,9 +7,13 @@ const cp = require("node:child_process");
 const { buildHookCommand, upsertClaudeUsageHooks, areClaudeUsageHooksConfigured } = require("../src/lib/claude-config");
 const { buildGeminiHookCommand } = require("../src/lib/gemini-config");
 
+// Windows can transiently return EBUSY when unlinking freshly executed temp files
+// (notably the copied EmbeddedServer/node.exe) during handle teardown or AV scanning.
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+
 test("Windows notify commands quote PowerShell literals and repair duplicate legacy hooks", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-windows-hooks-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, RM_OPTIONS));
   const notify = "C:\\Users\\O'Brien $user\\notify.cjs";
   const options = { platform: "win32", execPath: "E:\\Token Tracker\\node.exe" };
   const command = buildHookCommand(notify, "claude", options);
@@ -36,7 +40,7 @@ test("Windows notify commands quote PowerShell literals and repair duplicate leg
 
 test("Windows PowerShell actually launches notify with a space, apostrophe and dollar in its path", { skip: process.platform !== "win32" }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt O'Brien $hook-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, RM_OPTIONS));
   const script = path.join(dir, "notify.cjs");
   await fs.writeFile(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
   for (const source of ["claude", "codebuddy", "workbuddy", "gemini"]) {
@@ -48,7 +52,7 @@ test("Windows PowerShell actually launches notify with a space, apostrophe and d
 
 test("Windows notify commands use a cross-shell form when paths have no shell metacharacters", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-windows-portable-hooks-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, RM_OPTIONS));
   const notify = "C:\\Program Files\\TokenTracker\\notify.cjs";
   const options = { platform: "win32", execPath: "E:\\Token Tracker\\node.exe" };
   const command = buildHookCommand(notify, "claude", options);
@@ -109,7 +113,7 @@ test("Windows notify commands treat 8.3 short-name tildes as portable", () => {
 test("Windows hook repair does not treat a notify command with trailing actions as the same hook", async (t) => {
   const { notifyIdentity } = require("../src/lib/notify-command");
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-windows-hook-trail-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, RM_OPTIONS));
   const notify = "C:\\Program Files\\TokenTracker\\notify.cjs";
   const options = { platform: "win32", execPath: "E:\\Token Tracker\\node.exe" };
   const command = buildHookCommand(notify, "claude", options);
@@ -135,7 +139,7 @@ test("Windows hook repair does not treat a notify command with trailing actions 
 
 test("Windows hooks launch a spaced bundled Node when node is not on PATH", { skip: process.platform !== "win32" }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt Jane Doe hook-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, RM_OPTIONS));
   const embedDir = path.join(dir, "TokenTracker", "EmbeddedServer");
   await fs.mkdir(embedDir, { recursive: true });
   const bundled = path.join(embedDir, "node.exe");
