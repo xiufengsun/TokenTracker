@@ -73,6 +73,8 @@ const {
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
   resolveDeepaiCodeSessionFiles,
+  resolveFreePiSessionFiles,
+  resolveFreePiInstalls,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
   resolveReasonixHome,
@@ -547,6 +549,14 @@ async function cmdStatus(argv = []) {
   const piAgentDir = resolvePiAgentDir(process.env);
   const piInstalled = !piCollides && Boolean(piAgentDir) && fssync.existsSync(path.join(piAgentDir, "sessions"));
   const piFiles = piInstalled ? resolvePiSessionFiles(process.env) : [];
+
+  // free-pi (npx free-pi-cli) — passive scan only (no hooks). Reads the pi
+  // session format from its own agent dir, so it never doubles pi's rows. Skip
+  // when another pi-family reader resolves to that same dir.
+  const freePiInstalls = resolveFreePiInstalls(process.env);
+  const freePiCollidesWith = freePiInstalls.collision;
+  const freePiInstalled = freePiInstalls.agentDirs.length > 0;
+  const freePiFiles = resolveFreePiSessionFiles(process.env, freePiInstalls);
 
   // Prime Agent — passive scan only (no hooks).
   const primeAgentDir = resolvePrimeAgentDir(process.env);
@@ -1182,6 +1192,9 @@ async function cmdStatus(argv = []) {
         pi: piInstalled
           ? { installed: true, files: piFiles.length }
           : { installed: false },
+        free_pi: freePiInstalled
+          ? { installed: true, files: freePiFiles.length }
+          : { installed: false, ...(freePiCollidesWith ? { collides_with: freePiCollidesWith } : {}) },
         prime_agent: primeAgentInstalled
           ? { installed: true, files: primeAgentFiles.length }
           : { installed: false },
@@ -1392,6 +1405,11 @@ async function cmdStatus(argv = []) {
       piInstalled
         ? `- pi: passive reader (${piFiles.length} session jsonl file${piFiles.length !== 1 ? "s" : ""} found)`
         : null,
+      freePiCollidesWith
+        ? `- free-pi: skipped (its agent dir also resolves for ${freePiCollidesWith}; a full sync uses the existing reader for new usage in the shared directory)`
+        : freePiInstalled
+          ? `- free-pi: passive reader (${freePiFiles.length} session jsonl file${freePiFiles.length !== 1 ? "s" : ""} found)`
+          : null,
       primeAgentInstalled
         ? `- Prime Agent: passive reader (${primeAgentFiles.length} session jsonl file${primeAgentFiles.length !== 1 ? "s" : ""} found)`
         : null,
@@ -1706,7 +1724,8 @@ function renderLightTable(summary) {
 
   for (const [name, info] of Object.entries(summary.providers || {})) {
     const detail = [];
-    if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
+    if (info.collides_with) detail.push(`skipped (shares sessions with ${info.collides_with})`);
+    else if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
     if (typeof info.files === "number") detail.push(`${info.files} file${info.files !== 1 ? "s" : ""}`);
     if (info.detail) detail.push(info.detail);
     if (info.error) detail.push(info.error);

@@ -73,6 +73,7 @@ const {
   resolveOmpAgentDir,
   resolvePiAgentDir,
   piAgentDirCollidesWithOmp,
+  resolveFreePiInstalls,
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
   resolveMinimaxCodeSessionsDir,
@@ -142,6 +143,7 @@ const SUPPORTED_PROVIDERS = [
   "oh-my-pi",
   "OmO",
   "pi",
+  "free-pi",
   "Dots",
   "Prime Agent",
   "Craft Agents",
@@ -844,6 +846,22 @@ async function applyIntegrationSetup({
     const piAgentDir = resolvePiAgentDir(process.env);
     if (piAgentDir && fssync.existsSync(path.join(piAgentDir, "sessions"))) {
       summary.push({ label: "pi", status: "detected", detail: "Passive reader (no hook needed)" });
+    }
+  }
+
+  // free-pi (npx free-pi-cli): passive reader — no hook installation needed.
+  // It runs the pi coding agent against its own ~/.free-pi/agent root, so it
+  // stands down when pi/oh-my-pi/OmO resolve to that same dir.
+  {
+    const { agentDirs, collision: freePiCollision } = resolveFreePiInstalls(process.env);
+    if (freePiCollision) {
+      summary.push({
+        label: "free-pi",
+        status: "skipped",
+        detail: `Agent dir is also ${freePiCollision}'s (those sessions are counted once there)`,
+      });
+    } else if (agentDirs.length) {
+      summary.push({ label: "free-pi", status: "detected", detail: "Passive reader (no hook needed)" });
     }
   }
 

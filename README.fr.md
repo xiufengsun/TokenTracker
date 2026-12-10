@@ -6,7 +6,7 @@
 
 ### Suivez chaque token d'IA, puis donnez vie à votre utilisation
 
-Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **48 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
+Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **49 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
 
 [![version npm](https://img.shields.io/npm/v/tokentracker-cli.svg?color=blue)](https://www.npmjs.com/package/tokentracker-cli)
 [![téléchargements npm](https://img.shields.io/npm/dm/tokentracker-cli.svg?color=brightgreen)](https://www.npmjs.com/package/tokentracker-cli)
@@ -151,7 +151,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 
 ## ✨ Fonctionnalités
 
-- 🔌 **48 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
+- 🔌 **49 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
 - 🏠 **Local-first** : tout s'exécute sur votre machine. Les journaux sont analysés localement, sans compte ni clé API.
 - 🚀 **Aucune configuration** : les hooks s'installent automatiquement au premier lancement. Vous passez de rien au tableau de bord en 30 secondes.
 - 📊 **Un beau tableau de bord** : tendances d'utilisation, répartition des coûts par modèle, heatmap d'activité façon GitHub, attribution par projet
@@ -264,6 +264,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 | **Antigravity** | ✅ Auto | Lecteur passif des transcriptions (`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`, ainsi que les profils T3 Code dans `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`) ; consultez [identifiants de quota et configuration du trousseau Linux](docs/antigravity-limits.md). Désactivez la consultation du quota avec `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` |
 | **OmO** | ✅ Auto | Lecteur passif (`~/.omo/agent/sessions/**/*.jsonl`, transcriptions des sous-agents comprises). Même format de session qu'oh-my-pi, mais avec une racine d'installation, un espace de curseurs et une étiquette de source distincts : les deux outils peuvent donc être suivis côte à côte. Les tokens de raisonnement sont comptés comme un sous-ensemble de la sortie (convention Codex) et ne sont jamais facturés deux fois |
 | **pi** (`@mariozechner/pi-coding-agent`) | ✅ Auto | Lecteur passif (`~/.pi/agent/sessions/**/*.jsonl`, transcriptions des forks pi-subagents intégrées) + navigateur de sessions (reprise via `pi --session <id>`) |
+| **free-pi** (`npx free-pi-cli`) | ✅ Auto | Lecteur passif des sessions au format pi (`~/.free-pi/agent/sessions/<projet>/*.jsonl`) ; les tokens sont attribués à la source distincte `free-pi`. |
 | **Dots** | ✅ Auto | Pris en charge via la séparation par fournisseur de pi (source `pi-dots`, même lecteur passif), sans hook distinct |
 | **Prime Agent** | ✅ Auto | Lecteur passif limité aux métadonnées d'utilisation (`~/.prime/agent/sessions/*.jsonl` ; lit l'utilisation, le modèle, le fournisseur et l'horodatage, jamais les prompts ni les réponses) |
 | **Craft Agents** | ✅ Auto | Lecteur passif de sessions (`~/.craft-agent` + journaux de session de l'espace de travail) |
@@ -296,7 +297,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 > - **oh-my-pi** : l'analyse passive des sessions reste toujours la source de référence pour la facturation et les tokens (`~/.omp/agent/sessions/**/*.jsonl`). Lorsque OMP est détecté, `tokentracker init` écrit aussi une extension notify gérée dans `~/.omp/agent/extensions/tokentracker-notify.ts`, afin que chaque tour puisse déclencher une synchronisation quasi temps réel. Ce fichier n'est considéré comme le nôtre que s'il porte le marqueur de gestion de TokenTracker : une extension du même nom écrite par l'utilisateur n'est jamais écrasée ni supprimée. `tokentracker uninstall` ne supprime l'extension que tant qu'elle est encore gérée.
 > - **OmO** : analyse passive des sessions uniquement (`~/.omo/agent/sessions/**/*.jsonl`, y compris les transcriptions imbriquées des sous-agents). Aucun plugin ni hook n'est installé. Variables de chemin, par ordre de priorité : `TOKENTRACKER_OMO_AGENT_DIR`, puis `TOKENTRACKER_OMO_HOME` / `OMO_HOME` (complétées par `/agent`). `PI_CONFIG_DIR` et `PI_CODING_AGENT_DIR` ne sont pas pris en compte : elles appartiennent à pi/omp.
 > - **Cline** : analyse passive des sessions uniquement (`~/.cline/data/sessions/<id>/*.messages.json`, Cline CLI v3 / application de bureau ; le globalStorage de l'extension VS Code correspond à une installation distincte et plus ancienne, et n'est pas lu). Aucun hook n'est installé. Les `metrics` par tour sont des deltas d'utilisation dans lesquels `inputTokens` contient déjà les lectures et écritures du cache : seul le reste non mis en cache est donc facturé. Variables de chemin, par ordre de priorité : `TOKENTRACKER_CLINE_SESSIONS_DIR`, `TOKENTRACKER_CLINE_DATA_DIR`, `TOKENTRACKER_CLINE_HOME`, puis les variables propres à Cline `CLINE_SESSION_DATA_DIR`, `CLINE_DATA_DIR` et `CLINE_DIR`.
-> - **Lecteurs passifs** (Cursor, Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **OmO**, **pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) : rien n'est installé dans ces outils. Nous lisons uniquement les fichiers qu'ils produisent déjà (bases SQLite, JSONL, exports OTEL, journaux de session). L'utilisation de Copilot App / CLI est lue requête par requête dans `~/.copilot/session-store.db` ; `data.db` fournit une référence initiale unique, issue de l'ancien format, puis reste en lecture seule une fois que ce store fait référence, tandis que l'extension Chat et l'ancienne CLI continuent de passer par OTEL. TokenTracker coordonne ces sources pour que les requêtes qui se recoupent ne soient comptées qu'une fois. L'utilisation mixte App/CLI antérieure à cette bascule est conservée sous la forme d'un agrégat `github-copilot-legacy`, plutôt que d'être attribuée à un modèle deviné.
+> - **Lecteurs passifs** (Cursor, Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **OmO**, **pi**, **free-pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) : rien n'est installé dans ces outils. Nous lisons uniquement les fichiers qu'ils produisent déjà (bases SQLite, JSONL, exports OTEL, journaux de session). L'utilisation de Copilot App / CLI est lue requête par requête dans `~/.copilot/session-store.db` ; `data.db` fournit une référence initiale unique, issue de l'ancien format, puis reste en lecture seule une fois que ce store fait référence, tandis que l'extension Chat et l'ancienne CLI continuent de passer par OTEL. TokenTracker coordonne ces sources pour que les requêtes qui se recoupent ne soient comptées qu'une fois. L'utilisation mixte App/CLI antérieure à cette bascule est conservée sous la forme d'un agrégat `github-copilot-legacy`, plutôt que d'être attribuée à un modèle deviné.
 > - **Estimation pour Grok Build** : la télémétrie locale actuelle expose un total cumulatif `totalTokens` dans `updates.jsonl`, mais pas de répartition fiable entre prompt, sortie et cache ; `signals.json` reste une solution de repli, avec des instantanés `contextTokensUsed`. TokenTracker estime donc le coût de Grok en attendant que le détail par appel soit disponible.
 > - **Répartition par produit Grok** : la carte des limites Grok affiche la réserve hebdomadaire ou mensuelle partagée sous la forme d'une seule barre. Le chiffre principal suit le réglage d'affichage Utilisé / Restant, comme pour tous les autres fournisseurs. Dépliez la carte (cliquez dessus dans la barre des menus macOS) pour voir la part de chaque produit (Grok Build, Chat, Voice, Imagine et tout autre produit indiqué par l'API de facturation). Ces pourcentages sont des parts de la quantité utilisée, et non des quotas distincts : en mode Restant, leur somme ne correspond donc pas au chiffre principal. La barre empilée elle-même s'affiche en mode Utilisé.
 >
@@ -314,7 +315,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 
 | Capacité | **[TokenTracker](https://github.com/xiufengsun/TokenTracker)** | **[ccusage](https://github.com/ccusage/ccusage)** | **[Tokscale](https://github.com/junhoyeo/tokscale)** |
 |---|:---:|:---:|:---:|
-| **Outils IA pris en charge** | **48** | Multi-agent | Multi-agent |
+| **Outils IA pris en charge** | **49** | Multi-agent | Multi-agent |
 | **Interface principale** | Applications de bureau et tableau de bord web | CLI dans le terminal | TUI et CLI dans le terminal |
 | **Analyse locale** | ✅ | ✅ | ✅ |
 | **Applications de bureau natives** | ✅ macOS, Windows, Linux | ❌ | ❌ |
@@ -330,7 +331,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 
 ```mermaid
 flowchart LR
-    A["Outils IA coding<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
+    A["Outils IA coding<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · free-pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
     A -->|hooks déclenchent| B[Token Tracker]
     B -->|parse logs<br/>créneaux 30-min UTC| C[(SQLite Local)]
     C --> D[Dashboard Web]
@@ -390,6 +391,8 @@ La plupart des utilisateurs n'en auront jamais besoin : les valeurs par défaut 
 | `TOKENTRACKER_DEVIN_DB` | Remplace le fichier de base de données de Devin CLI utilisé par le lecteur passif d'utilisation | `$XDG_DATA_HOME/devin/cli/sessions.db` |
 | `TOKENTRACKER_MINIMAX_HOME` | Remplace le répertoire de données de MiniMax Code utilisé par le lecteur passif d'utilisation | `~/.minimax` |
 | `TOKENTRACKER_COMMANDCODE_HOME` | Remplace le répertoire de données de Command Code (`cmd`) utilisé par le lecteur passif de sessions | `~/.commandcode` |
+| `TOKENTRACKER_FREE_PI_HOME` | Remplace le répertoire racine de free-pi | `~/.free-pi` |
+| `TOKENTRACKER_FREE_PI_AGENT_DIR` | Remplace le répertoire de l’agent free-pi | `~/.free-pi/agent` |
 | `TOKENTRACKER_DEEPAI_CODE_USERDATA` | Remplace la racine userdata de DeepAI Code utilisée par le lecteur passif de sessions | `~/.deepai-code/userdata` |
 | `TOKENTRACKER_DEEPAI_CODE_AGENT_DIR` | Remplace un répertoire d'agent pi unique embarqué par DeepAI Code | auto |
 
@@ -417,7 +420,7 @@ Réglez ce comportement avec la variable d'environnement `TOKENTRACKER_WSL_MODE`
 
 Fournisseurs pris en charge pour la découverte et l'agrégation WSL :
 * **Agrégation des deux installations (mode `both`) :**
-  * **Listes de fichiers et CLI actives :** Every Code, Kimi (ancienne version et Code), Gemini CLI, Antigravity, OpenCode (JSON), Codex CLI, AStudio, CodeBuddy, WorkBuddy, WorkBuddy AI, oh-my-pi (omp), pi, DeepAI Code, GitHub Copilot (OTEL), Roo Code, Craft, Kilo Code, Droid, Cline.
+  * **Listes de fichiers et CLI actives :** Every Code, Kimi (ancienne version et Code), Gemini CLI, Antigravity, OpenCode (JSON), Codex CLI, AStudio, CodeBuddy, WorkBuddy, WorkBuddy AI, oh-my-pi (omp), pi, free-pi, DeepAI Code, GitHub Copilot (OTEL), Roo Code, Craft, Kilo Code, Droid, Cline.
   * **Bases SQLite :** Hermes, Zed Agent, Goose, OpenCode (`opencode.db`), Kilo CLI, Mimo Code, DuMate, ZCode, Qoder, Claude Science (`operon-cli.db`), GitHub Copilot (base de l'application).
 * **Découverte WSL (préférence ou isolation uniquement, sans agrégation des deux) :**
   * Grok Build (sélectionne soit l'installation native, soit l'installation WSL selon le mode, mais n'agrège pas les deux en mode `both`).
