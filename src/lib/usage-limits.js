@@ -4602,6 +4602,7 @@ async function fetchUsageLimitsUncached({
   providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS,
   forceRefresh = false,
   devinEnabled = false,
+  globalBinDirs,
   // Provider visibility gate (#956): ids to skip entirely — no upstream call,
   // no credential read, no subprocess, no cache read/write. Null/empty means
   // "fetch every configured provider" (the legacy behavior clients that don't
@@ -4744,7 +4745,7 @@ async function fetchUsageLimitsUncached({
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("gemini") ? hiddenSentinel : withProviderTimeout(fetchGeminiLimits({ home, env, fetchImpl: providerFetch, commandRunner }), "Gemini", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
-    hiddenSet.has("kiro") ? hiddenSentinel : fetchKiroLimits({ commandRunner, now, platform, home }),
+    hiddenSet.has("kiro") ? hiddenSentinel : fetchKiroLimits({ commandRunner, now, platform, home, globalBinDirs }),
     hiddenSet.has("antigravity") ? hiddenSentinel
       : env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? { configured: false, limits_status: "disabled" }
       : withAbortableProviderTimeout(

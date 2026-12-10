@@ -62,6 +62,8 @@ const allProvidersFail = () => Promise.resolve({ ok: false, status: 500, json: a
 function baseOptions(home, commandRunner) {
   return {
     home,
+    // Isolate the directory fallback from any host Kiro install (#1245).
+    globalBinDirs: [],
     env: {},
     // The Windows runner has no PTY transport (kiroPtyInvocation returns null
     // there), so pin the darwin shape the stub answers — same pin the
