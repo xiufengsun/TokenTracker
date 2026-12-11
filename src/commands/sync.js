@@ -15,7 +15,8 @@ const { resolveDumateDbPaths, parseDumateIncremental } = require("../lib/dumate"
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  dedupeOrcaAntigravityConversations,
+  discoverAntigravityHostBrainDirs,
   hostDiscoveryIncomplete,
   mergeAntigravityInventories,
 } = require("../lib/antigravity-discovery");
@@ -1371,6 +1372,7 @@ async function cmdSync(argv, context = {}) {
     }
 
     let antigravityFiles = [];
+    let antigravityCursorMoves;
     let antigravityInventoryComplete = true;
     if (sourceAllowed("antigravity")) {
       const knownAntigravityFiles = new Set(
@@ -1384,7 +1386,7 @@ async function cmdSync(argv, context = {}) {
           extraT3Parents.push(path.join(wslT3Home, T3_ANTIGRAVITY_REL));
         }
       }
-      const hostDiscovery = await discoverT3AntigravityBrainDirs({
+      const hostDiscovery = await discoverAntigravityHostBrainDirs({
         home,
         env: process.env,
         parents: extraT3Parents,
@@ -1408,7 +1410,9 @@ async function cmdSync(argv, context = {}) {
       antigravityInventoryComplete =
         fileSets.every((set) => set.complete) &&
         !hostDiscoveryIncomplete(hostDiscovery.reports, knownAntigravityFiles);
-      antigravityFiles = mergeAntigravityInventories(fileSets, knownAntigravityFiles);
+      const merged = mergeAntigravityInventories(fileSets, knownAntigravityFiles);
+      ({ files: antigravityFiles, cursorMoves: antigravityCursorMoves } =
+        dedupeOrcaAntigravityConversations(merged, knownAntigravityFiles));
     }
     let antigravityResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (antigravityFiles.length > 0) {
@@ -1434,6 +1438,7 @@ async function cmdSync(argv, context = {}) {
           },
           source: "antigravity",
           inventoryComplete: antigravityInventoryComplete,
+          cursorMoves: antigravityCursorMoves,
         });
       } catch (err) {
         warnProviderParseFailure("Antigravity", err, opts);

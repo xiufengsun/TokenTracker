@@ -23089,6 +23089,7 @@ async function parseAntigravityIncremental({
   // permit that when discovery explicitly completed; direct parser callers
   // retain the historical complete-inventory default for compatibility.
   inventoryComplete = true,
+  cursorMoves = new Map(),
 }) {
   await ensureDir(path.dirname(queuePath));
   let filesProcessed = 0;
@@ -23116,6 +23117,13 @@ async function parseAntigravityIncremental({
     cursors.files && typeof cursors.files === "object" && !Array.isArray(cursors.files)
       ? structuredClone(cursors.files)
       : {};
+
+  for (const [previousPath, nextPath] of cursorMoves) {
+    const previous = fileCursors[previousPath];
+    if (!previous || fileCursors[nextPath]) continue;
+    fileCursors[nextPath] = previous;
+    delete fileCursors[previousPath];
+  }
 
   const fileSources = new Set();
   const fileSourceByPath = new Map();

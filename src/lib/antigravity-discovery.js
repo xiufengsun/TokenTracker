@@ -1,8 +1,8 @@
 "use strict";
 
 // Bounded discovery of Antigravity (`agy`) session roots that live outside
-// `~/.gemini`. TokenTracker already parses transcripts + SQLite metadata under
-// an `antigravity-acp` layout; this module finds those roots automatically.
+// `~/.gemini`. T3 Code and Orca keep separate brain/ directories per profile
+// or session. Discovery never walks the rest of the filesystem.
 //
 // Default T3 Code pattern (issue #1124):
 //   ~/.t3/userdata/providers/antigravity/<profile-id>/antigravity-acp/brain
@@ -12,7 +12,7 @@
 // read when TOKENTRACKER_T3_HOME is not set, so an installation that lives
 // somewhere else is found without a second setting (issue #1185).
 // Extra search parents can be passed in for a WSL T3 home or a non-default
-// host. Discovery never walks the rest of the filesystem.
+// host.
 
 const fs = require("node:fs/promises");
 const fssync = require("node:fs");
@@ -56,6 +56,27 @@ function resolveT3AntigravityParent(options = {}) {
   return path.join(resolveT3Home(options), T3_ANTIGRAVITY_REL);
 }
 
+function resolveOrcaAgyParent({ home, env, platform }) {
+  // Orca stores agy-sessions under Electron's userData directory (appData/orca).
+  let appData;
+  switch (platform) {
+    case "darwin":
+      appData = path.join(home, "Library", "Application Support");
+      break;
+    case "win32":
+      appData = env.APPDATA || path.join(home, "AppData", "Roaming");
+      break;
+    case "linux":
+      appData = path.isAbsolute(env.XDG_CONFIG_HOME || "")
+        ? env.XDG_CONFIG_HOME
+        : path.join(home, ".config");
+      break;
+    default:
+      return null;
+  }
+  return path.join(appData, "orca", "agy-sessions");
+}
+
 function realpathOrSelf(target) {
   try {
     return fssync.realpathSync(target);
@@ -75,7 +96,7 @@ function pathWithin(filePath, root) {
   );
 }
 
-async function discoverT3AntigravityBrainDirs({
+async function discoverAntigravityHostBrainDirs({
   home = os.homedir(),
   env = process.env,
   parents = null,
@@ -83,30 +104,32 @@ async function discoverT3AntigravityBrainDirs({
 } = {}) {
   const searchParents = [];
   const seenParents = new Set();
-  const addParent = (dir) => {
+  const addParent = (dir, brainRelative, details = {}) => {
     if (!dir || typeof dir !== "string") return;
     const resolved = path.resolve(dir);
     const key = realpathOrSelf(resolved);
     if (seenParents.has(key)) return;
     seenParents.add(key);
-    searchParents.push(resolved);
+    searchParents.push({ parent: resolved, brainRelative, details });
   };
 
-  let t3Parent = null;
-  if (platform !== "win32" || shouldProbeNative(env)) {
-    t3Parent = resolveT3AntigravityParent({ home, env });
-    addParent(t3Parent);
+  const probeNative = platform !== "win32" || shouldProbeNative(env);
+  const t3Parent = probeNative ? resolveT3AntigravityParent({ home, env }) : null;
+  if (probeNative) {
+    addParent(t3Parent, ACP_BRAIN_REL);
   }
   if (Array.isArray(parents)) {
-    for (const parent of parents) addParent(parent);
+    for (const parent of parents) addParent(parent, ACP_BRAIN_REL);
   }
-  const namedHome = t3HomeIsNamed(env);
+  if (probeNative) {
+    addParent(resolveOrcaAgyParent({ home, env, platform }), "brain", { host: "Orca" });
+  }
 
   const seenBrains = new Set();
   const brainDirs = [];
   const reports = [];
 
-  for (const parent of searchParents) {
+  for (const { parent, brainRelative, details } of searchParents) {
     let entries;
     try {
       entries = await fs.readdir(parent, { withFileTypes: true });
@@ -116,22 +139,21 @@ async function discoverT3AntigravityBrainDirs({
         state: err?.code === "ENOENT" ? "absent" : "unreadable",
         error: err?.code || err?.message || "error",
         brainDirs: [],
-        // Only the T3 home's own parent is marked: an extra search parent is
-        // spelled out in full by whoever passed it.
-        ...(namedHome && parent === t3Parent ? { explicit: true } : {}),
+        ...details,
+        ...(parent === t3Parent && t3HomeIsNamed(env) ? { explicit: true } : {}),
       });
       continue;
     }
 
     const profileBrainDirs = [];
     for (const entry of entries) {
-      const brainDir = path.join(parent, entry.name, ACP_BRAIN_REL);
+      const brainDir = path.join(parent, entry.name, brainRelative);
       let st;
       try {
         st = await fs.stat(brainDir);
       } catch (err) {
         if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
-          reports.push({ path: brainDir, state: "unreadable", error: err?.code || "error", brainDirs: [] });
+          reports.push({ path: brainDir, state: "unreadable", error: err?.code || "error", brainDirs: [], ...details });
         }
         continue;
       }
@@ -148,6 +170,7 @@ async function discoverT3AntigravityBrainDirs({
       path: parent,
       state: profileBrainDirs.length > 0 ? "ok" : "empty",
       brainDirs: profileBrainDirs,
+      ...details,
     });
   }
 
@@ -167,12 +190,77 @@ function hostDiscoveryIncomplete(reports, knownFiles = null) {
     }
   }
   // WSL home discovery may fail before it can produce a parent report. A
-  // previously tracked T3 root without any coverage is not a complete scan.
+  // previously tracked host root without any coverage is not a complete scan.
   for (const filePath of known) {
-    if (!/[\\/]userdata[\\/]providers[\\/]antigravity[\\/]/.test(filePath)) continue;
+    if (!orcaConversationId(filePath) && !/[\\/]userdata[\\/]providers[\\/]antigravity[\\/]/.test(filePath)) continue;
     if (!(reports || []).some((report) => pathWithin(filePath, report.path))) return true;
   }
   return false;
+}
+
+function antigravityConversationId(filePath) {
+  return filePath.match(/[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript\.jsonl$/)?.[1];
+}
+
+function orcaConversationId(filePath) {
+  if (!/[\\/]orca[\\/]agy-sessions[\\/][^\\/]+[\\/]brain[\\/]/i.test(filePath)) return null;
+  return antigravityConversationId(filePath);
+}
+
+function antigravityTranscriptSize(filePath) {
+  const transcript = fssync.statSync(filePath, { throwIfNoEntry: false });
+  if (transcript?.isFile()) return transcript.size;
+  const fullPath = path.join(path.dirname(filePath), "transcript_full.jsonl");
+  const full = fssync.statSync(fullPath, { throwIfNoEntry: false });
+  return full?.isFile() ? full.size : 0;
+}
+
+// Orca can continue a copied conversation in its own session directory.
+// Prefer the longer transcript, keeping the tracked path for ties.
+function dedupeOrcaAntigravityConversations(files, knownFiles) {
+  const orcaIds = new Set([...files, ...knownFiles].map(orcaConversationId).filter(Boolean));
+  const cursorMoves = new Map();
+  if (orcaIds.size === 0) return { files, cursorMoves };
+  const groups = new Map();
+  for (const filePath of files) {
+    const id = antigravityConversationId(filePath);
+    if (!orcaIds.has(id)) continue;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(filePath);
+  }
+  const knownById = new Map();
+  for (const filePath of knownFiles) {
+    const id = antigravityConversationId(filePath);
+    if (!groups.has(id)) continue;
+    if (!knownById.has(id)) knownById.set(id, []);
+    knownById.get(id).push(filePath);
+  }
+  const suppressed = new Set();
+  for (const [id, copies] of groups) {
+    const known = knownById.get(id) || [];
+    let keep = copies.find((filePath) => knownFiles.has(filePath)) ||
+      copies.find((filePath) => !orcaConversationId(filePath)) || copies[0];
+    if (copies.length > 1 && known.length <= 1) {
+      // A file can disappear or become unreadable after discovery. Keep the
+      // current preference and let the parser handle the changing inventory.
+      try {
+        let largest = antigravityTranscriptSize(keep);
+        for (const copy of copies) {
+          if (copy === keep) continue;
+          const size = antigravityTranscriptSize(copy);
+          if (size <= largest) continue;
+          keep = copy;
+          largest = size;
+        }
+      } catch (_err) {}
+    }
+    for (const copy of copies) {
+      // Existing ledgers can already have independent contributions.
+      if (copy !== keep && (known.length <= 1 || !knownFiles.has(copy))) suppressed.add(copy);
+    }
+    if (known.length === 1 && !knownFiles.has(keep)) cursorMoves.set(known[0], keep);
+  }
+  return { files: files.filter((filePath) => !suppressed.has(filePath)), cursorMoves };
 }
 
 // Compare the combined native/WSL/T3 inventory by physical path, retaining
@@ -196,25 +284,26 @@ function mergeAntigravityInventories(inventories, knownFiles = null) {
 function formatAntigravityHostStatus(reports) {
   const lines = [];
   for (const report of reports || []) {
+    const host = report.host || "T3";
     if (report.state === "absent") {
       // Nothing to say about a default directory that was never there. A T3
       // home that was named and is missing is another matter: silence would
       // send the user looking where nothing is being read.
-      if (report.explicit) lines.push(`T3 parent absent (${report.path})`);
+      if (report.explicit) lines.push(`${host} parent absent (${report.path})`);
       continue;
     }
     if (report.state === "unreadable") {
-      lines.push(`T3 parent unreadable (${report.path}: ${report.error || "error"})`);
+      lines.push(`${host} parent unreadable (${report.path}: ${report.error || "error"})`);
       continue;
     }
     if (report.state === "empty") {
-      lines.push(`T3 parent empty (${report.path})`);
+      lines.push(`${host} parent empty (${report.path})`);
       continue;
     }
     for (const brainDir of report.brainDirs || []) {
       // Report the antigravity-acp root (parent of brain/), which is the
       // profile root users recognize.
-      lines.push(`T3: ${path.dirname(brainDir)}`);
+      lines.push(`${host}: ${path.dirname(brainDir)}`);
     }
   }
   return lines;
@@ -223,7 +312,8 @@ function formatAntigravityHostStatus(reports) {
 module.exports = {
   ACP_BRAIN_REL,
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  dedupeOrcaAntigravityConversations,
+  discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
   hostDiscoveryIncomplete,
   mergeAntigravityInventories,
