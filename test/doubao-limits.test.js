@@ -84,6 +84,14 @@ test("postDoubaoEndpoint sends Doubao's browser-shaped request", async () => {
   assert.deepEqual(JSON.parse(captured.body), {});
 });
 
+// Every request is built from these constants, so a case that only compares the
+// outgoing URL against them stays green when `aid` disappears from the constant.
+// Pin the literal query instead.
+test("commerce endpoints carry the aid param Doubao needs for amount-bearing shapes", () => {
+  assert.match(DOUBAO_QUOTA_SUMMARY_URL, /[?&]aid=1044603(?:$|&)/);
+  assert.match(DOUBAO_USAGE_DETAIL_URL, /[?&]aid=1044603(?:$|&)/);
+});
+
 test("postDoubaoEndpoint treats code 710012001 and 401/403 as auth expiry", async () => {
   await assert.rejects(
     postDoubaoEndpoint(DOUBAO_USAGE_DETAIL_URL, "c", async () => jsonResponse({ code: DOUBAO_AUTH_EXPIRED_CODE, msg: "登录已过期" })),

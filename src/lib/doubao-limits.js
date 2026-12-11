@@ -4,9 +4,9 @@
 // the session Doubao desktop keeps locally (see doubao-cookies.js). Verified
 // against Doubao 2.33.5 / macOS 27.2 (issue #826):
 //
-//   POST /alice/commerce/sale/subscription/quota/summary/ {"product_line":""}
+//   POST /alice/commerce/sale/subscription/quota/summary/?aid=1044603 {"product_line":""}
 //     → current_subscription.display.product_name, window_limit_section
-//   POST /alice/commerce/sale/entitlement/usage_detail/ {}
+//   POST /alice/commerce/sale/entitlement/usage_detail/?aid=1044603 {}
 //     → total_used_percent, window_limit_groups  (TokenTracker-shaped)
 //
 // Doubao counts subscription usage in credits across three rolling windows
@@ -28,8 +28,12 @@ const path = require("node:path");
 const { resolveDoubaoDataDir, readDoubaoCookieSession, DOUBAO_SESSION_COOKIE_NAMES } = require("./doubao-cookies");
 
 const DOUBAO_ORIGIN = "https://www.doubao.com";
-const DOUBAO_QUOTA_SUMMARY_URL = DOUBAO_ORIGIN + "/alice/commerce/sale/subscription/quota/summary/";
-const DOUBAO_USAGE_DETAIL_URL = DOUBAO_ORIGIN + "/alice/commerce/sale/entitlement/usage_detail/";
+// Doubao's commerce endpoints key their response shape on the web client's
+// `aid`. Omitting it degrades them to percent-only payloads with no amounts
+// (verified live on Doubao 2.36.14, issue #1155), so every call carries it.
+const DOUBAO_AID = "1044603";
+const DOUBAO_QUOTA_SUMMARY_URL = `${DOUBAO_ORIGIN}/alice/commerce/sale/subscription/quota/summary/?aid=${DOUBAO_AID}`;
+const DOUBAO_USAGE_DETAIL_URL = `${DOUBAO_ORIGIN}/alice/commerce/sale/entitlement/usage_detail/?aid=${DOUBAO_AID}`;
 const DOUBAO_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
@@ -410,6 +414,7 @@ async function readDoubaoLimitsFallback({
 }
 
 module.exports = {
+  DOUBAO_AID,
   DOUBAO_AUTH_EXPIRED_CODE,
   DOUBAO_LIMITS_CACHE_FILE,
   DOUBAO_ORIGIN,
