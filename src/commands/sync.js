@@ -2327,6 +2327,9 @@ async function cmdSync(argv, context = {}) {
     }
 
     let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    // A billing read that found nothing still moves its checkpoint, which the
+    // no-op commit gate below must not drop.
+    let cursorBillingCheckpointAdvanced = false;
     const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
     const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
     const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
@@ -2366,7 +2369,9 @@ async function cmdSync(argv, context = {}) {
             billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
           ]);
           if (billing.status === "rejected") {
-            warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts);
+            // Once billing items own Grok Bot nothing else reports it, so a
+            // failure is said in the desktop apps' automatic refresh too.
+            warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
           }
           const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
             ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
@@ -2419,6 +2424,7 @@ async function cmdSync(argv, context = {}) {
           if (grokBotBilling) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
+            cursorBillingCheckpointAdvanced = true;
           }
         } catch (err) {
           if (!opts.auto) {
@@ -3707,6 +3713,7 @@ async function cmdSync(argv, context = {}) {
       !codexColdAuditDue &&
       !codexFallbackRetryRan &&
       !grokHookSignalConsumed &&
+      !cursorBillingCheckpointAdvanced &&
       !cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction &&
       !opts.repairGrok;
 

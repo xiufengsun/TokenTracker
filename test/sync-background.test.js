@@ -2073,6 +2073,33 @@ test("Grok Bot billing items backfill once, then resume from their checkpoint wi
   });
 });
 
+test("an automatic refresh that finds no Grok Bot billing items still saves its checkpoint", async () => {
+  await withTempSyncEnv(async (home) => {
+    const calls = [];
+    const context = {
+      scanSources: ["cursor"],
+      cursorStoreOptions: { forceV2: true },
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotBillingItems: async ({ sinceMs, untilMs }) => {
+          calls.push({ sinceMs, untilMs });
+          return [];
+        },
+      },
+    };
+    const flags = ["--auto", "--background", "--all-local-sources"];
+    await cmdSync(flags, context);
+    await cmdSync(flags, context);
+    assert.equal(calls.length, 2);
+    // The second, otherwise no-op refresh must still commit its checkpoint.
+    const { openCursorStore } = require("../src/lib/cursor-store");
+    const store = await openCursorStore({ trackerDir: path.join(home, ".tokentracker", "tracker"), forceV2: true });
+    assert.equal(store.cursors.cursorApi.grokBotBillingSyncedThrough, calls[1].untilMs);
+  });
+});
+
 test("the plain background refresh still leaves Cursor alone, so it has nothing to warn about", async () => {
   // --auto --background without --all-local-sources does not fetch Cursor at all.
   await withTempSyncEnv(async () => {

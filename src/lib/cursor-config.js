@@ -370,7 +370,7 @@ function cursorBillingCount(value) {
 
 /**
  * Convert one billing item into the record shape parseCursorApiIncremental
- * takes, or null when it is not Grok Bot usage.
+ * takes, or null when it is not Grok Bot usage or carries no token figures.
  */
 function normalizeCursorBillingItem(item) {
   if (!item || typeof item !== "object" || item.product !== "grok-bot") return null;
@@ -380,13 +380,21 @@ function normalizeCursorBillingItem(item) {
   const model = isCursorGrokBot(reportedModel) ? reportedModel.toLowerCase() : "grok-bot-unknown";
   const counts = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
   const usage = item.usage && typeof item.usage === "object" ? item.usage : {};
+  let meters = 0;
   for (const [name, value] of Object.entries(usage)) {
     const field = CURSOR_BILLING_USAGE_FIELDS.get(normalizeCursorBillingMeter(name));
-    if (field) counts[field] += cursorBillingCount(value);
+    if (!field) continue;
+    counts[field] += cursorBillingCount(value);
+    meters += 1;
   }
+  const hasTotal = item.totalTokens !== undefined && item.totalTokens !== null;
+  // An item with neither a known meter nor a total says nothing about tokens.
+  // It must not stand in as a zero-token request: billing items replace the
+  // Grok Bot buckets of the range they were read for.
+  if (meters === 0 && !hasTotal) return null;
   // A meter this parser does not know yet still counts toward Cursor's own
   // total; keep the total right by reading the remainder as uncached input.
-  if (item.totalTokens !== undefined && item.totalTokens !== null) {
+  if (hasTotal) {
     const total = cursorBillingCount(item.totalTokens);
     const known = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens + counts.outputTokens;
     if (total > known) counts.inputTokens += total - known;
@@ -461,7 +469,23 @@ async function fetchCursorGrokBotBillingItems({
         continue;
       }
       if (!response.ok) throw new Error(`Cursor billing items returned ${response.status}`);
-      const body = await response.json();
+      let text;
+      try {
+        text = await response.text();
+      } catch (err) {
+        // The body broke off mid-read: as transient as a dropped connection.
+        if (attempt < retryDelaysMs.length) {
+          await sleep(retryDelaysMs[attempt]);
+          continue;
+        }
+        remapCursorFetchTimeout(err);
+      }
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new Error("Invalid Cursor billing items response");
+      }
       const pagination = body?.pagination;
       if (!body || !Array.isArray(body.data) || !pagination || typeof pagination.hasMore !== "boolean" ||
           (pagination.hasMore && (typeof pagination.nextCursor !== "string" || !pagination.nextCursor))) {

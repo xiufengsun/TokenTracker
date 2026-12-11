@@ -74,6 +74,11 @@ test("billing items map token meters and keep nothing that names the account hol
   assert.equal(unknown.inputTokens, 45);
 
   assert.equal(normalizeCursorBillingItem(item({ id: "d", eventTime: "2026-11-02T10:08:00.000Z", product: "cursor" })), null);
+  // No meter and no total: not evidence of a zero-token request.
+  assert.equal(normalizeCursorBillingItem({ ...item({ id: "h", eventTime: "2026-11-02T10:08:00.000Z" }), usage: null, totalTokens: undefined }), null);
+  // An explicit zero is.
+  const zero = normalizeCursorBillingItem({ ...item({ id: "i", eventTime: "2026-11-02T10:08:00.000Z" }), usage: {}, totalTokens: "0" });
+  assert.equal(zero.inputTokens + zero.cacheReadTokens + zero.cacheWriteTokens + zero.outputTokens, 0);
   assert.equal(normalizeCursorBillingItem(item({ id: "e", eventTime: "2026-11-02T10:08:00.000Z", model: "" })).model, "grok-bot-unknown");
   assert.equal(normalizeCursorBillingItem(item({ id: "f", eventTime: "2026-11-02T10:08:00.000Z", contracted: "0.25" })).tokenUsage.totalCents, 25);
   assert.throws(() => normalizeCursorBillingItem(item({ id: "g", eventTime: "2026-11-02T10:08:00.000Z", usage: { "prompt-text-tokens": "-1" } })),
@@ -148,6 +153,30 @@ test("a billing fetch that cannot be completed is rejected as a whole", async ()
     /pagination did not advance/);
   await assert.rejects(fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => { throw new TypeError("fetch failed"); } }),
     /fetch failed/);
+  // A complete but malformed body is not retried.
+  let malformedCalls = 0;
+  await assert.rejects(fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => { malformedCalls += 1; return new Response("{not json"); } }),
+    /Invalid Cursor billing items response/);
+  assert.equal(malformedCalls, 1);
+});
+
+test("a billing page whose body breaks off mid-read is fetched again", async () => {
+  let calls = 0;
+  const records = await fetchCursorGrokBotBillingItems({
+    cookie: "WorkosCursorSessionToken=fixture",
+    sinceMs: Date.parse("2026-11-01T00:00:00.000Z"),
+    untilMs: Date.parse("2026-11-02T00:00:00.000Z"),
+    sleep: async () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: true, status: 200, text: async () => { throw new TypeError("terminated"); } };
+      }
+      return page([item({ id: "1", eventTime: "2026-11-01T10:00:00.000Z" })]);
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(records.length, 1);
 });
 
 test("billing items take over Grok Bot buckets and retract what the older sources left behind", async () => {
