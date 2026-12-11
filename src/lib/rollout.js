@@ -23144,9 +23144,13 @@ async function parseAntigravityIncremental({
       continue;
     }
     blockedCursorMoves.add(nextPath);
-    if (await findAntigravityTranscript(previousPath)) {
-      // The tracked copy is still readable, so it keeps collecting (and a
-      // legacy cursor can migrate) until the ledger can move.
+    const previousReadable =
+      Boolean(await findAntigravityTranscript(previousPath)) ||
+      (await statAntigravityDatabase(resolveAntigravityDbPath(previousPath))).dbExists;
+    if (previousReadable) {
+      // The tracked copy (transcript or database-only) is still readable, so
+      // it keeps collecting, and a legacy cursor can migrate, until the
+      // ledger can move.
       const nextEntry = files.find((entry) => (typeof entry === "string" ? entry : entry?.path) === nextPath);
       files.push(typeof nextEntry === "string" || !nextEntry
         ? previousPath
