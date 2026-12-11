@@ -223,12 +223,20 @@ function antigravityTranscriptSize(filePath) {
   return full?.isFile() ? full.size : 0;
 }
 
-// Orca can continue a copied conversation in its own session directory.
-// Prefer the longer transcript, keeping the tracked path for ties.
+// The same conversation can appear in Orca and in another discovered
+// location. Count it from one path and never move a ledger between copies:
+// once a conversation has a cursor, only its tracked path is read, even if
+// that path disappears. A conversation seen for the first time is read from
+// one copy, preferring one with its conversation database, then the longer
+// transcript, then a non-Orca path.
 function dedupeOrcaAntigravityConversations(files, knownFiles) {
   const orcaIds = new Set([...files, ...knownFiles].map(orcaConversationId).filter(Boolean));
-  const cursorMoves = new Map();
-  if (orcaIds.size === 0) return { files, cursorMoves };
+  if (orcaIds.size === 0) return files;
+  const trackedIds = new Set();
+  for (const filePath of knownFiles) {
+    const id = antigravityConversationId(filePath);
+    if (orcaIds.has(id)) trackedIds.add(id);
+  }
   const groups = new Map();
   for (const filePath of files) {
     const id = antigravityConversationId(filePath);
@@ -236,42 +244,32 @@ function dedupeOrcaAntigravityConversations(files, knownFiles) {
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(filePath);
   }
-  const knownById = new Map();
-  for (const filePath of knownFiles) {
-    const id = antigravityConversationId(filePath);
-    if (!groups.has(id)) continue;
-    if (!knownById.has(id)) knownById.set(id, []);
-    knownById.get(id).push(filePath);
-  }
   const suppressed = new Set();
   for (const [id, copies] of groups) {
-    const known = knownById.get(id) || [];
-    let keep = copies.find((filePath) => knownFiles.has(filePath)) ||
-      copies.find((filePath) => !orcaConversationId(filePath)) || copies[0];
-    if (copies.length > 1 && known.length <= 1) {
-      // A file can disappear or become unreadable after discovery. Keep the
-      // current preference and let the parser handle the changing inventory.
+    if (trackedIds.has(id)) {
+      for (const copy of copies) {
+        if (!knownFiles.has(copy)) suppressed.add(copy);
+      }
+      continue;
+    }
+    if (copies.length < 2) continue;
+    const ranked = copies.map((filePath, index) => {
+      // A file can disappear after discovery; rank it last and let the
+      // parser handle the changing inventory.
       try {
-        let largest = antigravityTranscriptSize(keep);
-        const keepHasDb = antigravityDbExists(keep);
-        for (const copy of copies) {
-          if (copy === keep) continue;
-          // A transcript-only copy cannot carry SQLite-backed usage forward.
-          if (keepHasDb && !antigravityDbExists(copy)) continue;
-          const size = antigravityTranscriptSize(copy);
-          if (size <= largest) continue;
-          keep = copy;
-          largest = size;
-        }
-      } catch (_err) {}
-    }
-    for (const copy of copies) {
-      // Existing ledgers can already have independent contributions.
-      if (copy !== keep && (known.length <= 1 || !knownFiles.has(copy))) suppressed.add(copy);
-    }
-    if (known.length === 1 && !knownFiles.has(keep)) cursorMoves.set(known[0], keep);
+        return { filePath, index, db: antigravityDbExists(filePath), size: antigravityTranscriptSize(filePath) };
+      } catch (_err) {
+        return { filePath, index, db: false, size: -1 };
+      }
+    });
+    ranked.sort((a, b) =>
+      Number(b.db) - Number(a.db) ||
+      b.size - a.size ||
+      Number(Boolean(orcaConversationId(a.filePath))) - Number(Boolean(orcaConversationId(b.filePath))) ||
+      a.index - b.index);
+    for (const { filePath } of ranked.slice(1)) suppressed.add(filePath);
   }
-  return { files: files.filter((filePath) => !suppressed.has(filePath)), cursorMoves };
+  return files.filter((filePath) => !suppressed.has(filePath));
 }
 
 // Compare the combined native/WSL/T3 inventory by physical path, retaining

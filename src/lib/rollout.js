@@ -22932,18 +22932,6 @@ async function findAntigravityTranscript(filePath) {
   return null;
 }
 
-// The surviving copy must hold every counted byte and, for a SQLite-backed
-// ledger, its own conversation database.
-async function antigravityCursorCanMove(previous, nextPath) {
-  if (previous.usageSource === "sqlite" || previous.hasNativeSteps) {
-    const db = await statAntigravityDatabase(resolveAntigravityDbPath(nextPath));
-    if (!db.dbExists) return false;
-  }
-  const transcript = await findAntigravityTranscript(nextPath);
-  const bytes = await readAntigravityTranscriptBytes(transcript);
-  return antigravityTranscriptPrefixMatches(bytes, previous);
-}
-
 async function readAntigravityTranscriptBytes(transcript) {
   if (!transcript) return Buffer.alloc(0);
   return fs.readFile(transcript.path).catch(() => null);
@@ -23101,15 +23089,14 @@ async function parseAntigravityIncremental({
   // permit that when discovery explicitly completed; direct parser callers
   // retain the historical complete-inventory default for compatibility.
   inventoryComplete = true,
-  cursorMoves = new Map(),
 }) {
   await ensureDir(path.dirname(queuePath));
   let filesProcessed = 0;
   let eventsAggregated = 0;
 
   const cb = typeof onProgress === "function" ? onProgress : null;
-  const files = Array.isArray(sessionFiles) ? [...sessionFiles] : [];
-  let totalFiles = files.length;
+  const files = Array.isArray(sessionFiles) ? sessionFiles : [];
+  const totalFiles = files.length;
   // Keep every mutation private until both queue appends succeed. The generic
   // normalizers intentionally preserve bucket object references for other
   // parsers, so Antigravity must deep-clone its working state here; otherwise a
@@ -23129,41 +23116,6 @@ async function parseAntigravityIncremental({
     cursors.files && typeof cursors.files === "object" && !Array.isArray(cursors.files)
       ? structuredClone(cursors.files)
       : {};
-
-  // Move a ledger only when the surviving copy continues it. Otherwise keep
-  // the counted ledger where it is and leave the copy for a later sync, so
-  // counted history is neither replayed nor dropped.
-  const blockedCursorMoves = new Set();
-  const heldCursorPaths = new Set();
-  for (const [previousPath, nextPath] of cursorMoves) {
-    const previous = fileCursors[previousPath];
-    if (!previous || fileCursors[nextPath]) continue;
-    if (await antigravityCursorCanMove(previous, nextPath)) {
-      fileCursors[nextPath] = previous;
-      delete fileCursors[previousPath];
-      continue;
-    }
-    blockedCursorMoves.add(nextPath);
-    const previousReadable =
-      Boolean(await findAntigravityTranscript(previousPath)) ||
-      (await statAntigravityDatabase(resolveAntigravityDbPath(previousPath))).dbExists;
-    if (previousReadable) {
-      // The tracked copy (transcript or database-only) is still readable, so
-      // it keeps collecting, and a legacy cursor can migrate, until the
-      // ledger can move.
-      const nextEntry = files.find((entry) => (typeof entry === "string" ? entry : entry?.path) === nextPath);
-      files.push(typeof nextEntry === "string" || !nextEntry
-        ? previousPath
-        : { ...nextEntry, path: previousPath });
-      totalFiles += 1;
-    } else {
-      // Its counted history exists only in this ledger now.
-      heldCursorPaths.add(previousPath);
-    }
-  }
-  // A source-wide rebuild would drop a held ledger, so treat it like an
-  // incomplete inventory and defer instead.
-  const rebuildSafe = inventoryComplete && heldCursorPaths.size === 0;
 
   const fileSources = new Set();
   const fileSourceByPath = new Map();
@@ -23226,7 +23178,7 @@ async function parseAntigravityIncremental({
   if (!needsFullRebuild && incompleteContributionPaths.size > 0) {
     for (const filePath of incompleteContributionPaths) {
       if (!liveFilePaths.has(filePath)) {
-        if (!rebuildSafe) {
+        if (!inventoryComplete) {
           deferredIncompletePaths.add(filePath);
         } else {
           needsFullRebuild = true;
@@ -23234,7 +23186,7 @@ async function parseAntigravityIncremental({
         if (needsFullRebuild) break;
         continue;
       }
-      const prev = fileCursors[filePath];
+      const prev = cursors.files[filePath];
       const transcript = await findAntigravityTranscript(filePath);
       const st = transcript?.stat;
       const dbPath = resolveAntigravityDbPath(filePath);
@@ -23262,7 +23214,7 @@ async function parseAntigravityIncremental({
         projectChanged = antigravityProjectAssignmentChanged(prev, projectContext);
       }
       if (!transcriptCanAppend || !sameDb || staleExtractor || !sameSource || projectChanged) {
-        if (!rebuildSafe) {
+        if (!inventoryComplete) {
           deferredIncompletePaths.add(filePath);
         } else {
           needsFullRebuild = true;
@@ -23307,7 +23259,7 @@ async function parseAntigravityIncremental({
     }
 
     const key = filePath;
-    if (deferredIncompletePaths.has(key) || blockedCursorMoves.has(key)) continue;
+    if (deferredIncompletePaths.has(key)) continue;
     const prev = fileCursors[key] || null;
 
     const inode = st?.ino || 0;

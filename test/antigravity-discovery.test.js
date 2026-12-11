@@ -85,7 +85,7 @@ async function writeBrain(t3Home, profileId, sessionId, contents = "") {
   return { brainDir, transcript };
 }
 
-it("syncs Orca-only Antigravity conversations and keeps one cursor for a copied conversation", async () => {
+it("syncs Orca-only Antigravity conversations and counts a copied conversation once", async () => {
   const home = await makeSandbox();
   const trackerDataDir = path.join(home, "tracker-state");
   const appData = {
@@ -132,172 +132,75 @@ it("syncs Orca-only Antigravity conversations and keeps one cursor for a copied 
       await fs.writeFile(file, line);
     }
     await sync();
-    const firstCursors = await readCursors();
-    assert.deepEqual(Object.keys(firstCursors).sort(), [native, unique].sort());
-    assert.deepEqual((await readQueue()).map((row) => row.total_tokens), [35, 35]);
-
-    // Orca can advance the conversation while the default copy still exists.
-    await fs.appendFile(copy, event(2, "02"));
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()).sort(), [copy, unique].sort());
+    assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
     const queue = await readQueue();
-    assert.deepEqual(queue.map((row) => row.total_tokens), [35, 35, 70]);
-    await fs.copyFile(copy, native);
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()).sort(), [copy, unique].sort());
-    assert.deepEqual(await readQueue(), queue);
+    assert.deepEqual(queue.map((row) => row.total_tokens), [35, 35]);
 
-    // If the longer copy disappears, its existing ledger follows the survivor.
-    await fs.unlink(copy);
-    await fs.appendFile(native, event(3, "03"));
+    // The tracked path keeps the conversation; the other copy is never read,
+    // so it cannot replay usage the tracked ledger already counted.
+    await fs.appendFile(copy, event(2, "02"));
     await sync();
     assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
-    assert.deepEqual((await readQueue()).map((row) => row.total_tokens), [35, 35, 70, 105]);
-  } finally {
-    process.env = oldEnv;
-  }
-});
-
-it("keeps a counted Orca ledger when only a shorter copy survives", async () => {
-  const home = await makeSandbox();
-  const trackerDataDir = path.join(home, "tracker-state");
-  const appData = path.join(home, "appdata");
-  const geminiHome = path.join(home, ".gemini");
-  const transcript = (...parts) =>
-    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
-  const native = transcript(geminiHome, "antigravity-cli", "brain", "shared-conversation");
-  const copy = transcript(appData, "orca", "agy-sessions", "orca-slot", "brain", "shared-conversation");
-  const event = (step_index, minute) => JSON.stringify({
-    type: "PLANNER_RESPONSE",
-    status: "DONE",
-    step_index,
-    created_at: `2026-11-14T12:${minute}:00.000Z`,
-    model: "gemini-3-pro-preview",
-    content: "Synthetic response.",
-    input_tokens: 20,
-    cache_read_tokens: 5,
-    output_tokens: 10,
-  }) + "\n";
-  const sync = () => cmdSync(["--auto", "--from-notify", "--source=antigravity"], { home, trackerDataDir });
-  const readQueue = async () =>
-    (await fs.readFile(path.join(trackerDataDir, "queue.jsonl"), "utf8"))
-      .trim().split("\n").map(JSON.parse);
-  const readCursors = async () =>
-    JSON.parse(await fs.readFile(path.join(trackerDataDir, "cursors.json"), "utf8")).files;
-  const oldEnv = process.env;
-  process.env = {
-    ...oldEnv,
-    HOME: home,
-    GEMINI_HOME: geminiHome,
-    APPDATA: appData,
-    XDG_CONFIG_HOME: appData,
-    TOKENTRACKER_WSL_MODE: "native-only",
-  };
-  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "linux" });
-  try {
-    for (const file of [native, copy]) {
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, event(1, "01"));
-    }
-    await sync();
-    await fs.appendFile(copy, event(2, "02"));
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()), [copy]);
-    const queue = await readQueue();
-
-    // The default copy holds only the first event. Moving the ledger to it
-    // would drop the second event, so the counted ledger stays put.
-    await fs.unlink(copy);
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()), [copy]);
     assert.deepEqual(await readQueue(), queue);
 
-    // Once the survivor holds every counted event, it continues the ledger.
-    await fs.writeFile(native, event(1, "01") + event(2, "02") + event(3, "03"));
+    // The ledger does not move to the surviving copy.
+    await fs.unlink(native);
     await sync();
-    assert.deepEqual(Object.keys(await readCursors()), [native]);
-    assert.deepEqual((await readQueue()).map((row) => row.total_tokens), [...queue.map((row) => row.total_tokens), 105]);
+    assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
+    assert.deepEqual(await readQueue(), queue);
   } finally {
-    Object.defineProperty(process, "platform", realPlatform);
     process.env = oldEnv;
   }
 });
 
-it("keeps collecting the tracked copy when a longer copy cannot continue its ledger", async () => {
-  const home = await makeSandbox();
-  const trackerDataDir = path.join(home, "tracker-state");
-  const appData = path.join(home, "appdata");
-  const geminiHome = path.join(home, ".gemini");
+describe("dedupeOrcaAntigravityConversations", () => {
   const transcript = (...parts) =>
     path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
-  const native = transcript(geminiHome, "antigravity-cli", "brain", "shared-conversation");
-  const copy = transcript(appData, "orca", "agy-sessions", "orca-slot", "brain", "shared-conversation");
-  const event = (step_index, minute, content = "Synthetic response.") => JSON.stringify({
-    type: "PLANNER_RESPONSE",
-    status: "DONE",
-    step_index,
-    created_at: `2026-11-14T12:${minute}:00.000Z`,
-    model: "gemini-3-pro-preview",
-    content,
-    input_tokens: 20,
-    cache_read_tokens: 5,
-    output_tokens: 10,
-  }) + "\n";
-  const sync = () => cmdSync(["--auto", "--from-notify", "--source=antigravity"], { home, trackerDataDir });
-  const readQueue = async () =>
-    (await fs.readFile(path.join(trackerDataDir, "queue.jsonl"), "utf8"))
-      .trim().split("\n").map(JSON.parse);
-  const readCursors = async () =>
-    JSON.parse(await fs.readFile(path.join(trackerDataDir, "cursors.json"), "utf8")).files;
-  const oldEnv = process.env;
-  process.env = {
-    ...oldEnv,
-    HOME: home,
-    GEMINI_HOME: geminiHome,
-    APPDATA: appData,
-    XDG_CONFIG_HOME: appData,
-    TOKENTRACKER_WSL_MODE: "native-only",
-  };
-  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "linux" });
-  try {
+
+  async function layout() {
+    const home = await makeSandbox();
+    const nativeRoot = path.join(home, ".gemini", "antigravity-cli");
+    const native = transcript(nativeRoot, "brain", "conv");
+    const copy = transcript(home, "orca", "agy-sessions", "slot", "brain", "conv");
     await fs.mkdir(path.dirname(native), { recursive: true });
-    await fs.writeFile(native, event(1, "01"));
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()), [native]);
-
-    // A longer copy that does not start with the counted bytes cannot take
-    // over the ledger, so the tracked copy keeps being read.
     await fs.mkdir(path.dirname(copy), { recursive: true });
-    await fs.writeFile(copy, event(1, "01", "Rewritten.") + event(2, "02") + event(3, "03"));
-    await fs.appendFile(native, event(2, "02"));
-    await sync();
-    assert.deepEqual(Object.keys(await readCursors()), [native]);
-    assert.deepEqual((await readQueue()).map((row) => row.total_tokens), [35, 70]);
-  } finally {
-    Object.defineProperty(process, "platform", realPlatform);
-    process.env = oldEnv;
+    return { nativeRoot, native, copy };
   }
-});
 
-it("does not replace a SQLite-backed copy with a longer transcript-only Orca copy", async () => {
-  const home = await makeSandbox();
-  const transcript = (...parts) =>
-    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
-  const nativeRoot = path.join(home, ".gemini", "antigravity-cli");
-  const native = transcript(nativeRoot, "brain", "conv");
-  const copy = transcript(home, "orca", "agy-sessions", "slot", "brain", "conv");
-  await fs.mkdir(path.dirname(native), { recursive: true });
-  await fs.mkdir(path.dirname(copy), { recursive: true });
-  await fs.mkdir(path.join(nativeRoot, "conversations"), { recursive: true });
-  await fs.writeFile(path.join(nativeRoot, "conversations", "conv.db"), "");
-  await fs.writeFile(native, "a\n");
-  await fs.writeFile(copy, "a\nb\n");
+  it("reads a new conversation from its longer copy", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set()), [copy]);
+  });
 
-  const { files, cursorMoves } = dedupeOrcaAntigravityConversations([native, copy], new Set([native]));
-  assert.deepEqual(files, [native]);
-  assert.equal(cursorMoves.size, 0);
+  it("prefers a copy with its conversation database for a new conversation", async () => {
+    const { nativeRoot, native, copy } = await layout();
+    await fs.mkdir(path.join(nativeRoot, "conversations"), { recursive: true });
+    await fs.writeFile(path.join(nativeRoot, "conversations", "conv.db"), "");
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set()), [native]);
+  });
+
+  it("keeps a tracked path even when another copy is longer", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set([native])), [native]);
+  });
+
+  it("does not start a second ledger when the tracked path is gone", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([copy], new Set([native])), []);
+  });
+
+  it("leaves conversations without an Orca copy untouched", async () => {
+    const { native } = await layout();
+    await fs.writeFile(native, "a\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native], new Set()), [native]);
+  });
 });
 
 it("discovers Orca session brains under Windows AppData and Linux config directories", async () => {

@@ -20,7 +20,9 @@ under the following directory.
 | Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/orca/agy-sessions` |
 
 If the same conversation appears in Orca and another discovered Antigravity
-location, TokenTracker counts it once.
+location, TokenTracker counts it once. It keeps reading the copy it already
+tracks; for a new conversation it reads the copy with the conversation
+database, or else the longer transcript.
 
 ## Status line snapshots for older CLI versions
 
