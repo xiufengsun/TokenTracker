@@ -16,11 +16,13 @@ bundles or responses), so nothing is added to token ingestion. Issue #826.
 - Keychain: the generic-password item **"Doubao Safe Storage"** (account
   `"Doubao"`). The first read on a new machine pops one macOS authorization
   prompt; choosing "Always Allow" silences later reads.
-- Endpoints (POST `https://www.doubao.com`, cookie auth only, no CSRF header):
-  - `/alice/commerce/sale/subscription/quota/summary/` with `{"product_line":""}`
+- Endpoints (POST `https://www.doubao.com`, cookie auth only, no CSRF header).
+  Both carry the required `?aid=1044603` query: without it Doubao returns a
+  degraded shape that has percentages but no credit amounts.
+  - `/alice/commerce/sale/subscription/quota/summary/?aid=1044603` with `{"product_line":""}`
     — plan name (`current_subscription.display.product_name`) and
     `window_limit_section`.
-  - `/alice/commerce/sale/entitlement/usage_detail/` with `{}`
+  - `/alice/commerce/sale/entitlement/usage_detail/?aid=1044603` with `{}`
     — `total_used_percent` and `window_limit_groups`.
 - An expired session is reported as HTTP 200 with `code 710012001`
   ("登录已过期"), not as a 401; TokenTracker surfaces it as a re-auth hint.
