@@ -22932,6 +22932,18 @@ async function findAntigravityTranscript(filePath) {
   return null;
 }
 
+// The surviving copy must hold every counted byte and, for a SQLite-backed
+// ledger, its own conversation database.
+async function antigravityCursorCanMove(previous, nextPath) {
+  if (previous.usageSource === "sqlite" || previous.hasNativeSteps) {
+    const db = await statAntigravityDatabase(resolveAntigravityDbPath(nextPath));
+    if (!db.dbExists) return false;
+  }
+  const transcript = await findAntigravityTranscript(nextPath);
+  const bytes = await readAntigravityTranscriptBytes(transcript);
+  return antigravityTranscriptPrefixMatches(bytes, previous);
+}
+
 async function readAntigravityTranscriptBytes(transcript) {
   if (!transcript) return Buffer.alloc(0);
   return fs.readFile(transcript.path).catch(() => null);
@@ -23118,11 +23130,19 @@ async function parseAntigravityIncremental({
       ? structuredClone(cursors.files)
       : {};
 
+  // Move a ledger only when the surviving copy continues it. Otherwise keep
+  // the counted ledger where it is and leave the copy for a later sync, so
+  // counted history is neither replayed nor dropped.
+  const blockedCursorMoves = new Set();
   for (const [previousPath, nextPath] of cursorMoves) {
     const previous = fileCursors[previousPath];
     if (!previous || fileCursors[nextPath]) continue;
-    fileCursors[nextPath] = previous;
-    delete fileCursors[previousPath];
+    if (await antigravityCursorCanMove(previous, nextPath)) {
+      fileCursors[nextPath] = previous;
+      delete fileCursors[previousPath];
+    } else {
+      blockedCursorMoves.add(nextPath);
+    }
   }
 
   const fileSources = new Set();
@@ -23194,7 +23214,7 @@ async function parseAntigravityIncremental({
         if (needsFullRebuild) break;
         continue;
       }
-      const prev = cursors.files[filePath];
+      const prev = fileCursors[filePath];
       const transcript = await findAntigravityTranscript(filePath);
       const st = transcript?.stat;
       const dbPath = resolveAntigravityDbPath(filePath);
@@ -23267,7 +23287,7 @@ async function parseAntigravityIncremental({
     }
 
     const key = filePath;
-    if (deferredIncompletePaths.has(key)) continue;
+    if (deferredIncompletePaths.has(key) || blockedCursorMoves.has(key)) continue;
     const prev = fileCursors[key] || null;
 
     const inode = st?.ino || 0;

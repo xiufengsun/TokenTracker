@@ -207,6 +207,14 @@ function orcaConversationId(filePath) {
   return antigravityConversationId(filePath);
 }
 
+// Mirrors resolveAntigravityDbPath in rollout.js: <root>/conversations/<id>.db.
+function antigravityDbExists(filePath) {
+  const m = filePath.match(/^(.*)[\\/]brain[\\/]([^\\/]+)[\\/]\.system_generated[\\/]logs[\\/]transcript.*\.jsonl$/);
+  if (!m) return false;
+  const db = fssync.statSync(path.join(m[1], "conversations", `${m[2]}.db`), { throwIfNoEntry: false });
+  return Boolean(db?.isFile());
+}
+
 function antigravityTranscriptSize(filePath) {
   const transcript = fssync.statSync(filePath, { throwIfNoEntry: false });
   if (transcript?.isFile()) return transcript.size;
@@ -245,8 +253,11 @@ function dedupeOrcaAntigravityConversations(files, knownFiles) {
       // current preference and let the parser handle the changing inventory.
       try {
         let largest = antigravityTranscriptSize(keep);
+        const keepHasDb = antigravityDbExists(keep);
         for (const copy of copies) {
           if (copy === keep) continue;
+          // A transcript-only copy cannot carry SQLite-backed usage forward.
+          if (keepHasDb && !antigravityDbExists(copy)) continue;
           const size = antigravityTranscriptSize(copy);
           if (size <= largest) continue;
           keep = copy;
