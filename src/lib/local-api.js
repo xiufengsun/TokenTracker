@@ -1114,19 +1114,115 @@ function parseCookieHeader(value) {
   return out;
 }
 
-function isLoopbackHostname(hostname) {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+const LOCAL_HOST_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PRODUCTION_HOSTNAMES = new Set(["tokentracker.cc", "www.tokentracker.cc"]);
+
+function normalizeHostToken(hostname) {
+  if (typeof hostname !== "string") return null;
+  if (/[\u0000-\u001f\u007f]/.test(hostname)) return null;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw || /[\s@/?#\\]/.test(raw)) return null;
+  if (raw === "::1" || raw === "[::1]") return "::1";
+  if (raw.includes(":")) return null;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return null;
+  return h;
 }
 
-function hasAllowedLoopbackOrigin(headers = {}) {
-  const candidates = [headers.origin, headers.referer];
+function isBuiltinLoopbackHostname(hostname) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (h === "127.0.0.1" || h === "::1" || h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  if (!prefix) return false;
+  return prefix.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label));
+}
+
+function normalizeLocalHostAlias(value) {
+  const h = normalizeHostToken(value);
+  if (!h) return null;
+  if (PRODUCTION_HOSTNAMES.has(h)) return null;
+  if (/^\d+(?:\.\d+){3}$/.test(h) && h !== "127.0.0.1") return null;
+  if (h === "::1") return "::1";
+  if (!h.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label))) return null;
+  return h;
+}
+
+function parseLocalHosts(input) {
+  let items;
+  if (typeof input === "string") {
+    items = input.split(",");
+  } else if (Array.isArray(input)) {
+    items = input;
+  } else {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const normalized = normalizeLocalHostAlias(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function isLoopbackHostname(hostname, { localHosts = [] } = {}) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (isBuiltinLoopbackHostname(h)) return true;
+  return parseLocalHosts(localHosts).includes(h);
+}
+
+function hasAllowedLoopbackOrigin(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const candidates = [h.origin, h.Origin, h.referer, h.Referer];
   for (const raw of candidates) {
-    if (raw == null || raw === "") continue;
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== "string" || !raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return false;
     try {
-      const url = new URL(String(raw));
-      if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) return false;
+      const url = new URL(raw);
+      if (url.protocol !== "http:" || url.username || url.password) return false;
+      if (!isLoopbackHostname(url.hostname, { localHosts })) return false;
     } catch (_e) {
       return false;
+    }
+  }
+  return true;
+}
+
+function isAllowedHostToken(rawHost, { localHosts = [] } = {}) {
+  if (typeof rawHost !== "string" || !rawHost) return false;
+  if (/[\s@/?#\\]/.test(rawHost) || /[\u0000-\u001f\u007f]/.test(rawHost)) return false;
+  try {
+    const parsed = new URL(`http://${rawHost}`);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      return false;
+    }
+    return isLoopbackHostname(parsed.hostname, { localHosts });
+  } catch (_e) {
+    return false;
+  }
+}
+
+function isAllowedHostHeader(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const hostCandidates = [h.host, h.Host];
+  for (const rawHost of hostCandidates) {
+    if (rawHost === undefined || rawHost === null) continue;
+    if (!isAllowedHostToken(rawHost, { localHosts })) return false;
+  }
+  const forwardedCandidates = [h["x-forwarded-host"], h["X-Forwarded-Host"]];
+  for (const rawForwarded of forwardedCandidates) {
+    if (rawForwarded === undefined || rawForwarded === null) continue;
+    if (typeof rawForwarded !== "string" || !rawForwarded || /[\u0000-\u001f\u007f]/.test(rawForwarded)) {
+      return false;
+    }
+    const tokens = rawForwarded.split(",");
+    for (const token of tokens) {
+      if (!isAllowedHostToken(token.trim(), { localHosts })) return false;
     }
   }
   return true;
@@ -1444,7 +1540,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
@@ -1519,6 +1615,26 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const accountViewInFlight = new Map();
   let accountUploadState = readAccountUploadState();
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
+  const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
+
+  function getEffectiveLocalHostsSafe() {
+    if (hasExplicitLocalHosts) return explicitLocalHosts;
+    const envLocalHosts = process.env.TOKENTRACKER_LOCAL_HOSTS;
+    if (typeof envLocalHosts === "string" && envLocalHosts.trim().length > 0) {
+      return parseLocalHosts(envLocalHosts);
+    }
+    try {
+      const raw = fs.readFileSync(runtimeConfigPath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parseLocalHosts(parsed.localHosts);
+      }
+    } catch {
+      /* missing or malformed config.json fails closed to [] */
+    }
+    return [];
+  }
   const instancePath = path.join(trackerDataDir, "runtime-instance.json");
   const issuedAccessTokenInstances = new Map();
   let instanceFingerprint = "";
@@ -2252,7 +2368,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       ? headerToken.trim()
       : cookieToken || "";
     if (!token || token !== localAuthToken) return false;
-    return hasAllowedLoopbackOrigin(req?.headers || {});
+    return hasAllowedLoopbackOrigin(req?.headers || {}, { localHosts: getEffectiveLocalHostsSafe() });
   }
 
   // status.deepseek.com (no public JSON API) and status.opencode.ai (official
@@ -2283,7 +2399,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return true;
   };
 
-  return async function handleLocalApi(req, res, url) {
+  async function handleLocalApi(req, res, url) {
     const p = url.pathname;
     if (p === "/api/deepseek-status") return relayProviderStatus("deepseek", "DeepSeek")(req, res);
     if (p === "/api/opencode-status") return relayProviderStatus("opencode", "OpenCode")(req, res);
@@ -2317,7 +2433,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // clients. Reject foreign requests before consuming either, including preflights.
     const nativeMarkerRead = p === "/api/auth-bridge/verifier" && String(req.method).toUpperCase() === "GET";
     if (p.startsWith("/api/auth/") || nativeMarkerRead) {
-      if (!hasAllowedLoopbackOrigin(req.headers || {}) || req.headers?.["sec-fetch-site"] === "cross-site") {
+      if (!hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() }) || req.headers?.["sec-fetch-site"] === "cross-site") {
         json(res, { code: "untrusted_auth_origin", error: "Authentication requests must come from the local dashboard." }, 403);
         return true;
       }
@@ -2344,11 +2460,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
     if (p === "/api/runtime-config.js") {
       if (String(req.method).toUpperCase() !== "GET") { json(res, { error: "Method Not Allowed" }, 405); return true; }
+      const effectiveLocalHosts = getEffectiveLocalHostsSafe();
       const descriptor = { baseUrl: normalizeInstanceBaseUrl(selectedRuntime.baseUrl) || "",
         anonKey: selectedRuntime.configurationError ? null : selectedRuntime.anonKey,
         dashboardUrl: normalizeInstanceBaseUrl(selectedRuntime.dashboardUrl) || "", configurationError: selectedRuntime.configurationError,
         sessionMigration: process.env.TOKENTRACKER_SESSION_MIGRATION === "1",
-        cloudflareReads: dataBaseUrlFor(selectedRuntime.baseUrl) === CLOUDFLARE_API_URL };
+        cloudflareReads: dataBaseUrlFor(selectedRuntime.baseUrl) === CLOUDFLARE_API_URL,
+        ...(effectiveLocalHosts.length > 0 ? { localHosts: effectiveLocalHosts } : {}) };
       const value = JSON.stringify(descriptor).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
       res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.end(`window.__TOKENTRACKER_RUNTIME_CONFIG__=${value};`);
@@ -2699,7 +2817,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           .filter(([k]) => !["transfer-encoding", "connection", "content-encoding", "content-length"].includes(k.toLowerCase()))
           .map(([k, v]) => {
             if (k.toLowerCase() === "set-cookie") {
-              const rewritten = v.replace(/;\s*[Dd]omain=[^;]*/g, "; Domain=localhost");
+              const rewritten = v.replace(/;\s*[Dd]omain=[^;]*/gi, "");
               if (allowRelayCapture) captureSetCookies(rewritten);
               return [k, rewritten];
             }
@@ -4357,11 +4475,21 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     return false;
-  };
+  }
+
+  handleLocalApi.isAllowedRequestHost = (headers) =>
+    isAllowedHostHeader(headers, { localHosts: getEffectiveLocalHostsSafe() });
+
+  return handleLocalApi;
 }
 
 module.exports = {
   createLocalApiHandler,
+  normalizeLocalHostAlias,
+  parseLocalHosts,
+  isLoopbackHostname,
+  hasAllowedLoopbackOrigin,
+  isAllowedHostHeader,
   resolveAllowedInsforgeBaseUrl,
   resolveQueuePath,
   // Exported for cross-consumer tests (pricing + native contract lock).

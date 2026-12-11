@@ -11,6 +11,7 @@ import {
 } from "../lib/api";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 import { touchLocalStorageCacheKey } from "../lib/local-storage-lru";
+import { isLocalDashboardHost } from "../lib/host-mode";
 
 // Bounds the per-range response cache keys (they embed from/to/tz/device, so
 // every period/device switch mints one) — see lib/local-storage-lru.ts.
@@ -114,8 +115,7 @@ export function useUsageData({
     }
   }, [storageKey]);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,
@@ -343,10 +343,7 @@ export function useUsageData({
       setLoading(true);
       return;
     }
-    const isLocalMode = typeof window !== "undefined" &&
-      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
-    const isLocalModeCheck = typeof window !== "undefined" &&
-      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+    const isLocalModeCheck = isLocalDashboardHost();
     if (!tokenReady && !guestAllowed && !mockEnabled && !isLocalModeCheck && !useCloud) {
       setDaily([]);
       setSummary(null);

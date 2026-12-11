@@ -1,3 +1,4 @@
+import { isLocalDashboardHost } from "./host-mode";
 import { isNativeEmbed, isNativeWindowsApp } from "./native-bridge.js";
 
 /**
@@ -29,8 +30,7 @@ export function resolveAnalyticsShell() {
   if (typeof window === "undefined") return "web";
   if (isNativeEmbed()) return "mac-app";
   if (isNativeWindowsApp()) return "win-app";
-  const host = window.location.hostname;
-  if (host === "localhost" || host === "127.0.0.1") return "cli-localhost";
+  if (isLocalDashboardHost()) return "cli-localhost";
   return "web";
 }
 

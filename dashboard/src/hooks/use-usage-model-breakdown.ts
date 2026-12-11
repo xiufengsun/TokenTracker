@@ -3,6 +3,7 @@ import { isAccessTokenReady, resolveAuthAccessToken } from "../lib/auth-token";
 import { isMockEnabled } from "../lib/mock-data";
 import { getTimeZoneCacheKey } from "../lib/timezone";
 import { fetchCloudUsageModelBreakdown, getUsageModelBreakdown } from "../lib/api";
+import { isLocalDashboardHost } from "../lib/host-mode";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 
 export function useUsageModelBreakdown({
@@ -71,8 +72,7 @@ export function useUsageModelBreakdown({
     }
   }, [storageKey]);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,

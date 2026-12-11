@@ -120,6 +120,8 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     open: true,
     sync: true,
     replace: true,
+    localHosts: [],
+    localHostsExplicit: false,
   });
   assert.deepEqual(parseArgs(["--port", "7701", "--no-open", "--no-sync"], { PORT: "7700" }), {
     port: 7701,
@@ -128,6 +130,8 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     open: false,
     sync: false,
     replace: true,
+    localHosts: [],
+    localHostsExplicit: false,
   });
   assert.deepEqual(parseArgs([], {}), {
     port: 7680,
@@ -136,6 +140,8 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     open: true,
     sync: true,
     replace: true,
+    localHosts: [],
+    localHostsExplicit: false,
   });
 });
 

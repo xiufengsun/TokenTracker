@@ -7,10 +7,7 @@ import { ProviderIcon } from "./ProviderIcon.jsx";
 import { getInstalledSkills } from "../../../lib/skills-api";
 import { copy } from "../../../lib/copy";
 import { cn } from "../../../lib/cn";
-
-const IS_LOCAL_HOST =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+import { isLocalDashboardHost } from "../../../lib/host-mode";
 
 // A token tracker's command palette indexes things a skill manager has no concept
 // of: the usage/cost views (Usage, Limits, Leaderboard) alongside installed
@@ -45,7 +42,7 @@ export function CommandPalette() {
     setQuery("");
     setActive(0);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
-    if (IS_LOCAL_HOST && !skills.length) {
+    if (isLocalDashboardHost() && !skills.length) {
       getInstalledSkills()
         .then((data) => setSkills(data?.skills || []))
         .catch(() => setSkills([]));

@@ -16,10 +16,7 @@ import { useLimitAlertPrefs } from "../hooks/use-limit-alert-prefs";
 import { sendPredictiveLimitAlerts } from "../lib/limit-alerts.js";
 import { isNativeEmbed, postNativeMessage } from "../lib/native-bridge.js";
 import { listSubscriptions } from "../lib/subscription-manager-api";
-
-const IS_LOCAL_HOST =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+import { isLocalDashboardHost } from "../lib/host-mode";
 
 const MACOS_NOTIFICATION_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.notifications";
 
@@ -166,7 +163,7 @@ export function LimitsPage() {
   const refreshSubscriptions = React.useCallback(async () => {
     // The subscription store only exists on the local CLI; skip the fetch on
     // the public host where the endpoint would 404.
-    if (!IS_LOCAL_HOST && !isMockEnabled()) return;
+    if (!isLocalDashboardHost() && !isMockEnabled()) return;
     const requestId = ++subscriptionRefreshRef.current;
     try {
       const rows = await listSubscriptions();
@@ -206,7 +203,7 @@ export function LimitsPage() {
   React.useEffect(() => {
     if (previousShowSubscriptions.current === prefs.showSubscriptions) return;
     previousShowSubscriptions.current = prefs.showSubscriptions;
-    if (!IS_LOCAL_HOST && !isMockEnabled()) return;
+    if (!isLocalDashboardHost() && !isMockEnabled()) return;
     void refresh();
   }, [prefs.showSubscriptions, refresh]);
 
@@ -227,7 +224,7 @@ export function LimitsPage() {
   // Limits read the local plan/rate-limit tier from the machine running the
   // CLI; there's no cloud source. On the deployed web app, surface the
   // local-only notice instead of an empty panel.
-  if (!IS_LOCAL_HOST && !isMockEnabled()) {
+  if (!isLocalDashboardHost() && !isMockEnabled()) {
     return (
       <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
         <LocalOnlyNotice />
