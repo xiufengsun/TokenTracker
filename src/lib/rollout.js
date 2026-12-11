@@ -23108,8 +23108,8 @@ async function parseAntigravityIncremental({
   let eventsAggregated = 0;
 
   const cb = typeof onProgress === "function" ? onProgress : null;
-  const files = Array.isArray(sessionFiles) ? sessionFiles : [];
-  const totalFiles = files.length;
+  const files = Array.isArray(sessionFiles) ? [...sessionFiles] : [];
+  let totalFiles = files.length;
   // Keep every mutation private until both queue appends succeed. The generic
   // normalizers intentionally preserve bucket object references for other
   // parsers, so Antigravity must deep-clone its working state here; otherwise a
@@ -23134,16 +23134,32 @@ async function parseAntigravityIncremental({
   // the counted ledger where it is and leave the copy for a later sync, so
   // counted history is neither replayed nor dropped.
   const blockedCursorMoves = new Set();
+  const heldCursorPaths = new Set();
   for (const [previousPath, nextPath] of cursorMoves) {
     const previous = fileCursors[previousPath];
     if (!previous || fileCursors[nextPath]) continue;
     if (await antigravityCursorCanMove(previous, nextPath)) {
       fileCursors[nextPath] = previous;
       delete fileCursors[previousPath];
+      continue;
+    }
+    blockedCursorMoves.add(nextPath);
+    if (await findAntigravityTranscript(previousPath)) {
+      // The tracked copy is still readable, so it keeps collecting (and a
+      // legacy cursor can migrate) until the ledger can move.
+      const nextEntry = files.find((entry) => (typeof entry === "string" ? entry : entry?.path) === nextPath);
+      files.push(typeof nextEntry === "string" || !nextEntry
+        ? previousPath
+        : { ...nextEntry, path: previousPath });
+      totalFiles += 1;
     } else {
-      blockedCursorMoves.add(nextPath);
+      // Its counted history exists only in this ledger now.
+      heldCursorPaths.add(previousPath);
     }
   }
+  // A source-wide rebuild would drop a held ledger, so treat it like an
+  // incomplete inventory and defer instead.
+  const rebuildSafe = inventoryComplete && heldCursorPaths.size === 0;
 
   const fileSources = new Set();
   const fileSourceByPath = new Map();
@@ -23206,7 +23222,7 @@ async function parseAntigravityIncremental({
   if (!needsFullRebuild && incompleteContributionPaths.size > 0) {
     for (const filePath of incompleteContributionPaths) {
       if (!liveFilePaths.has(filePath)) {
-        if (!inventoryComplete) {
+        if (!rebuildSafe) {
           deferredIncompletePaths.add(filePath);
         } else {
           needsFullRebuild = true;
@@ -23242,7 +23258,7 @@ async function parseAntigravityIncremental({
         projectChanged = antigravityProjectAssignmentChanged(prev, projectContext);
       }
       if (!transcriptCanAppend || !sameDb || staleExtractor || !sameSource || projectChanged) {
-        if (!inventoryComplete) {
+        if (!rebuildSafe) {
           deferredIncompletePaths.add(filePath);
         } else {
           needsFullRebuild = true;

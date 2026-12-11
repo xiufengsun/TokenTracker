@@ -224,6 +224,63 @@ it("keeps a counted Orca ledger when only a shorter copy survives", async () => 
   }
 });
 
+it("keeps collecting the tracked copy when a longer copy cannot continue its ledger", async () => {
+  const home = await makeSandbox();
+  const trackerDataDir = path.join(home, "tracker-state");
+  const appData = path.join(home, "appdata");
+  const geminiHome = path.join(home, ".gemini");
+  const transcript = (...parts) =>
+    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
+  const native = transcript(geminiHome, "antigravity-cli", "brain", "shared-conversation");
+  const copy = transcript(appData, "orca", "agy-sessions", "orca-slot", "brain", "shared-conversation");
+  const event = (step_index, minute, content = "Synthetic response.") => JSON.stringify({
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    step_index,
+    created_at: `2026-11-14T12:${minute}:00.000Z`,
+    model: "gemini-3-pro-preview",
+    content,
+    input_tokens: 20,
+    cache_read_tokens: 5,
+    output_tokens: 10,
+  }) + "\n";
+  const sync = () => cmdSync(["--auto", "--from-notify", "--source=antigravity"], { home, trackerDataDir });
+  const readQueue = async () =>
+    (await fs.readFile(path.join(trackerDataDir, "queue.jsonl"), "utf8"))
+      .trim().split("\n").map(JSON.parse);
+  const readCursors = async () =>
+    JSON.parse(await fs.readFile(path.join(trackerDataDir, "cursors.json"), "utf8")).files;
+  const oldEnv = process.env;
+  process.env = {
+    ...oldEnv,
+    HOME: home,
+    GEMINI_HOME: geminiHome,
+    APPDATA: appData,
+    XDG_CONFIG_HOME: appData,
+    TOKENTRACKER_WSL_MODE: "native-only",
+  };
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux" });
+  try {
+    await fs.mkdir(path.dirname(native), { recursive: true });
+    await fs.writeFile(native, event(1, "01"));
+    await sync();
+    assert.deepEqual(Object.keys(await readCursors()), [native]);
+
+    // A longer copy that does not start with the counted bytes cannot take
+    // over the ledger, so the tracked copy keeps being read.
+    await fs.mkdir(path.dirname(copy), { recursive: true });
+    await fs.writeFile(copy, event(1, "01", "Rewritten.") + event(2, "02") + event(3, "03"));
+    await fs.appendFile(native, event(2, "02"));
+    await sync();
+    assert.deepEqual(Object.keys(await readCursors()), [native]);
+    assert.deepEqual((await readQueue()).map((row) => row.total_tokens), [35, 70]);
+  } finally {
+    Object.defineProperty(process, "platform", realPlatform);
+    process.env = oldEnv;
+  }
+});
+
 it("does not replace a SQLite-backed copy with a longer transcript-only Orca copy", async () => {
   const home = await makeSandbox();
   const transcript = (...parts) =>
