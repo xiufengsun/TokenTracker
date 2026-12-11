@@ -706,6 +706,7 @@ test("all-local background sync refreshes Cursor while default background stays 
           fetchCalls += 1;
           return csvText;
         },
+        fetchGrokBotBillingItems: async () => [],
       },
     };
 
@@ -747,6 +748,7 @@ test("a Cursor export that cannot be read is reported even when Bot usage arrive
           extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
           fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
           fetchGrokBotUsage: async () => [bot],
+          fetchGrokBotBillingItems: async () => [],
         },
       };
       const written = [];
@@ -2000,6 +2002,7 @@ test("the desktop apps' refresh reports a Cursor export it cannot read, and stil
           extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
           fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
           fetchGrokBotUsage: async () => [bot],
+          fetchGrokBotBillingItems: async () => [],
         },
       };
       const written = [];
@@ -2019,6 +2022,57 @@ test("the desktop apps' refresh reports a Cursor export it cannot read, and stil
   }
 });
 
+test("Grok Bot billing items backfill once, then resume from their checkpoint without the usage-event RPC", async () => {
+  await withTempSyncEnv(async (home) => {
+    const hourMs = 60 * 60 * 1000;
+    const billingCalls = [];
+    let rpcCalls = 0;
+    const now = Date.now();
+    const recent = new Date(now - 3 * hourMs).toISOString();
+    const context = {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotUsage: async () => {
+          rpcCalls += 1;
+          return [];
+        },
+        fetchGrokBotBillingItems: async ({ cookie, sinceMs, untilMs }) => {
+          assert.equal(cookie, "WorkosCursorSessionToken=test");
+          billingCalls.push({ sinceMs, untilMs });
+          return [{
+            date: recent, model: "grok-bot-automation",
+            inputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 0, outputTokens: 5, tokenUsage: { totalCents: 0 },
+          }];
+        },
+      },
+    };
+
+    await cmdSync([], context);
+    assert.equal(billingCalls.length, 1);
+    assert.equal(rpcCalls, 1, "the RPC still runs until billing items have taken over");
+    const [first] = billingCalls;
+    assert.equal(first.sinceMs % (30 * 60 * 1000), 0);
+    assert.ok(first.untilMs - first.sinceMs >= 89 * 24 * hourMs && first.untilMs - first.sinceMs <= 91 * 24 * hourMs,
+      "the first read reaches back about 90 days");
+    const cursors = await readCursors(home);
+    assert.equal(cursors.cursorApi.grokBotBillingFrom, new Date(first.sinceMs).toISOString());
+    assert.equal(cursors.cursorApi.grokBotBillingSyncedThrough, first.untilMs);
+    const firstQueue = await readQueue(home);
+    assert.match(firstQueue, /"model":"grok-bot-automation"[^\n]*"total_tokens":115/);
+
+    await cmdSync([], context);
+    assert.equal(billingCalls.length, 2);
+    assert.equal(rpcCalls, 1, "billing items own Grok Bot now");
+    const second = billingCalls[1];
+    assert.ok(second.sinceMs <= first.untilMs - 2 * hourMs && second.sinceMs > first.untilMs - 3 * hourMs,
+      "later reads overlap the checkpoint by two hours");
+    assert.equal(await readQueue(home), firstQueue, "re-reading the same items queues nothing new");
+  });
+});
+
 test("the plain background refresh still leaves Cursor alone, so it has nothing to warn about", async () => {
   // --auto --background without --all-local-sources does not fetch Cursor at all.
   await withTempSyncEnv(async () => {
@@ -2033,6 +2087,7 @@ test("the plain background refresh still leaves Cursor alone, so it has nothing 
           return "<html><body>Please sign in</body></html>";
         },
         fetchGrokBotUsage: async () => [],
+        fetchGrokBotBillingItems: async () => [],
       },
     };
     const written = [];

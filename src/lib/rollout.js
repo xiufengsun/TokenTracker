@@ -8074,6 +8074,14 @@ function mergeCursorGrokBotUsage(csv, events) {
     .concat([...replacements.values()].flat());
 }
 
+// First half-hour bucket that starts at or after `ms`: a bucket that began
+// before the fetched range was only partly fetched and must not be rebuilt.
+function cursorBillingWindowStart(ms) {
+  const floor = toUtcHalfHourStart(ms);
+  if (!floor) return null;
+  return Date.parse(floor) === ms ? floor : new Date(Date.parse(floor) + 30 * 60 * 1000).toISOString();
+}
+
 /**
  * Incremental parser for Cursor usage data fetched via API.
  *
@@ -8081,6 +8089,15 @@ function mergeCursorGrokBotUsage(csv, events) {
  * CSV records from cursor-config.js and aggregates them into 30-min buckets.
  *
  * Incremental state is tracked in `cursors.cursorApi.lastRecordTimestamp`.
+ *
+ * `grokBotBilling` ({ records, sinceMs, untilMs }) carries Grok Bot usage read
+ * from Cursor's billing items for that range. The first fetch that finds any
+ * Grok Bot item hands Grok Bot over to the billing items from the start of its
+ * range (`cursors.cursorApi.grokBotBillingFrom`): from then on, Grok Bot rows
+ * in the CSV export or the usage-event RPC at or after that point are ignored,
+ * and every fetched range rebuilds its Grok Bot buckets from the billing items
+ * alone. A bucket the billing items no longer fill is queued as zero, so the
+ * cloud copy is overwritten instead of being counted next to the new one.
  */
 async function parseCursorApiIncremental({
   records,
@@ -8089,6 +8106,7 @@ async function parseCursorApiIncremental({
   onProgress,
   source,
   grokBotRecords = [],
+  grokBotBilling = null,
 }) {
   await ensureDir(path.dirname(queuePath));
   const defaultSource = normalizeSourceInput(source) || "cursor";
@@ -8105,7 +8123,39 @@ async function parseCursorApiIncremental({
   const { normalizeCursorUsage, isCursorGrokBot } = require("./cursor-config");
   const previousBotTotals = new Map();
   const csvRecords = records;
-  records = mergeCursorGrokBotUsage(csvRecords, grokBotRecords);
+  const billing = grokBotBilling && Array.isArray(grokBotBilling.records) &&
+    Number.isFinite(grokBotBilling.sinceMs) && Number.isFinite(grokBotBilling.untilMs) &&
+    grokBotBilling.sinceMs < grokBotBilling.untilMs
+    ? grokBotBilling : null;
+  let billingFrom = cursors?.cursorApi?.grokBotBillingFrom || null;
+  if (billing && !billingFrom && billing.records.length > 0) {
+    billingFrom = cursorBillingWindowStart(billing.sinceMs);
+  }
+  const ownedByBilling = record => Boolean(billingFrom) && isCursorGrokBot(record?.model) &&
+    String(toUtcHalfHourStart(record.date) || "") >= billingFrom;
+  records = mergeCursorGrokBotUsage(
+    billingFrom ? csvRecords.filter(record => !ownedByBilling(record)) : csvRecords,
+    billingFrom ? grokBotRecords.filter(record => !ownedByBilling(record)) : grokBotRecords,
+  );
+
+  if (billing && billingFrom) {
+    const fetchedStart = cursorBillingWindowStart(billing.sinceMs);
+    const windowStart = fetchedStart > billingFrom ? fetchedStart : billingFrom;
+    const windowEnd = new Date(billing.untilMs).toISOString();
+    for (const [key, bucket] of Object.entries(hourlyState.buckets || {})) {
+      const parsed = parseBucketKey(key);
+      if ((normalizeSourceInput(parsed.source) || DEFAULT_SOURCE) !== defaultSource) continue;
+      if (!isCursorGrokBot(parsed.model) || !bucket?.totals) continue;
+      if (!parsed.hourStart || parsed.hourStart < windowStart || parsed.hourStart >= windowEnd) continue;
+      bucket.totals = initTotals();
+      touchedBuckets.add(key);
+    }
+    const windowStartMs = Date.parse(windowStart);
+    records = records.concat(billing.records.filter(record => {
+      const ms = Date.parse(record?.date);
+      return Number.isFinite(ms) && ms >= windowStartMs && ms < billing.untilMs;
+    }));
+  }
   const total = records.length;
 
   if (csvRecords.length > 0) {
@@ -8203,6 +8253,7 @@ async function parseCursorApiIncremental({
   if (latestTs && latestTs !== lastTs) {
     cursors.cursorApi.lastRecordTimestamp = latestTs;
   }
+  if (billing && billingFrom) cursors.cursorApi.grokBotBillingFrom = billingFrom;
   cursors.cursorApi.updatedAt = new Date().toISOString();
 
   return { recordsProcessed: total, eventsAggregated, bucketsQueued };

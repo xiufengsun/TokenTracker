@@ -329,6 +329,179 @@ async function fetchCursorGrokBotUsage({
   return records;
 }
 
+// ── Grok Bot billing items ──
+//
+// Since Cursor moved Grok Bot onto the X subscription (mid-October 2026) the
+// usage export and GetFilteredUsageEvents report Grok Bot runs as
+// USAGE_EVENT_KIND_CUSTOM_SUBSCRIPTION events with no token usage, and since
+// 2026-12-01 they report no Grok Bot events at all. The billing ledger the
+// Cursor dashboard reads still carries per-request token meters, so Grok Bot
+// tokens are read from there. Only the event time, model and token meters are
+// kept: each item also names the account holder, which is never read.
+const CURSOR_BILLING_ITEMS_URL = "https://cursor.com/api/dashboard/v2/query-billing-items";
+// Cursor rejects ranges longer than 31 days.
+const CURSOR_BILLING_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+// The largest page Cursor accepts.
+const CURSOR_BILLING_PAGE_SIZE = 500;
+const CURSOR_BILLING_MAX_PAGES_PER_WINDOW = 1000;
+const CURSOR_BILLING_RETRY_DELAYS_MS = [1000, 3000, 9000];
+const CURSOR_BILLING_USAGE_FIELDS = new Map([
+  ["prompt-text-tokens", "inputTokens"],
+  ["cached-prompt-text-tokens", "cacheReadTokens"],
+  ["cache-write-text-tokens", "cacheWriteTokens"],
+  ["completion-text-tokens", "outputTokens"],
+]);
+
+function isRetryableCursorStatus(status) {
+  return status === 429 || status >= 500;
+}
+
+// Meter names arrive as `prompt-text-tokens` and, on some items, as
+// `Prompt text tokens`; both mean the same meter.
+function normalizeCursorBillingMeter(name) {
+  return String(name).trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+function cursorBillingCount(value) {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid Cursor billing item usage");
+  return n;
+}
+
+/**
+ * Convert one billing item into the record shape parseCursorApiIncremental
+ * takes, or null when it is not Grok Bot usage.
+ */
+function normalizeCursorBillingItem(item) {
+  if (!item || typeof item !== "object" || item.product !== "grok-bot") return null;
+  const timestamp = Date.parse(item.eventTime);
+  if (!Number.isFinite(timestamp)) throw new Error("Invalid Cursor billing item time");
+  const reportedModel = item.displayExtras?.model;
+  const model = isCursorGrokBot(reportedModel) ? reportedModel.toLowerCase() : "grok-bot-unknown";
+  const counts = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
+  const usage = item.usage && typeof item.usage === "object" ? item.usage : {};
+  for (const [name, value] of Object.entries(usage)) {
+    const field = CURSOR_BILLING_USAGE_FIELDS.get(normalizeCursorBillingMeter(name));
+    if (field) counts[field] += cursorBillingCount(value);
+  }
+  // A meter this parser does not know yet still counts toward Cursor's own
+  // total; keep the total right by reading the remainder as uncached input.
+  if (item.totalTokens !== undefined && item.totalTokens !== null) {
+    const total = cursorBillingCount(item.totalTokens);
+    const known = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens + counts.outputTokens;
+    if (total > known) counts.inputTokens += total - known;
+  }
+  const contracted = item.pricing?.contracted;
+  const usd = typeof contracted === "string" || typeof contracted === "number" ? Number(contracted) : NaN;
+  return {
+    date: new Date(timestamp).toISOString(),
+    model,
+    ...counts,
+    tokenUsage: { totalCents: Number.isFinite(usd) && usd >= 0 ? usd * 100 : undefined },
+  };
+}
+
+/**
+ * Fetch Grok Bot usage from Cursor's billing items for [sinceMs, untilMs).
+ *
+ * The range is read in windows Cursor accepts (≤31 days), page by page. 429
+ * and 5xx answers are retried a bounded number of times; any other failure,
+ * or an answer that does not look like a billing page, rejects the whole
+ * fetch so a partial range is never taken for a complete one.
+ */
+async function fetchCursorGrokBotBillingItems({
+  cookie, sinceMs, untilMs, fetchImpl = fetch, timeoutMs = 30000,
+  retryDelaysMs = CURSOR_BILLING_RETRY_DELAYS_MS,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+}) {
+  if (!cookie) throw new Error("Cursor billing items need a Cursor web session");
+  if (!Number.isFinite(sinceMs) || !Number.isFinite(untilMs) || sinceMs >= untilMs) return [];
+
+  async function requestPage(startMs, endMs, pageCursor) {
+    const url = new URL(CURSOR_BILLING_ITEMS_URL);
+    url.searchParams.set("scope", "user");
+    // Server-side filter; items are still checked one by one below.
+    url.searchParams.set("product", "grok-bot");
+    url.searchParams.set("startTime", new Date(startMs).toISOString());
+    url.searchParams.set("endTime", new Date(endMs).toISOString());
+    url.searchParams.set("pageSize", String(CURSOR_BILLING_PAGE_SIZE));
+    if (pageCursor) url.searchParams.set("cursor", pageCursor);
+    for (let attempt = 0; ; attempt += 1) {
+      let response;
+      try {
+        response = await fetchImpl(url.toString(), {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            Cookie: cookie,
+            Origin: "https://cursor.com",
+            Referer: "https://cursor.com/dashboard",
+            "User-Agent":
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          },
+          // The session cookie must never follow a redirect to another host.
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (err) {
+        // A dropped connection or a timeout is retried like a 5xx answer.
+        if (attempt < retryDelaysMs.length) {
+          await sleep(retryDelaysMs[attempt]);
+          continue;
+        }
+        remapCursorFetchTimeout(err);
+      }
+      if (response.status === 401 || response.status === 403) {
+        const error = new Error("Cursor session expired — re-login in Cursor to refresh");
+        error.code = "AUTH_EXPIRED";
+        throw error;
+      }
+      if (isRetryableCursorStatus(response.status) && attempt < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[attempt]);
+        continue;
+      }
+      if (!response.ok) throw new Error(`Cursor billing items returned ${response.status}`);
+      const body = await response.json();
+      const pagination = body?.pagination;
+      if (!body || !Array.isArray(body.data) || !pagination || typeof pagination.hasMore !== "boolean" ||
+          (pagination.hasMore && (typeof pagination.nextCursor !== "string" || !pagination.nextCursor))) {
+        throw new Error("Invalid Cursor billing items response");
+      }
+      return body;
+    }
+  }
+
+  const records = [];
+  const seen = new Set();
+  for (let windowStart = sinceMs; windowStart < untilMs; windowStart += CURSOR_BILLING_WINDOW_MS) {
+    const windowEnd = Math.min(untilMs, windowStart + CURSOR_BILLING_WINDOW_MS);
+    let pageCursor = null;
+    const cursorsSeen = new Set();
+    for (let page = 0; ; page += 1) {
+      if (page >= CURSOR_BILLING_MAX_PAGES_PER_WINDOW) throw new Error("Too many Cursor billing item pages");
+      const body = await requestPage(windowStart, windowEnd, pageCursor);
+      for (const item of body.data) {
+        const record = normalizeCursorBillingItem(item);
+        if (!record) continue;
+        const timestamp = Date.parse(record.date);
+        if (timestamp < windowStart || timestamp >= windowEnd) continue;
+        // An item can be listed twice when the ledger shifts between pages.
+        const id = typeof item.billingItemId === "string" ? item.billingItemId : null;
+        if (id) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+        }
+        records.push(record);
+      }
+      if (!body.pagination.hasMore) break;
+      pageCursor = body.pagination.nextCursor;
+      if (cursorsSeen.has(pageCursor)) throw new Error("Cursor billing items pagination did not advance");
+      cursorsSeen.add(pageCursor);
+    }
+  }
+  return records;
+}
+
 function readProtoVarint(buffer, offset) {
   let value = 0n;
   let shift = 0n;
@@ -729,6 +902,8 @@ module.exports = {
   extractCursorSessionToken,
   fetchCursorUsageCsv,
   fetchCursorGrokBotUsage,
+  fetchCursorGrokBotBillingItems,
+  normalizeCursorBillingItem,
   isCursorGrokBot,
   fetchCursorUsageSummary,
   decodeCursorSandAccessStatus,
