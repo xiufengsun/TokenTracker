@@ -325,7 +325,10 @@ function fillTwoSlots(ids, availableItems) {
  * only the icon is shown (matches the native fallback behavior).
  */
 function MenuBarPreview({ slotConfigs, showStats, iconStyle }) {
-  const showIcon = iconStyle !== "none" || !showStats || !slotConfigs.some(({ item }) => item && item.category !== "none");
+  const visibleSlots = slotConfigs.filter(({ item }) => {
+    return item && item.category !== "none";
+  });
+  const showIcon = iconStyle !== "none" || !showStats || visibleSlots.length === 0;
   return (
     <div className="flex justify-center rounded-xl bg-gradient-to-b from-oai-gray-100 to-oai-gray-200 px-6 py-8 dark:from-oai-gray-950/80 dark:to-oai-gray-900/80">
       <div
@@ -349,9 +352,7 @@ function MenuBarPreview({ slotConfigs, showStats, iconStyle }) {
           </div>
         )}
         {showStats
-          ? slotConfigs
-              .filter(({ item }) => item?.category !== "none")
-              .map(({ slot, item }, idx) => (
+          ? visibleSlots.map(({ slot, item }, idx) => (
               <React.Fragment key={slot}>
                 {idx > 0 ? (
                   <span className="my-1 w-px bg-white/20" aria-hidden="true" />
