@@ -48,6 +48,17 @@ async function purgeProjectUsage({
     }
   }
 
+  // A partial Qoder scan retains its token ledger. Drop only the purged
+  // attribution so a later verified scan can rebuild the project buckets.
+  for (const state of [cursors?.qoderNew, cursors?.qoderCnNew]) {
+    for (const message of Object.values(state?.messages || {})) {
+      if (message?.projectKey !== projectKey) continue;
+      message.projectKey = null;
+      message.projectRef = null;
+      removedProjectCursors += 1;
+    }
+  }
+
   let removed = 0;
   let kept = 0;
   let nextOffset = 0;

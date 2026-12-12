@@ -5,7 +5,7 @@ const fssync = require("node:fs");
 const cp = require("node:child_process");
 const readline = require("node:readline");
 const { functionUrlFor, fetchFunctionResponse } = require("../lib/function-url");
-const { cloudUsageResetBlocksUpload, finishCloudDeviceUsageReset } = require("../lib/cloud-usage-reset");
+const { cloudUsageResetBlocksUpload, finishCloudDeviceUsageReset, readCloudUsageReset } = require("../lib/cloud-usage-reset");
 const { KIMI_MODEL_REPAIR_KEY, repairKimiModelAttribution } = require("../lib/kimi-model-repair");
 const { readSqliteJsonRows } = require("../lib/sqlite-reader");
 
@@ -626,6 +626,13 @@ async function cmdSync(argv, context = {}) {
   }) &&
     (!requiresCloudSyncPref || readCloudSyncEnabled(trackerDir));
 
+  const configPath = path.join(trackerDir, "config.json");
+  const queuePath = path.join(trackerDir, "queue.jsonl");
+  const queueStatePath = path.join(trackerDir, "queue.state.json");
+  const uploadThrottlePath = path.join(trackerDir, "upload.throttle.json");
+  const autoSourceScope = resolveAutoSourceScope(opts);
+  const isBackgroundLightweightSync = opts.auto && opts.background;
+
   await ensureDir(trackerDir);
   if (opts.fromOpenclaw) {
     await writeOpenclawSignal(trackerDir);
@@ -646,13 +653,9 @@ async function cmdSync(argv, context = {}) {
     // try/finally so an auxiliary diagnostic never strands the sync lock.
     await clearSyncSkip(trackerDir);
     progress = !opts.auto ? createProgress({ stream: process.stdout }) : null;
-    const configPath = path.join(trackerDir, "config.json");
     const cursorsPath = path.join(trackerDir, "cursors.json");
-    const queuePath = path.join(trackerDir, "queue.jsonl");
-    const queueStatePath = path.join(trackerDir, "queue.state.json");
     const projectQueuePath = path.join(trackerDir, "project.queue.jsonl");
     const projectQueueStatePath = path.join(trackerDir, "project.queue.state.json");
-    const uploadThrottlePath = path.join(trackerDir, "upload.throttle.json");
     const grokSignalPath = path.join(trackerDir, "grok-last-session.json");
     const legacyGrokSignalPath = path.join(trackerDir, "tracker", "grok-last-session.json");
 
@@ -697,6 +700,23 @@ async function cmdSync(argv, context = {}) {
         persistedAnonKey: config.anonKey,
       };
     }
+    // A rebuild already has a complete upload queue. Checkpoint its accepted
+    // batches before opening provider histories, so a crash during discovery
+    // cannot strand the same backlog. Only the authenticated bridge may do
+    // this, under the same owner, preference, lock and cooldown checks.
+    const reset = process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN &&
+      (!isBackgroundLightweightSync || opts.publishAccount) && canUpload() && readCloudUsageReset(trackerDir);
+    let replayResult;
+    let replayError;
+    if (reset) {
+      try {
+        replayResult = await uploadUsage(config, legacyBaseUrlMigration, reset.operationId);
+      } catch (error) {
+        // An upload cooldown must not prevent the independent local scan.
+        replayError = error;
+      }
+    }
+
     // Scan roots (#657). Every producer — hook-fired sync, native background
     // refresh, CLI — must derive the SAME root list, and the cursor store's
     // codexRoots must come from that list: a rollout under a root the store
@@ -773,10 +793,8 @@ async function cmdSync(argv, context = {}) {
       ? resolveOpenclawSignal({ env: process.env })
       : null;
 
-    const autoSourceScope = resolveAutoSourceScope(opts);
     // --background controls local scan breadth; --drain only controls upload
     // depth and lock priority. Plain `sync --drain` remains a full source scan.
-    const isBackgroundLightweightSync = opts.auto && opts.background;
     const isBackgroundAllLocalSync = isBackgroundLightweightSync && opts.allLocalSources;
     const isFullSourceScan = !autoSourceScope && !isBackgroundLightweightSync;
     const sourceAllowed = (...sources) => {
@@ -1497,6 +1515,8 @@ async function cmdSync(argv, context = {}) {
           const dbRead = readOpencodeDbMessagesIncremental(
             dbPath,
             cursors?.opencode?.dbCursor,
+            {},
+            { usageOnly: true },
           );
           if (dbRead.messages.length > 0 || dbRead.cursor) {
             dbResult = await parseOpencodeDbIncremental({
@@ -1639,7 +1659,7 @@ async function cmdSync(argv, context = {}) {
           // snapshot parser at all (it would also touch legacy cursor
           // migration state). Previously recorded usage stays as-is.
           warnQoderUnreadable("Qoder (new)", {
-            unreadableFiles: listingUnreadable.length,
+            unreadableFiles: new Set(listingUnreadable.map((u) => u.path)).size,
             unreadableCode: listingUnreadable[0]?.code || null,
           });
         } else if (sessionFiles.length > 0) {
@@ -1740,7 +1760,7 @@ async function cmdSync(argv, context = {}) {
           const sessionFiles = await listQoderNewSessionFiles(cnProjectsDir, { unreadable: listingUnreadable });
           if (sessionFiles.length === 0 && listingUnreadable.length > 0) {
             warnQoderUnreadable("Qoder CN (new)", {
-              unreadableFiles: listingUnreadable.length,
+              unreadableFiles: new Set(listingUnreadable.map((u) => u.path)).size,
               unreadableCode: listingUnreadable[0]?.code || null,
             });
           } else if (sessionFiles.length > 0) {
@@ -3796,6 +3816,50 @@ async function cmdSync(argv, context = {}) {
 
     progress?.stop();
 
+    if (replayError) throw replayError;
+    const upload = replayResult || await uploadUsage(config, legacyBaseUrlMigration);
+
+    if (!opts.auto) {
+      const { runtime, uploadResult } = upload;
+      // A reset replays the queue as it stood at the start. New records
+      // discovered afterwards belong to the next permitted upload window.
+      const pendingBytes = replayResult
+        ? Math.max(0, await safeStatSize(queuePath) - Number((await readJson(queueStatePath))?.offset || 0))
+        : upload.pendingBytes;
+      const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
+      process.stdout.write(
+        [
+          "Sync finished:",
+          `- Parsed files: ${totalParsed}`,
+          `- New 30-min buckets queued: ${totalBuckets}`,
+          formatSyncUploadSummaryLine({
+            runtimeDeviceToken: runtime.deviceToken,
+            uploadResult,
+            tokenPresentOnDisk: resolveDeviceTokenPresence({ trackerDir, config, runtime }).set,
+          }),
+          runtime.deviceToken && pendingBytes > 0 && (!opts.drain || replayResult)
+            ? `- Remaining: ${formatBytes(pendingBytes)} pending (run sync again, or use --drain)`
+            : null,
+          codexRecordOnlyWarning ? `- Warning: ${codexRecordOnlyWarning}` : null,
+          "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
+
+    // Anonymous daily heartbeat (shared 24h throttle with serve — see
+    // src/lib/telemetry.js). Awaited because hook-spawned sync processes exit
+    // right after this function returns, which would kill an in-flight
+    // request; the throttle makes it a network no-op on all but the first
+    // sync of the day, and maybeSendHeartbeat never throws.
+    await maybeSendHeartbeat({ trackerDir });
+  } finally {
+    progress?.stop();
+    await lock.release();
+  }
+
+  async function uploadUsage(config, legacyBaseUrlMigration, uploadId) {
     const runtimeConfig = config ? { ...config } : {};
     if (legacyBaseUrlMigration) {
       delete runtimeConfig.anonKey;
@@ -3954,6 +4018,7 @@ async function cmdSync(argv, context = {}) {
             maxBatches: opts.drain ? 100 : (autoUploadDecision?.maxBatches || 5),
             batchSize: autoUploadDecision?.batchSize || 200,
             maxDurationMs: UPLOAD_BUDGET_MS,
+            uploadId,
             mirrorUsageToCloudflare,
             canUpload,
             recentFirst,
@@ -4091,38 +4156,7 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    if (!opts.auto) {
-      const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
-      process.stdout.write(
-        [
-          "Sync finished:",
-          `- Parsed files: ${totalParsed}`,
-          `- New 30-min buckets queued: ${totalBuckets}`,
-          formatSyncUploadSummaryLine({
-            runtimeDeviceToken: runtime.deviceToken,
-            uploadResult,
-            tokenPresentOnDisk: resolveDeviceTokenPresence({ trackerDir, config, runtime }).set,
-          }),
-          runtime.deviceToken && pendingBytes > 0 && !opts.drain
-            ? `- Remaining: ${formatBytes(pendingBytes)} pending (run sync again, or use --drain)`
-            : null,
-          codexRecordOnlyWarning ? `- Warning: ${codexRecordOnlyWarning}` : null,
-          "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
-    }
-
-    // Anonymous daily heartbeat (shared 24h throttle with serve — see
-    // src/lib/telemetry.js). Awaited because hook-spawned sync processes exit
-    // right after this function returns, which would kill an in-flight
-    // request; the throttle makes it a network no-op on all but the first
-    // sync of the day, and maybeSendHeartbeat never throws.
-    await maybeSendHeartbeat({ trackerDir });
-  } finally {
-    progress?.stop();
-    await lock.release();
+    return { runtime, uploadResult, pendingBytes };
   }
 }
 
@@ -4754,7 +4788,7 @@ async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
   await writeJson(queueStatePath, state);
 }
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false }) {
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false, uploadId = crypto.randomUUID() }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
@@ -4764,7 +4798,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let cloudAccess = null;
   let coverageSupported = false;
   let cloudflareMirrorReady = false;
-  const uploadId = crypto.randomUUID();
   let deadline = Date.now() + maxDurationMs;
   let batchBudget = Math.min(maxBatches, 100);
   let requestSignal = null;

@@ -872,6 +872,7 @@ describe("refreshGrokTokens", () => {
       fetchImpl: async (url, opts) => {
         observedUrl = url;
         observedBody = new URLSearchParams(opts.body);
+        assert.equal(opts.redirect, "error");
         return {
           ok: true,
           status: 200,
@@ -1234,6 +1235,18 @@ describe("deriveGrokPlanLabel", () => {
 });
 
 describe("exchangeGrokCursorTokenForXai", () => {
+  it("does not route a Grok session through unrelated Cursor environment settings", async () => {
+    let observedUrl;
+    await exchangeGrokCursorTokenForXai("cursor-jwt", {
+      env: { CURSOR_API_BASE_URL: "https://proxy.invalid", CURSOR_BACKEND_URL: "https://proxy.invalid" },
+      fetchImpl: async (url) => {
+        observedUrl = url;
+        return { ok: false, status: 500 };
+      },
+    });
+    assert.equal(observedUrl, "https://api2.cursor.sh/auth/grok-build-xai-token");
+  });
+
   it("exchanges a cursor::session token via GET /auth/grok-build-xai-token with expected headers", async () => {
     let observedUrl = null;
     let observedOptions = null;

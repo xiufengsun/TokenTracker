@@ -66,12 +66,17 @@ test("billing items map token meters and keep nothing that names the account hol
   assert.equal(worded.cacheReadTokens, 70);
   assert.equal(worded.outputTokens, 3);
 
-  // A meter not known yet still counts toward Cursor's total.
-  const unknown = normalizeCursorBillingItem(item({
-    id: "c", eventTime: "2026-11-02T10:07:00.000Z",
-    usage: { "prompt-text-tokens": "5", "image-tokens": "40" }, totalTokens: "45",
-  }));
-  assert.equal(unknown.inputTokens, 45);
+  // A missing or unknown meter must not inflate uncached input.
+  for (const totalTokens of ["45", "1"]) {
+    assert.throws(() => normalizeCursorBillingItem(item({
+      id: "c", eventTime: "2026-11-02T10:07:00.000Z",
+      usage: { "prompt-text-tokens": "5", "image-tokens": "40" }, totalTokens,
+    })), /meters do not match/);
+  }
+  const priced = item({ id: "c", eventTime: "2026-11-02T10:07:00.000Z" });
+  for (const pricing of [{ contracted: " " }, { contracted: "15", currency: "EUR" }]) {
+    assert.equal(normalizeCursorBillingItem({ ...priced, pricing }).tokenUsage.totalCents, undefined);
+  }
 
   assert.equal(normalizeCursorBillingItem(item({ id: "d", eventTime: "2026-11-02T10:08:00.000Z", product: "cursor" })), null);
   // No meter and no total: not evidence of a zero-token request.
@@ -153,6 +158,10 @@ test("a billing fetch that cannot be completed is rejected as a whole", async ()
     /pagination did not advance/);
   await assert.rejects(fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => { throw new TypeError("fetch failed"); } }),
     /fetch failed/);
+  const valid = item({ id: "1", eventTime: "2026-11-01T11:00:00.000Z" });
+  await assert.rejects(fetchCursorGrokBotBillingItems({
+    ...args, fetchImpl: async () => page([valid, { ...valid, usage: null, totalTokens: null }]),
+  }), /Incomplete Cursor billing item/);
   // A complete but malformed body is not retried.
   let malformedCalls = 0;
   await assert.rejects(fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => { malformedCalls += 1; return new Response("{not json"); } }),
@@ -194,6 +203,7 @@ test("billing items take over Grok Bot buckets and retract what the older source
     // tokens up to mid-October, request-only rows afterwards, plus IDE usage.
     const csv = [
       { date: "2026-09-20T08:10:00.000Z", model: "grok-bot-default", inputTokens: 10, outputTokens: 5, cost: 0 },
+      { date: "2026-10-02T08:10:00.000Z", model: "grok-bot-default", inputTokens: 12, outputTokens: 5, cost: 0 },
       { date: "2026-10-10T07:05:00.000Z", model: "grok-bot-automation", inputTokens: 500, outputTokens: 50, cost: 0 },
       { date: "2026-10-10T09:40:00.000Z", model: "grok-bot-automation", inputTokens: 300, outputTokens: 30, cost: 0 },
       { date: "2026-11-05T12:00:00.000Z", model: "grok-bot-automation", cost: 0 },
@@ -207,7 +217,7 @@ test("billing items take over Grok Bot buckets and retract what the older source
     assert.equal(cursors.cursorApi.grokBotBillingFrom, undefined);
 
     const billingRecords = [
-      { date: "2026-10-10T07:06:00.000Z", model: "grok-bot-automation", inputTokens: 520, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 52, tokenUsage: { totalCents: 0 } },
+      { date: "2026-10-10T07:06:00.000Z", model: "grok-bot-automation", inputTokens: 520, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 52, tokenUsage: { totalCents: 25 } },
       { date: "2026-11-05T12:01:00.000Z", model: "grok-bot-automation", inputTokens: 1000, cacheReadTokens: 9000, cacheWriteTokens: 0, outputTokens: 100, tokenUsage: { totalCents: 0 } },
     ];
     const sinceMs = Date.parse("2026-10-01T00:00:00.000Z");
@@ -216,6 +226,7 @@ test("billing items take over Grok Bot buckets and retract what the older source
     assert.equal(cursors.cursorApi.grokBotBillingFrom, "2026-10-01T00:00:00.000Z");
 
     let rows = latest(await readQueue());
+    assert.equal(rows.get("grok-bot-default|2026-10-02T08:00:00.000Z").total_tokens, 17, "preserve an empty billing day");
     assert.equal(rows.get("grok-bot-automation|2026-10-10T07:00:00.000Z").total_tokens, 572);
     // The 09:30 bucket only the export had is retracted, not left next to the billing total.
     assert.equal(rows.get("grok-bot-automation|2026-10-10T09:30:00.000Z").total_tokens, 0);
@@ -233,6 +244,15 @@ test("billing items take over Grok Bot buckets and retract what the older source
       records: csv, cursors, queuePath,
       grokBotRecords: [{ date: "2026-10-10T07:05:00.000Z", model: "grok-bot-automation", inputTokens: 1, outputTokens: 1, tokenUsage: {} }],
     })).bucketsQueued, 0);
+
+    // Subsequent empty and sparse reads must not retract established billing
+    // history. A missing contracted amount cannot turn known cost into zero.
+    for (const entries of [[], [{ ...billingRecords[0], tokenUsage: {} }]]) {
+      const result = await parseCursorApiIncremental({
+        records: csv, cursors, queuePath, grokBotBilling: { sinceMs, untilMs, records: entries },
+      });
+      assert.equal(result.bucketsQueued, 0);
+    }
 
     // A billing fetch that failed is not a reason to drop the hand-over.
     assert.equal((await parseCursorApiIncremental({ records: csv, cursors, queuePath })).bucketsQueued, 0);

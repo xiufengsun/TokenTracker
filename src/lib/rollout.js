@@ -5842,11 +5842,20 @@ function opencodeDbIncrementalPredicate(alias, watermark) {
   return clauses.length > 0 ? ` AND (${clauses.join(" OR ")})` : "";
 }
 
-function buildV1Sql(watermark = null) {
+// The usage sync needs identity, billing and project metadata only. Project
+// inside SQLite so tool payloads never fill the CLI buffer or the JS heap.
+// OpenCode forks have their own discriminators and still request full rows.
+function opencodeUsageData(column) {
+  const fields = ["id", "sessionID", "tokens", "time", "model", "modelID", "modelId", "providerID", "providerId", "provider"];
+  const pairs = fields.map((key) => `'${key}', json_extract(${column}, '$.${key}')`);
+  return `json_object(${pairs.join(", ")}, 'path', json_object('cwd', json_extract(${column}, '$.path.cwd')))`;
+}
+
+function buildV1Sql(watermark = null, usageOnly = false) {
   return (
-    `SELECT rowid AS row_id, id, session_id, time_updated, data FROM message ` +
-    `WHERE json_extract(data, '$.role') = 'assistant'` +
-    `${opencodeDbIncrementalPredicate("", watermark)} ORDER BY time_created ASC`
+    `SELECT rowid AS row_id, id, session_id, time_updated, ${usageOnly ? opencodeUsageData("data") : "data"} AS data FROM message ` +
+    `WHERE 1${opencodeDbIncrementalPredicate("", watermark)} ` +
+    `AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END = 'assistant' ORDER BY time_created ASC`
   );
 }
 
@@ -5854,7 +5863,7 @@ function buildV1Sql(watermark = null) {
 // project directory for downstream attribution; when it does not (type B
 // without session_v2, or an exotic fork) the join and directory column are
 // omitted and tokens are counted as-is.
-function buildV2Sql(sessionTable, watermark = null) {
+function buildV2Sql(sessionTable, watermark = null, usageOnly = false) {
   const joinClause = sessionTable
     ? `LEFT JOIN ${sessionTable} s ON s.id = sm.session_id `
     : "";
@@ -5863,7 +5872,7 @@ function buildV2Sql(sessionTable, watermark = null) {
     : "";
   return (
     `SELECT sm.rowid AS row_id, sm.id AS id, sm.session_id AS session_id, sm.time_updated AS time_updated, ` +
-    `${directorySelect}sm.data AS data ` +
+    `${directorySelect}${usageOnly ? `CASE WHEN json_valid(sm.data) THEN ${opencodeUsageData("sm.data")} END` : "sm.data"} AS data ` +
     `FROM session_message sm ${joinClause}` +
     `WHERE sm.type = 'assistant'` +
     `${opencodeDbIncrementalPredicate("sm.", watermark)} ORDER BY sm.time_created ASC`
@@ -5922,7 +5931,7 @@ function isMissingSqliteTableError(error) {
   return messages.some((m) => typeof m === "string" && m.includes("no such table"));
 }
 
-function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage } = {}) {
+function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage, usageOnly = false } = {}) {
   if (!dbPath || !fssync.existsSync(dbPath)) return { messages: [], cursor: null };
 
   const identity = opencodeDbIdentity(dbPath);
@@ -5948,8 +5957,11 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
   // by the existing cursor-key + #426 fingerprint dedup in
   // parseOpencodeDbIncremental, so unioning here is safe — the downstream
   // parser collapses identical sessionID|messageID pairs before bucketing.
-  const appendRows = (rows, isV2, out) => {
+  const parseRows = (rows, isV2) => {
+    const out = [];
+    let maxUpdatedAt = 0;
     for (const row of rows) {
+      maxUpdatedAt = Math.max(maxUpdatedAt, Math.floor(Number(row?.time_updated) || 0));
       if (!row || typeof row.data !== "string") continue;
       let data;
       try {
@@ -5980,18 +5992,19 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       }
       out.push(message);
     }
+    return { messages: out, maxUpdatedAt };
   };
 
-  const readGeneration = (sql) => {
+  const readGeneration = (sql, consumeRows) => {
     try {
-      const rows = readSqliteJsonRows(effectiveDbPath, sql, {
+      return readSqliteJsonRows(effectiveDbPath, sql, {
         label: "OpenCode",
         maxBuffer: 50 * 1024 * 1024,
         timeout: 30_000,
         ...sqliteOptions,
+        consumeRows,
         throwOnReadFailure: true,
       });
-      return Array.isArray(rows) ? rows : [];
     } catch (error) {
       // A missing table is the normal "other generation's layout" miss; an
       // unreadable database is not — with propagateReadFailure the session
@@ -6020,7 +6033,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       ? normalizeOpencodeDbWatermark(previousCursor?.[isV2 ? "v2" : "v1"])
       : null;
     let forceReplay = false;
-    let lastRows = [];
+    let lastMessages = [];
 
     // Each query uses a separate SQLite reader. Verify the same immutable head
     // row before and after the data query so an in-place database replacement
@@ -6039,21 +6052,18 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
         previousAnchor === previous.anchor
           ? previous
           : null;
-      const rows = readGeneration(sql(watermark));
-      if (!rows) return null;
-      lastRows = rows;
+      const result = readGeneration(sql(watermark), (rows) => parseRows(rows, isV2));
+      if (!result) return null;
+      lastMessages = result.messages;
 
       if (readRowAnchor(table, currentMaxRowId) !== currentAnchor) {
         forceReplay = true;
         continue;
       }
 
-      let maxUpdatedAt = watermark?.maxUpdatedAt || 0;
-      for (const row of rows) {
-        maxUpdatedAt = Math.max(maxUpdatedAt, Math.floor(Number(row?.time_updated) || 0));
-      }
+      const maxUpdatedAt = Math.max(watermark?.maxUpdatedAt || 0, result.maxUpdatedAt);
       return {
-        rows,
+        messages: lastMessages,
         // Advance only to the head whose anchor bracketed this query. Rows
         // appended concurrently may be returned now and harmlessly reread on
         // the next sync; advancing to them would require an unverified anchor.
@@ -6066,7 +6076,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
     }
 
     // Keep parsed usage but refuse to advance while the database is unstable.
-    return { rows: lastRows, cursor: null };
+    return { messages: lastMessages, cursor: null };
   };
 
   try {
@@ -6086,10 +6096,10 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
     const v1 = readCursorGeneration({
       table: "message",
       isV2: false,
-      sql: buildV1Sql,
+      sql: (watermark) => buildV1Sql(watermark, usageOnly),
     });
     if (v1) {
-      appendRows(v1.rows, false, out);
+      for (const message of v1.messages) out.push(message);
       nextCursor.v1 = v1.cursor;
     }
 
@@ -6097,10 +6107,10 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       const v2 = readCursorGeneration({
         table: "session_message",
         isV2: true,
-        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark),
+        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark, usageOnly),
       });
       if (v2) {
-        appendRows(v2.rows, true, out);
+        for (const message of v2.messages) out.push(message);
         nextCursor.v2 = v2.cursor;
       }
     }
@@ -7235,6 +7245,10 @@ function resolveQoderWslProjectsDir(providerDir, env, deps, nativeProjects) {
   }
   if (wslRoot) {
     if (preferNative) return { projects: null };
+    // A second UNC alias covers the same home. Another distro does not.
+    const homeKey = (p) => p.toLowerCase().replace(/^\\\\wsl(?:\$|\.localhost)\\/, "");
+    const missed = unreadableHomes.find(({ candidate }) => homeKey(candidate) !== homeKey(wslRoot));
+    if (missed) return { projects: path.join(missed.candidate, "projects"), incomplete: true, code: missed.code };
     const projects = path.join(wslRoot, "projects");
     const probe = probePathAccess(projects, deps.statSync);
     if (!probe.exists) return { projects: null };
@@ -7547,10 +7561,10 @@ function qoderRowCountsAsUsage(totals) {
 // namespaces. Collect every container that may hold them (#1242).
 function legacyQoderCursorContainers(legacyCursor) {
   if (!legacyCursor || typeof legacyCursor !== "object") return [];
-  const out = [legacyCursor];
+  const out = [[legacyCursor, null]];
   for (const key of ["native", "wsl"]) {
     const ns = legacyCursor[key];
-    if (ns && typeof ns === "object") out.push(ns);
+    if (ns && typeof ns === "object") out.push([ns, key]);
   }
   return out;
 }
@@ -7563,11 +7577,11 @@ function migrateLegacyQoderJsonlKeys(cursors, legacyName, newName) {
     ? normalizeQoderState(cursors[newName])
     : null;
   const migrated = {};
-  for (const container of legacyQoderCursorContainers(cursors[legacyName])) {
+  for (const [container, install] of legacyQoderCursorContainers(cursors[legacyName])) {
     const state = normalizeQoderState(container);
     for (const [k, v] of Object.entries(state.messages)) {
       if (!k.startsWith("jsonl:")) continue;
-      if (!(k in migrated)) migrated[k] = v;
+      if (!(k in migrated)) migrated[k] = install ? { ...v, install } : v;
       delete state.messages[k];
     }
   }
@@ -7753,19 +7767,25 @@ async function parseQoderNewIncremental({
   // keep every previously recorded message untouched, and do not admit new
   // keys either (see below) (#1242).
   const snapshotIncomplete = unreadableFiles.length > 0;
+  const install = wsl.wslUncRoot(files[0]) ? "wsl" : "native";
 
   // Subtract contributions that disappeared or changed
   for (const [key, prev] of Object.entries(qoderState.messages)) {
     if (!key.startsWith("jsonl:")) continue;
     if (snapshotIncomplete) continue;
     const cur = currentByKey.get(key);
+    // A complete snapshot covers only the selected installation.
+    if (!cur && prev.install && prev.install !== install) continue;
     const unchanged = cur
       && totalsKey(prev.totals) === totalsKey(cur.totals)
       && prev.bucketStart === cur.bucketStart
       && prev.model === cur.model
       && (prev.projectKey || null) === (cur.projectKey || null)
       && (prev.totals?.total_cost_usd || 0) === (cur.totals.total_cost_usd || 0);
-    if (unchanged) continue;
+    if (unchanged) {
+      if (prev.install || process.platform === "win32") prev.install = install;
+      continue;
+    }
     if (prev.totals && prev.bucketStart && prev.model && qoderRowCountsAsUsage(prev.totals)) {
       const oldBucket = getHourlyBucket(hourlyState, sourceKey, prev.model, prev.bucketStart);
       subtractTotals(oldBucket.totals, prev.totals);
@@ -7790,6 +7810,7 @@ async function parseQoderNewIncremental({
         }
       }
       qoderState.messages[key] = {
+        ...(process.platform === "win32" ? { install } : {}),
         totals: cur.totals,
         conversationCount: cur.totals.conversation_count,
         bucketStart: cur.bucketStart,
@@ -7825,6 +7846,7 @@ async function parseQoderNewIncremental({
       }
     }
     qoderState.messages[key] = {
+      ...(process.platform === "win32" ? { install } : {}),
       totals: cur.totals,
       conversationCount: cur.totals.conversation_count,
       bucketStart: cur.bucketStart,
@@ -8306,8 +8328,8 @@ function cursorBillingWindowStart(ms) {
  * range (`cursors.cursorApi.grokBotBillingFrom`): from then on, Grok Bot rows
  * in the CSV export or the usage-event RPC at or after that point are ignored,
  * and every fetched range rebuilds its Grok Bot buckets from the billing items
- * alone. A bucket the billing items no longer fill is queued as zero, so the
- * cloud copy is overwritten instead of being counted next to the new one.
+ * alone. Retract older export-only buckets during hand-over, but do not
+ * retract established billing history on a later empty or sparse read.
  */
 async function parseCursorApiIncremental({
   records,
@@ -8348,23 +8370,31 @@ async function parseCursorApiIncremental({
     billingFrom ? grokBotRecords.filter(record => !ownedByBilling(record)) : grokBotRecords,
   );
 
-  if (billing && billingFrom) {
+  if (billing && billingFrom && billing.records.length) {
     const fetchedStart = cursorBillingWindowStart(billing.sinceMs);
     const windowStart = fetchedStart > billingFrom ? fetchedStart : billingFrom;
+    const windowStartMs = Date.parse(windowStart);
+    const billed = billing.records.filter(record => {
+      const ms = Date.parse(record?.date);
+      return Number.isFinite(ms) && ms >= windowStartMs && ms < billing.untilMs;
+    });
+    // A 90-day backfill spans several independent API windows. An empty
+    // older window is not proof that its historical CSV usage was zero.
+    const handover = !cursors?.cursorApi?.grokBotBillingFrom;
+    const coverage = hour => handover ? hour.slice(0, 10) : hour;
+    const replacements = new Set(billed.map(record => coverage(toUtcHalfHourStart(record.date))));
     const windowEnd = new Date(billing.untilMs).toISOString();
     for (const [key, bucket] of Object.entries(hourlyState.buckets || {})) {
       const parsed = parseBucketKey(key);
       if ((normalizeSourceInput(parsed.source) || DEFAULT_SOURCE) !== defaultSource) continue;
       if (!isCursorGrokBot(parsed.model) || !bucket?.totals) continue;
       if (!parsed.hourStart || parsed.hourStart < windowStart || parsed.hourStart >= windowEnd) continue;
+      if (!replacements.has(coverage(parsed.hourStart))) continue;
+      previousBotTotals.set(key, bucket.totals);
       bucket.totals = initTotals();
       touchedBuckets.add(key);
     }
-    const windowStartMs = Date.parse(windowStart);
-    records = records.concat(billing.records.filter(record => {
-      const ms = Date.parse(record?.date);
-      return Number.isFinite(ms) && ms >= windowStartMs && ms < billing.untilMs;
-    }));
+    records = records.concat(billed);
   }
   const total = records.length;
 

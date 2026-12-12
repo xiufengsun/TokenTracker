@@ -1653,7 +1653,9 @@ test("#1242 sync migrates each edition's WSL JSONL cursor before the native DB f
     await scopedSync();
     restore();
     const migrated = (await openStore()).cursors;
-    assert.deepEqual(migrated[cursorKey]?.messages, previous.messages);
+    for (const [key, entry] of Object.entries(previous.messages)) {
+      assert.deepEqual(migrated[cursorKey]?.messages[key], { ...entry, install: "wsl" });
+    }
     assert.deepEqual(migrated[source].messages, {});
     assert.equal(migrated[source].wsl, undefined);
     await scopedSync();

@@ -205,8 +205,7 @@ describe("Grok limits disk-cache fallback", () => {
 
       // A hung upstream + a tiny provider budget: the outer timeout race is the
       // common failure mode this cache exists for, and the fallback must still
-      // land (identity re-derived from auth.json when the race strips the
-      // fetcher's own identity field).
+      // serve the identity reported by the fetcher before it stalled.
       const stale = await getUsageLimits(baseOptions(home, {
         providerTimeoutMs: 50,
         fetchImpl: grokFetchImpl({ billing: () => new Promise(() => {}) }),
@@ -676,6 +675,62 @@ describe("Grok limits disk-cache fallback", () => {
         resetUsageLimitsCache();
         fs.rmSync(home, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("keeps a successful billing read when optional settings stall", async () => {
+    const home = buildGrokHome();
+    try {
+      const body = billingBody();
+      delete body.subscriptionTier;
+      const result = await getUsageLimits(baseOptions(home, {
+        providerTimeoutMs: 200,
+        fetchImpl: async (url) => {
+          if (url === GROK_BILLING_CREDITS_URL) return okResponse(body);
+          if (url.endsWith("/v1/settings")) return new Promise(() => {});
+          return errorResponse(500);
+        },
+      }));
+      assert.equal(result.grok.error, null);
+      assert.equal(result.grok.primary_window.used_percent, 42);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the attempted legacy identity if the provider timeout wins after a Cursor 401", async () => {
+    const home = buildGrokHome();
+    try {
+      const authPath = path.join(resolveGrokHome({ home, env: {} }), "auth.json");
+      fs.writeFileSync(authPath, JSON.stringify({
+        "cursor::session": { key: subjectToken("cursor-A") },
+        [SCOPE_KEY]: { key: subjectToken("legacy-B"), refresh_token: "legacy-rt", expires_at: "2020-01-01T00:00:00Z" },
+      }));
+      for (const identity of ["cursor-A", "legacy-B"]) {
+        resetUsageLimitsCache();
+        seedGrokCache(home, {
+          identity,
+          primary_window: { used_percent: 61, reset_at: new Date(Date.now() + 86_400_000).toISOString() },
+          cached_at: new Date(Date.now() - 60_000).toISOString(),
+        });
+        const result = await getUsageLimits(baseOptions(home, {
+          providerTimeoutMs: 100,
+          fetchImpl: async (url) => {
+            if (url === "https://api2.cursor.sh/auth/grok-build-xai-token") return errorResponse(401);
+            if (url === "https://auth.x.ai/oauth2/token") return new Promise(() => {});
+            return errorResponse(500);
+          },
+        }));
+        if (identity === "cursor-A") {
+          assert.match(result.grok.error, /timed out/i);
+          assert.equal(result.grok.primary_window, undefined);
+        } else {
+          assert.equal(result.grok.stale, true);
+          assert.equal(result.grok.primary_window.used_percent, 61);
+        }
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

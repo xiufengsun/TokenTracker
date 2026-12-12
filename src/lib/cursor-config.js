@@ -392,15 +392,18 @@ function normalizeCursorBillingItem(item) {
   // It must not stand in as a zero-token request: billing items replace the
   // Grok Bot buckets of the range they were read for.
   if (meters === 0 && !hasTotal) return null;
-  // A meter this parser does not know yet still counts toward Cursor's own
-  // total; keep the total right by reading the remainder as uncached input.
+  // The ledger replaces prior usage. Never turn an unknown meter into
+  // uncached input, or replace totals using a partial or inconsistent page.
   if (hasTotal) {
     const total = cursorBillingCount(item.totalTokens);
     const known = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens + counts.outputTokens;
-    if (total > known) counts.inputTokens += total - known;
+    if (known !== total) throw new Error("Cursor billing item token meters do not match total");
   }
   const contracted = item.pricing?.contracted;
-  const usd = typeof contracted === "string" || typeof contracted === "number" ? Number(contracted) : NaN;
+  const currency = item.pricing?.currency;
+  const usd = (!currency || currency === "USD") &&
+    (typeof contracted === "number" || (typeof contracted === "string" && contracted.trim()))
+    ? Number(contracted) : NaN;
   return {
     date: new Date(timestamp).toISOString(),
     model,
@@ -506,7 +509,12 @@ async function fetchCursorGrokBotBillingItems({
       const body = await requestPage(windowStart, windowEnd, pageCursor);
       for (const item of body.data) {
         const record = normalizeCursorBillingItem(item);
-        if (!record) continue;
+        if (!record) {
+          if (!item?.product || (item.product === "grok-bot" && item.hasTokenMeters !== false)) {
+            throw new Error("Incomplete Cursor billing item");
+          }
+          continue;
+        }
         const timestamp = Date.parse(record.date);
         if (timestamp < windowStart || timestamp >= windowEnd) continue;
         // An item can be listed twice when the ledger shifts between pages.

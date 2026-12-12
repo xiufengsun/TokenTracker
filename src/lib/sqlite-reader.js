@@ -64,14 +64,18 @@ function isNodeSqliteUnavailable(err) {
   );
 }
 
-function readSqliteRowsWithNode(dbPath, sql, { requireFn }) {
+function readSqliteRowsWithNode(dbPath, sql, { requireFn, consumeRows }) {
   const { DatabaseSync } = requireFn("node:sqlite");
   if (typeof DatabaseSync !== "function") {
     throw new Error("node:sqlite DatabaseSync is unavailable");
   }
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const rows = db.prepare(sql).all();
+    const statement = db.prepare(sql);
+    // Some callers can consume the result inside the read transaction. Avoid
+    // retaining both a large raw SQLite result and its parsed representation.
+    if (consumeRows) return consumeRows(statement.iterate ? statement.iterate() : statement.all());
+    const rows = statement.all();
     return Array.isArray(rows) ? rows : [];
   } finally {
     db.close();
@@ -94,14 +98,15 @@ function readSqliteJsonRows(dbPath, sql, options = {}) {
 
   let cliError = null;
   try {
-    return readSqliteRowsWithCli(dbPath, sql, { execFileSync, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+    const rows = readSqliteRowsWithCli(dbPath, sql, { execFileSync, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+    return options.consumeRows ? options.consumeRows(rows) : rows;
   } catch (err) {
     cliError = err;
   }
 
   let nodeSqliteError = null;
   try {
-    return readSqliteRowsWithNode(dbPath, sql, { requireFn });
+    return readSqliteRowsWithNode(dbPath, sql, { requireFn, consumeRows: options.consumeRows });
   } catch (err) {
     nodeSqliteError = err;
   }

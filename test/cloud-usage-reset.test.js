@@ -257,3 +257,68 @@ test("real loopback reset and spawned production sync drain replay fully before 
   assert.deepEqual(events, ["issue", "reset", "issue", "ingest-failed", "ingest-ack", "refresh"]);
   assert.equal(fs.readFileSync(path.join(home, ".config", "tokentracker", "machine-id"), "utf8").trim(), "machine-sandbox-12345");
 });
+
+test("a rebuild checkpoints before provider discovery and resumes a throttled batch with the same operation", async t => {
+  const { cmdSync } = require("../src/commands/sync");
+  const f = fixture(t);
+  const tracker = f.trackerDir;
+  const home = path.dirname(path.dirname(tracker));
+  const lines = Array.from({ length: 201 }, (_, i) => JSON.stringify({
+    source: "codex", model: "m" + i, hour_start: "2026-11-29T10:00:00Z", input_tokens: 7, total_tokens: 7,
+  }) + "\n");
+  fs.writeFileSync(path.join(tracker, "queue.jsonl"), lines.join(""));
+  const requests = [];
+  const cloud = await listen(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const data = JSON.parse(raw);
+    if (req.url.endsWith("tokentracker-ingest")) {
+      requests.push(data);
+      if (requests.length === 2) {
+        res.writeHead(429, { "Retry-After": "900" });
+        res.end('{"code":"cloud_sync_throttled"}');
+        return;
+      }
+      res.end(JSON.stringify({ inserted: data.hourly.length, upload_scope: "cloud" }));
+      return;
+    }
+    assert.equal(data.action, "refresh");
+    assert.equal(readState(tracker).offset, Buffer.byteLength(lines.join("")));
+    res.end(JSON.stringify({ ok: true, operation_id: data.operation_id, device_id: deviceId, status: "complete" }));
+  });
+  const env = {
+    HOME: home, USERPROFILE: home, TOKENTRACKER_NO_TELEMETRY: "1",
+    TOKENTRACKER_INSFORGE_BASE_URL: cloud, TOKENTRACKER_INSFORGE_ANON_KEY: require("./helpers/public-instance-fixture").publicAnonFor("replay"),
+    TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN: "test-device", TOKENTRACKER_CLOUD_OWNER_ID: ownerId,
+    TOKENTRACKER_CLOUD_DEVICE_ID: deviceId, TOKENTRACKER_CLOUD_RECHECK: "0",
+  };
+  const saved = Object.entries(env).map(([key]) => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  fs.writeFileSync(path.join(tracker, "cloud-sync-pref.json"), '{"enabled":true}');
+  fs.writeFileSync(path.join(tracker, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl: cloud }));
+  await resetCloudDeviceUsage({ ...f, baseUrl: cloud, fetchImpl: success });
+  const op = readCloudUsageReset(tracker).operationId;
+  const args = ["--auto", "--background", "--publish-account", "--drain"];
+  const context = { home, trackerDataDir: tracker, scanSources: [] };
+  await assert.rejects(cmdSync(args, { ...context, get scanSources() { throw new Error("provider scan interrupted"); } }), /provider scan interrupted/);
+  assert.equal(readState(tracker).offset, Buffer.byteLength(lines.slice(0, 200).join("")));
+  assert.equal(readCloudUsageReset(tracker).operationId, op);
+  const throttlePath = path.join(tracker, "upload.throttle.json");
+  const throttle = JSON.parse(fs.readFileSync(throttlePath, "utf8"));
+  assert.equal(throttle.lastErrorStatus, 429);
+  assert.ok(throttle.nextAllowedAtMs > Date.now() + 890_000);
+  await assert.rejects(cmdSync(args, context), { code: "SYNC_UPLOAD_BACKOFF" });
+  assert.equal(requests.length, 2);
+  fs.writeFileSync(throttlePath, "{}"); // The server deadline has passed.
+  await cmdSync(args, context);
+  assert.deepEqual(requests.map(r => [r.upload_id, r.hourly.length]), [[op, 200], [op, 1], [op, 1]]);
+  assert.deepEqual(requests[2].hourly, requests[1].hourly);
+  assert.equal(readCloudUsageReset(tracker), null);
+  assert.equal(readState(tracker).cloudBaselineOffset, Buffer.byteLength(lines.join("")));
+});

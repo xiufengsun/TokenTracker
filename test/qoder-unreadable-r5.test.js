@@ -270,3 +270,63 @@ test("#1242 r5 native-first prefers a readable native install over WSL", () => {
   assert.equal(resolveWsl("native-first", deps, []), NATIVE);
   assert.equal(resolveWsl("wsl-first", deps, []), path.join(LOCALHOST, "projects"));
 });
+
+test("an unreadable WSL distro is not covered by a different readable distro", () => {
+  const unreadable = [];
+  resolveWsl("wsl-first", {
+    runWsl: (args) => args[0] === "-l" ? "* Fixture Running 2\n  Second Running 2" : "user",
+    statSync(p) {
+      if (p.startsWith(DOLLAR) || p.startsWith(LOCALHOST)) throw wslErr("EACCES");
+      if (p.includes("Second")) return {};
+      throw wslErr("ENOENT");
+    },
+  }, unreadable);
+  assert.equal(unreadable[0]?.code, "EACCES");
+});
+
+test("scanning a native install does not subtract a migrated WSL session", async (t) => {
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "native.jsonl");
+  const cursors = {};
+  const scan = () => parseQoderNewIncremental({
+    sessionFiles: [file], cursors, queuePath: path.join(root, "queue.jsonl"),
+  });
+  writeJsonl(file, [qrec(100, "m", "wsl")]);
+  await scan();
+  cursors.qoder = { wsl: cursors.qoderNew };
+  delete cursors.qoderNew;
+  writeJsonl(file, [qrec(25, "n", "native")]);
+  await scan();
+  assert.equal(Object.values(cursors.hourly.buckets)[0].totals.total_tokens, 125);
+  assert.equal((await scan()).eventsAggregated, 0);
+});
+
+test("a partial Qoder snapshot does not lose project history when a remote temporarily disappears", async (t) => {
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { repo, config } = makeRepo(root);
+  const files = ["one", "two"].map(name => path.join(root, name + ".jsonl"));
+  files.forEach((f, i) => writeJsonl(f, [qrec(100, "m", String(i), repo)]));
+  const cursors = {};
+  const scan = () => parseQoderNewIncremental({
+    sessionFiles: files, cursors, queuePath: path.join(root, "queue.jsonl"),
+    projectQueuePath: path.join(root, "project.queue.jsonl"),
+  });
+  await scan();
+  const original = fs.readFileSync(config);
+  const restore = denyPaths(t, [files[0]]);
+  fs.writeFileSync(config, "[core]\n");
+  await scan();
+  // A confirmed missing remote must still remove public project attribution.
+  assert.equal(cursors.projectHourly.projects["acme/repo"].purge_pending, true);
+  await require("../src/lib/project-usage-purge").purgeProjectUsage({
+    projectKey: "acme/repo", projectQueuePath: path.join(root, "project.queue.jsonl"),
+    projectQueueStatePath: path.join(root, "project.state.json"), projectState: cursors.projectHourly, cursors,
+  });
+  assert.equal(projectTotal(cursors), 0);
+  restore();
+  fs.writeFileSync(config, original);
+  await scan();
+  assert.equal(projectTotal(cursors), 200);
+});

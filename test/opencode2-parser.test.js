@@ -854,3 +854,44 @@ if (sqlite) {
     console.log("SKIP: node:sqlite unavailable — all opencode2-parser tests skipped");
   });
 }
+
+test("usage sync projects v1/v2 billing fields and streams the SQLite fallback without retaining tool data", { skip: !sqlite }, async () => {
+  await withTmp(async (tmp) => {
+    const dbPath = path.join(tmp, "opencode.db");
+    const payload = "unused".repeat(50_000);
+    buildFixtureDb(dbPath, {
+      type: "D",
+      messages: [{ ...v1AssistantMessage({ id: "a", sessionID: "first" }), path: { cwd: "/first" }, payload }],
+      v2Messages: [{ ...v2AssistantMessage({ id: "b", sessionID: "second", cached: 77 }), payload }],
+      sessions: [{ id: "second", directory: "/second" }],
+    });
+    runSql(dbPath, "INSERT INTO session_message VALUES ('bad', 'second', 'assistant', 1, 1, 1, '{');");
+    const full = readOpencodeDbMessagesIncremental(dbPath);
+    let streamed = 0;
+    const sqliteOptions = {
+      execFileSync() { throw new Error("spawn sqlite3 ENOENT"); },
+      requireFn: () => ({
+        DatabaseSync: class extends sqlite.DatabaseSync {
+          prepare(sql) {
+            const statement = super.prepare(sql);
+            if (!sql.includes("json_object") || !statement.iterate) return statement;
+            return { iterate() { streamed++; return statement.iterate(); } };
+          }
+        },
+      }),
+    };
+    const usage = readOpencodeDbMessagesIncremental(dbPath, null, sqliteOptions, { usageOnly: true });
+    assert.deepEqual(usage.cursor, full.cursor);
+    if (sqlite.StatementSync?.prototype.iterate) assert.equal(streamed, 2);
+    assert.deepEqual(usage.messages.map(m => m.data.path.cwd), ["/first", "/second"]);
+    assert.ok(usage.messages.every(m => !Object.hasOwn(m.data, "payload")));
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    for (const result of [usage, full]) {
+      await parseOpencodeDbIncremental({ dbMessages: result.messages, dbCursor: result.cursor, cursors, queuePath });
+    }
+    const { rows, totals } = await queueTotals(queuePath);
+    assert.equal(rows.length, 2);
+    assert.equal(totals.total_tokens, 317);
+  });
+});
