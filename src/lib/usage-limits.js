@@ -26,6 +26,7 @@ const {
   fetchCursorSandAccessStatus,
   fetchCursorSandUsageStatus,
 } = require("./cursor-config");
+const { normalizeCursorSubject } = require("./cursor-login");
 const { fetchGrokLimits, grokTokenSubject, loadGrokAuthEntry } = require("./grok-limits");
 const {
   createLimitsCache,
@@ -1935,15 +1936,18 @@ function normalizeCursorUsageSummary(body) {
  * Grok Bot limit of its own, separate from the SuperGrok pool and with its own
  * reset, so the Sand bar normally stays. It is hidden only when it is
  * indistinguishable from the Grok pool, so the same numbers are not drawn
- * twice: Grok billing lists a GrokBot product share, and the two windows reset
- * at the same instant and sit within a point of each other.
+ * twice: either Grok billing lists a GrokBot product share, or Grok Build 2.0
+ * is authenticated as the same Cursor account, and the two windows reset at
+ * the same instant and sit within a point of each other.
  */
-function cursorSandDuplicatesGrokPool(cursor, grok) {
+function cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount = false } = {}) {
   const sand = cursor?.quaternary_window;
   const pool = grok?.primary_window;
   if (!sand || !pool || cursor?.error || grok?.error) return false;
   const products = Array.isArray(grok.products) ? grok.products : [];
-  if (!products.some((entry) => entry?.product === "GrokBot" && entry.window)) return false;
+  if (!sameAccount && !products.some((entry) => entry?.product === "GrokBot" && entry.window)) {
+    return false;
+  }
   const sandReset = Date.parse(sand.reset_at || "");
   const poolReset = Date.parse(pool.reset_at || "");
   // Same instant. Two seconds covers one side dropping milliseconds.
@@ -5280,15 +5284,41 @@ async function fetchUsageLimitsUncached({
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
       : null,
-    // Re-derive from auth.json: the timeout race strips the fetcher's own
-    // identity field.
-    resolveReadIdentity: () => typeof grok.cache_identity === "string"
-      ? grok.cache_identity
+    // Re-derive from auth.json only when the fetcher omitted cache_identity
+    // (the outer timeout race strips it). An explicit cache_identity: null
+    // from the fetcher must fail closed rather than re-reading auth.json and
+    // reviving a revoked Cursor session's stale disk cache.
+    resolveReadIdentity: () => Object.prototype.hasOwnProperty.call(grok, "cache_identity")
+      ? (typeof grok.cache_identity === "string" ? grok.cache_identity : null)
       : resolveGrokCacheIdentity({ home, env }),
     passthrough: (slot) => slot.auth_error === true,
   });
 
-  const cursorLimits = cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache)
+  // Only touch Cursor/Grok credential stores for Sand dedup when both
+  // providers are visible and actually produced error-free windows that could
+  // duplicate each other (#956 hiddenProviders contract).
+  const canDedupCursorSand =
+    !hiddenSet.has("cursor")
+    && !hiddenSet.has("grok")
+    && Boolean(cursorWithCache?.quaternary_window)
+    && Boolean(grokWithCache?.primary_window)
+    && !cursorWithCache?.error
+    && !grokWithCache?.error;
+  let sameCursorAccount = false;
+  if (canDedupCursorSand) {
+    const cursorDedupRawId = typeof cursor.cache_identity === "string"
+      ? cursor.cache_identity
+      : resolveCursorCacheIdentity({ home, env, trackerDir });
+    const grokDedupRawId = Object.prototype.hasOwnProperty.call(grok, "cache_identity")
+      ? (typeof grok.cache_identity === "string" ? grok.cache_identity : null)
+      : resolveGrokCacheIdentity({ home, env });
+    const cursorDedupId = normalizeCursorSubject(cursorDedupRawId) || cursorDedupRawId;
+    const grokDedupId = normalizeCursorSubject(grokDedupRawId) || grokDedupRawId;
+    sameCursorAccount = Boolean(cursorDedupId && grokDedupId && cursorDedupId === grokDedupId);
+  }
+  const cursorLimits = canDedupCursorSand && cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache, {
+    sameAccount: sameCursorAccount,
+  })
     ? { ...cursorWithCache, quaternary_window: null }
     : cursorWithCache;
 

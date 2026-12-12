@@ -4677,3 +4677,246 @@ describe("OpenCode Go limits cache credential provenance", () => {
     }
   });
 });
+
+describe("cursorSandDuplicatesGrokPool", () => {
+  const { cursorSandDuplicatesGrokPool } = require("../src/lib/usage-limits");
+
+  it("hides Cursor Sand when Grok 2.0 shares the same Cursor account and weekly pool", () => {
+    const cursor = {
+      quaternary_window: { used_percent: 54.8, reset_at: "2026-12-09T16:32:09.185Z" },
+    };
+    const grokV2 = {
+      primary_window: { used_percent: 54.78, reset_at: "2026-12-09T16:32:09.185Z" },
+      products: [],
+    };
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2, { sameAccount: true }), true);
+    // Without sameAccount (and without GrokBot product share), keep Sand visible.
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2), false);
+    // Different reset instant still keeps Sand visible even on the same account.
+    assert.equal(
+      cursorSandDuplicatesGrokPool(
+        cursor,
+        { ...grokV2, primary_window: { used_percent: 54.78, reset_at: "2026-12-16T16:32:09.185Z" } },
+        { sameAccount: true },
+      ),
+      false,
+    );
+  });
+
+  it("does not read Cursor state DB or Grok auth.json for Sand dedup when cursor or grok is hidden (#956)", async () => {
+    const { resolveCursorPaths } = require("../src/lib/cursor-config");
+    const { resolveGrokHome } = require("../src/lib/grok-limits");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-hidden-dedup-"));
+    const trackerDir = path.join(tmp, ".tokentracker", "tracker");
+    const encodeJwt = (payload) => {
+      const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+      return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
+    };
+    const encodeVarint = (num) => {
+      let value = BigInt(num);
+      const bytes = [];
+      while (value >= 0x80n) {
+        bytes.push(Number((value & 0x7fn) | 0x80n));
+        value >>= 7n;
+      }
+      bytes.push(Number(value));
+      return Buffer.from(bytes);
+    };
+    const encodeProtoTimestamp = (ms) => {
+      const sec = encodeVarint(Math.floor(ms / 1000));
+      return Buffer.concat([Buffer.from([0x08]), sec]);
+    };
+    const encodeSandUsageProto = (startMs, endMs, pct) => {
+      const startMsg = encodeProtoTimestamp(startMs);
+      const endMsg = encodeProtoTimestamp(endMs);
+      const pctBuf = Buffer.alloc(8);
+      pctBuf.writeDoubleLE(pct, 0);
+      return Buffer.concat([
+        Buffer.from([0x0a, startMsg.length]),
+        startMsg,
+        Buffer.from([0x12, endMsg.length]),
+        endMsg,
+        Buffer.from([0x19]),
+        pctBuf,
+      ]);
+    };
+    const origExistsSync = fs.existsSync;
+    const origReadFileSync = fs.readFileSync;
+    try {
+      const env = {};
+      const platform = "linux";
+      const { stateDbPath, cliConfigPath } = resolveCursorPaths({ home: tmp, platform, env });
+      const cursorSessionPath = path.join(trackerDir, "cursor-session.json");
+      const grokAuthPath = path.join(resolveGrokHome({ home: tmp, env }), "auth.json");
+      const sharedSubject = "google-oauth2|user_01HIDDEN_DEDUP";
+      const jwt = encodeJwt({ sub: sharedSubject, exp: Math.floor(Date.now() / 1000) + 3600 });
+
+      // Populate local Cursor and Grok files so any unguarded dedup lookup hits them.
+      fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
+      fs.writeFileSync(stateDbPath, "not-a-real-db", "utf8");
+      fs.mkdirSync(path.dirname(cliConfigPath), { recursive: true });
+      fs.writeFileSync(cliConfigPath, JSON.stringify({ authInfo: { authId: sharedSubject } }), "utf8");
+      fs.mkdirSync(trackerDir, { recursive: true });
+      fs.writeFileSync(cursorSessionPath, JSON.stringify({ accessToken: jwt }), "utf8");
+      fs.mkdirSync(path.dirname(grokAuthPath), { recursive: true });
+      fs.writeFileSync(
+        grokAuthPath,
+        JSON.stringify({
+          "cursor::session": {
+            key: jwt,
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const touched = [];
+      const recordPath = (target) => {
+        if (typeof target === "string") touched.push(target);
+      };
+      fs.existsSync = (target) => {
+        recordPath(target);
+        return origExistsSync(target);
+      };
+      fs.readFileSync = (...args) => {
+        recordPath(args[0]);
+        return origReadFileSync(...args);
+      };
+
+      const silentRunner = () => ({ status: 1, stdout: "", stderr: "" });
+      const pastMs = Date.now() - 2 * 86_400_000;
+      const futureMs = Date.now() + 5 * 86_400_000;
+      const pastIso = new Date(pastMs).toISOString();
+      const futureIso = new Date(futureMs).toISOString();
+
+      // Case 1: cursor hidden, grok visible and succeeds -> must not touch Cursor credential files.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const cursorHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "grok"),
+        fetchImpl: async (url) => {
+          const parsed = new URL(String(url));
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname === "/auth/grok-build-xai-token") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ outcome: "token", accessToken: jwt, expiresInSeconds: 3600 }),
+            };
+          }
+          if (parsed.origin === "https://cli-chat-proxy.grok.com" && parsed.pathname === "/v1/billing") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                subscriptionTier: "SuperGrok",
+                config: {
+                  currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: pastIso, end: futureIso },
+                  creditUsagePercent: 40,
+                },
+              }),
+            };
+          }
+          return { ok: false, status: 500, json: async () => ({}) };
+        },
+      });
+      assert.deepEqual(cursorHidden.cursor, { configured: false });
+      assert.equal(cursorHidden.grok.error, null);
+      assert.equal(cursorHidden.grok.primary_window.used_percent, 40);
+      assert.ok(
+        !touched.some((p) => p === stateDbPath || p === cliConfigPath || p === cursorSessionPath),
+        `hidden cursor must not be touched for dedup, saw: ${touched.join(", ")}`,
+      );
+
+      // Case 2: grok hidden, cursor visible and succeeds with Sand window -> must not touch Grok auth.json.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const sandAccessBuf = Buffer.from([0x08, 0x01]);
+      const sandUsageBuf = encodeSandUsageProto(pastMs, futureMs, 40);
+      const grokHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "cursor"),
+        fetchImpl: async (url) => {
+          const parsed = new URL(String(url));
+          if (parsed.origin === "https://cursor.com" && parsed.pathname === "/api/usage-summary") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                billingCycleStart: pastIso,
+                billingCycleEnd: futureIso,
+                membershipType: "pro",
+                individualUsage: { plan: { enabled: true, totalPercentUsed: 20 } },
+              }),
+            };
+          }
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname.endsWith("/GetSandAccessStatus")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/proto" : null) },
+              arrayBuffer: async () => sandAccessBuf,
+            };
+          }
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname.endsWith("/GetSandUsageStatus")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/proto" : null) },
+              arrayBuffer: async () => sandUsageBuf,
+            };
+          }
+          return { ok: false, status: 500, json: async () => ({}) };
+        },
+      });
+      assert.deepEqual(grokHidden.grok, { configured: false });
+      assert.equal(grokHidden.cursor.error, null);
+      assert.equal(grokHidden.cursor.quaternary_window.used_percent, 40);
+      assert.ok(
+        !touched.some((p) => p === grokAuthPath),
+        `hidden grok auth.json must not be touched for dedup, saw: ${touched.join(", ")}`,
+      );
+
+      // Case 3: both hidden -> neither Cursor credential files nor Grok auth.json touched.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const bothHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: [...USAGE_LIMITS_PROVIDER_IDS],
+        fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+      });
+      assert.deepEqual(bothHidden.cursor, { configured: false });
+      assert.deepEqual(bothHidden.grok, { configured: false });
+      assert.ok(
+        !touched.some(
+          (p) => p === stateDbPath || p === cliConfigPath || p === cursorSessionPath || p === grokAuthPath,
+        ),
+        `hidden cursor/grok files must not be touched, saw: ${touched.join(", ")}`,
+      );
+    } finally {
+      fs.existsSync = origExistsSync;
+      fs.readFileSync = origReadFileSync;
+      resetUsageLimitsCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

@@ -362,4 +362,397 @@ describe("Grok limits disk-cache fallback", () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("caches Grok Build 2.0 cursor::session exchanged products under cursor::session JWT subject and serves stale on failure", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-grok-v2-xai-cache-"));
+    const cursorSubject = "google-oauth2|user_01GROKV2XAI";
+    const mintedXaiSubject = "xai-minted-sub-different";
+    const exchangeUrl = "https://api2.cursor.sh/auth/grok-build-xai-token";
+    const settingsUrl = "https://cli-chat-proxy.grok.com/v1/settings";
+    const dashboardBase = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+    try {
+      const authPath = path.join(resolveGrokHome({ home, env: {} }), "auth.json");
+      fs.mkdirSync(path.dirname(authPath), { recursive: true });
+      const initialAuth = JSON.stringify({
+        "cursor::session": {
+          key: subjectToken(cursorSubject),
+          refresh_token: "cursor-rt",
+          oidc_issuer: "https://cursor.com",
+          expires_at: "2099-01-01T00:00:00Z",
+        },
+      });
+      fs.writeFileSync(authPath, initialAuth);
+
+      const live = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: (url) => {
+            if (url === exchangeUrl) {
+              return Promise.resolve(
+                okResponse({
+                  outcome: "token",
+                  accessToken: subjectToken(mintedXaiSubject),
+                  expiresInSeconds: 21600,
+                }),
+              );
+            }
+            if (url === GROK_BILLING_CREDITS_URL) {
+              return Promise.resolve(
+                okResponse({
+                  config: {
+                    currentPeriod: {
+                      type: "USAGE_PERIOD_TYPE_WEEKLY",
+                      start: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+                      end: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+                    },
+                    creditUsagePercent: 55,
+                    productUsage: [
+                      { product: "GrokBot", usagePercent: 25 },
+                      { product: "GrokChat", usagePercent: 15 },
+                      { product: "GrokVoice", usagePercent: 5 },
+                      { product: "Cursor", usagePercent: 10 },
+                    ],
+                  },
+                }),
+              );
+            }
+            if (url === settingsUrl) {
+              return Promise.resolve(okResponse({ subscription_tier_display: "SuperGrok" }));
+            }
+            return Promise.resolve(errorResponse(500));
+          },
+        }),
+      );
+
+      assert.equal(live.grok.configured, true);
+      assert.equal(live.grok.error, null);
+      assert.equal(live.grok.stale, false);
+      assert.equal(live.grok.plan_label, "SuperGrok");
+      assert.equal(live.grok.period_type, "weekly");
+      assert.equal(live.grok.primary_window.used_percent, 55);
+      assert.deepEqual(
+        live.grok.products.map((p) => [p.product, p.window.used_percent]),
+        [
+          ["GrokBot", 25],
+          ["GrokChat", 15],
+          ["GrokVoice", 5],
+          ["Cursor", 10],
+        ],
+      );
+      assert.ok(!("cache_identity" in live.grok));
+      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuth);
+
+      // Identity on disk must be the cursor::session JWT sub, not the minted xAI JWT sub.
+      const disk = JSON.parse(fs.readFileSync(cachePath(home), "utf8"));
+      assert.equal(disk.grok.identity, cursorSubject);
+      assert.equal(disk.grok.products.length, 4);
+      assert.equal(disk.grok.plan_label, "SuperGrok");
+
+      // Subsequent total upstream failure serves stale cache with full product breakdown.
+      resetUsageLimitsCache();
+      const stale = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: () => Promise.resolve(errorResponse(500)),
+        }),
+      );
+      assert.equal(stale.grok.configured, true);
+      assert.equal(stale.grok.error, null);
+      assert.equal(stale.grok.stale, true);
+      assert.equal(stale.grok.plan_label, "SuperGrok");
+      assert.equal(stale.grok.primary_window.used_percent, 55);
+      assert.deepEqual(
+        stale.grok.products.map((p) => [p.product, p.window.used_percent]),
+        [
+          ["GrokBot", 25],
+          ["GrokChat", 15],
+          ["GrokVoice", 5],
+          ["Cursor", 10],
+        ],
+      );
+      assert.equal(stale.grok.provenance.source, "disk-cache");
+
+      // A 401 from /auth/grok-build-xai-token bypasses stale cache and does not call DashboardService.
+      resetUsageLimitsCache();
+      const seenUrls = [];
+      const rejected = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: (url) => {
+            seenUrls.push(String(url));
+            if (url === exchangeUrl) return Promise.resolve(errorResponse(401));
+            return Promise.resolve(errorResponse(500));
+          },
+        }),
+      );
+      assert.match(rejected.grok.error, /Grok session expired/i);
+      assert.notEqual(rejected.grok.stale, true);
+      assert.ok(!seenUrls.some((u) => u.startsWith(dashboardBase)));
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("caches Grok Build 2.0 cursor::session usage by JWT subject and serves stale on 500", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-grok-v2-cache-"));
+    const cursorSubject = "google-oauth2|user_01GROKV2CACHE";
+    const dashboardBase = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+    const startMs = Date.now() - 2 * 86_400_000;
+    const endMs = Date.now() + 5 * 86_400_000;
+    try {
+      const authPath = path.join(resolveGrokHome({ home, env: {} }), "auth.json");
+      fs.mkdirSync(path.dirname(authPath), { recursive: true });
+      fs.writeFileSync(
+        authPath,
+        JSON.stringify({
+          "cursor::session": {
+            key: subjectToken(cursorSubject),
+            refresh_token: "cursor-rt",
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+      );
+
+      const live = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: (url) => {
+            if (url === `${dashboardBase}/GetCurrentPeriodUsage`) {
+              return Promise.resolve(
+                okResponse({
+                  billingCycleStart: String(startMs),
+                  billingCycleEnd: String(endMs),
+                  planUsage: { totalPercentUsed: 55 },
+                  enabled: true,
+                }),
+              );
+            }
+            if (url === `${dashboardBase}/GetPlanInfo`) {
+              return Promise.resolve(
+                okResponse({
+                  planInfo: {
+                    planName: "Premium",
+                    includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY",
+                    includedUsageResetsAt: String(endMs),
+                  },
+                }),
+              );
+            }
+            if (url === `${dashboardBase}/GetHardLimit`) {
+              return Promise.resolve(okResponse({ hardLimit: 2147483647 }));
+            }
+            return Promise.resolve(errorResponse(500));
+          },
+        }),
+      );
+
+      assert.equal(live.grok.configured, true);
+      assert.equal(live.grok.error, null);
+      assert.equal(live.grok.stale, false);
+      assert.equal(live.grok.plan_label, "Premium");
+      assert.equal(live.grok.period_type, "weekly");
+      assert.equal(live.grok.primary_window.used_percent, 55);
+
+      const disk = JSON.parse(fs.readFileSync(cachePath(home), "utf8"));
+      assert.equal(disk.grok.identity, cursorSubject);
+
+      resetUsageLimitsCache();
+      const stale = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: () => Promise.resolve(errorResponse(500)),
+        }),
+      );
+      assert.equal(stale.grok.error, null);
+      assert.equal(stale.grok.stale, true);
+      assert.equal(stale.grok.primary_window.used_percent, 55);
+      assert.equal(stale.grok.provenance.source, "disk-cache");
+
+      // A 401 re-login error must still bypass the stale cache.
+      resetUsageLimitsCache();
+      const rejected = await getUsageLimits(
+        baseOptions(home, {
+          fetchImpl: (url) => {
+            if (String(url).startsWith(dashboardBase)) {
+              return Promise.resolve(errorResponse(401));
+            }
+            return Promise.resolve(errorResponse(500));
+          },
+        }),
+      );
+      assert.match(rejected.grok.error, /Grok session expired/i);
+      assert.notEqual(rejected.grok.stale, true);
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("never serves revoked Cursor A stale cache when falling back to a failing legacy xAI account B", async () => {
+    const exchangeUrl = "https://api2.cursor.sh/auth/grok-build-xai-token";
+    const tokenEndpoint = "https://auth.x.ai/oauth2/token";
+    const cursorSubject = "google-oauth2|user_01CURSOR_A";
+
+    const legacyVariants = [
+      {
+        name: "opaque legacy token whose refresh returns 500",
+        legacyEntry: {
+          key: "opaque-legacy-token",
+          refresh_token: "xai-rt",
+          oidc_issuer: "https://auth.x.ai",
+          oidc_client_id: "client-abc",
+          expires_at: "2020-01-01T00:00:00Z",
+        },
+      },
+      {
+        name: "JWT legacy account B whose refresh returns 500",
+        legacyEntry: {
+          key: subjectToken("xai-user-beta"),
+          refresh_token: "xai-rt",
+          oidc_issuer: "https://auth.x.ai",
+          oidc_client_id: "client-abc",
+          expires_at: "2020-01-01T00:00:00Z",
+        },
+      },
+      {
+        name: "refresh-only legacy entry (no key) whose refresh returns 500",
+        legacyEntry: {
+          refresh_token: "xai-rt",
+          oidc_issuer: "https://auth.x.ai",
+          oidc_client_id: "client-abc",
+        },
+      },
+    ];
+
+    for (const variant of legacyVariants) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-grok-revoked-a-"));
+      try {
+        const authPath = path.join(resolveGrokHome({ home, env: {} }), "auth.json");
+        fs.mkdirSync(path.dirname(authPath), { recursive: true });
+        fs.writeFileSync(
+          authPath,
+          JSON.stringify({
+            "cursor::session": {
+              key: subjectToken(cursorSubject),
+              refresh_token: "cursor-rt",
+              oidc_issuer: "https://cursor.com",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+            [SCOPE_KEY]: variant.legacyEntry,
+          }),
+        );
+
+        // Seed fresh stale-eligible disk cache belonging to Cursor account A.
+        seedGrokCache(home, {
+          identity: cursorSubject,
+          plan_label: "SuperGrok",
+          period_type: "weekly",
+          monthly_credits_limit: null,
+          monthly_credits_used: null,
+          credit_usage_percent: 61,
+          on_demand_cap: null,
+          on_demand_used: null,
+          billing_period_start: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+          primary_window: { used_percent: 61, reset_at: new Date(Date.now() + 5 * 86_400_000).toISOString() },
+          secondary_window: null,
+          products: [],
+          cached_at: new Date(Date.now() - 60_000).toISOString(),
+        });
+
+        resetUsageLimitsCache();
+        const result = await getUsageLimits(
+          baseOptions(home, {
+            fetchImpl: (url) => {
+              const href = String(url);
+              if (href === exchangeUrl) return Promise.resolve(errorResponse(401));
+              if (href === tokenEndpoint) return Promise.resolve(errorResponse(500));
+              return Promise.resolve(errorResponse(500));
+            },
+          }),
+        );
+
+        assert.equal(result.grok.configured, true, variant.name);
+        assert.match(result.grok.error || "", /Grok token refresh failed: HTTP 500/, variant.name);
+        assert.notEqual(result.grok.stale, true, `${variant.name}: must not serve revoked Cursor A cache`);
+        assert.equal(result.grok.primary_window, undefined, variant.name);
+      } finally {
+        resetUsageLimitsCache();
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("never serves revoked Cursor A stale cache when legacy fallback budget is exhausted (legacyBudgetMs <= 0)", async () => {
+    const exchangeUrl = "https://api2.cursor.sh/auth/grok-build-xai-token";
+    const cursorSubject = "google-oauth2|user_01CURSOR_A_BUDGET";
+
+    for (const legacyKey of ["opaque-legacy-token", subjectToken("xai-user-beta")]) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-grok-revoked-budget-"));
+      const realDateNow = Date.now;
+      try {
+        const authPath = path.join(resolveGrokHome({ home, env: {} }), "auth.json");
+        fs.mkdirSync(path.dirname(authPath), { recursive: true });
+        fs.writeFileSync(
+          authPath,
+          JSON.stringify({
+            "cursor::session": {
+              key: subjectToken(cursorSubject),
+              refresh_token: "cursor-rt",
+              oidc_issuer: "https://cursor.com",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+            [SCOPE_KEY]: {
+              key: legacyKey,
+              refresh_token: "xai-rt",
+              oidc_issuer: "https://auth.x.ai",
+              oidc_client_id: "client-abc",
+              expires_at: "2099-01-01T00:00:00Z",
+            },
+          }),
+        );
+
+        const baseNow = realDateNow();
+        seedGrokCache(home, {
+          identity: cursorSubject,
+          plan_label: "SuperGrok",
+          period_type: "weekly",
+          monthly_credits_limit: null,
+          monthly_credits_used: null,
+          credit_usage_percent: 73,
+          on_demand_cap: null,
+          on_demand_used: null,
+          billing_period_start: new Date(baseNow - 2 * 86_400_000).toISOString(),
+          primary_window: { used_percent: 73, reset_at: new Date(baseNow + 5 * 86_400_000).toISOString() },
+          secondary_window: null,
+          products: [],
+          cached_at: new Date(baseNow - 60_000).toISOString(),
+        });
+
+        let fakeNow = baseNow;
+        Date.now = () => fakeNow;
+
+        resetUsageLimitsCache();
+        const result = await getUsageLimits(
+          baseOptions(home, {
+            nowMs: baseNow,
+            providerTimeoutMs: 500,
+            fetchImpl: (url) => {
+              if (String(url) === exchangeUrl) {
+                // Advance clock past the Cursor deadline right as 401 arrives so legacyBudgetMs <= 0.
+                fakeNow += 1000;
+                return Promise.resolve(errorResponse(401));
+              }
+              return Promise.resolve(errorResponse(500));
+            },
+          }),
+        );
+
+        assert.equal(result.grok.configured, true);
+        assert.match(result.grok.error || "", /timed out/i);
+        assert.notEqual(result.grok.stale, true, "exhausted legacy budget must not serve revoked Cursor A cache");
+        assert.equal(result.grok.primary_window, undefined);
+      } finally {
+        Date.now = realDateNow;
+        resetUsageLimitsCache();
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }
+  });
 });
