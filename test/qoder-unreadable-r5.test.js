@@ -209,6 +209,8 @@ const DOLLAR = "\\\\wsl$\\Fixture\\home\\user\\.qoder";
 const LOCALHOST = "\\\\wsl.localhost\\Fixture\\home\\user\\.qoder";
 const NATIVE_HOME = "/native/home";
 const NATIVE = path.join(NATIVE_HOME, ".qoder", "projects");
+// Windows path.join rewrites "/native/home" with backslashes.
+const isNative = (p) => String(p).replace(/\\/g, "/").startsWith(NATIVE_HOME);
 
 function resolveWsl(mode, deps, unreadable) {
   return resolveQoderProjectsDir({ home: NATIVE_HOME, env: { TOKENTRACKER_WSL_MODE: mode }, platform: "win32", deps, unreadable });
@@ -218,7 +220,7 @@ for (const failAt of ["list", "whoami"]) {
   test(`#1242 r5 WSL ${failAt} failure is an incomplete scan, not a native fallback`, () => {
     const deps = {
       runWsl: (args) => { if (failAt === "list" || args[0] !== "-l") throw wslErr("EACCES"); return "* Fixture Running 2"; },
-      statSync: (p) => { if (p.startsWith(NATIVE_HOME)) return {}; throw wslErr("ENOENT"); },
+      statSync: (p) => { if (isNative(p)) return {}; throw wslErr("ENOENT"); },
     };
     for (const mode of ["wsl-first", "wsl-only"]) {
       const unreadable = [];
@@ -235,7 +237,7 @@ for (const failAt of ["list", "whoami"]) {
 test("#1242 r5 a confirmed missing wsl.exe still falls back to native", () => {
   const deps = {
     runWsl: () => { throw wslErr("ENOENT"); },
-    statSync: (p) => { if (p.startsWith(NATIVE_HOME)) return {}; throw wslErr("ENOENT"); },
+    statSync: (p) => { if (isNative(p)) return {}; throw wslErr("ENOENT"); },
   };
   const unreadable = [];
   assert.equal(resolveWsl("wsl-first", deps, unreadable), NATIVE);
@@ -263,7 +265,7 @@ test("#1242 r5 an unreadable WSL alias does not hide a readable alternate spelli
 test("#1242 r5 native-first prefers a readable native install over WSL", () => {
   const deps = {
     runWsl: (args) => (args[0] === "-l" ? "* Fixture Running 2" : "user"),
-    statSync: (p) => { if (p.startsWith(DOLLAR)) throw wslErr("EACCES"); if (p.startsWith(LOCALHOST) || p.startsWith(NATIVE_HOME)) return {}; throw wslErr("ENOENT"); },
+    statSync: (p) => { if (p.startsWith(DOLLAR)) throw wslErr("EACCES"); if (p.startsWith(LOCALHOST) || isNative(p)) return {}; throw wslErr("ENOENT"); },
   };
   assert.equal(resolveWsl("native-first", deps, []), NATIVE);
   assert.equal(resolveWsl("wsl-first", deps, []), path.join(LOCALHOST, "projects"));
