@@ -24,6 +24,29 @@ function grokReauthError() {
   return error;
 }
 
+// A 2xx answer whose body is an HTML page (login interstitial, proxy or error
+// page) instead of JSON. Before this was checked, response.json() threw a raw
+// SyntaxError ("Unexpected token '<'") that reached the Limits card (#1255).
+// Treated like a rejected session: actionable, and not masked by stale cache.
+function grokHtmlResponseError() {
+  const error = new Error(
+    "Grok returned an HTML page instead of JSON; the session may have expired. Run `grok login` in Terminal to re-authenticate.",
+  );
+  error.code = "GROK_REAUTH_REQUIRED";
+  return error;
+}
+
+async function readGrokJsonBody(response) {
+  // Injected test doubles may only implement json().
+  if (typeof response.text !== "function") return response.json();
+  const text = await response.text();
+  const contentType = String(response.headers?.get?.("content-type") || "");
+  if (/text\/html|application\/xhtml\+xml/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) {
+    throw grokHtmlResponseError();
+  }
+  return JSON.parse(text);
+}
+
 function grokBillingTimeoutError() {
   const error = new Error("Grok billing request timed out.");
   error.code = "GROK_BILLING_TIMEOUT";
@@ -63,7 +86,7 @@ async function fetchGrokBillingAttempt(fetchImpl, url, headers, deadlineMs) {
       if (response.status === 401 || response.status === 403) throw grokAuthError();
       return { ok: false, status: response.status };
     }
-    return { ok: true, body: await response.json() };
+    return { ok: true, body: await readGrokJsonBody(response) };
   }, deadlineMs);
 }
 
@@ -191,8 +214,18 @@ function loadGrokAuthEntry({ home, env } = {}) {
   try {
     const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    for (const [scopeKey, value] of Object.entries(parsed)) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    // Grok Build 2.0 can also store a Cursor session login (`cursor::session`)
+    // in the same file. That key is not an xAI token, and billing answers it
+    // with an HTML page, so an xAI entry is preferred whenever one is usable
+    // (#1255). Within each group the previous order is kept.
+    const entries = Object.entries(parsed).filter(
+      ([, value]) => value && typeof value === "object" && !Array.isArray(value),
+    );
+    const ordered = [
+      ...entries.filter(([scopeKey, value]) => isXaiGrokAuthEntry(value, scopeKey)),
+      ...entries.filter(([scopeKey, value]) => !isXaiGrokAuthEntry(value, scopeKey)),
+    ];
+    for (const [scopeKey, value] of ordered) {
       const key = typeof value.key === "string" ? value.key.trim() : "";
       const refreshToken =
         typeof value.refresh_token === "string" ? value.refresh_token.trim() : "";
@@ -210,6 +243,13 @@ function loadGrokAuthEntry({ home, env } = {}) {
     return null;
   }
   return fallback;
+}
+
+function isXaiGrokAuthEntry(entry, scopeKey) {
+  const issuer =
+    typeof entry?.oidc_issuer === "string" ? entry.oidc_issuer.trim().replace(/\/+$/, "").toLowerCase() : "";
+  if (issuer) return issuer === DEFAULT_OIDC_ISSUER;
+  return typeof scopeKey === "string" && scopeKey.trim().toLowerCase().startsWith(`${DEFAULT_OIDC_ISSUER}::`);
 }
 
 function readGrokAccessToken({ home, env } = {}) {
@@ -360,7 +400,18 @@ async function refreshGrokTokens({
       throw err;
     }
 
-    const payload = await res.json();
+    let payload;
+    try {
+      payload = await readGrokJsonBody(res);
+    } catch (error) {
+      // A body that broke off mid-read keeps its own error; only bad JSON is remapped.
+      if (error instanceof SyntaxError) {
+        const err = new Error("Grok token refresh returned an invalid JSON response");
+        err.code = "REFRESH_INVALID_RESPONSE";
+        throw err;
+      }
+      throw error;
+    }
     const accessToken =
       typeof payload?.access_token === "string" ? payload.access_token.trim() : "";
     if (!accessToken) {
@@ -740,6 +791,7 @@ async function fetchGrokBilling(
     }
   } catch (error) {
     if (error?.code === "GROK_AUTH_REQUIRED") throw error;
+    if (error?.code === "GROK_REAUTH_REQUIRED") throw error;
     if (error?.code === "GROK_BILLING_TIMEOUT") throw error;
   }
 
@@ -754,7 +806,11 @@ async function fetchGrokBilling(
       deadlineMs,
     );
   } catch (error) {
-    if (error?.code === "GROK_AUTH_REQUIRED" || error?.code === "GROK_BILLING_TIMEOUT") throw error;
+    if (
+      error?.code === "GROK_AUTH_REQUIRED" ||
+      error?.code === "GROK_REAUTH_REQUIRED" ||
+      error?.code === "GROK_BILLING_TIMEOUT"
+    ) throw error;
     throw new Error(`Grok billing request failed (format=credits: ${creditsFailure})`, {
       cause: error,
     });

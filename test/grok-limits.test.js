@@ -1216,3 +1216,119 @@ describe("deriveGrokPlanLabel", () => {
     assert.equal(normalizeGrokBillingResponse(base).plan_label, null);
   });
 });
+
+// #1255: a Cursor session login stored next to the xAI login must not shadow it,
+// and an HTML page instead of JSON must not surface as a raw SyntaxError.
+describe("Grok limits auth entry selection and HTML responses (#1255)", () => {
+  const { loadGrokAuthEntry } = require("../src/lib/grok-limits");
+  const XAI = "https://auth.x.ai::client-abc";
+  const html = (status = 200) =>
+    new Response("<!DOCTYPE html><html><body>login</body></html>", {
+      status,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  const billingOk = () =>
+    Response.json({
+      config: {
+        currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-09T00:00:00Z", end: "2026-12-16T00:00:00Z" },
+        creditUsagePercent: 26,
+      },
+    });
+  function withAuth(authFile, fn) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-1255-"));
+    const grokHome = path.join(tmp, ".grok");
+    fs.mkdirSync(grokHome, { recursive: true });
+    fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify(authFile), "utf8");
+    return Promise.resolve()
+      .then(() => fn({ tmp, grokHome, env: { GROK_HOME: grokHome } }))
+      .finally(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  }
+  const cursorEntry = { key: "cursor-session-token", expires_at: "2027-02-08T07:02:30Z", oidc_issuer: "https://cursor.com" };
+
+  it("prefers the xAI entry over an earlier cursor::session entry", () =>
+    withAuth(
+      {
+        "cursor::session": cursorEntry,
+        [XAI]: { key: "xai-access", refresh_token: "rt", expires_at: "2027-01-01T00:00:00Z", oidc_client_id: "client-abc" },
+      },
+      ({ tmp, env }) => {
+        assert.equal(loadGrokAuthEntry({ home: tmp, env }).scopeKey, XAI);
+        assert.equal(readGrokAccessToken({ home: tmp, env }), "xai-access");
+      },
+    ));
+
+  it("still uses a cursor::session entry when it is the only login", () =>
+    withAuth({ "cursor::session": cursorEntry }, ({ tmp, env }) => {
+      assert.equal(readGrokAccessToken({ home: tmp, env }), "cursor-session-token");
+    }));
+
+  it("refreshes the expired xAI entry even when cursor::session is listed first", () =>
+    withAuth(
+      {
+        "cursor::session": cursorEntry,
+        [XAI]: { key: "xai-stale", refresh_token: "rt", expires_at: "2026-12-01T00:00:00Z", oidc_client_id: "client-abc" },
+      },
+      async ({ tmp, env }) => {
+        const calls = [];
+        const result = await fetchGrokLimits({
+          home: tmp,
+          env,
+          fetchImpl: async (url, options = {}) => {
+            calls.push(String(url));
+            if (String(url).includes("/oauth2/token")) {
+              return Response.json({ access_token: "xai-new", refresh_token: "rt2", expires_in: 3600 });
+            }
+            if (options.headers.Authorization === "Bearer xai-new") return billingOk();
+            return html();
+          },
+        });
+        assert.equal(result.error, null);
+        assert.equal(result.credit_usage_percent, 26);
+        assert.ok(calls.some((u) => u.includes("auth.x.ai/oauth2/token")));
+      },
+    ));
+
+  it("turns an HTML refresh response into an explicit re-auth error", () =>
+    withAuth(
+      { [XAI]: { key: "xai-stale", refresh_token: "rt", expires_at: "2026-12-01T00:00:00Z", oidc_client_id: "client-abc" } },
+      async ({ tmp, env }) => {
+        const result = await fetchGrokLimits({ home: tmp, env, fetchImpl: async () => html() });
+        assert.match(result.error, /HTML page instead of JSON/);
+        assert.match(result.error, /grok login/);
+        assert.doesNotMatch(result.error, /Unexpected token/);
+        assert.equal(result.auth_error, true);
+      },
+    ));
+
+  it("turns an HTML billing response into an explicit re-auth error", () =>
+    withAuth(
+      { [XAI]: { key: "xai-access", refresh_token: "rt", expires_at: "2027-01-01T00:00:00Z", oidc_client_id: "client-abc" } },
+      async ({ tmp, env }) => {
+        let billingCalls = 0;
+        const result = await fetchGrokLimits({
+          home: tmp,
+          env,
+          fetchImpl: async () => {
+            billingCalls += 1;
+            return html();
+          },
+        });
+        assert.match(result.error, /HTML page instead of JSON/);
+        assert.doesNotMatch(result.error, /Unexpected token/);
+        assert.equal(result.auth_error, true);
+        // No legacy fallback attempt once the answer is an HTML page.
+        assert.equal(billingCalls, 1);
+      },
+    ));
+
+  it("reports a non-HTML invalid refresh body without a raw parse error", async () => {
+    await assert.rejects(
+      refreshGrokTokens({
+        refreshToken: "rt",
+        clientId: "client-abc",
+        fetchImpl: async () => new Response("not json", { status: 200 }),
+      }),
+      (error) => error.code === "REFRESH_INVALID_RESPONSE" && !/Unexpected token/.test(error.message),
+    );
+  });
+});
