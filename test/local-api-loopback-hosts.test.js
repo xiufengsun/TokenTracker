@@ -330,6 +330,11 @@ test("createLocalApiHandler resolves localHosts precedence, stays read-only on u
 });
 
 test("createLocalApiHandler accepts *.localhost & alias origins on auth/mutation endpoints and strips Set-Cookie Domain", async (t) => {
+  const prevEnv = process.env.TOKENTRACKER_LOCAL_HOSTS;
+  delete process.env.TOKENTRACKER_LOCAL_HOSTS;
+  t.after(() => {
+    if (prevEnv !== undefined) process.env.TOKENTRACKER_LOCAL_HOSTS = prevEnv;
+  });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-loopback-auth-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const queuePath = path.join(dir, "queue.jsonl");

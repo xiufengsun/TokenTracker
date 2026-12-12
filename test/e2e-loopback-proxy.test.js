@@ -323,20 +323,38 @@ async function renderPageWithHeadlessChrome(targetUrl) {
     const send = (method, params = {}) =>
       new Promise((resolve, reject) => {
         const id = ++msgId;
+        const cleanup = () => {
+          clearTimeout(timer);
+          ws.removeEventListener("message", onMessage);
+          ws.removeEventListener("close", onClose);
+        };
+        const onClose = () => {
+          cleanup();
+          reject(new Error(`Chrome disconnected during ${method}`));
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(`Chrome timed out during ${method}`));
+        }, 10000);
         const onMessage = (event) => {
           const payload = JSON.parse(event.data);
           if (payload.id === id) {
-            ws.removeEventListener("message", onMessage);
+            cleanup();
             if (payload.error) reject(new Error(payload.error.message));
             else resolve(payload.result);
           }
         };
+        ws.addEventListener("close", onClose);
         ws.addEventListener("message", onMessage);
         ws.send(JSON.stringify({ id, method, params }));
       });
 
     await send("Page.enable");
     await send("Runtime.enable");
+    // Keep the English copy assertions independent of the host OS locale.
+    await send("Page.addScriptToEvaluateOnNewDocument", {
+      source: 'localStorage.setItem("tokentracker-locale", "en")',
+    });
     await send("Page.navigate", { url: targetUrl });
 
     let snapshot = null;
@@ -355,7 +373,7 @@ async function renderPageWithHeadlessChrome(targetUrl) {
         returnByValue: true,
       });
       snapshot = JSON.parse(evalRes.result.value);
-      if (snapshot.text.includes("TOTAL TOKENS") || snapshot.text.includes("Host not allowed") || snapshot.text.includes("TRACK EVERY")) {
+      if (snapshot.text.includes("TOTAL TOKENS") || snapshot.text.includes("untrusted_host") || snapshot.text.includes("TRACK EVERY")) {
         break;
       }
     }

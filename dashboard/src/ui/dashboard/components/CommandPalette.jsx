@@ -36,18 +36,21 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Load installed skills once per open (local CLI only — no cloud source).
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActive(0);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
-    if (isLocalDashboardHost() && !skills.length) {
+    return () => cancelAnimationFrame(id);
+  }, [open]);
+
+  // A late response must not reset the query the user is already typing.
+  useEffect(() => {
+    if (open && isLocalDashboardHost() && !skills.length) {
       getInstalledSkills()
         .then((data) => setSkills(data?.skills || []))
         .catch(() => setSkills([]));
     }
-    return () => cancelAnimationFrame(id);
   }, [open, skills.length]);
 
   const items = useMemo(() => {
