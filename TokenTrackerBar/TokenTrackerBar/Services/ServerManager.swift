@@ -33,6 +33,8 @@ final class ServerManager: ObservableObject {
 
     private var serverProcess: Process?
     private var healthCheckTask: Task<Void, Never>?
+    private var healthCheckOwnership: ServerHealthCheckPolicy.Ownership?
+    private var isHealthCheckPaused = false
 
     // MARK: - Lifecycle
 
@@ -82,11 +84,30 @@ final class ServerManager: ObservableObject {
     func stopServer() {
         healthCheckTask?.cancel()
         healthCheckTask = nil
+        healthCheckOwnership = nil
 
         if let process = serverProcess, process.isRunning {
             process.terminate()
             serverProcess = nil
         }
+    }
+
+    /// Pause periodic localhost health polling while the screen is asleep or
+    /// locked. The owned process still reports unexpected exits immediately via
+    /// `terminationHandler`, and wake catch-up runs `ensureServerRunning()`.
+    func pauseHealthCheckLoop() {
+        isHealthCheckPaused = true
+        healthCheckTask?.cancel()
+        healthCheckTask = nil
+    }
+
+    func resumeHealthCheckLoop() {
+        guard isHealthCheckPaused else { return }
+        isHealthCheckPaused = false
+        guard status == .running, healthCheckTask == nil, let ownership = healthCheckOwnership else {
+            return
+        }
+        startHealthCheckLoop(ownership: ownership)
     }
 
     /// Retry starting the server (e.g. from a Retry button).
@@ -302,12 +323,15 @@ final class ServerManager: ObservableObject {
     // MARK: - Health Check Loop
 
     private func startHealthCheckLoop(ownership: ServerHealthCheckPolicy.Ownership) {
+        healthCheckOwnership = ownership
         healthCheckTask?.cancel()
+        healthCheckTask = nil
+        guard !isHealthCheckPaused else { return }
         let interval = ServerHealthCheckPolicy.interval(for: ownership)
         healthCheckTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                guard !Task.isCancelled, let self else { break }
+                guard !Task.isCancelled, let self, !self.isHealthCheckPaused else { break }
                 let healthy = await APIClient.shared.checkServerHealth()
                 if healthy {
                     self.status = .running
