@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 2026-10-20 · Applies to the `tokentracker-cli` npm package, the macOS app, the Windows app, the Linux app, and [www.tokentracker.cc](https://www.tokentracker.cc)._
+_Last updated: 2026-12-12 · Applies to the `tokentracker-cli` npm package, the macOS app, the Windows app, the Linux app, and [www.tokentracker.cc](https://www.tokentracker.cc)._
 
 TokenTracker reads the local logs that AI coding tools already write to your disk, and turns them into token counts and cost estimates. It is local-first: the dashboard, the parsers and the database all run on your machine.
 
@@ -56,7 +56,7 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 | **Anonymous heartbeat** | `srctyff5.us-east.insforge.app` | A one-way hash of the machine id, plus the app version, OS platform, and app shell (`cli` / `macos` / `windows` / `linux`) as separate plain fields. Nothing else. | At most once per day |
 | **Dashboard analytics** | `us.i.posthog.com` (PostHog) | Pageviews and explicitly instrumented feature events, plus which shell you use. Autocapture and session recording are **off**; browser Do-Not-Track is respected. | While the dashboard is open |
 | **Error reporting** | `*.ingest.sentry.io` (Sentry) | Crash/exception events from the dashboard and (when enabled) the Node CLI/EmbeddedServer: stack traces, release, environment, and shell tag. **Off unless a DSN is configured.** Session Replay and performance tracing are off. Common secret patterns (tokens, Authorization headers, JWTs) are scrubbed before send; console breadcrumbs are dropped. On the hosted dashboard, browser Do-Not-Track / Global Privacy Control is respected (same idea as PostHog). | On uncaught errors only |
-| **Provider quota reads** | The provider's own API (`api.anthropic.com`, `chatgpt.com`, `cursor.com`, `api.github.com`, `api.kimi.com`, `api.z.ai`, `qoder.com`, `qoder.com.cn`, `openapi.qoder.sh`, `openapi.qoder.com.cn`, `cloudcode-pa.googleapis.com`, …) | Whatever that provider's own endpoint requires, authenticated with the credentials **that provider already stored on your machine**. These requests go directly from your machine to the provider — they never pass through our servers, and we never see the response. If you enable **Use System Certificates** in the macOS app (off by default), the bundled server also trusts eligible certificates from your macOS Keychain; certificate and hostname checks stay enabled, and a trusted inspection proxy can read provider credentials and responses for traffic it intercepts. | While quota bars are visible |
+| **Provider quota reads** | The provider's own API (`api.anthropic.com`, `chatgpt.com`, `cursor.com`, `api.github.com`, `api.kimi.com`, `api.z.ai`, `qoder.com`, `qoder.com.cn`, `openapi.qoder.sh`, `openapi.qoder.com.cn`, `cloudcode-pa.googleapis.com`, …) | Whatever that provider's own endpoint requires, authenticated with the credentials **that provider already stored on your machine**. Your computer contacts the provider directly. The raw response stays on the device. Section 4 describes which quota fields can sync separately. If you enable **Use System Certificates** in the macOS app (off by default), the bundled server also trusts eligible certificates from your macOS Keychain; certificate and hostname checks stay enabled, and a trusted inspection proxy can read provider credentials and responses for traffic it intercepts. | During normal desktop quota reads, including manual refreshes |
 | **TRAE Work CN usage read** | TRAE's internal API | Transmits the existing sign-in authorization from the locally signed-in TRAE Work CN app to TRAE; reads usage metadata only. TokenTracker never persists or logs the auth token or prompt/response content. | Off unless you set `TOKENTRACKER_TRAE_CN_USAGE=1`; then during eligible non-background sync when local TRAE Work CN auth exists |
 | **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata) | On dashboard load |
 | **Update check** | `api.github.com` | Nothing but the request itself | Windows: once at launch. macOS: only when you click "Check for Updates" |
@@ -77,7 +77,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 | Request | Destination | What is sent | Trigger |
 |---|---|---|---|
 | **Devin quota read** | `server.codeium.com` (Devin's official `GetPlanStatus` RPC) | An empty JSON body, authenticated with the Devin CLI session token already stored on your machine. The token is never persisted or logged by TokenTracker. | Off by default — only while the Devin provider switch in Settings → Usage & Limits → Providers is on, and only on a locally authenticated request |
-| **Cloud sync / leaderboard** | `srctyff5.us-east.insforge.app` | Hourly buckets only — see §4 | Signing in to a TokenTracker account |
+| **Cloud sync / leaderboard** | `api.tokentracker.cc` or your configured instance | Usage buckets and separate private quota snapshots (see §4) | Cloud sync enabled on a signed-in, authorized device. Quota updates follow regular desktop reads. |
 | **Cloud billing (planned)** | TokenTracker backend | Signed-in account, plan, provider, order reference, and requests to read membership or payment history | Choosing trial, checkout, or account billing after launch |
 | **Payment checkout (planned)** | Waffo Pancake hosted checkout | Order and opaque account references, environment, plan and amount/currency to bind payment to membership. You enter your purchase email and payment/billing details in Waffo's interface. No usage buckets or AI provider credentials are sent | Explicitly choosing paid Cloud checkout after launch |
 | **Exchange rates** | `open.er-api.com` | Nothing but the request itself | Selecting a non-USD display currency |
@@ -104,6 +104,10 @@ Signing in is **entirely optional**. TokenTracker is fully functional without an
 - A machine id at device-registration time, so usage from several computers can be merged into one account without double-counting
 - The email address and display name from your OAuth provider (GitHub or Google)
 
+**Quota sync.** With Cloud sync on, regular desktop quota reads sync available readings for visible providers, including on computers where sync was already enabled. These reads respect existing provider permissions. Turning on sync does not trigger an extra quota request or start a new polling schedule. To request current readings, open Limits on this computer and refresh. Supported readings include the provider, quota window and duration, percentage used, reset time if available, and capture time. The snapshot excludes raw provider responses, provider account IDs and credentials.
+
+Personal Cloud keeps only the latest snapshot per device for your account. Quotas never appear on the leaderboard. Readings older than 24 hours are hidden and may remain stored until replaced. On a self-hosted instance, the operator controls storage and retention.
+
 **Not sent, ever:**
 
 - Prompts, responses, file contents, project or repository names, file paths
@@ -129,6 +133,7 @@ Usage deletion and billing-record retention are different requests. Any transact
 
 | Service | Role | Their policy |
 |---|---|---|
+| Cloudflare | Official Cloud API and storage for device quota snapshots | [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/) |
 | InsForge | Backend for accounts, cloud sync, leaderboard, heartbeat | [github.com/InsForge](https://github.com/InsForge) |
 | PostHog | Anonymous product analytics | [posthog.com/privacy](https://posthog.com/privacy) |
 | Vercel | Hosting for www.tokentracker.cc | [vercel.com/legal/privacy-policy](https://vercel.com/legal/privacy-policy) |
@@ -151,7 +156,7 @@ AI providers whose quota endpoints TokenTracker reads (Anthropic, OpenAI, Cursor
 | `DO_NOT_TRACK=1` | Same as above (respects the standard) |
 | `TOKENTRACKER_DISABLE_GIT_ATTRIBUTION=1` | Stops TokenTracker running `git log` inside your project directories |
 
-Signing out removes cloud sync. Not signing in means it never starts.
+Turn off Cloud sync in Settings → Personal → Cloud on this computer to stop new usage and quota uploads. Previously synced data can remain on the server.
 
 ---
 

@@ -2,6 +2,7 @@ import type { BillingEnvironment } from "./billing-membership";
 import {
   atomic,
   DeviceFailure,
+  type DeviceWrite,
   digest,
   limited,
   machines,
@@ -135,20 +136,15 @@ function sessionStates(input: unknown[]) {
   return Array.from(states.values());
 }
 
-export async function ingest(
-  req: Request,
-  db: D1Database,
-  environment: BillingEnvironment,
-  blocked: Set<string>,
-) {
+export async function deviceUpload(req: Request, maxBytes: number) {
   const match = /^Bearer\s+(\S+)$/i.exec(
     req.headers.get("Authorization") || "",
   );
   if (!match) throw new DeviceFailure(401, "Missing bearer token");
-  if (Number(req.headers.get("Content-Length")) > 1_048_576)
+  if (Number(req.headers.get("Content-Length")) > maxBytes)
     throw new DeviceFailure(413, "Upload too large");
   const text = await req.text();
-  if (new TextEncoder().encode(text).length > 1_048_576)
+  if (new TextEncoder().encode(text).length > maxBytes)
     throw new DeviceFailure(413, "Upload too large");
   let body: Item;
   try {
@@ -156,6 +152,60 @@ export async function ingest(
   } catch {
     throw new DeviceFailure(400, "Invalid JSON body");
   }
+  return { body, hash: await digest(match[1]) };
+}
+
+export async function uploadToken(
+  tx: DeviceWrite, hash: string, environment: BillingEnvironment, blocked: Set<string>,
+) {
+  const [token] = await tx.rows<{
+    id: string;
+    user_id: string;
+    device_id: string;
+    cloud_environment: string;
+  }>(
+    ["id", "user_id", "device_id", "cloud_environment"],
+    "SELECT * FROM tokentracker_device_tokens WHERE token_hash=? AND revoked_at IS NULL",
+    hash,
+  );
+  if (!token) throw new DeviceFailure(401, "Unauthorized");
+  if (token.cloud_environment !== environment)
+    throw new DeviceFailure(401, "cloud_environment_mismatch");
+  if (blocked.has(token.user_id)) throw new DeviceFailure(403, "Account blocked");
+  return token;
+}
+
+export async function uploadMachine(
+  tx: DeviceWrite, uid: string, did: string, environment: BillingEnvironment,
+) {
+  const [group, member] = await Promise.all([
+    machines(tx, uid, environment),
+    membership(tx, uid, environment),
+  ]);
+  const device = group.devices.find((d) => d.id === did);
+  if (!device) throw new DeviceFailure(403, "cloud_device_revoked");
+  const slot = group.slots.find(
+    (s) => s.id === group.slotByAlias.get("device:" + did),
+  );
+  if (!slot || slot.status !== "active")
+    throw new DeviceFailure(403, "cloud_machine_paused", {
+      membership: member,
+    });
+  limited(
+    member,
+    group.slots.filter((s) => s.status === "active").length,
+    false,
+  );
+  return { slot, member };
+}
+
+export async function ingest(
+  req: Request,
+  db: D1Database,
+  environment: BillingEnvironment,
+  blocked: Set<string>,
+) {
+  const { body, hash } = await deviceUpload(req, 1_048_576);
   const input = Array.isArray(body.buckets)
     ? body.buckets
     : Array.isArray(body.hourly)
@@ -169,24 +219,9 @@ export async function ingest(
     /^[0-9a-f-]{36}$/i.test(body.upload_id)
       ? body.upload_id
       : null;
-  const hash = await digest(match[1]);
   return atomic(db, async (tx) => {
-    const [token] = await tx.rows<{
-      id: string;
-      user_id: string;
-      device_id: string;
-      cloud_environment: string;
-    }>(
-      ["id", "user_id", "device_id", "cloud_environment"],
-      "SELECT * FROM tokentracker_device_tokens WHERE token_hash=? AND revoked_at IS NULL",
-      hash,
-    );
-    if (!token) throw new DeviceFailure(401, "Unauthorized");
-    if (token.cloud_environment !== environment)
-      throw new DeviceFailure(401, "cloud_environment_mismatch");
-    const uid = token.user_id,
-      did = token.device_id;
-    if (blocked.has(uid)) throw new DeviceFailure(403, "Account blocked");
+    const token = await uploadToken(tx, hash, environment, blocked);
+    const uid = token.user_id, did = token.device_id;
     if (body.kind==="cost_capabilities") {
       try {
         // Parsing the column names checks that both storage and aggregation migrations are installed.
@@ -202,24 +237,7 @@ export async function ingest(
       throw new DeviceFailure(400, "No usage buckets provided");
     const rows = buckets(input, body.cost_coverage_version===1),
       states = sessionStates(stateInput);
-    const [group, member] = await Promise.all([
-      machines(tx, uid, environment),
-      membership(tx, uid, environment),
-    ]);
-    const device = group.devices.find((d) => d.id === did);
-    if (!device) throw new DeviceFailure(403, "cloud_device_revoked");
-    const slot = group.slots.find(
-      (s) => s.id === group.slotByAlias.get("device:" + did),
-    );
-    if (!slot || slot.status !== "active")
-      throw new DeviceFailure(403, "cloud_machine_paused", {
-        membership: member,
-      });
-    limited(
-      member,
-      group.slots.filter((s) => s.status === "active").length,
-      false,
-    );
+    const { slot, member } = await uploadMachine(tx, uid, did, environment);
     // Concurrent continuations share the same admission decision up to the cap. Validate
     // eligibility again inside the D1 write batch and increment the counter atomically.
     const [stored] = await tx.rows<{last_upload_at: string | null; continuation: number}>(

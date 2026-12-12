@@ -649,6 +649,7 @@
   "cloud.plan.renewal_off": "· Einmalzahlung",
   "cloud.feature.analysis_detail": "Nutzung deiner Geräte zusammenführen. Kosten, Trends sowie Anbieter- und Modellvergleiche in jedem Browser ansehen.",
   "cloud.faq.platform_body": "Eine Mitgliedschaft gilt für dein Konto auf CLI, macOS, Windows, Linux und im Web. Keine separate Zahlung je Plattform.",
+  "cloud.self_host.sync_hint": "Uploads gehen an diese selbst gehostete Instanz. Ihr Betreiber verwaltet Synchronisation, Speicherung und Aufbewahrung. Eine offizielle Cloud-Mitgliedschaft ist dafür nicht nötig.",
   "cloud.prompt.sync": "Cloud synchronisiert Änderungen deiner Geräte alle 15 Minuten. Kostenlose Community-Uploads erfolgen täglich von einem ausgewählten Gerät.",
   "cloud.prompt.devices": "Kostenlose Community-Uploads nutzen ein ausgewähltes Gerät. Cloud bietet Synchronisierung mehrerer Geräte; du kannst auch Geräte pausieren und kostenlose Uploads weiter nutzen.",
   "cloud.plan.skip_trial": "Cloud kaufen",

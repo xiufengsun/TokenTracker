@@ -633,6 +633,7 @@
   "cloud.plan.renewal_off": "· 一回払い",
   "cloud.feature.analysis_detail": "各デバイスの使用量を集計。ブラウザから費用の目安、推移、プロバイダー・モデル別内訳を確認。",
   "cloud.faq.platform_body": "一つの会員登録で同じアカウントの CLI、macOS、Windows、Linux、ウェブを利用可能。プラットフォーム別の支払いは不要です。",
+  "cloud.self_host.sync_hint": "データはこのセルフホスト環境に送信されます。同期、保存、保管期間は運用者が管理します。公式クラウドへの加入は不要です。",
   "cloud.prompt.sync": "Cloud は各デバイスの使用量の変更を 15 分ごとに同期します。無料のコミュニティアップロードは選択した 1 台から毎日継続できます。",
   "cloud.prompt.devices": "無料のコミュニティアップロードは選択した 1 台を使用します。Cloud は複数デバイスの同期に対応。デバイスを一時停止して無料アップロードを続けることも可能です。",
   "cloud.plan.skip_trial": "Cloud を購入",

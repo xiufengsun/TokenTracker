@@ -92,7 +92,7 @@ limits, projects, heatmap, skills, achievements, widgets, and settings.
 - [feed.xml](https://www.tokentracker.cc/feed.xml)
 - [robots.txt](https://www.tokentracker.cc/robots.txt)
 - Local-first by default; cloud sync is optional.
-- Token counts only; prompts and conversation content are never collected.
+- Cloud sync includes usage metrics and supported quota readings. Prompts, code and provider credentials stay local.
 
 ## Contact
 - [GitHub issues](https://github.com/xiufengsun/TokenTracker/issues)

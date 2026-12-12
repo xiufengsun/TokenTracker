@@ -1,3 +1,5 @@
+import limitsSchema from "../../migrations/0058_device_limits.sql?raw";
+import { dispatchReports } from "../src/reports";
 import costSchema from "../../migrations/0043_usage_cost_coverage.sql?raw";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -74,7 +76,7 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")
@@ -592,5 +594,162 @@ describe("Worker device flow and ingest", () => {
         .bind(uid)
         .first("n"),
     ).toBe(2);
+  });
+
+  describe("device quota snapshots", () => {
+    const live = { TOKENTRACKER_BILLING_ENVIRONMENT: "live" };
+    const time = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+    const row = {
+      provider: "claude", window: "five_hour", used_percent: 19.25,
+      reset_at: null, window_seconds: 18000,
+    };
+    const data = () => ({ captured_at: time(-120), windows: [row] });
+    const db = env.DB;
+    async function trial(uid: string, scope = "sandbox") {
+      await db.prepare("INSERT INTO tokentracker_cloud_accounts VALUES(?,?,?,?)")
+        .bind(uid, scope, time(-86400), time(86400)).run();
+    }
+    async function issue(jwt: string, name = "Laptop", override?: Partial<typeof ctx>) {
+      const res = await post("device-token-issue", {
+        machine_id: "machine-" + name, device_name: name,
+      }, jwt, override);
+      expect(res.status).toBe(200);
+      return res.json<{ token: string; device_id: string; machine_id: string }>();
+    }
+    async function get(jwt: string, override?: Partial<typeof ctx>) {
+      const req = new Request("https://test.local/functions/tokentracker-account-limits", {
+        headers: { Authorization: "Bearer " + jwt },
+      });
+      const res = await dispatchReports(req, { ...ctx, ...override });
+      if (!res) throw new Error("Missing account limits route");
+      return res;
+    }
+
+    it("scopes reports to the signed-in account and billing environment even on a shared device", async () => {
+      await db.prepare("INSERT INTO tokentracker_cloud_policy VALUES ('live','active','2020-01-01T00:00:00Z','hosted')").run();
+      const owner = await start("limits-owner"), other = await start("limits-other");
+      await trial("limits-owner");
+      await trial("limits-owner", "live");
+      await trial("limits-other");
+      const first = await issue(owner), second = await issue(owner, "Laptop", live);
+      expect(second.device_id).toBe(first.device_id);
+      const payload = data();
+      const otherWindow = {
+        provider: "codex", window: "spark_secondary_window", used_percent: 100,
+        reset_at: "2030-07-14T07:00:00+08:00", window_seconds: null,
+      };
+      expect((await post("device-limits", payload, first.token, live)).status).toBe(401);
+      expect((await post("device-limits", payload, first.token)).status).toBe(200);
+      expect((await post("device-limits", { ...payload, windows: [otherWindow] }, second.token, live)).status).toBe(200);
+      expect(await (await get(other)).json()).toEqual({ devices: [] });
+      const res = await get(owner);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      const expected = { device_id: first.device_id, device_name: "Laptop", ...payload };
+      expect(await res.json()).toEqual({ devices: [expected] });
+      expect(await (await get(owner, live)).json()).toEqual({ devices: [{
+        ...expected, windows: [{ ...otherWindow, reset_at: "2030-07-13T23:00:00.000Z" }],
+      }] });
+    });
+
+    it("requires device credentials for writes, account access for reads and Cloud upload rights", async () => {
+      const uid = "limits-auth", jwt = await start(uid);
+      const { token } = await issue(jwt);
+      const payload = data();
+      expect((await post("device-limits", payload)).status).toBe(401);
+      expect((await post("device-limits", payload, jwt)).status).toBe(401);
+      expect((await get(token)).status).toBe(401);
+      expect((await post("device-limits", payload, token)).status).toBe(402);
+      expect((await get(jwt)).status).toBe(402);
+      await trial(uid);
+      const blocked = { LEADERBOARD_BLOCKED_USER_IDS: "other, " + uid };
+      expect((await post("device-limits", payload, token, blocked)).status).toBe(403);
+      expect((await get(jwt, blocked)).status).toBe(403);
+      expect((await post("device-limits", payload, token)).status).toBe(200);
+      await db.prepare("UPDATE tokentracker_cloud_accounts SET trial_ends_at=? WHERE user_id=?")
+        .bind(time(-3600), uid).run();
+      expect((await post("device-limits", payload, token)).status).toBe(402);
+      expect((await get(jwt)).status).toBe(200); // Existing read-only grace period.
+      await db.prepare("UPDATE tokentracker_cloud_accounts SET trial_started_at=?,trial_ends_at=? WHERE user_id=?")
+        .bind(time(-40 * 86400), time(-31 * 86400), uid).run();
+      expect(await (await get(jwt)).json()).toMatchObject({ code: "cloud_read_only_expired" });
+    });
+
+    it("rejects extra fields, arbitrary identifiers, invalid readings and unbounded payloads", async () => {
+      const uid = "limits-validation", jwt = await start(uid);
+      await trial(uid);
+      const { token } = await issue(jwt);
+      const payload = data();
+      for (const body of [
+        { ...payload, device_id: "spoof" }, { ...payload, access_token: "forbidden" },
+        { ...payload, captured_at: time(3600) }, { ...payload, captured_at: "invalid" },
+        { ...payload, windows: [row, row] }, { ...payload, windows: null },
+        ...[
+          { email: "forbidden" }, { provider: "customCredits" }, { provider: "deepseek" },
+          { provider: "unknown" }, { window: "unknown" }, { used_percent: "1" },
+          { used_percent: -0.1 }, { used_percent: 100.1 }, { used_percent: null },
+          { reset_at: "2026-02-30T00:00:00Z" }, { reset_at: 42 }, { reset_at: undefined },
+          { window_seconds: 0 }, { window_seconds: 0.5 }, { window_seconds: "3600" },
+        ].map((fields) => ({ ...payload, windows: [{ ...row, ...fields }] })),
+      ]) {
+        const res = await post("device-limits", body, token);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: "invalid_limits_snapshot" });
+      }
+      expect((await post("device-limits", { text: "x".repeat(65536) }, token)).status).toBe(413);
+      expect(await db.prepare("SELECT count(*) AS n FROM tokentracker_device_limits WHERE user_id=?")
+        .bind(uid).first("n")).toBe(0);
+    });
+
+    it("serializes independent admissions, ignores stale uploads, and clears without resurrecting old data", async () => {
+      const uid = "limits-sync", jwt = await start(uid);
+      await trial(uid);
+      const { token } = await issue(jwt);
+      const payload = data();
+      const responses = await Promise.all([1, 2].map(() => post("device-limits", payload, token)));
+      const writes = await Promise.all(responses.map((res) => res.json<{ updated: boolean; next_allowed_at: string }>()));
+      expect(writes.map((w) => w.updated).sort()).toEqual([false, true]);
+      expect(writes[0].next_allowed_at).toBe(writes[1].next_allowed_at);
+      const second = { captured_at: time(-60), windows: [{ ...row, used_percent: 90 }] };
+      const throttled = await post("device-limits", second, token);
+      expect(throttled.status).toBe(429);
+      expect(Number(throttled.headers.get("Retry-After"))).toBeGreaterThan(0);
+      expect(await throttled.json()).toMatchObject({ next_allowed_at: writes[0].next_allowed_at });
+      expect((await post("ingest", { buckets: [bucket(17)] }, token)).status).toBe(200);
+      const advance = () => db.prepare("UPDATE tokentracker_device_limits SET received_at=? WHERE user_id=?")
+        .bind(time(-1000), uid).run();
+      await advance();
+      expect(await (await post("device-limits", second, token)).json()).toMatchObject({ updated: true });
+      expect(await (await get(jwt)).json()).toMatchObject({ devices: [second] });
+      await advance();
+      expect((await post("device-limits", { captured_at: time(-1), windows: [] }, token)).status).toBe(200);
+      expect(await (await post("device-limits", payload, token)).json()).toMatchObject({ updated: false });
+      expect(await (await get(jwt)).json()).toEqual({ devices: [] });
+      expect(await db.prepare("SELECT windows_json FROM tokentracker_device_limits WHERE user_id=?")
+        .bind(uid).first("windows_json")).toBe("[]");
+    });
+
+    it("sorts current devices, reflects renames and hides old, paused and revoked readings", async () => {
+      const uid = "limits-devices", jwt = await start(uid);
+      await trial(uid);
+      const first = await issue(jwt, "First"), second = await issue(jwt, "Second"), old = await issue(jwt, "Old");
+      for (const [device, seconds] of [[first, -500], [second, -60], [old, -86401]] as const) {
+        expect((await post("device-limits", { ...data(), captured_at: time(seconds) }, device.token)).status).toBe(200);
+      }
+      await post("device-rename", { device_id: first.device_id, device_name: "Renamed" }, jwt);
+      const names = async () => (await (await get(jwt)).json<{ devices: { device_name: string }[] }>())
+        .devices.map((d) => d.device_name);
+      expect(await names()).toEqual(["Second", "Renamed"]);
+      await db.prepare("UPDATE tokentracker_cloud_machines SET status='paused' WHERE id=?")
+        .bind(first.machine_id).run();
+      expect((await post("device-limits", data(), first.token)).status).toBe(403);
+      expect(await names()).toEqual(["Second"]);
+      await db.prepare("UPDATE tokentracker_devices SET revoked_at=? WHERE id=?")
+        .bind(time(0), second.device_id).run();
+      expect((await post("device-limits", data(), second.token)).status).toBe(403);
+      expect(await names()).toEqual([]);
+      await db.prepare("UPDATE tokentracker_device_tokens SET revoked_at=? WHERE device_id=?")
+        .bind(time(0), second.device_id).run();
+      expect((await post("device-limits", data(), second.token)).status).toBe(401);
+    });
   });
 });

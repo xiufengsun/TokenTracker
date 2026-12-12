@@ -3,6 +3,7 @@ import type { BillingEnvironment } from "./billing-membership";
 import { mergeLegacyUsage } from "./device-merge";
 import { deviceReset } from "./device-reset";
 import { ingest } from "./device-ingest";
+import { uploadLimits } from "./device-limits";
 import {
   atomic,
   DeviceFailure,
@@ -36,6 +37,7 @@ const allowed = new Set([
   "device-token-issue",
   "device-rename",
   "device-usage-reset",
+  "device-limits",
   "ingest",
 ]);
 const cors = {
@@ -446,6 +448,8 @@ export async function dispatchDevice(
     let result;
     if (route === "ingest")
       result = await ingest(req, env.DB, environment, blocked);
+    else if (route === "device-limits")
+      result = await uploadLimits(req, env.DB, environment, blocked);
     else {
       const body = await jsonBody(req);
       if (route === "device-usage-reset")

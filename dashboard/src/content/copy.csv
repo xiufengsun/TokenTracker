@@ -90,7 +90,7 @@ landing.v2.install.os_macos,landing,LandingPage,MarketingLanding,os_macos,"macOS
 landing.v2.install.os_windows,landing,LandingPage,MarketingLanding,os_windows,"Windows",,active
 landing.v2.install.availability,landing,LandingPage,MarketingLanding,availability,"Available for macOS and Windows",,active
 landing.v2.models.title,landing,LandingPage,MarketingLanding,models_title,"SUPPORTED AI CLI TOOLS",,active
-landing.v2.distill.body,landing,LandingPage,MarketingLanding,distill_body,"100% local processing. No prompts or code are ever collected.",,active
+landing.v2.distill.body,landing,LandingPage,MarketingLanding,distill_body,"Token Tracker processes usage locally. Optional Cloud sync shares usage and quota readings across your devices.",,active
 landing.v2.footer.line,landing,LandingPage,MarketingLanding,footer_line,"Token Tracker — Made for everyone working with AI.",,active
 landing.v2.nav.status,landing,LandingPage,MarketingLanding,nav_status,"Status",,active
 landing.v2.nav.github,landing,LandingPage,MarketingLanding,nav_github,"GitHub",,active
@@ -113,7 +113,7 @@ landing.v3.how.step1.body,landing,LandingPage,HowItWorksSection,how_step1_body,"
 landing.v3.how.step2.title,landing,LandingPage,HowItWorksSection,how_step2_title,"A hook captures usage",,active
 landing.v3.how.step2.body,landing,LandingPage,HowItWorksSection,how_step2_body,"Every turn's token counts are parsed straight from the CLI's own local session logs.",,active
 landing.v3.how.step3.title,landing,LandingPage,HowItWorksSection,how_step3_title,"Queued on your machine",,active
-landing.v3.how.step3.body,landing,LandingPage,HowItWorksSection,how_step3_body,"Counts are normalized into an append-only queue under ~/.tokentracker. Nothing leaves your disk.",,active
+landing.v3.how.step3.body,landing,LandingPage,HowItWorksSection,how_step3_body,"Usage counts go into a local queue under ~/.tokentracker. Cloud sync is optional.",,active
 landing.v3.how.step4.title,landing,LandingPage,HowItWorksSection,how_step4_title,"Rendered live",,active
 landing.v3.how.step4.body,landing,LandingPage,HowItWorksSection,how_step4_body,"The local dashboard aggregates every agent, model and hour the moment it lands.",,active
 landing.v3.cap.kicker,landing,LandingPage,CapabilitiesSection,cap_kicker,"Everything in view",,active
@@ -127,7 +127,7 @@ landing.v3.cap.devices.title,landing,LandingPage,CapabilitiesSection,cap_devices
 landing.v3.cap.devices.body,landing,LandingPage,CapabilitiesSection,cap_devices_body,"Menu bar on macOS, tray on Windows, CLI everywhere — optionally synced into a single account view.",,active
 landing.v3.privacy.kicker,landing,LandingPage,PrivacySection,privacy_kicker,"Local-first",,active
 landing.v3.privacy.title,landing,LandingPage,PrivacySection,privacy_title,"Your prompts never leave your machine.",,active
-landing.v3.privacy.p1,landing,LandingPage,PrivacySection,privacy_p1,"Token counts only",,active
+landing.v3.privacy.p1,landing,LandingPage,PrivacySection,privacy_p1,"Optional Cloud sync",,active
 landing.v3.privacy.p2,landing,LandingPage,PrivacySection,privacy_p2,"No prompts. No code.",,active
 landing.v3.privacy.p3,landing,LandingPage,PrivacySection,privacy_p3,"Open source on GitHub",,active
 landing.v3.leaderboard.panel_title,landing,LandingPage,LeaderboardSection,leaderboard_panel_title,"Community rankings (global)",,active
@@ -569,7 +569,8 @@ settings.account.copyUserId,ui,SettingsPage,SettingsPage,copy_user_id,"Copy user
 settings.account.copy,ui,SettingsPage,SettingsPage,copy,"Copy",,active
 settings.account.copied,ui,SettingsPage,SettingsPage,copied,"Copied",,active
 settings.account.cloudSync,ui,SettingsPage,SettingsPage,cloud_sync,"Cloud sync",,active
-settings.account.cloudSyncHint,ui,SettingsPage,SettingsPage,cloud_sync_hint,"Sync usage metrics from this computer to view all your devices together. Prompts, code and provider credentials stay local.",,active
+settings.account.cloudSyncHint,ui,SettingsPage,CloudSyncRow,cloud_sync_hint,"This computer syncs usage and quota readings (provider, window, percent used, reset and capture times). Quotas sync when the desktop app reads them. To update now, open Limits on this computer and refresh. Provider account IDs, credentials, prompts and code stay local.",,active
+settings.account.cloudQuotaHint,ui,SettingsPage,CloudSyncRow,cloud_quota_hint,"Personal Cloud keeps the latest quota reading per device and hides it after 24 hours.",,active
 settings.account.cloudSyncPending,ui,SettingsPage,SettingsPage,cloud_sync_pending,"Trying to sync…",,active
 settings.account.cloudSyncError,ui,SettingsPage,SettingsPage,cloud_sync_error,"Sync could not complete. Check your connection, local service and sign-in, then retry. Local records are unaffected.",,active
 settings.account.publicProfile,ui,SettingsPage,SettingsPage,public_profile,"Public profile",,active

@@ -18,6 +18,7 @@ const accountKinds = new Set([
   "monthly",
   "heatmap",
   "devices",
+  "limits",
   "model-breakdown",
   "skills",
 ]);
@@ -108,6 +109,12 @@ export async function dispatchReports(
     const user = await getAccountId(req, env);
     if (!user) return reportJson({ error: "Unauthorized" }, 401);
     if (kind === "skills") return await skillsReport(req, env.DB, user);
+    if (kind === "limits") {
+      const blocked = publicBlocklist(env);
+      if (!blocked || !env.TOKENTRACKER_BILLING_ENVIRONMENT)
+        return reportJson({ error: "Cloud access unavailable" }, 503);
+      if (blocked.has(user.toLowerCase())) return reportJson({ error: "Account blocked" }, 403);
+    }
     const environment = env.TOKENTRACKER_BILLING_ENVIRONMENT || "live";
     if (environment !== "live" && environment !== "sandbox")
       throw new Error("Unrecognized billing environment");

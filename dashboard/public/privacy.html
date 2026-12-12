@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Privacy Policy | TokenTracker</title><link rel="stylesheet" href="/legal.css"></head><body><header><a href="/">TokenTracker</a></header><main><h1>Privacy Policy</h1>
-<p><em>Last updated: 2026-10-08 · Applies to the <code>tokentracker-cli</code> npm package, the macOS app, the Windows app, the Linux app, and <a href="https://www.tokentracker.cc">www.tokentracker.cc</a>.</em></p>
+<p><em>Last updated: 2026-12-12 · Applies to the <code>tokentracker-cli</code> npm package, the macOS app, the Windows app, the Linux app, and <a href="https://www.tokentracker.cc">www.tokentracker.cc</a>.</em></p>
 <p>TokenTracker reads the local logs that AI coding tools already write to your disk, and turns them into token counts and cost estimates. It is local-first: the dashboard, the parsers and the database all run on your machine.</p>
 <p>This document lists <strong>every</strong> network request the software can make, what each one sends, and how to switch it off. If you find a request that is not listed here, that is a bug — please <a href="https://github.com/xiufengsun/TokenTracker/issues">open an issue</a>.</p>
 <hr />
@@ -94,8 +94,8 @@
 <tr>
 <td><strong>Provider quota reads</strong></td>
 <td>The provider's own API (<code>api.anthropic.com</code>, <code>chatgpt.com</code>, <code>cursor.com</code>, <code>api.github.com</code>, <code>api.kimi.com</code>, <code>api.z.ai</code>, <code>qoder.com</code>, <code>qoder.com.cn</code>, <code>openapi.qoder.sh</code>, <code>openapi.qoder.com.cn</code>, <code>cloudcode-pa.googleapis.com</code>, …)</td>
-<td>Whatever that provider's own endpoint requires, authenticated with the credentials <strong>that provider already stored on your machine</strong>. These requests go directly from your machine to the provider — they never pass through our servers, and we never see the response.</td>
-<td>While quota bars are visible</td>
+<td>Whatever that provider's own endpoint requires, authenticated with the credentials <strong>that provider already stored on your machine</strong>. Your computer contacts the provider directly. The raw response stays on the device. Section 4 describes which quota fields can sync separately.</td>
+<td>During normal desktop quota reads, including manual refreshes</td>
 </tr>
 <tr>
 <td><strong>TRAE Work CN usage read</strong></td>
@@ -147,9 +147,9 @@
 </tr>
 <tr>
 <td><strong>Cloud sync / leaderboard</strong></td>
-<td><code>srctyff5.us-east.insforge.app</code></td>
-<td>Hourly buckets only — see §4</td>
-<td>Signing in to a TokenTracker account</td>
+<td><code>api.tokentracker.cc</code> or your configured instance</td>
+<td>Usage buckets and separate private quota snapshots (see §4)</td>
+<td>Cloud sync enabled on a signed-in, authorized device. Quota updates follow regular desktop reads.</td>
 </tr>
 <tr>
 <td><strong>Exchange rates</strong></td>
@@ -198,6 +198,8 @@
 <li>A machine id at device-registration time, so usage from several computers can be merged into one account without double-counting</li>
 <li>The email address and display name from your OAuth provider (GitHub or Google)</li>
 </ul>
+<p><strong>Quota sync.</strong> With Cloud sync on, regular desktop quota reads sync available readings for visible providers, including on computers where sync was already enabled. These reads respect existing provider permissions. Turning on sync does not trigger an extra quota request or start a new polling schedule. To request current readings, open Limits on this computer and refresh. Supported readings include the provider, quota window and duration, percentage used, reset time if available, and capture time. The snapshot excludes raw provider responses, provider account IDs and credentials.</p>
+<p>Personal Cloud keeps only the latest snapshot per device for your account. Quotas never appear on the leaderboard. Readings older than 24 hours are hidden and may remain stored until replaced. On a self-hosted instance, the operator controls storage and retention.</p>
 <p><strong>Not sent, ever:</strong></p>
 <ul>
 <li>Prompts, responses, file contents, project or repository names, file paths</li>
@@ -218,6 +220,11 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>Cloudflare</td>
+<td>Official Cloud API and storage for device quota snapshots</td>
+<td><a href="https://www.cloudflare.com/privacypolicy/">Cloudflare Privacy Policy</a></td>
+</tr>
 <tr>
 <td>InsForge</td>
 <td>Backend for accounts, cloud sync, leaderboard, heartbeat</td>
@@ -270,7 +277,7 @@
 </tr>
 </tbody>
 </table>
-<p>Signing out removes cloud sync. Not signing in means it never starts.</p>
+<p>Turn off Cloud sync in Settings → Personal → Cloud on this computer to stop new usage and quota uploads. Previously synced data can remain on the server.</p>
 <hr />
 <h2>7. Children</h2>
 <p>TokenTracker is a developer tool and is not directed at children under 13. We do not knowingly collect personal information from children.</p>
@@ -279,6 +286,6 @@
 <h2>9. Contact</h2>
 <p>Questions, corrections, or deletion requests: <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a>. Do not publish private account or payment information in GitHub issues.</p>
 <h2>Planned Cloud billing</h2>
-<p>Waffo Pancake operates hosted checkout and handles payment details under its own terms and privacy policy. TokenTracker receives the order/payment reference, billing email, purchased plan, amount/currency, payment status, subscription term and refund status necessary to deliver access and handle billing. Full payment card numbers and security codes are not stored by TokenTracker. Only the usage metrics described above are synchronized.</p>
+<p>Waffo Pancake operates hosted checkout and handles payment details under its own terms and privacy policy. TokenTracker receives the order/payment reference, billing email, purchased plan, amount/currency, payment status, subscription term and refund status necessary to deliver access and handle billing. Full payment card numbers and security codes are not stored by TokenTracker. Cloud sync covers the usage metrics and quota readings described in section 4.</p>
 <p>Cloud membership provides access to 90 days of hourly details and 24 months of daily summaries. After membership expires, personal history has a 30-day read/export window. These are access windows, not a promise to delete all stored usage on the expiry date. Aggregated community statistics and compressed usage metrics may be retained to preserve and correct lifetime statistics. Necessary billing records may be retained to meet legal/accounting obligations and resolve payment disputes. Contact the private support address for access, correction or deletion requests; legally required records may be retained. Local data is unaffected by Cloud expiry.</p>
 <p>TokenTracker is operated by Sun Xiufeng, an individual developer in China. Account and usage storage uses the existing InsForge backend, including infrastructure in the United States; other providers can process data in their operating regions. Contact <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a> for privacy and security requests. This billing supplement was updated on 10 October 2026.</p></main><footer><a href="/pricing.html">Cloud pricing</a><a href="/terms.html">Terms of Service</a><a href="/privacy.html">Privacy Policy</a><a href="mailto:rynnsun0509@gmail.com">Support: rynnsun0509@gmail.com</a></footer></body></html>

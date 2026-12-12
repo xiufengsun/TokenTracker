@@ -1,3 +1,5 @@
+import type { BillingEnvironment } from "./billing-membership";
+import { accountLimits } from "./device-limits";
 import { cloudCostSource } from "./report-cost-provenance";
 import {
   accountUsage,
@@ -22,6 +24,7 @@ const deviceIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface ReportMembership {
+  environment?: BillingEnvironment;
   status: string;
   phase: string;
   can_read_cloud: boolean;
@@ -357,6 +360,10 @@ export async function accountReport(
       { ok: false, status: 402, code, error: code, membership, recovery_url },
       402,
     );
+  }
+  if (kind === "limits") {
+    if (!membership.environment) return reportJson({ error: "Cloud access unavailable" }, 503);
+    return reportJson(await accountLimits(db, user, membership.environment));
   }
   const clock =
     kind === "monthly"

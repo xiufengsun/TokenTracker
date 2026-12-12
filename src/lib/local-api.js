@@ -23,6 +23,7 @@ const { createPendingUploadReader, mergeAccountPayload, readUploadStateSync } = 
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
 const { functionUrlFor, fetchFunctionResponse } = require("./function-url");
 const { createCloudDeviceTokenStore } = require("./cloud-device-token");
+const { createCloudLimitsPublisher } = require("./cloud-device-limits");
 const { parseBearerToken } = require("./bearer-token");
 const { t3QuotaSourceConfig, isT3QuotaAuthorized, buildT3QuotaResponse } = require("./t3-quota-source");
 const { writeJsonAtomicSync } = require("./atomic-json");
@@ -1573,12 +1574,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   let localCloudGeneration = 0;
   const activeCloudSyncs = new Set();
   const localSyncDeviceMetadata = new Map();
+  const cloudLimits = createCloudLimitsPublisher({
+    getRuntime,
+    enabled: () => getCloudSyncPref() && require("./cloud-sync-prefs").readCloudSyncEnabled(trackerDataDir),
+  });
   function invalidateLocalCloudSession() {
     localCloudGeneration += 1;
     localCloudSession = null;
     for (const controller of activeCloudSyncs) controller.abort();
   }
-  function clearLocalSyncDeviceTokenCache() {
+  function clearLocalSyncDeviceTokenCache(nextOwner) {
+    cloudLimits.clear(nextOwner);
     invalidateLocalCloudSession();
     localSyncDeviceMetadata.clear();
     localSyncDeviceTokenCache.clear();
@@ -1588,6 +1594,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   }
   function invalidateLocalSyncDeviceToken(token) {
     if (!token) return;
+    cloudLimits.invalidate(token);
     for (const [key, value] of localSyncDeviceTokenCache) {
       if (value === token) localSyncDeviceTokenCache.delete(key);
     }
@@ -1952,6 +1959,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       userId = typeof payload.sub === "string" ? payload.sub : "";
     } catch { /* legacy opaque access tokens retain their isolated refresh key */ }
     if (options.expectedOwnerId && userId !== options.expectedOwnerId) {
+      if (generationAtStart === localCloudGeneration) cloudLimits.clear();
       throw Object.assign(new Error("Account owner mismatch"), { status: 409, code: "auth_owner_mismatch" });
     }
     if (userId && localSyncDeviceTokenUserId && userId !== localSyncDeviceTokenUserId) {
@@ -1961,17 +1969,26 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const identity = userId || `refresh:${rotatedRefreshToken || refreshToken}`;
     const cacheKey = localSyncDeviceTokenCacheKey(identity, machineId, baseUrl);
     const binding = { userId, baseUrl, machineId };
+    function issuedResult(token) {
+      if (options.returnSession) return localSyncDeviceMetadata.get(token) || null;
+      // Native sync proves ownership even when it reuses a disk-cache hit.
+      if (token && userId && localSyncDeviceTokenCache.get(cacheKey) === token &&
+          generationAtStart === localCloudGeneration && sessionAtStart === getCloudAccountSessionGeneration()) {
+        cloudLimits.bind(userId, baseUrl, token);
+      }
+      return token;
+    }
     const cachedToken = !options.accessToken && (localSyncDeviceTokenCache.get(cacheKey) ||
       (userId ? localSyncDeviceTokenStore.get(binding) : null));
     if (cachedToken) {
       localSyncDeviceTokenCache.set(cacheKey, cachedToken);
       if (userId) localSyncDeviceTokenStore.set(binding, cachedToken);
-      return options.returnSession ? localSyncDeviceMetadata.get(cachedToken) || null : cachedToken;
+      return issuedResult(cachedToken);
     }
     const inflightToken = localSyncDeviceTokenInflight.get(cacheKey);
     if (inflightToken?.sessionGeneration === sessionAtStart && inflightToken.generation === generationAtStart) {
       const token = await inflightToken.promise;
-      return options.returnSession ? localSyncDeviceMetadata.get(token) || null : token;
+      return issuedResult(token);
     }
 
     const issuePromise = (async () => {
@@ -2037,7 +2054,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     localSyncDeviceTokenInflight.set(cacheKey, { promise: issuePromise, sessionGeneration: sessionAtStart, generation: generationAtStart });
     try {
       const token = await issuePromise;
-      return options.returnSession ? localSyncDeviceMetadata.get(token) || null : token;
+      return issuedResult(token);
     } finally {
       if (localSyncDeviceTokenInflight.get(cacheKey)?.promise === issuePromise) localSyncDeviceTokenInflight.delete(cacheKey);
     }
@@ -2595,6 +2612,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         invalidateCloudAccountPayloadCache({ sessionChanged: true });
       }
       const authSessionAtStart = getCloudAccountSessionGeneration();
+      const uploadSessionAtStart = localCloudGeneration;
+      function stopLimitsForExpiredSession() {
+        if (uploadSessionAtStart === localCloudGeneration) cloudLimits.clear();
+      }
       const runtime = getRuntime();
       try { assertInsforgeRuntime(runtime); } catch (error) { json(res, { code: error.code, error: error.message }, 503); return true; }
       const insforgeBase = runtime.baseUrl || DEFAULT_BASE_URL;
@@ -2682,6 +2703,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             // Only a real 401 means the credential was consumed/invalid;
             // 429/503 must not sign the SPA out.
             if (error?.status === 401) {
+              stopLimitsForExpiredSession();
               json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
               return true;
             }
@@ -2689,8 +2711,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           }
           if (rejectIfRefreshContextChanged()) return true;
           if (!minted?.accessToken) {
+            stopLimitsForExpiredSession();
             json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
             return true;
+          }
+          if (minted.user?.id && localSyncDeviceTokenUserId && minted.user.id !== localSyncDeviceTokenUserId) {
+            stopLimitsForExpiredSession();
           }
           const payload = { accessToken: minted.accessToken };
           if (minted.refreshToken) payload.refreshToken = minted.refreshToken;
@@ -2810,6 +2836,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { error: "Account session changed", code: "auth_session_changed" }, 409);
           return true;
         }
+        if (p === "/api/auth/refresh" && proxyRes.status === 401) stopLimitsForExpiredSession();
         const allowRelayCapture = proxyRes.status < 400;
         // fetch has already decoded gzip/br. The upstream byte count and
         // encoding no longer describe the body returned on loopback.
@@ -3043,13 +3070,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         if (!accessToken || !ownerId) { json(res, { code: "auth_required" }, 401); return true; }
         const baseUrl = resolveAllowedInsforgeBaseUrl(body.insforgeBaseUrl || getRuntime().baseUrl, getRuntime());
         if (!baseUrl) { json(res, { error: "Unsupported insforgeBaseUrl override" }, 400); return true; }
-        clearLocalSyncDeviceTokenCache();
+        clearLocalSyncDeviceTokenCache(ownerId);
         const generation = localCloudGeneration;
         await Promise.all([...activeCloudSyncs].map(controller => controller.done).filter(Boolean));
         const issued = await issueDeviceTokenForLocalSync(qp, { baseUrl, accessToken, expectedOwnerId: ownerId, returnSession: true });
         if (generation !== localCloudGeneration) { json(res, { code: "auth_session_changed" }, 409); return true; }
         if (!issued?.token || !issued.deviceId) { json(res, { code: "auth_rejected" }, 401); return true; }
         localCloudSession = { id: crypto.randomUUID(), ownerId, baseUrl, generation, token: issued.token };
+        cloudLimits.bind(ownerId, baseUrl, issued.token);
         json(res, { session_id: localCloudSession.id, device_id: issued.deviceId, created_at: issued.issuedAt });
       } catch (error) { json(res, { error: error.message, code: error.code || null, recovery_url: error.recoveryUrl || null }, error.status || 502); }
       return true;
@@ -4434,6 +4462,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // Authorization is evaluated unconditionally so the check never depends
         // on the user-controlled opt-in flag itself.
         const localAuthorized = isAuthorizedLocalMutation(req);
+        const publishLimits = localAuthorized && req.method === "GET" && req.headers["sec-fetch-site"] !== "cross-site" &&
+          !selectedRuntime.configurationError && getCloudSyncPref();
+        const limitsGeneration = cloudLimits.generation;
         const devinParam = url.searchParams.get("devin");
         const devinEnabled = devinParam === "1" || devinParam === "true";
         // Provider visibility gate (#956): hidden=<csv> names provider rows to
@@ -4467,7 +4498,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           hiddenProviders,
         });
         const { publicUsageLimitsSnapshot } = require("./usage-limits");
-        json(res, publicUsageLimitsSnapshot(data));
+        const snapshot = publicUsageLimitsSnapshot(data);
+        json(res, snapshot);
+        if (publishLimits && !res.destroyed) cloudLimits.observe(snapshot, selectedRuntime.baseUrl, limitsGeneration);
       } catch (e) {
         json(res, { error: e?.message || "Unknown error" }, 500);
       }

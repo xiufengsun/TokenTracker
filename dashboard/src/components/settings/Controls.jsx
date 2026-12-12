@@ -2,7 +2,7 @@ import React from "react";
 import { cn } from "../../lib/cn";
 import { Card } from "../../ui/components";
 
-export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, id }) {
+export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescribedBy, id }) {
   return (
     <button
       type="button"
@@ -10,6 +10,7 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, id }) {
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
       onClick={onChange}
       disabled={disabled}
       className="relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
