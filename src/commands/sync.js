@@ -52,6 +52,7 @@ const {
   resolveQoderCnProjectsDir,
   listQoderNewSessionFiles,
   parseQoderNewIncremental,
+  migrateLegacyQoderJsonlKeys,
   resolveKiroDbPath,
   resolveKiroJsonlPath,
   resolveKiroBasePath,
@@ -434,6 +435,18 @@ const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
 function warnProviderParseFailure(label, err, opts, { force = false } = {}) {
   if (opts?.auto && !force) return;
   process.stderr.write(`${label} sync: ${err && err.message ? err.message : err}\n`);
+}
+
+// Unlike warnProviderParseFailure this is not silenced for --auto: the native
+// app's startup sync is exactly where unreadable Qoder files were skipped
+// without a trace (#1242). Previous usage is kept; say why it did not update.
+function warnQoderUnreadable(label, parsed) {
+  const count = Number(parsed?.unreadableFiles || 0);
+  if (count <= 0) return;
+  const code = parsed?.unreadableCode ? ` (${parsed.unreadableCode})` : "";
+  process.stderr.write(
+    `${label} sync: ${count} session path${count === 1 ? "" : "s"} could not be read${code}; kept previously recorded usage instead of treating it as deleted.\n`,
+  );
 }
 
 function mergeParseResult(total, next) {
@@ -1564,6 +1577,10 @@ async function cmdSync(argv, context = {}) {
 
     let qoderResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("qoder")) {
+      // A single surviving DB install can flatten away the other install's JSONL keys.
+      if (migrateLegacyQoderJsonlKeys(cursors, "qoder", "qoderNew")) {
+        cursorStore.requiresCommit = true;
+      }
       const qoderPaths = resolveQoderDbPaths({
         home,
         env: process.env,
@@ -1610,9 +1627,18 @@ async function cmdSync(argv, context = {}) {
     // The legacy DB block above remains as a fallback for pre-migration rows.
     if (sourceAllowed("qoder")) {
       try {
-        const projectsDir = resolveQoderProjectsDir({ home, env: process.env });
-        const sessionFiles = await listQoderNewSessionFiles(projectsDir);
-        if (sessionFiles.length > 0) {
+        const listingUnreadable = [];
+        const projectsDir = resolveQoderProjectsDir({ home, env: process.env, unreadable: listingUnreadable });
+        const sessionFiles = await listQoderNewSessionFiles(projectsDir, { unreadable: listingUnreadable });
+        if (sessionFiles.length === 0 && listingUnreadable.length > 0) {
+          // Nothing listed and the root could not be read: do not run the
+          // snapshot parser at all (it would also touch legacy cursor
+          // migration state). Previously recorded usage stays as-is.
+          warnQoderUnreadable("Qoder (new)", {
+            unreadableFiles: listingUnreadable.length,
+            unreadableCode: listingUnreadable[0]?.code || null,
+          });
+        } else if (sessionFiles.length > 0) {
           if (progress?.enabled) {
             progress.start(`Parsing Qoder (new) ${renderBar(0)} | buckets 0`);
           }
@@ -1624,7 +1650,9 @@ async function cmdSync(argv, context = {}) {
             onProgress: makeProviderProgress("Qoder (new)"),
             sourceKey: "qoder",
             cursorKey: "qoderNew",
+            listingUnreadable,
           });
+          warnQoderUnreadable("Qoder (new)", parsed);
           qoderResult = {
             recordsProcessed: qoderResult.recordsProcessed + (parsed.messagesProcessed || 0),
             eventsAggregated: qoderResult.eventsAggregated + (parsed.eventsAggregated || 0),
@@ -1642,6 +1670,9 @@ async function cmdSync(argv, context = {}) {
     // a shared cursor would mis-dedup across installs.
     let qoderCnResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("qoder-cn")) {
+      if (migrateLegacyQoderJsonlKeys(cursors, "qoder-cn", "qoderCnNew")) {
+        cursorStore.requiresCommit = true;
+      }
       const qoderCnPaths = resolveQoderCnDbPaths({
         home,
         env: process.env,
@@ -1694,15 +1725,21 @@ async function cmdSync(argv, context = {}) {
     // under two sources.
     if (sourceAllowed("qoder-cn")) {
       try {
-        const cnProjectsDir = resolveQoderCnProjectsDir({ home, env: process.env });
+        const listingUnreadable = [];
+        const cnProjectsDir = resolveQoderCnProjectsDir({ home, env: process.env, unreadable: listingUnreadable });
         const intlProjectsDir = resolveQoderProjectsDir({ home, env: process.env });
         const projectsDirKey = (p) => {
           const normalized = path.normalize(p);
           return process.platform === "win32" ? normalized.toLowerCase() : normalized;
         };
         if (projectsDirKey(cnProjectsDir) !== projectsDirKey(intlProjectsDir)) {
-          const sessionFiles = await listQoderNewSessionFiles(cnProjectsDir);
-          if (sessionFiles.length > 0) {
+          const sessionFiles = await listQoderNewSessionFiles(cnProjectsDir, { unreadable: listingUnreadable });
+          if (sessionFiles.length === 0 && listingUnreadable.length > 0) {
+            warnQoderUnreadable("Qoder CN (new)", {
+              unreadableFiles: listingUnreadable.length,
+              unreadableCode: listingUnreadable[0]?.code || null,
+            });
+          } else if (sessionFiles.length > 0) {
             if (progress?.enabled) {
               progress.start(`Parsing Qoder CN (new) ${renderBar(0)} | buckets 0`);
             }
@@ -1714,7 +1751,9 @@ async function cmdSync(argv, context = {}) {
               onProgress: makeProviderProgress("Qoder CN (new)"),
               sourceKey: "qoder-cn",
               cursorKey: "qoderCnNew",
+              listingUnreadable,
             });
+            warnQoderUnreadable("Qoder CN (new)", parsed);
             qoderCnResult = {
               recordsProcessed: qoderCnResult.recordsProcessed + (parsed.messagesProcessed || 0),
               eventsAggregated: qoderCnResult.eventsAggregated + (parsed.eventsAggregated || 0),
