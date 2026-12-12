@@ -1,5 +1,6 @@
 import { createClient } from "@insforge/sdk";
 import { functionUrlFor } from "./function-url";
+import { isLocalDashboardHost } from "./host-mode";
 import { CLOUDFLARE_API_URL, isOfficialBackend, OFFICIAL_INSFORGE_URL, validateInsforgeDeployment } from "./insforge-deployment-config.mjs";
 
 /**
@@ -24,13 +25,14 @@ type RuntimeConfiguration = {
   baseUrl?: string; anonKey?: string; dashboardUrl?: string; configurationError?: string;
   sessionMigration?: boolean;
   cloudflareReads?: boolean;
+  localHosts?: string[];
 };
 declare global {
   interface Window { __TOKENTRACKER_RUNTIME_CONFIG__?: RuntimeConfiguration; }
 }
 
 function localHost() {
-  return typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  return isLocalDashboardHost();
 }
 export function getInsforgeConfiguration() {
   const runtime = typeof window === "undefined" ? undefined : window.__TOKENTRACKER_RUNTIME_CONFIG__;

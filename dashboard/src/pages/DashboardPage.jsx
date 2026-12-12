@@ -33,7 +33,7 @@ import { startLocalUsageAutoRefresh } from "../lib/local-usage-auto-refresh";
 import { buildDailyBreakdownRange, selectDailyBreakdownRows } from "../lib/daily-breakdown";
 import { buildFleetData, buildTopModels, resolveDisplayTokens } from "../lib/model-breakdown";
 import { safeWriteClipboard } from "../lib/safe-browser";
-import { isProductionHost } from "../lib/host-mode";
+import { isLocalDashboardHost, isProductionHost } from "../lib/host-mode";
 import { isScreenshotModeEnabled } from "../lib/screenshot-mode";
 import {
   formatTimeZoneLabel,
@@ -266,8 +266,7 @@ export function DashboardPage({
   ]);
 
   // 本地模式判断
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
   // The loopback usage endpoints read the local queue. A pending cloud session
   // refresh must not delay these cards. Shared and simulated views keep their tokens.
   const usageAccessToken = isLocalMode && !accountView && !publicMode && !mockEnabled ? null : accessToken;

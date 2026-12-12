@@ -14,6 +14,7 @@ import {
   getUsageHeatmap,
 } from "../lib/api";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
+import { isLocalDashboardHost } from "../lib/host-mode";
 
 export function useActivityHeatmap({
   baseUrl,
@@ -45,8 +46,7 @@ export function useActivityHeatmap({
   const tokenReady = isAccessTokenReady(accessToken);
   const cacheAllowed = !guestAllowed;
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   // A manual refresh, visibility refresh, and a scope/range change can all
   // overlap.  Heatmap responses are often considerably slower than the other

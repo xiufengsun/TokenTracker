@@ -1,3 +1,4 @@
+import { isLocalDashboardHost } from "./host-mode";
 import { isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "./native-bridge.js";
 
 /**
@@ -141,8 +142,7 @@ export function resolveSentryShell() {
   if (isNativeEmbed()) return "mac-app";
   if (isNativeWindowsApp()) return "win-app";
   if (isNativeLinuxApp()) return "linux-app";
-  const host = window.location.hostname;
-  if (host === "localhost" || host === "127.0.0.1") return "cli-localhost";
+  if (isLocalDashboardHost()) return "cli-localhost";
   return "web";
 }
 

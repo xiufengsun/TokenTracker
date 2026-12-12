@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { isAccessTokenReady, resolveAuthAccessToken } from "../lib/auth-token";
 import { isMockEnabled } from "../lib/mock-data";
 import { getProjectUsageSummary } from "../lib/api";
+import { isLocalDashboardHost } from "../lib/host-mode";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 
 // Always fetch the max the UI can show (TOP 10); the TOP 3/6/10 selector
@@ -23,8 +24,7 @@ export function useProjectUsageSummary({
   const mockEnabled = isMockEnabled();
   const tokenReady = isAccessTokenReady(accessToken);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,

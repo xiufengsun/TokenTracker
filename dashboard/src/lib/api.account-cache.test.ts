@@ -188,7 +188,7 @@ describe("local API host boundary", () => {
     expect((fetch.mock.calls[0] as any)[1]?.headers.Authorization).toBe(`Bearer ${token}`);
   });
 
-  it.each(["localhost", "127.0.0.1"])("preserves local reads on %s", async (hostname) => {
+  it.each(["localhost", "127.0.0.1", "tokentracker.localhost"])("preserves local reads on %s", async (hostname) => {
     vi.stubGlobal("window", { location: { hostname, origin: `http://${hostname}:7680` } });
     const fetch = vi.fn(async (url: string, _init?: RequestInit) => url === "/api/local-auth"
       ? json({ token: "local-test" }) : json({ data: [], totals: { total_tokens: 42 } }));
@@ -203,5 +203,21 @@ describe("local API host boundary", () => {
       "/api/local-auth", "/functions/tokentracker-usage-limits", "/functions/tokentracker-user-status", "/functions/tokentracker-usage-summary",
     ]);
     expect(fetch.mock.calls[1][1]?.headers).toMatchObject({ "x-tokentracker-local-auth": "local-test" });
+  });
+
+  it("preserves local reads on a configured runtime localHosts alias", async () => {
+    vi.stubGlobal("window", {
+      location: { hostname: "tokentracker.local", origin: "http://tokentracker.local" },
+      __TOKENTRACKER_RUNTIME_CONFIG__: { localHosts: ["tokentracker.local"] },
+    });
+    const fetch = vi.fn(async (url: string) => url === "/api/local-auth"
+      ? json({ token: "local-test" }) : json({ data: [], totals: { total_tokens: 42 } }));
+    vi.stubGlobal("fetch", fetch);
+    await getUsageLimits();
+    await getUsageSummary({ accessToken: jwt(), from: "2026-10-01", to: "2026-10-02" });
+    const urls = fetch.mock.calls.map(([input]) => new URL(input, "http://tokentracker.local"));
+    expect(urls.map((url) => url.pathname)).toEqual([
+      "/api/local-auth", "/functions/tokentracker-usage-limits", "/functions/tokentracker-usage-summary",
+    ]);
   });
 });
