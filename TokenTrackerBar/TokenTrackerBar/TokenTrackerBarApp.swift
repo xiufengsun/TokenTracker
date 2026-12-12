@@ -261,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 let serverHealthy = await APIClient.shared.checkServerHealth()
                 let isOnline = serverManager.isServerRunning || serverHealthy
-                if isOnline {
+                if isOnline, !backgroundRefreshSuspension.isPaused {
                     dynamicIslandController.refreshLocalUsage()
                     await viewModel.syncThenLoad()
                 }
@@ -439,15 +439,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            now.timeIntervalSince(lastWakeCatchUpAttemptAt) < Self.wakeCatchUpDebounceInterval {
             return
         }
-        lastWakeCatchUpAttemptAt = now
-
-        wakeCatchUpTask?.cancel()
+        guard wakeCatchUpTask == nil else { return }
         wakeCatchUpTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { if !Task.isCancelled { self.wakeCatchUpTask = nil } }
             await self.serverManager.ensureServerRunning()
             guard !Task.isCancelled, !self.backgroundRefreshSuspension.isPaused else { return }
             self.dynamicIslandController.refreshLocalUsage()
             await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
+            if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
         }
     }
 

@@ -371,6 +371,7 @@
   "settings.menubar.iconStyle.clawd": "Clawd",
   "settings.menubar.iconStyle.cat": "고양이",
   "settings.menubar.iconStyle.pet": "내 펫",
+  "settings.menubar.iconStyle.none": "아이콘 없음",
   "settings.menubar.iconStyle.static": "정적",
   "pet.menubar.title": "메뉴 막대에서 달리기",
   "pet.menubar.hint": "펫이 메뉴 막대 아이콘을 대신하며, AI 도구가 토큰을 소모하는 동안 전력 질주합니다.",

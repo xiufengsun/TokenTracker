@@ -381,6 +381,7 @@ enum Strings {
     static var menuMenuBarIcon: String { t("Menu Bar Icon", "菜单栏图标", "選單欄圖示", "メニューバーアイコン", "메뉴 막대 아이콘", "Icône de barre des menus") }
     static var iconStyleCat: String { t("Cat", "小猫", "小貓", "ネコ", "고양이", "Chat") }
     static var iconStyleMyPet: String { t("My Pet", "我的宠物", "我的寵物", "マイペット", "내 펫", "Mon compagnon") }
+    static var iconStyleNone: String { t("No icon", "无图标", "無圖示", "アイコンなし", "아이콘 없음", "Sans icône") }
     static var iconStyleStatic: String { t("Static", "静态", "靜態", "静的", "정적", "Statique") }
     static var menuDesktopPet: String { t("Desktop Pet", "桌面宠物", "桌面寵物", "デスクトップペット", "데스크톱 펫", "Compagnon de bureau") }
     static var menuHidePet: String { t("Hide Pet", "隐藏桌宠", "隱藏桌寵", "ペットを隠す", "펫 숨기기", "Masquer le compagnon") }

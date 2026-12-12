@@ -324,7 +324,8 @@ function fillTwoSlots(ids, availableItems) {
  * Dark pill on a neutral wallpaper-style backdrop. When `showStats` is off,
  * only the icon is shown (matches the native fallback behavior).
  */
-function MenuBarPreview({ slotConfigs, showStats }) {
+function MenuBarPreview({ slotConfigs, showStats, iconStyle }) {
+  const showIcon = iconStyle !== "none" || !showStats || !slotConfigs.some(({ item }) => item && item.category !== "none");
   return (
     <div className="flex justify-center rounded-xl bg-gradient-to-b from-oai-gray-100 to-oai-gray-200 px-6 py-8 dark:from-oai-gray-950/80 dark:to-oai-gray-900/80">
       <div
@@ -335,16 +336,18 @@ function MenuBarPreview({ slotConfigs, showStats }) {
             character close to the first metric since there's no separator
             between them. Character is sized to read like a real macOS
             menu-bar glyph rather than a hero illustration. */}
-        <div className="flex items-center pl-2 pr-1 py-2.5">
-          <img
-            src="/clawd/mini/idle-tight.svg"
-            alt=""
-            aria-hidden="true"
-            className="block shrink-0"
-            style={{ height: 22, width: "auto" }}
-            draggable="false"
-          />
-        </div>
+        {showIcon && (
+          <div className="flex items-center pl-2 pr-1 py-2.5">
+            <img
+              src="/clawd/mini/idle-tight.svg"
+              alt=""
+              aria-hidden="true"
+              className="block shrink-0"
+              style={{ height: 22, width: "auto" }}
+              draggable="false"
+            />
+          </div>
+        )}
         {showStats
           ? slotConfigs
               .filter(({ item }) => item?.category !== "none")
@@ -357,7 +360,7 @@ function MenuBarPreview({ slotConfigs, showStats }) {
                   "flex min-w-[52px] flex-col items-center justify-center py-1.5",
                   // First metric column hugs closer to the icon (no separator
                   // there); subsequent columns get even padding around the divider.
-                  idx === 0 ? "pl-1 pr-2" : "px-2",
+                  idx === 0 && showIcon ? "pl-1 pr-2" : "px-2",
                 )}>
                   <span className="text-[13px] font-semibold leading-none tabular-nums text-white">
                     {item?.previewValue || "--"}
@@ -478,7 +481,7 @@ function MenuBarDisplayCard() {
     return { slot, currentValue, options, item };
   });
 
-  const iconStyles = ["clawd", "bot", "cat", "pet", "static"];
+  const iconStyles = ["clawd", "bot", "cat", "pet", "static", "none"];
   const iconStyle = iconStyles.includes(settings?.menuBarIconStyle)
     ? settings.menuBarIconStyle
     : "clawd";
@@ -487,7 +490,7 @@ function MenuBarDisplayCard() {
 
   return (
     <article className="rounded-xl border border-oai-gray-200 bg-white p-5 transition-colors duration-200 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:p-6">
-      <MenuBarPreview slotConfigs={slotConfigs} showStats={showStats} />
+      <MenuBarPreview slotConfigs={slotConfigs} showStats={showStats} iconStyle={iconStyle} />
 
       <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
         {slotConfigs.map(({ slot, currentValue, options }) => (
@@ -521,6 +524,7 @@ function MenuBarDisplayCard() {
             { value: "cat", label: copy("settings.menubar.iconStyle.cat") },
             { value: "pet", label: copy("settings.menubar.iconStyle.pet") },
             { value: "static", label: copy("settings.menubar.iconStyle.static") },
+            { value: "none", label: copy("settings.menubar.iconStyle.none") },
           ]}
           onChange={(next) => setSetting("menuBarIconStyle", next)}
         />

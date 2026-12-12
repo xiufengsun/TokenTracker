@@ -622,6 +622,7 @@ settings.menubar.iconStyle.clawd,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style
 settings.menubar.iconStyle.bot,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_bot,"Bot",,active
 settings.menubar.iconStyle.cat,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_cat,"Cat",,active
 settings.menubar.iconStyle.pet,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_pet,"My pet",,active
+settings.menubar.iconStyle.none,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_none,"No icon",,active
 settings.menubar.iconStyle.static,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_static,"Static",,active
 settings.menubar.toastOnReset,ui,SettingsPage,SettingsPage,mb_reset_toast,"Toast on limits reset",,active
 settings.menubar.toastOnResetHint,ui,SettingsPage,SettingsPage,mb_reset_toast_hint,"Show a brief message when a usage limit resets.",,active

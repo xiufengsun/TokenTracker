@@ -280,6 +280,7 @@
   "settings.menubar.iconStyle.clawd": "Clawd",
   "settings.menubar.iconStyle.cat": "Katze",
   "settings.menubar.iconStyle.pet": "Mein Haustier",
+  "settings.menubar.iconStyle.none": "Kein Symbol",
   "settings.menubar.iconStyle.static": "Statisch",
   "pet.menubar.title": "In der Menüleiste laufen lassen",
   "pet.menubar.hint": "Dein Haustier ersetzt das Menüleisten-Icon und sprintet, während deine KI-Tools Tokens verbrauchen.",

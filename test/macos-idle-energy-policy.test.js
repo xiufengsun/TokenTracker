@@ -86,4 +86,12 @@ test("macOS app pauses background refresh while display is asleep, locked, or se
   assert.match(viewModel, /private func scheduleResetBoundaryRefresh[\s\S]*guard !isBackgroundRefreshPaused else \{ return \}/);
   assert.match(serverManager, /func pauseHealthCheckLoop\(\)/);
   assert.match(serverManager, /func resumeHealthCheckLoop\(\)/);
+
+  // A lock can arrive while a health request is suspended. Re-check after
+  // awaiting it, and only debounce catch-up requests that ran to completion.
+  assert.match(appDelegate, /let serverHealthy = await APIClient\.shared\.checkServerHealth\(\)[\s\S]*if isOnline, !backgroundRefreshSuspension\.isPaused/);
+  assert.match(appDelegate, /guard wakeCatchUpTask == nil[\s\S]*await self\.viewModel\.catchUpAfterWakeOrSessionActive[\s\S]*if !Task\.isCancelled \{ self\.lastWakeCatchUpAttemptAt = now/);
+  assert.match(viewModel, /private func loadMenuBarSummaries[\s\S]*checkServerHealth\(\)\s+guard serverOnline, !isBackgroundRefreshPaused/);
+  assert.match(serverManager, /let healthy = await APIClient\.shared\.checkServerHealth\(\)\s+guard !Task\.isCancelled, !self\.isHealthCheckPaused/);
+  assert.doesNotMatch(serverManager, /func resumeHealthCheckLoop\(\)\s*\{[^}]*\}[^}]*guard status == \.running/);
 });

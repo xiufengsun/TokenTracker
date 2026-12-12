@@ -418,6 +418,7 @@
   "settings.menubar.iconStyle.bot": "Bot",
   "settings.menubar.iconStyle.cat": "小貓",
   "settings.menubar.iconStyle.pet": "我的寵物",
+  "settings.menubar.iconStyle.none": "無圖示",
   "settings.menubar.iconStyle.static": "靜態",
   "pet.menubar.title": "在選單欄奔跑",
   "pet.menubar.hint": "寵物將取代選單欄圖示，AI 工具消耗 token 時會加速衝刺。",

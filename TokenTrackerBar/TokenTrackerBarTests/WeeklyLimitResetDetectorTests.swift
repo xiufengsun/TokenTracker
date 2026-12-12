@@ -15,6 +15,26 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
         XCTAssertEqual(snap.lastResetAt["codex.primary"], 5000)
     }
 
+    func testSwitchingCodexAccountsOnlyResetsCodexBaselines() throws {
+        var baseline = detector.evaluate(readings: reading(90, resetAt: 5000), snapshot: .init(),
+                                         now: 1000, codexAccountKey: "a").snapshot
+        baseline.lastPercent["codex.secondary"] = 80
+        baseline.lastPercent["claude.5h"] = 60
+        let switched = detector.evaluate(readings: reading(4, resetAt: 9000), snapshot: baseline,
+                                         now: 2000, codexAccountKey: "b")
+        XCTAssertTrue(switched.events.isEmpty)
+        XCTAssertNil(switched.snapshot.lastPercent["codex.secondary"])
+        XCTAssertEqual(switched.snapshot.lastPercent["claude.5h"], 60)
+        let data = try JSONEncoder().encode(switched.snapshot)
+        let restored = try JSONDecoder().decode(WeeklyLimitResetDetector.Snapshot.self, from: data)
+        XCTAssertEqual(restored.codexAccountKey, "b")
+        let climbed = detector.evaluate(readings: reading(75, resetAt: 9000), snapshot: restored,
+                                        now: 3000, codexAccountKey: "b")
+        let reset = detector.evaluate(readings: reading(0, resetAt: 27000), snapshot: climbed.snapshot,
+                                      now: 9001, codexAccountKey: "b")
+        XCTAssertEqual(reset.events.map { $0.previousPercent }, [75])
+    }
+
     func testHighThenResetFires() {
         // High usage, then the window rolls over: reset_at jumps to a new period and usage empties.
         let (_, baseline) = detector.evaluate(readings: reading(90, resetAt: 5000), snapshot: .init(), now: 1000)

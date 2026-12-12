@@ -104,7 +104,7 @@ final class ServerManager: ObservableObject {
     func resumeHealthCheckLoop() {
         guard isHealthCheckPaused else { return }
         isHealthCheckPaused = false
-        guard status == .running, healthCheckTask == nil, let ownership = healthCheckOwnership else {
+        guard healthCheckTask == nil, let ownership = healthCheckOwnership else {
             return
         }
         startHealthCheckLoop(ownership: ownership)
@@ -333,6 +333,7 @@ final class ServerManager: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self, !self.isHealthCheckPaused else { break }
                 let healthy = await APIClient.shared.checkServerHealth()
+                guard !Task.isCancelled, !self.isHealthCheckPaused else { break }
                 if healthy {
                     self.status = .running
                 } else {

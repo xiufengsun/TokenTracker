@@ -371,6 +371,7 @@
   "settings.menubar.iconStyle.clawd": "Clawd",
   "settings.menubar.iconStyle.cat": "ネコ",
   "settings.menubar.iconStyle.pet": "マイペット",
+  "settings.menubar.iconStyle.none": "アイコンなし",
   "settings.menubar.iconStyle.static": "静的",
   "pet.menubar.title": "メニューバーで走らせる",
   "pet.menubar.hint": "ペットがメニューバーアイコンの代わりになり、AIツールがトークンを消費している間は全力疾走します。",

@@ -661,7 +661,7 @@ class DashboardViewModel: ObservableObject {
         isMenuBarSummaryLoading = true
         if checkHealth {
             serverOnline = await APIClient.shared.checkServerHealth()
-            guard serverOnline else {
+            guard serverOnline, !isBackgroundRefreshPaused else {
                 isMenuBarSummaryLoading = false
                 isLoading = false
                 await finishDataLoad()
@@ -836,10 +836,12 @@ class DashboardViewModel: ObservableObject {
     ) async {
         needsFullRefreshOnPopoverOpen = true
         serverOnline = await APIClient.shared.checkServerHealth()
-        guard serverOnline,
+        guard serverOnline, !isBackgroundRefreshPaused,
               !pendingFullRefreshAfterHiddenRefresh,
               !isPopoverVisible else { return }
-        if await WidgetSnapshotWriter.hasConfiguredWidgets() {
+        let hasWidgets = await WidgetSnapshotWriter.hasConfiguredWidgets()
+        guard !isBackgroundRefreshPaused else { return }
+        if hasWidgets {
             // Active desktop widgets are visible even while the popover is
             // closed. Preserve their complete snapshot refresh; the cheaper
             // summary-only path is for installations without configured
@@ -853,9 +855,10 @@ class DashboardViewModel: ObservableObject {
         // replayed after it finishes.
         pendingUsagePublications.removeAll()
         await loadMenuBarSummaries(summaries, checkHealth: false)
-        guard !pendingFullRefreshAfterHiddenRefresh,
+        guard !isBackgroundRefreshPaused, !pendingFullRefreshAfterHiddenRefresh,
               !isPopoverVisible else { return }
         await refreshUsageLimits()
+        guard !isBackgroundRefreshPaused else { return }
         await refreshSubscriptions()
     }
 
@@ -1159,7 +1162,8 @@ class DashboardViewModel: ObservableObject {
         let (events, updated) = resetDetector.evaluate(
             readings: limits.limitWindowReadings(),
             snapshot: snapshot,
-            now: Date().timeIntervalSince1970
+            now: Date().timeIntervalSince1970,
+            codexAccountKey: limits.codex.accountKey
         )
         WeeklyLimitResetDetector.saveSnapshot(updated)
         guard let first = events.first else { return }

@@ -7,6 +7,7 @@ enum MenuBarIconStyle: String, CaseIterable {
     case bot
     case pet
     case `static`
+    case none
 
     static let defaultsKey = "MenuBarIconStyle"
     /// Legacy bool key from the pre-0.81 "Animated icon" toggle.
@@ -77,7 +78,7 @@ enum MenuBarRunnerPace {
             case .syncing: return 1.0 / 24.0
             case .sprinting: return 1.0 / 24.0
             }
-        case .clawd, .static:
+        case .clawd, .static, .none:
             return 0.15
         }
     }

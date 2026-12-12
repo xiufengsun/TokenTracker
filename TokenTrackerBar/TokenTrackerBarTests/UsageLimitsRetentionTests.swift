@@ -260,6 +260,18 @@ final class UsageLimitsRetentionTests: XCTestCase {
         XCTAssertTrue(response.hasAnyProviderWithoutError)
     }
 
+    func testFailedCodexReadAfterAnAccountSwitchDoesNotRetainPreviousAccount() throws {
+        let current = try decodeResponse(overrides: [
+            "codex": ["configured": true, "account_key": "a"],
+        ])
+        let incoming = try decodeResponse(overrides: [
+            "codex": ["configured": true, "account_key": "b", "error": "offline"],
+        ])
+        let displayed = UsageLimitsResponse.displayRecord(current: current, incoming: incoming)
+        XCTAssertEqual(displayed.codex.accountKey, "b")
+        XCTAssertEqual(displayed.codex.error, "offline")
+    }
+
     // MARK: - displayRecord retention rule
 
     func testDisplayRecordAdoptsIncomingWhenNoCurrentRecord() throws {

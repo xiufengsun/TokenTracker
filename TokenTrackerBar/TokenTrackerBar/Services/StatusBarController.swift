@@ -775,6 +775,7 @@ final class StatusBarController: NSObject {
     }
 
     private func makeDisplayMenuBarImage(icon: NSImage?, textImage: NSImage, textWidth: CGFloat) -> NSImage {
+        if animator?.iconStyle == MenuBarIconStyle.none { return textImage }
         let iconTrailingPadding: CGFloat = 6
 
         // Respect the icon's own aspect ratio: Clawd frames are 22×22 but the
@@ -1536,6 +1537,7 @@ final class StatusBarController: NSObject {
         case .cat: return Strings.iconStyleCat
         case .pet: return Strings.iconStyleMyPet
         case .static: return Strings.iconStyleStatic
+        case .none: return Strings.iconStyleNone
         }
     }
 

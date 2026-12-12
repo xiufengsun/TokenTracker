@@ -36,6 +36,19 @@ afterEach(() => {
 });
 
 describe("WidgetsPage menu bar configurator", () => {
+  it.each([true, false])("keeps a click target in no-icon mode with showStats=%s", async (showStats) => {
+    const bridge = installNativeBridge({
+      showStats, menuBarIconStyle: "none",
+      menuBarItems: ["todayTokens", "todayCost"],
+    });
+    const { container } = render(<WidgetsPage />);
+    act(() => bridge.pushSettings());
+    const style = await screen.findByRole("combobox", { name: copy("settings.menubar.iconStyle") });
+    expect(style).toHaveTextContent(copy("settings.menubar.iconStyle.none"));
+    const icon = container.querySelector('img[src="/clawd/mini/idle-tight.svg"]');
+    expect(Boolean(icon)).toBe(!showStats);
+  });
+
   it("edits the two menu bar preview slots through NativeBridge", async () => {
     const user = userEvent.setup();
     const bridge = installNativeBridge({
