@@ -70,6 +70,13 @@ function getModelPricing(model: string, source = "") {
   if (lower.endsWith("-free")) return ZERO_PRICING;
   if (lower.includes("cline-free/") || lower.includes("cline-pass/"))
     return ZERO_PRICING;
+  // Antigravity bridge alias is strictly source-scoped so openrouter/other
+  // gpt-oss-120b rows stay unpriced unless an explicit key matches.
+  if (
+    source.toLowerCase() === "antigravity" &&
+    /^(?:gemini-)?gpt-oss-120b/.test(lower.trim())
+  )
+    return PUBLIC_MODEL_PRICING["antigravity-gpt-oss-120b"];
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
   if (gpt62) {
     const known =
@@ -128,7 +135,7 @@ function getModelPricing(model: string, source = "") {
   const gemini4 = lower
     .trim()
     .match(
-      /(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:minimal|low|medium|high|xhigh))?$/,
+      /(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/,
     );
   if (gemini4) return PUBLIC_MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (
