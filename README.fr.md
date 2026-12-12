@@ -319,7 +319,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 | **Analyse locale** | ✅ | ✅ | ✅ |
 | **Applications de bureau natives** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **Widgets de bureau** | ✅ 4 widgets | ❌ | ❌ |
-| **Suivi des limites d'utilisation** | ✅ 18 fournisseurs | Limité (blocs Claude) | Plusieurs fournisseurs |
+| **Suivi des limites d'utilisation** | ✅ 19 fournisseurs | Limité (blocs Claude) | Plusieurs fournisseurs |
 | **Analyses dans le terminal** | CLI simple (`status`, `--json`) | Rapports CLI complets | TUI et CLI interactives |
 | **Export JSON** | ✅ | ✅ | ✅ |
 | **Classement public** | Facultatif (sur inscription) | ❌ | Facultatif (`submit`) |

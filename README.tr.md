@@ -319,7 +319,7 @@ Aracınız eksik mi? [Bir konu açın](https://github.com/xiufengsun/TokenTracke
 | **Yerel analiz** | ✅ | ✅ | ✅ |
 | **Yerel masaüstü uygulamaları** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **Masaüstü bileşenleri** | ✅ 4 bileşen | ❌ | ❌ |
-| **Hız limiti takibi** | ✅ 18 sağlayıcı | Sınırlı (Claude blokları) | Birden fazla sağlayıcı |
+| **Hız limiti takibi** | ✅ 19 sağlayıcı | Sınırlı (Claude blokları) | Birden fazla sağlayıcı |
 | **Terminal analitiği** | Temel CLI (`status`, `--json`) | Güçlü CLI raporlama | Etkileşimli TUI ve CLI |
 | **JSON dışa aktarma** | ✅ | ✅ | ✅ |
 | **Herkese açık liderlik tablosu** | İsteğe bağlı (katılım onaylı) | ❌ | İsteğe bağlı (`submit`) |
