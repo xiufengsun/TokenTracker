@@ -55,7 +55,7 @@ function normalizeAntigravityModel(model) {
   if (/^claude-(sonnet|opus|haiku)-4\.\d+/.test(lower)) {
     return lower.replace(/^claude-(sonnet|opus|haiku)-4\.(\d+)/, "claude-$1-4-$2");
   }
-  if (lower.startsWith("gpt-oss-120b") && !lower.endsWith("-free")) return "antigravity-gpt-oss-120b";
+  if (/^gpt-oss-120b(?:-(?:control|tiered))?$/.test(lower)) return "antigravity-gpt-oss-120b";
 
   return lower;
 }

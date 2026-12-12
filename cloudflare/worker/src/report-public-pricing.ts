@@ -23,6 +23,10 @@ for (const model of [
   "claude-haiku-5.5",
   "gpt-5.3-codex-spark",
   "gpt-6.1-terra",
+  "gpt-6.2-astra-healthcare",
+  "gpt-6.2-sol-healthcare",
+  "grok-4.7-latest",
+  "qwen4-max-preview",
   "gpt-6-luna",
   "gemini-3.5-flash",
   "gemini-3.8-flash",
@@ -74,7 +78,7 @@ function getModelPricing(model: string, source = "") {
   // gpt-oss-120b rows stay unpriced unless an explicit key matches.
   if (
     source.toLowerCase() === "antigravity" &&
-    /^(?:gemini-)?gpt-oss-120b/.test(lower.trim())
+    /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())
   )
     return PUBLIC_MODEL_PRICING["antigravity-gpt-oss-120b"];
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);

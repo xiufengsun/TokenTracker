@@ -573,7 +573,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("cline-free/") || lower.includes("cline-pass/")) return ZERO_PRICING;
   // Antigravity bridge alias is strictly source-scoped so openrouter/other
   // gpt-oss-120b rows stay unpriced unless an explicit key matches.
-  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b/.test(lower.trim())) {
+  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())) {
     return MODEL_PRICING["antigravity-gpt-oss-120b"];
   }
   // Do not guess prices for unannounced GPT-6.2 SKUs or dated snapshots.

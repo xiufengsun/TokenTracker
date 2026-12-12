@@ -959,7 +959,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       assert.deepEqual(norm(localPricing(model, { source: "antigravity" })), zero, `local ${model} stays zero`);
       assert.equal(getModelPricingInfo(model, { source: "antigravity" }).status, "free", `local ${model} status is free`);
     }
-    for (const model of ["gpt-oss-120b-batch", "gemini-gpt-oss-120b-batch"]) {
+    for (const model of ["gpt-oss-120b-batch", "gemini-gpt-oss-120b-batch", "gpt-oss-120b-unknown", "gpt-oss-120b-control-control"]) {
       assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), zero, `${name}: ${model} stays unpriced`);
       assert.equal(getModelPricingInfo(model, { source: "antigravity" }).status, "unpriced", `local ${model} stays unpriced`);
     }
@@ -1153,6 +1153,9 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     "gpt-oss-120b-batch",
     "gemini-gpt-oss-120b-batch",
     "gpt-oss-120b-flex",
+    "gpt-oss-120b-unknown",
+    "gpt-oss-120b-control-control",
+    "gemini-gpt-oss-120b-tiered-control",
     "gemini-4-neon-free",
     "gemini-4-neon-control-free",
     "gemini-3.8-flash-free",
