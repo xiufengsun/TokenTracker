@@ -8,6 +8,23 @@ const { test } = require("node:test");
 
 const repoRoot = path.resolve(__dirname, "..");
 
+// The Vite plugin creates the entire local API, even for a pet request.
+// Switching the backend in a developer's home would reset their Cloud session.
+function isolateHome(t, sandbox) {
+  t.mock.method(os, "homedir", () => sandbox);
+  const keys = ["HOME", "USERPROFILE", "TOKENTRACKER_SESSION_MIGRATION", "TOKENTRACKER_PETS_DIR", "TOKENTRACKER_CODEX_PETS_DIR", "TOKENTRACKER_CODEX_ASAR"];
+  const saved = keys.map(key => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.HOME = sandbox;
+  process.env.USERPROFILE = sandbox;
+  delete process.env.TOKENTRACKER_SESSION_MIGRATION;
+}
+
 async function request(middleware, pathname, { method = "GET" } = {}) {
   const req = Readable.from([]);
   req.method = method;
@@ -38,8 +55,9 @@ async function request(middleware, pathname, { method = "GET" } = {}) {
   return { ...result, nextCalled };
 }
 
-test("Vite dev server handles the current repo pet API instead of an installed CLI", async () => {
+test("Vite dev server handles the current repo pet API instead of an installed CLI", async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-vite-pet-api-"));
+  isolateHome(t, sandbox);
   process.env.TOKENTRACKER_PETS_DIR = path.join(sandbox, "pets");
   process.env.TOKENTRACKER_CODEX_PETS_DIR = path.join(sandbox, "codex-pets");
   process.env.TOKENTRACKER_CODEX_ASAR = path.join(sandbox, "no-such-app.asar");
@@ -51,6 +69,7 @@ test("Vite dev server handles the current repo pet API instead of an installed C
     let middleware;
     plugin.configureServer({ middlewares: { use(value) { middleware = value; } } });
 
+    assert.equal(process.env.TOKENTRACKER_SESSION_MIGRATION, "1");
     const auth = await request(middleware, "/api/local-auth");
     assert.equal(auth.nextCalled, false);
     assert.equal(auth.statusCode, 200);
@@ -66,18 +85,14 @@ test("Vite dev server handles the current repo pet API instead of an installed C
     assert.equal(upload.statusCode, 401);
     assert.equal(JSON.parse(upload.body).error, "Unauthorized");
   } finally {
-    delete process.env.TOKENTRACKER_PETS_DIR;
-    delete process.env.TOKENTRACKER_CODEX_PETS_DIR;
-    delete process.env.TOKENTRACKER_CODEX_ASAR;
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });
 
-test("Vite dev server handles current repo session analytics instead of an installed CLI", async () => {
+test("Vite dev server handles current repo session analytics instead of an installed CLI", async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-vite-session-api-"));
-  const previousHome = process.env.HOME;
+  isolateHome(t, sandbox);
   const previousFetch = global.fetch;
-  process.env.HOME = sandbox;
   global.fetch = async () => new Response(JSON.stringify({ error: "stale local CLI" }), {
     status: 404,
     headers: { "content-type": "application/json" },
@@ -111,8 +126,6 @@ test("Vite dev server handles current repo session analytics instead of an insta
     assert.equal(browserPayload.returned_count, browserPayload.sessions.length);
   } finally {
     global.fetch = previousFetch;
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });

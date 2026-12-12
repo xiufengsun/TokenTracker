@@ -26,6 +26,8 @@
   "login.password_hint": "Mindestens {{min}} Zeichen.",
   "login.submit.sign_in": "Per E-Mail anmelden",
   "login.submit.sign_up": "Konto erstellen",
+  "auth.reconnect.pending": "Verbinde erneut…",
+  "auth.reconnect.retry": "Verbindung erneut versuchen",
   "auth.callback.processing": "Verarbeitung läuft…",
   "auth.callback.success": "Erfolgreich angemeldet",
   "auth.callback.redirecting": "Weiterleitung zu TokenTracker…",

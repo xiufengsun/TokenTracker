@@ -40,6 +40,8 @@
   "reset_password.error.missing_token": "재설정 토큰이 없습니다. 새 재설정 링크를 요청하세요.",
   "reset_password.success": "비밀번호가 업데이트되었습니다. 새 비밀번호로 로그인할 수 있습니다.",
   "reset_password.success_cta": "로그인으로 돌아가기",
+  "auth.reconnect.pending": "다시 연결 중…",
+  "auth.reconnect.retry": "연결 다시 시도",
   "auth.callback.processing": "처리 중…",
   "auth.callback.success": "로그인 성공",
   "auth.callback.redirecting": "TokenTracker로 돌아가는 중…",

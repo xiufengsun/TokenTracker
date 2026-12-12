@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   allowInsforgeSessionRestore,
   getInsforgeConfigurationError,
@@ -16,7 +16,8 @@ import { getPublicVisibility, invalidateAccountResponseCache } from "../lib/api"
 import { clearLocalApiAuthToken } from "../lib/local-api-auth";
 import { copy } from "../lib/copy";
 import { getNativeOAuthBridge, isNativeApp, isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "../lib/native-bridge.js";
-import { restoreInsforgeUser } from "../lib/insforge-session-recovery.mjs";
+import { isTemporarySessionFailure, restoreInsforgeUser } from "../lib/insforge-session-recovery.mjs";
+import { isLocalDashboardHost } from "../lib/host-mode.mjs";
 import { clearCloudPromptBackendState, cloudPromptOwnerFromToken } from "../lib/cloud-prompt-policy.js";
 
 const InsforgeAuthContext = createContext(null);
@@ -81,12 +82,20 @@ export function InsforgeAuthProvider({ children }) {
   const [client, setClient] = useState(null);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [reconnecting, setReconnecting] = useState(false);
+  const recovery = useRef(null);
+  const retryRestore = useCallback(() => recovery.current?.retry(), []);
+  const finishRestore = useCallback(() => {
+    recovery.current?.stop();
+    setReconnecting(false);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
     const changed = () => {
       setUser(null);
       setClient(null);
-      setLoading(false);
+      finishRestore();
       invalidateAccountResponseCache();
       clearCloudDeviceSession();
       clearLocalApiAuthToken();
@@ -94,7 +103,7 @@ export function InsforgeAuthProvider({ children }) {
     };
     window.addEventListener(INSFORGE_INSTANCE_CHANGED_EVENT, changed);
     return () => window.removeEventListener(INSFORGE_INSTANCE_CHANGED_EVENT, changed);
-  }, []);
+  }, [finishRestore]);
 
   useEffect(() => {
     invalidateAccountResponseCache();
@@ -118,46 +127,58 @@ export function InsforgeAuthProvider({ children }) {
       return;
     }
     let active = true;
-    setLoading(true);
-    (async () => {
-      try {
-        const { data, error } = await restoreInsforgeUser(client.auth, { isActive: () => active });
-        if (!active) return;
-        if (error) {
-          setUser(null);
-          return;
-        }
-        setUser(data?.user ?? null);
-      } catch {
-        if (active) setUser(null);
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
+    let pending = false;
+    let failures = 0;
+    let timer;
+    const local = isLocalDashboardHost();
+    const isActive = () => active && isCurrentInsforgeClient(client);
+    const stop = () => {
       active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retry);
+      if (recovery.current?.stop === stop) recovery.current = null;
     };
-  }, [client]);
+    async function retry() {
+      if (!isActive() || pending) return;
+      window.clearTimeout(timer);
+      pending = true;
+      let result;
+      try {
+        result = await restoreInsforgeUser(client.auth, { isActive });
+      } catch (error) {
+        result = { error };
+      } finally {
+        pending = false;
+      }
+      if (!isActive()) return;
+      if (local && result?.error && isTemporarySessionFailure(result.error)) {
+        setReconnecting(true);
+        // Keep the existing session and local data. Never start an OAuth flow
+        // or issue parallel refreshes when the network comes back.
+        const delay = Math.min(30, 2 ** failures++) * 1000;
+        timer = window.setTimeout(retry, delay);
+        return;
+      }
+      setUser(result?.data?.user ?? null);
+      finishRestore();
+    }
+    setLoading(true);
+    recovery.current = { stop, retry };
+    if (local) window.addEventListener("online", retry);
+    void retry();
+    return stop;
+  }, [client, finishRestore]);
 
   const refreshUser = useCallback(async () => {
     if (!client || !isCurrentInsforgeClient(client)) return;
+    if (recovery.current) return retryRestore();
     try {
-      let { data, error } = await client.auth.getCurrentUser();
-      if (!error && !data?.user) {
-        await new Promise((r) => setTimeout(r, 150));
-        const again = await client.auth.getCurrentUser();
-        data = again.data;
-        error = again.error;
-      }
-      if (error) {
-        if (isCurrentInsforgeClient(client)) setUser(null);
-        return;
-      }
-      if (isCurrentInsforgeClient(client)) setUser(data?.user ?? null);
+      const { data, error } = await restoreInsforgeUser(client.auth, { isActive: () => isCurrentInsforgeClient(client) });
+      if (isCurrentInsforgeClient(client) && !isTemporarySessionFailure(error)) setUser(data?.user ?? null);
     } catch {
-      if (isCurrentInsforgeClient(client)) setUser(null);
+      // A transport failure cannot establish that the current session expired.
     }
-  }, [client]);
+  }, [client, retryRestore]);
 
   const signInWithOAuth = useCallback(
     async (provider, redirectToOverride) => {
@@ -209,10 +230,10 @@ export function InsforgeAuthProvider({ children }) {
       if (!client || !isCurrentInsforgeClient(client)) return { data: null, error: new Error(copy("instance.configuration.changed")) };
       const { data, error } = await client.auth.signInWithPassword(request);
       if (!isCurrentInsforgeClient(client)) return { data: null, error: new Error(copy("instance.configuration.changed")) };
-      if (data?.user) { allowInsforgeSessionRestore(); setUser(data.user); }
+      if (data?.user) { finishRestore(); allowInsforgeSessionRestore(); setUser(data.user); }
       return { data, error };
     },
-    [client],
+    [client, finishRestore],
   );
 
   const signUp = useCallback(
@@ -220,10 +241,10 @@ export function InsforgeAuthProvider({ children }) {
       if (!client || !isCurrentInsforgeClient(client)) return { data: null, error: new Error(copy("instance.configuration.changed")) };
       const { data, error } = await client.auth.signUp(request);
       if (!isCurrentInsforgeClient(client)) return { data: null, error: new Error(copy("instance.configuration.changed")) };
-      if (data?.user && data?.accessToken) { allowInsforgeSessionRestore(); setUser(data.user); }
+      if (data?.user && data?.accessToken) { finishRestore(); allowInsforgeSessionRestore(); setUser(data.user); }
       return { data, error };
     },
-    [client],
+    [client, finishRestore],
   );
 
   const sendResetPasswordEmail = useCallback(
@@ -257,6 +278,7 @@ export function InsforgeAuthProvider({ children }) {
 
   const signOut = useCallback(async () => {
     if (!client) return;
+    finishRestore();
     invalidateAccountResponseCache();
     await client.auth.signOut();
     clearCloudDeviceSession();
@@ -268,7 +290,7 @@ export function InsforgeAuthProvider({ children }) {
     window.dispatchEvent(new Event("tt.cloudSyncChanged"));
     clearLocalApiAuthToken();
     setUser(null);
-  }, [client]);
+  }, [client, finishRestore]);
 
   const getAccessToken = useCallback(async () => {
     if (!client || !isCurrentInsforgeClient(client)) return null;
@@ -350,6 +372,8 @@ export function InsforgeAuthProvider({ children }) {
       user,
       signedIn: Boolean(user),
       loading,
+      reconnecting,
+      retryRestore,
       displayName,
       refreshUser,
       refreshDisplayName,
@@ -367,6 +391,8 @@ export function InsforgeAuthProvider({ children }) {
     client,
     user,
     loading,
+    reconnecting,
+    retryRestore,
     displayName,
     refreshUser,
     refreshDisplayName,

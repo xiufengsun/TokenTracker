@@ -1198,6 +1198,9 @@ async function proxyToLocalCli(req, res) {
 }
 
 function localDataApiPlugin() {
+  // Match bin/tracker.js. A dev server must not flip an official Cloudflare
+  // session back to the legacy origin and reset its cookies and upload cursor.
+  process.env.TOKENTRACKER_SESSION_MIGRATION ??= "1";
   // Pet packages are implemented in the current checkout's local API. Do not
   // proxy these routes to :7680: a developer may have an older packaged app
   // running there, which would make the import UI silently disappear even

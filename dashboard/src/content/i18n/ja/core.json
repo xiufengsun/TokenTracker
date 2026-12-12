@@ -40,6 +40,8 @@
   "reset_password.error.missing_token": "リセットトークンがありません。新しいリセットリンクをリクエストしてください。",
   "reset_password.success": "パスワードが更新されました。新しいパスワードでログインできます。",
   "reset_password.success_cta": "ログインに戻る",
+  "auth.reconnect.pending": "再接続中…",
+  "auth.reconnect.retry": "接続を再試行",
   "auth.callback.processing": "処理中…",
   "auth.callback.success": "ログインに成功しました",
   "auth.callback.redirecting": "TokenTracker に戻っています…",

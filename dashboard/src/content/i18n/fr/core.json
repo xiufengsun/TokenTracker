@@ -53,6 +53,8 @@
   "reset_password.error.missing_token": "Jeton de réinitialisation manquant. Demandez un nouveau lien.",
   "reset_password.success": "Mot de passe mis à jour. Vous pouvez vous connecter avec le nouveau mot de passe.",
   "reset_password.success_cta": "Retour à la connexion",
+  "auth.reconnect.pending": "Reconnexion…",
+  "auth.reconnect.retry": "Réessayer la connexion",
   "auth.callback.processing": "Traitement…",
   "auth.callback.success": "Connexion réussie",
   "auth.callback.redirecting": "Retour à TokenTracker…",

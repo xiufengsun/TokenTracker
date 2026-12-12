@@ -2,6 +2,15 @@ const OAUTH_CALLBACK_SETTLE_MS = 150;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export function isTemporarySessionFailure(error) {
+  if (!error) return false;
+  const status = Number(error.statusCode ?? error.status);
+  if (status === 401 || status === 403) return false;
+  return status === 0 || status === 408 || status === 429 || status >= 500 ||
+    error instanceof TypeError || error.name === "TimeoutError" ||
+    ["NETWORK_ERROR", "REQUEST_TIMEOUT", "auth_network", "auth_timeout"].includes(error.code);
+}
+
 function canRecoverSession(error) {
   if (!error) return true;
   const status = Number(error.statusCode ?? error.status);
@@ -38,7 +47,10 @@ export async function restoreInsforgeUser(auth, options = {}) {
   if (!isActive()) return current;
   if (typeof auth.refreshSession !== "function") return current;
   const refreshed = await auth.refreshSession();
-  if (refreshed?.error) return current;
+  // The current-user check can be empty or unauthorized while the actual
+  // refresh fails on the network. Keep the latter error for startup retry.
+  if (refreshed?.error) return refreshed;
+  if (!isActive()) return current;
 
   return auth.getCurrentUser();
 }

@@ -53,6 +53,8 @@
   "reset_password.error.missing_token": "缺少重設令牌。請重新請求重設連結。",
   "reset_password.success": "密碼已更新。你現在可以使用新密碼登入。",
   "reset_password.success_cta": "返回登入",
+  "auth.reconnect.pending": "正在重新連線…",
+  "auth.reconnect.retry": "重試連線",
   "auth.callback.processing": "處理中…",
   "auth.callback.success": "登入成功",
   "auth.callback.redirecting": "正在返回 TokenTracker…",

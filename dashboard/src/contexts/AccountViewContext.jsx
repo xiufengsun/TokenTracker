@@ -136,7 +136,8 @@ export function AccountViewProvider({ children }) {
   // when cloud is the *likely* resolved scope; a local-only user (no cloud
   // sync, signed out) must still get instant local data.
   const expectCloud = authEnabled && (!localHost || (cloudSyncOn && cloudUsageReady && scopeOverride !== "local"));
-  const resolving = authLoading && expectCloud;
+  // Local usage remains available while waiting for a network connection.
+  const resolving = authLoading && expectCloud && !auth?.reconnecting;
 
   const updateScopeOverride = React.useCallback((next) => {
     setScopeOverride(next);

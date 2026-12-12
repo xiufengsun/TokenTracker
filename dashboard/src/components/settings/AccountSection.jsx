@@ -18,6 +18,15 @@ function StandaloneAccountSection() {
 
 function AccountProfileSection({ settings }) {
   if (!settings.enabled) return null;
+  if (settings.loading) {
+    return (
+      <SectionCard title={copy("settings.section.account")}>
+        <p role="status" className="py-3 text-sm text-oai-gray-500">
+          {copy(settings.reconnecting ? "auth.reconnect.pending" : "auth.callback.processing")}
+        </p>
+      </SectionCard>
+    );
+  }
   if (!settings.signedIn) { return <SignedOutAccountSection />; }
 
   return (

@@ -582,6 +582,8 @@ settings.account.githubUrlHint,ui,SettingsPage,SettingsPage,github_url_hint,"Sho
 settings.account.githubUrlPlaceholder,ui,SettingsPage,SettingsPage,github_url_placeholder,"username or https://github.com/username",,active
 settings.account.githubUrlInvalid,ui,SettingsPage,SettingsPage,github_url_invalid,"Use a GitHub username or https://github.com/username URL.",,active
 leaderboard.github.aria,ui,LeaderboardPage,LeaderboardPage,github_aria,"Open GitHub profile",,active
+auth.reconnect.pending,ui,*,InsforgeUserHeaderControls,connection_pending,"Reconnecting…",,active
+auth.reconnect.retry,ui,*,InsforgeUserHeaderControls,retry_connection,"Retry connection",,active
 auth.callback.processing,ui,*,NativeAuthCallbackPage,processing,"Processing…",,active
 auth.callback.success,ui,*,NativeAuthCallbackPage,success,"Signed in successfully",,active
 auth.callback.redirecting,ui,*,NativeAuthCallbackPage,redirecting,"Returning to TokenTracker…",,active
