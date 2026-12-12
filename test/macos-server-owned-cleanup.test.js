@@ -44,6 +44,18 @@ test("macOS embedded startup leaves an unrelated listener alive", { skip: proces
   // the real CLI's identity-filtered port handling has separate integration tests.
   const embeddedNode = path.join(resources, "node");
   fs.copyFileSync(process.execPath, embeddedNode);
+  // Shared-library Node builds (such as Homebrew's node on macOS) link
+  // @rpath/libnode.*.dylib with LC_RPATH including @loader_path. Symlink any
+  // sibling libnode dylibs beside the copied fixture binary so spawning it
+  // from the temp bundle does not abort in dyld.
+  const nodeLibDir = path.resolve(path.dirname(fs.realpathSync(process.execPath)), "..", "lib");
+  if (fs.existsSync(nodeLibDir)) {
+    for (const entry of fs.readdirSync(nodeLibDir)) {
+      if (/^libnode(?:\.\d+)*\.dylib$/.test(entry)) {
+        fs.symlinkSync(path.join(nodeLibDir, entry), path.join(resources, entry));
+      }
+    }
+  }
   fs.writeFileSync(path.join(resources, "tokentracker/bin/tracker.js"), "");
   const verifierDirectory = path.join(resources, "tokentracker/src/commands");
   fs.mkdirSync(verifierDirectory, { recursive: true });
@@ -108,9 +120,14 @@ test("macOS embedded startup leaves an unrelated listener alive", { skip: proces
     const candidate = spawn(embeddedNode, [entry, "serve", "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
     t.after(() => candidate.kill("SIGKILL"));
     const candidatePort = await new Promise((resolve, reject) => {
+      let stderr = "";
+      candidate.stderr.on("data", data => { stderr += data; });
       const timer = setTimeout(() => reject(new Error("candidate did not start")), 10_000);
       candidate.once("error", error => { clearTimeout(timer); reject(error); });
-      candidate.once("exit", code => { clearTimeout(timer); reject(new Error(`candidate exited: ${code}`)); });
+      candidate.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error(`candidate exited (${code ?? signal}): ${stderr}`));
+      });
       candidate.stdout.once("data", data => { clearTimeout(timer); resolve(Number(String(data).trim())); });
     });
     const command = spawnSync("/bin/ps", ["-ww", "-p", String(candidate.pid), "-o", "command="], { encoding: "utf8", timeout: 5000 });
