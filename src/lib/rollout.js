@@ -1297,9 +1297,15 @@ async function parseClaudeIncremental({
           publicRepoResolver,
           projectState,
         });
-        projectRef = projectContext?.projectRef || null;
-        projectKey = projectContext?.projectKey || null;
-        nextProjectFileContext = buildProjectFileContext(projectContext);
+        if (projectContext?.configError) {
+          // Inconclusive lookup: keep the last verified attribution and mark
+          // the cached context retryable (#1242).
+          nextProjectFileContext = buildProjectFileContext(projectContext);
+        } else {
+          projectRef = projectContext?.projectRef || null;
+          projectKey = projectContext?.projectKey || null;
+          nextProjectFileContext = buildProjectFileContext(projectContext);
+        }
       } else {
         projectRef = null;
         projectKey = null;
@@ -5034,6 +5040,10 @@ async function resolveProjectMetaForPath(startDir, cache) {
 
 function addProjectFileContext(contexts, projectContext) {
   if (!Array.isArray(contexts) || !projectContext || typeof projectContext !== "object") return;
+  if (projectContext.configError) {
+    contexts.push(projectContext);
+    return;
+  }
   const configPath =
     typeof projectContext.configPath === "string" && projectContext.configPath
       ? projectContext.configPath
@@ -5061,6 +5071,10 @@ function buildProjectFileContext(projectContexts, checkedAtMs = Date.now()) {
       configSize: Number.isFinite(context.configSize) ? context.configSize : null,
     });
   }
+  if (contexts.some((context) => context?.configError)) {
+    // Inconclusive lookup: never fresh, so the next sync retries.
+    return { retry: true };
+  }
   if (configs.length === 0) return { absent: true, checkedAtMs };
   if (configs.length > 1) return { configs };
   const [config] = configs;
@@ -5080,6 +5094,7 @@ async function isProjectFileContextFresh(projectFileContext, options = {}) {
     options.freshnessCache && typeof options.freshnessCache === "object"
       ? options.freshnessCache
       : null;
+  if (projectFileContext.retry === true) return false;
   if (projectFileContext.absent === true) {
     const checkedAtMs = Number(projectFileContext.checkedAtMs);
     return Number.isFinite(checkedAtMs) && checkedAtMs > 0 && nowMs - checkedAtMs < absentTtlMs;
@@ -5257,7 +5272,14 @@ async function resolveProjectContextForPath({
     cache: publicRepoCache,
   });
   if (projectMeta.configError && meta?.status !== "public_verified") {
-    return { configError: projectMeta.configError };
+    // Keep the config fingerprint so cached contexts stay retryable instead
+    // of being stored as "confirmed absent" (#1242).
+    return {
+      configError: projectMeta.configError,
+      configPath: projectMeta.configPath || null,
+      configMtimeMs: projectMeta.configMtimeMs ?? null,
+      configSize: projectMeta.configSize ?? null,
+    };
   }
   const repoRootHash = projectMeta.repoRoot ? hashRepoRoot(projectMeta.repoRoot) : null;
   const normalized = {
@@ -5327,6 +5349,17 @@ async function resolveClaudeFileCwd(filePath) {
   return null;
 }
 
+async function readGitPointerFile(gitPath) {
+  const handle = await fs.open(gitPath, "r");
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
 async function resolveGitConfigPath(rootDir, onError = () => null) {
   const gitPath = path.join(rootDir, ".git");
   const st = await fs.stat(gitPath).catch(onError);
@@ -5337,7 +5370,10 @@ async function resolveGitConfigPath(rootDir, onError = () => null) {
     return cfg && cfg.isFile() ? configPath : null;
   }
   if (st.isFile()) {
-    const content = await fs.readFile(gitPath, "utf8").catch(onError);
+    // Read through the opened handle and re-check the type on that handle, so
+    // the content comes from the same file that was checked (CodeQL
+    // js/file-system-race).
+    const content = await readGitPointerFile(gitPath).catch(onError);
     const match = content?.match(/gitdir:\s*(.+)/i);
     if (!match) return null;
     let gitDir = match[1].trim();
@@ -7002,8 +7038,15 @@ async function parseQoderDbIncremental({
           publicRepoResolver,
           projectState,
         });
-        projectKey = context?.projectKey || null;
-        projectRef = context?.projectRef || null;
+        if (context?.configError && previous) {
+          // Inconclusive lookup: keep the row's previous project attribution
+          // instead of retracting its project contribution (#1242).
+          projectKey = previous.projectKey || null;
+          projectRef = previous.projectRef || null;
+        } else {
+          projectKey = context?.projectKey || null;
+          projectRef = context?.projectRef || null;
+        }
       }
     }
 
@@ -7152,26 +7195,69 @@ function probePathAccess(p, statSync = fssync.statSync) {
   }
 }
 
-function resolveQoderWslProjectsDir(providerDir, env, deps) {
-  if (!wsl.shouldProbeWsl(env)) return null;
+// Returns { projects, incomplete, code }:
+// - projects: the WSL projects dir to use, or null to fall back to native.
+// - incomplete: WSL discovery failed or the WSL install could not be read, so
+//   the caller must treat the scan as partial instead of a native snapshot.
+function resolveQoderWslProjectsDir(providerDir, env, deps, nativeProjects) {
+  if (!wsl.shouldProbeWsl(env)) return { projects: null };
   const discoverWslHome = deps.discoverWslHome || wsl.discoverWslHome;
-  let unreadableHome = null;
-  const wslRoot = discoverWslHome(providerDir, {
-    ...deps, env,
-    existsSync(candidate) {
-      const probe = probePathAccess(candidate, deps.statSync);
-      if (probe.unreadable) unreadableHome = candidate;
-      return probe.exists;
-    },
-  });
-  if (!wslRoot) return null;
-  const projects = path.join(wslRoot, "projects");
-  // Keep the WSL root on either access failure so listing can report a partial scan.
-  if (wslRoot === unreadableHome) return projects;
-  return probePathAccess(projects, deps.statSync).exists ? projects : null;
+  const unreadableHomes = [];
+  let wslRoot = null;
+  let discoveryError = null;
+  try {
+    // strict: a failed distro enumeration or whoami (e.g. EACCES) throws
+    // instead of looking like "no WSL install" (#1242).
+    wslRoot = discoverWslHome(providerDir, {
+      ...deps, env, strict: true,
+      existsSync(candidate) {
+        const probe = probePathAccess(candidate, deps.statSync);
+        // An unreadable alias (\\wsl$) must not hide the readable alternate
+        // spelling (\\wsl.localhost) of the same distro home.
+        if (probe.unreadable) {
+          unreadableHomes.push({ candidate, code: probe.code });
+          return false;
+        }
+        return probe.exists;
+      },
+    });
+  } catch (e) {
+    discoveryError = e;
+  }
+  const mode = wsl.getWslMode(env);
+  const nativeAllowed = wsl.shouldProbeNative(env);
+  const nativeProbe = nativeAllowed ? probePathAccess(nativeProjects, deps.statSync) : { exists: false };
+  const preferNative = mode === "native-first" && nativeProbe.exists;
+
+  if (discoveryError) {
+    if (preferNative) return { projects: null };
+    return { projects: null, incomplete: true, code: discoveryError?.code || null };
+  }
+  if (wslRoot) {
+    if (preferNative) return { projects: null };
+    const projects = path.join(wslRoot, "projects");
+    const probe = probePathAccess(projects, deps.statSync);
+    if (!probe.exists) return { projects: null };
+    return probe.unreadable ? { projects, incomplete: true, code: probe.code } : { projects };
+  }
+  if (unreadableHomes.length > 0) {
+    if (preferNative) return { projects: null };
+    const { candidate, code } = unreadableHomes[0];
+    return { projects: path.join(candidate, "projects"), incomplete: true, code };
+  }
+  return { projects: null };
 }
 
-function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {} } = {}) {
+function applyQoderWslResolution(providerDir, { home, env, deps, unreadable }) {
+  const nativeProjects = path.join(home, providerDir, "projects");
+  const resolved = resolveQoderWslProjectsDir(providerDir, env, deps, nativeProjects);
+  if (resolved.incomplete && Array.isArray(unreadable)) {
+    unreadable.push({ path: resolved.projects || nativeProjects, code: resolved.code || null });
+  }
+  return resolved.projects || nativeProjects;
+}
+
+function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {}, unreadable = null } = {}) {
   const override = typeof env.QODER_PROJECTS_DIR === "string" && env.QODER_PROJECTS_DIR.trim()
     ? path.resolve(env.QODER_PROJECTS_DIR.trim())
     : null;
@@ -7180,13 +7266,12 @@ function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platf
   // projects dir is always ~/.qoder regardless of QODER_HOME.
   // On Windows also probe WSL distro home (same pattern as other providers).
   if (platform === "win32" && !env.QODER_PROJECTS_DIR) {
-    const projects = resolveQoderWslProjectsDir(".qoder", env, deps);
-    if (projects) return projects;
+    return applyQoderWslResolution(".qoder", { home, env, deps, unreadable });
   }
   return path.join(home, ".qoder", "projects");
 }
 
-function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {} } = {}) {
+function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {}, unreadable = null } = {}) {
   const override = typeof env.QODER_CN_PROJECTS_DIR === "string" && env.QODER_CN_PROJECTS_DIR.trim()
     ? path.resolve(env.QODER_CN_PROJECTS_DIR.trim())
     : null;
@@ -7198,8 +7283,7 @@ function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, pla
   // so new-version CN JSONL usage was silently never parsed (and on
   // international-only installs would have double-counted under qoder-cn).
   if (platform === "win32" && !env.QODER_CN_PROJECTS_DIR) {
-    const projects = resolveQoderWslProjectsDir(".qoder-cn", env, deps);
-    if (projects) return projects;
+    return applyQoderWslResolution(".qoder-cn", { home, env, deps, unreadable });
   }
   return path.join(home, ".qoder-cn", "projects");
 }
@@ -7772,7 +7856,12 @@ async function parseQoderNewIncremental({
   // each project's status, and an unreadable .git/config reads as "blocked",
   // which schedules a purge of that project's rows. A partial scan keeps the
   // previously recorded project attribution, so it must not publish that.
-  if (projectState && !snapshotIncomplete) {
+  // Project status changes recorded during this scan are conclusive: an
+  // unreadable .git/config returns configError before recordProjectMeta, and
+  // marks the scan partial. So publish them even when transcripts were
+  // unreadable; otherwise a stale purge_pending from an earlier sync would
+  // still erase a project that this scan verified (#1242).
+  if (projectState) {
     projectState.updatedAt = updatedAt;
     cursors.projectHourly = projectState;
   }
@@ -17089,6 +17178,11 @@ async function parseDroidIncremental({
             projectState,
           })
         : null;
+      if (projectContext?.configError && projectSessionTotals[sessionId]) {
+        // Inconclusive lookup: keep the previous project baseline and retry
+        // later, otherwise recovery would re-add the whole cumulative (#1242).
+        continue;
+      }
       const projectRef = projectContext?.projectRef || null;
       const projectKey = projectContext?.projectKey || null;
       const projectFileContext = buildProjectFileContext(projectContext);
