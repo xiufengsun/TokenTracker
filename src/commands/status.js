@@ -124,7 +124,7 @@ const {
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
 } = require("../lib/antigravity-discovery");
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
@@ -745,16 +745,17 @@ async function cmdStatus(argv = []) {
     const wslT3Home = discoverWslHome(".t3");
     if (wslT3Home) extraT3Parents.push(path.join(wslT3Home, T3_ANTIGRAVITY_REL));
   }
-  const antigravityHost = await discoverT3AntigravityBrainDirs({
+  const antigravityHost = await discoverAntigravityHostBrainDirs({
     home,
     env: process.env,
     parents: extraT3Parents,
   });
   const antigravityHostLines = formatAntigravityHostStatus(antigravityHost.reports);
+  const antigravityHostNotes = [];
   for (const line of antigravityHostLines) {
-    if (line.startsWith("T3: ")) antigravityActive.push(line);
+    if (line.startsWith("T3: ") || line.startsWith("Orca: ")) antigravityActive.push(line);
+    else antigravityHostNotes.push(line);
   }
-  const antigravityHostNotes = antigravityHostLines.filter((line) => !line.startsWith("T3: "));
   const antigravityInstalled = antigravityActive.length > 0;
 
   // Codex CLI (passive sessions scan). Mirrors the sync resolution exactly
