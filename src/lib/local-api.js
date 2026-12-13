@@ -1621,15 +1621,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const accountViewFailures = new Map();
   const accountViewInFlight = new Map();
   let accountUploadState = readAccountUploadState();
-  // Serializes config.json read-modify-write transactions across the proxy and
-  // instance save endpoints: overlapping saves both read the old config and
-  // the later write silently reverts the other's change.
-  let configWriteChain = null;
-  const withConfigLock = (task) => {
-    configWriteChain = (configWriteChain || Promise.resolve()).then(task, task);
-    return configWriteChain;
-  };
+  // First-run init, device login and sync may also publish settings while
+  // this listener is already accepting dashboard changes.
+  const { withJsonFileLock } = require("./fs");
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const withConfigLock = (task) => withJsonFileLock(runtimeConfigPath, task);
   const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
   const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
 

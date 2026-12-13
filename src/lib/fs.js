@@ -413,9 +413,9 @@ async function openLock(
   }
 }
 
-async function updateJsonLocked(
+async function withJsonFileLock(
   filePath,
-  update,
+  task,
   { timeoutMs = 30_000, retryMs = 10 } = {},
 ) {
   const lockPath = `${filePath}.lock`;
@@ -431,15 +431,21 @@ async function updateJsonLocked(
   }
 
   try {
+    return await task();
+  } finally {
+    await lock.release();
+  }
+}
+
+async function updateJsonLocked(filePath, update, options) {
+  return withJsonFileLock(filePath, async () => {
     const current = (await readJson(filePath)) || {};
     const next = await update(current);
     if (next == null) return current;
     await writeJson(filePath, next);
     await chmod600IfPossible(filePath);
     return next;
-  } finally {
-    await lock.release();
-  }
+  }, options);
 }
 
 module.exports = {
@@ -452,4 +458,5 @@ module.exports = {
   openLock,
   inspectLock,
   updateJsonLocked,
+  withJsonFileLock,
 };
