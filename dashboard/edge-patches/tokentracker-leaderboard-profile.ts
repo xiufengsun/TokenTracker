@@ -201,6 +201,11 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // Official GPT-6.3 Astra Standard short-context USD/MTok, verified 2026-12-13:
   // https://developers.openai.com/api/docs/models/gpt-6.3-astra and
   // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
+  // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna,
+  // Standard short-context USD/MTok, verified 2026-12-13:
+  // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  "gpt-6.1-terra-healthcare": { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
+  "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
   "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   // Official GPT-6.2 Standard short-context USD/MTok, verified 2026-11-18:
@@ -531,6 +536,19 @@ function getModelPricing(model: string, source = "") {
   if (gpt62) {
     const known = /^(astra-law|astra-healthcare|sol-healthcare|astra|sol)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt62[1] || "");
     return known ? MODEL_PRICING[`gpt-6.2-${known[1]}`] : ZERO_PRICING;
+  }
+  // Official GPT-6.1 Terra / GPT-6 Luna Healthcare configurations. Same strict
+  // alias set as GPT-6.2/6.3 Healthcare. Must precede the broad
+  // includes("gpt-6.1-terra") matcher so unknown Healthcare suffixes (-pro,
+  // -preview, -latest, dated snapshots) do not inherit the base Terra rate.
+  const terraLunaHealthcare = lower
+    .trim()
+    .match(/(?:^|[^a-z0-9])(gpt-6[.-]1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
+  if (terraLunaHealthcare) {
+    const suffix = terraLunaHealthcare[2];
+    const known = suffix === "" || /^-(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
+    if (!known) return ZERO_PRICING;
+    return MODEL_PRICING[terraLunaHealthcare[1].includes("luna") ? "gpt-6-luna-healthcare" : "gpt-6.1-terra-healthcare"];
   }
   // Fable 5.2 before the broad fable matcher, or claude-fable-5-2 bills at the
   // Fable 5 $10/$50 rate. Fast before 5.2 (the "fable-5.2" needle is a prefix

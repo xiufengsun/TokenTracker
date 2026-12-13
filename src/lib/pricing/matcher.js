@@ -581,6 +581,25 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     return value ? { hit: true, source: "curated:gpt-6.2", value }
       : { hit: false, source: "miss", value: null };
   }
+  // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna
+  // (OpenAI changelog Dec 11, 2026) have confirmed rates including cache write.
+  // Same strict alias set as GPT-6.2/6.3 Healthcare: provider prefixes plus
+  // published reasoning-effort / -fast decorations. Unknown SKUs (-pro,
+  // -preview, -latest, dated snapshots) must not inherit a rate. Exact curated
+  // hits above remain authoritative; Batch/Flex delivery SKUs already returned.
+  const terraLunaHealthcare = (dotForm || lower)
+    .trim()
+    .match(/(?:^|[^a-z0-9])(gpt-6\.1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
+  if (terraLunaHealthcare) {
+    if (lower.includes("cline-free/") || lower.includes("cline-pass/")) {
+      return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+    }
+    const suffix = terraLunaHealthcare[2];
+    const known = suffix === "" || /^-(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
+    const value = known && curated.exact?.[terraLunaHealthcare[1]];
+    return value ? { hit: true, source: "curated:healthcare", value }
+      : { hit: false, source: "miss", value: null };
+  }
   const curatedDotContainedExact = lookupContainedExactCaseInsensitive(curated.exact, dotForm);
   if (curatedDotContainedExact) {
     return { hit: true, source: "curated:exact-dot", value: curatedDotContainedExact };
