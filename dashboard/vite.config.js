@@ -8,7 +8,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import os from "node:os";
 import { copyRegistryPlugin } from "./scripts/copy-registry-plugin.mjs";
-import { addLeaderboardPreloads, leaderboardModules } from "./scripts/leaderboard-preload.mjs";
+import { addLeaderboardPreloads, leaderboardModules, profileDocument } from "./scripts/leaderboard-preload.mjs";
 import { glassShaderSources } from "./scripts/glass-shader-sources.mjs";
 import { validateInsforgeBuildEnv } from "./src/lib/insforge-deployment-config.mjs";
 
@@ -382,6 +382,7 @@ function routeSeoPagesPlugin() {
   let basePath;
   let distDir;
   let modules = [];
+  let profileModules = [];
   return {
     name: "tokentracker-route-seo-pages",
     apply: "build",
@@ -391,6 +392,7 @@ function routeSeoPagesPlugin() {
     },
     generateBundle(_options, bundle) {
       modules = leaderboardModules(bundle, basePath);
+      profileModules = leaderboardModules(bundle, basePath, "LeaderboardProfilePage");
     },
     closeBundle() {
       const indexPath = path.join(distDir, "index.html");
@@ -401,6 +403,9 @@ function routeSeoPagesPlugin() {
         console.warn("[tokentracker] route SEO: dist/index.html not found, skipping.", error.message);
         return;
       }
+      // A single static shell for /u/:id. No identifier or response is
+      // embedded here. The existing client still resolves access per visit.
+      fs.writeFileSync(path.join(distDir, "profile.html"), profileDocument(base, profileModules), "utf8");
       for (const route of ROUTE_SEO_PAGES) {
         let html = base;
         const title = escapeHtml(route.title);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { addLeaderboardPreloads, leaderboardModules } from "../../scripts/leaderboard-preload.mjs";
+import { addLeaderboardPreloads, leaderboardModules, profileDocument } from "../../scripts/leaderboard-preload.mjs";
+import { routes } from "../../vercel.json";
 
 function chunk(fileName, options = {}) {
   return { type: "chunk", fileName, imports: [], isEntry: false, ...options };
@@ -29,6 +30,34 @@ describe("public leaderboard module hints", () => {
     expect(leaderboardModules({}, "/")).toEqual([]);
     const merged = { ...bundle, [board]: { ...bundle[board], isEntry: true } };
     expect(leaderboardModules(merged, "/")).toEqual([]);
+  });
+  it("starts only the profile's static imports on a shared page", () => {
+    const profile = "assets/LeaderboardProfilePage-build2.js";
+    const graph = { ...bundle, [profile]: chunk(profile, {
+      facadeModuleId: "/dashboard/src/pages/LeaderboardProfilePage.jsx",
+      imports: [vendor],
+      dynamicImports: [board],
+    }) };
+    expect(leaderboardModules(graph, "/", "LeaderboardProfilePage")).toEqual([profile, vendor]);
+    expect(leaderboardModules(graph, "/")).toEqual([board, shared, vendor]);
+    expect(leaderboardModules(bundle, "/", "LeaderboardProfilePage")).toEqual([]);
+  });
+  it("keeps landing badges in the no-script fallback and preserves the app root", () => {
+    const fallback = '<main class="aeo-seed-content" aria-label="summary"><img src="badge.png"></main>';
+    const root = '<div id="root"></div>';
+    const doc = profileDocument("<head></head><body>" + fallback + root + "</body>", [vendor]);
+    expect(doc).toContain("<noscript>" + fallback + "</noscript>" + root);
+    expect(doc).toContain('rel="modulepreload" crossorigin href="/' + vendor + '"');
+    expect(profileDocument("<head></head>" + root, [])).toBe("<head></head>" + root);
+  });
+  it("routes only shared IDs to the static document, before the SPA fallback", () => {
+    const route = routes.find(item => item.dest === "/profile.html");
+    expect(routes.indexOf(route)).toBeLessThan(routes.findIndex(item => item.dest === "/index.html"));
+    const match = new RegExp(route.src);
+    for (const path of ["/u/token_User-12", "/u/01234567-89ab-4cde-abcd-0123456789ab/"])
+      expect(match.test(path)).toBe(true);
+    for (const path of ["/", "/u/", "/u/a/b", "/u/a.js", "/assets/u/a", "/leaderboard", "/share/abc", "/auth/callback"])
+      expect(match.test(path)).toBe(false);
   });
   it("preserves the title, entry script and existing preloads", () => {
     const page = '<head><title>Board</title><link rel="modulepreload" href="/' + vendor + '">' +

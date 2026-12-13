@@ -114,7 +114,9 @@ function cachedAccountJsonGet(url: URL, accessToken: string, request: () => Prom
     } catch (error) {
       assertBackendInstance(instanceBase, anonEpoch);
       const status = Number((error as any)?.status) || 0;
-      if (status === 401 || status === 403) {
+      // A membership denial also invalidates earlier report permissions.
+      // Drop cached data and pending fills, keeping the login session intact.
+      if (status === 401 || status === 402 || status === 403) {
         invalidateAccountResponseCache();
         throw error;
       }

@@ -479,7 +479,11 @@ export function ProfileContent({ data, currency, rate, onClose, variant = "modal
   // leaderboard user_id matches the signed-in InsForge auth user id.
   const auth = useInsforgeAuth();
   const isOwnProfile = Boolean(auth?.user?.id && user?.user_id && auth.user.id === user.user_id);
-  const profileUrl = user?.user_id ? `https://www.tokentracker.cc/u/${user.user_id}` : null;
+  const profilePath = user?.user_id ? `/u/${encodeURIComponent(user.user_id)}` : null;
+  const profileUrl = profilePath ? `https://www.tokentracker.cc${profilePath}` : null;
+  // The full view continues the current report. The reusable profile URL
+  // and README badge still point to the canonical lifetime profile.
+  const periodQuery = period?.kind === "week" || period?.kind === "month" ? `?period=${period.kind}` : "";
   const badgeSnippet = user?.user_id
     ? `[![My AI coding usage](${getInsforgeRemoteUrl()}/functions/tokentracker-embed-svg?user_id=${user.user_id}&theme=dark)](${profileUrl}?ref=readme)`
     : null;
@@ -642,7 +646,7 @@ export function ProfileContent({ data, currency, rate, onClose, variant = "modal
             {onClose &&
               (isNativeApp() ? (
                 <a
-                  href={profileUrl}
+                  href={profileUrl + periodQuery}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={onClose}
@@ -653,7 +657,7 @@ export function ProfileContent({ data, currency, rate, onClose, variant = "modal
                 </a>
               ) : (
                 <Link
-                  to={`/u/${user.user_id}`}
+                  to={profilePath + periodQuery}
                   onClick={onClose}
                   className="group inline-flex items-center gap-1 text-xs font-medium text-oai-gray-700 hover:text-oai-gray-950 dark:text-oai-gray-300 dark:hover:text-oai-white transition-colors"
                 >
