@@ -13,6 +13,7 @@ const crypto = require("node:crypto");
 const { ensureDir, writeJson, chmod600IfPossible } = require("./fs");
 const { physicalJsonlRecords } = require("./jsonl-lines");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
+const { findAntigravityProtoFields, extractAntigravityGenInfo, antigravityGenerationIdentity } = require("./antigravity-usage");
 const wsl = require("./wsl-probe");
 const { resolveInstallPaths } = require("./install-resolver");
 const { expandHome } = require("./scan-roots");
@@ -23215,7 +23216,7 @@ async function listAntigravitySessionFilesWithStatus(brainDir, knownFiles = null
   const dbDir = path.join(path.dirname(brainDir), "conversations");
   const [transcripts, databases] = await Promise.all([
     list(brainDir, (filePath) => antigravityPathWithin(filePath, brainDir)),
-    list(dbDir, () => false),
+    list(dbDir, (filePath) => antigravityPathWithin(filePath, dbDir)),
   ]);
   const sessionIds = new Set(
     databases.filter((entry) => entry.isFile() && entry.name.endsWith(".db"))
@@ -23283,8 +23284,43 @@ const ANTIGRAVITY_CURSOR_VERSION = 2;
 // Bump when extractAntigravityGenInfo starts reading records it used to
 // discard. Kept apart from the cursor version: a cursor-version mismatch routes
 // to the legacy migration, which treats the cursor as having no per-file ledger.
-const ANTIGRAVITY_EXTRACTOR_REVISION = 2;
+const ANTIGRAVITY_EXTRACTOR_REVISION = 3;
 const ANTIGRAVITY_MAX_CONTRIBUTIONS = 4096;
+
+function antigravityPlannerSteps(buffer) {
+  const steps = new Set();
+  if (!Buffer.isBuffer(buffer)) return steps;
+  for (const line of buffer.toString("utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const event = JSON.parse(trimmed);
+      if (event?.type === "PLANNER_RESPONSE" && Number.isFinite(event.step_index) &&
+          event.created_at && toUtcHalfHourStart(event.created_at)) steps.add(event.step_index);
+    } catch {
+      // A truncated final line is the cursor boundary, not the end of the file.
+      // Only a complete line that fails to parse ends the readable prefix.
+      if (line.endsWith("\n") || line.endsWith("\r")) break;
+    }
+  }
+  return steps;
+}
+
+// True when an append now covers a generation the previous pass billed from the
+// sibling database. A new planner step that was never supplemented stays incremental.
+function antigravityCoverageChanged(buffer, previous, dbPath) {
+  const supplemented = new Set(Array.isArray(previous?.supplementedSteps) ? previous.supplementedSteps : []);
+  if (!Buffer.isBuffer(buffer) || !previous || !(Number(previous.size) >= 0) || !dbPath || supplemented.size === 0) {
+    return false;
+  }
+  const before = antigravityPlannerSteps(buffer.subarray(0, Number(previous.size)));
+  // The appended planner step sits past the stored cursor, so the whole readable
+  // prefix is compared, not only the lines the previous pass billed.
+  for (const step of antigravityPlannerSteps(buffer)) {
+    if (!before.has(step) && supplemented.has(step)) return true;
+  }
+  return false;
+}
 
 function hashAntigravityTranscript(buffer) {
   if (!Buffer.isBuffer(buffer)) return null;
@@ -23303,6 +23339,7 @@ function antigravityTranscriptPrefixMatches(buffer, previous) {
 }
 
 async function findAntigravityTranscript(filePath) {
+  if (filePath.endsWith(".db")) return null;
   const candidates = [filePath];
   if (resolveAntigravityDbPath(filePath) && path.basename(filePath) === "transcript.jsonl") {
     candidates.push(path.join(path.dirname(filePath), "transcript_full.jsonl"));
@@ -23463,19 +23500,24 @@ function resetAntigravityBucketsForRebuild({
   }
 }
 
-async function parseAntigravityIncremental({
-  sessionFiles,
-  cursors,
-  queuePath,
-  projectQueuePath,
-  onProgress,
-  source,
-  publicRepoResolver,
-  // Source-wide rebuilds may retract sessions absent from sessionFiles. Only
-  // permit that when discovery explicitly completed; direct parser callers
-  // retain the historical complete-inventory default for compatibility.
-  inventoryComplete = true,
-}) {
+async function parseAntigravityIncremental(options) {
+  return parseAntigravityIncrementalPass(options);
+}
+
+async function parseAntigravityIncrementalPass(options, rebuildSource = false) {
+  const {
+    sessionFiles,
+    cursors,
+    queuePath,
+    projectQueuePath,
+    onProgress,
+    source,
+    publicRepoResolver,
+    // Source-wide rebuilds may retract sessions absent from sessionFiles. Only
+    // permit that when discovery explicitly completed; direct parser callers
+    // retain the historical complete-inventory default for compatibility.
+    inventoryComplete = true,
+  } = options;
   await ensureDir(path.dirname(queuePath));
   let filesProcessed = 0;
   let eventsAggregated = 0;
@@ -23529,9 +23571,30 @@ async function parseAntigravityIncremental({
       .map((entry) => (typeof entry === "string" ? entry : entry?.path))
       .filter(Boolean),
   );
+  // A CLI cascade can gain (or lose) a brain transcript after its native db
+  // was already synced. Move the ledger to the discovered representation so
+  // reconciliation retracts its old contribution instead of billing it twice.
+  const aliasesByDb = new Map();
+  for (const previousPath of Object.keys(fileCursors)) {
+    if (liveFilePaths.has(previousPath)) continue;
+    const db = resolveAntigravityDbPath(previousPath);
+    if (!db) continue;
+    if (!aliasesByDb.has(db)) aliasesByDb.set(db, []);
+    aliasesByDb.get(db).push(previousPath);
+  }
+  for (const filePath of liveFilePaths) {
+    if (fileCursors[filePath]) continue;
+    const dbPath = resolveAntigravityDbPath(filePath);
+    if (!dbPath) continue;
+    const aliases = aliasesByDb.get(dbPath) || [];
+    if (aliases.length === 1) {
+      fileCursors[filePath] = fileCursors[aliases[0]];
+      delete fileCursors[aliases[0]];
+    }
+  }
   const incompleteContributionPaths = new Set();
   const deferredIncompletePaths = new Set();
-  let needsFullRebuild = false;
+  let needsFullRebuild = rebuildSource;
   for (const [filePath, prev] of Object.entries(fileCursors)) {
     if (!resolveAntigravityDbPath(filePath) || !prev) {
       continue;
@@ -23572,17 +23635,17 @@ async function parseAntigravityIncremental({
         if (needsFullRebuild) break;
         continue;
       }
-      const prev = cursors.files[filePath];
+      const prev = fileCursors[filePath];
       const transcript = await findAntigravityTranscript(filePath);
       const st = transcript?.stat;
       const dbPath = resolveAntigravityDbPath(filePath);
       const dbIdentity = await statAntigravityDatabase(dbPath);
       const sameInode = prev.inode === (st?.ino || 0);
-      const bytes = await readAntigravityTranscriptBytes(transcript);
+      const transcriptBytes = await readAntigravityTranscriptBytes(transcript);
       const transcriptCanAppend =
         sameInode &&
-        antigravityTranscriptPrefixMatches(bytes, prev) &&
-        (!prev.hasNativeSteps || bytes.length === prev.size);
+        antigravityTranscriptPrefixMatches(transcriptBytes, prev) &&
+        (!prev.hasNativeSteps || transcriptBytes.length === prev.size);
       const sameSource =
         !fileSourceByPath.has(filePath) ||
         (prev.source == null ? defaultSource : prev.source) === fileSourceByPath.get(filePath);
@@ -23599,7 +23662,17 @@ async function parseAntigravityIncremental({
         });
         projectChanged = antigravityProjectAssignmentChanged(prev, projectContext);
       }
-      if (!transcriptCanAppend || !sameDb || staleExtractor || !sameSource || projectChanged) {
+      const coverageChanged =
+        transcriptCanAppend &&
+        antigravityCoverageChanged(transcriptBytes, prev, dbPath);
+      if (
+        !transcriptCanAppend ||
+        !sameDb ||
+        staleExtractor ||
+        !sameSource ||
+        projectChanged ||
+        coverageChanged
+      ) {
         if (!inventoryComplete) {
           deferredIncompletePaths.add(filePath);
         } else {
@@ -23681,7 +23754,11 @@ async function parseAntigravityIncremental({
     // cannot be mistaken for an append. A cursor without this hash is treated
     // conservatively and gets one reconciliation pass.
     const transcriptReadRequired =
-      !sameTranscriptStats || !currentVersion || !prev?.transcriptHash || needsFullRebuild;
+      !sameTranscriptStats || !currentVersion || !prev?.transcriptHash || needsFullRebuild ||
+      // Coverage can only be compared against the bytes. A cursor that billed
+      // uncovered generations must be read again so a later planner step retracts
+      // that supplement instead of being merged on top of it.
+      Boolean(prev?.supplementedSteps);
     if (transcriptReadRequired) {
       transcriptBytes = await readStableAntigravityTranscript(filePath, transcript);
       transcriptHash = hashAntigravityTranscript(transcriptBytes);
@@ -23810,11 +23887,19 @@ async function parseAntigravityIncremental({
         staleExtractor ||
         !sameSource ||
         projectChanged ||
-        (!sameTranscriptContent && (prev.hasNativeSteps || !transcriptCanAppend)));
+        (!sameTranscriptContent && (prev.hasNativeSteps || !transcriptCanAppend)) ||
+        // A pure append can turn a previously supplemented generation into a
+        // transcript PLANNER_RESPONSE. The cursor stores no per-step identity,
+        // so the whole ledger is reconciled instead of merging the step twice.
+        (transcriptCanAppend && antigravityCoverageChanged(transcriptBytes, prev, dbPath)));
+
+    // The database can change after preflight. A capped ledger cannot safely
+    // subtract its own history, even if reconciliation was only selected here.
     if (needsReconcile && prev.contributionsComplete === false) {
-      // A session can change after the capped-ledger preflight. Retry with a
-      // fresh inventory before replacing totals we cannot fully subtract.
-      continue;
+      if (!inventoryComplete) continue;
+      // No queues or cursors have been published. Discard this pass's private
+      // work and rebuild the whole source once; that pass cannot reconcile.
+      return parseAntigravityIncrementalPass(options, true);
     }
 
     // Reconciliation reparses the complete transcript. Even when stat metadata
@@ -23876,6 +23961,7 @@ async function parseAntigravityIncremental({
         filePath,
         ...(transcriptBytes ? { rawBuffer: transcriptBytes } : {}),
         lastLine: 0,
+        supplementUncovered: true,
         baselineLine: needsFullRebuild ? 0 : baselineLine,
         watermarkLine: Number(prev?.lastLine || 0),
         initialUsageSource: prev?.usageSource,
@@ -23905,6 +23991,8 @@ async function parseAntigravityIncremental({
         filePath,
         ...(transcriptBytes ? { rawBuffer: transcriptBytes } : {}),
         lastLine,
+        // Even a zero-line cursor may already hold billed native supplements.
+        supplementUncovered: !prev || !sameDb || !canResume,
         baselineLine,
         initialContextTokens,
         initialPrevContext,
@@ -23920,6 +24008,12 @@ async function parseAntigravityIncremental({
         projectKey,
       });
 
+      // An unchanged-db resume skips the supplemental pass but keeps its billed
+      // contributions. Keep their step identities too, until a full walk
+      // recomputes which generations are still absent from the transcript.
+      if (canResume && sameDb && Array.isArray(prev?.supplementedSteps)) {
+        result.supplementedSteps = prev.supplementedSteps;
+      }
       const mergedContributions = { ...(prev?.contributions || {}) };
       for (const [cKey, cVal] of Object.entries(result.contributions || {})) {
         if (!mergedContributions[cKey]) {
@@ -23931,6 +24025,11 @@ async function parseAntigravityIncremental({
       result.contributions = mergedContributions;
     }
 
+    // A rebuild must be atomic. A database-only cascade cannot fall back to
+    // an estimate if another session changed during the preflight pass.
+    if (needsFullRebuild && dbIdentity.dbExists && !result.dbReadOk) {
+      throw new Error("Cannot rebuild Antigravity usage while SQLite is unavailable");
+    }
     if (result.deferred && prev) {
       if (needsFullRebuild && !hourlyStateBeforeReconcile) {
         throw new Error(`Cannot rebuild Antigravity transcript while SQLite is unavailable: ${filePath}`);
@@ -24004,8 +24103,13 @@ async function parseAntigravityIncremental({
       usageSource: result.usageSource,
       hasNativeSteps: result.hasNativeSteps,
       dbReadOk: result.dbReadOk !== false,
+      // Only a cursor that supplemented uncovered generations needs its transcript
+      // reread on an unchanged stat. Drop the marker once the transcript catches up.
+      ...(result.supplementedSteps ? { supplementedSteps: result.supplementedSteps } : {}),
       contributions: contributionState.contributions,
-      contributionsComplete: contributionState.complete,
+      // Merging new deltas does not recover entries discarded by an earlier cap.
+      contributionsComplete: contributionState.complete &&
+        (needsFullRebuild || needsReconcile || isLegacy || prev?.contributionsComplete !== false),
       updatedAt: new Date().toISOString(),
     };
 
@@ -24039,169 +24143,9 @@ async function parseAntigravityIncremental({
   return { filesProcessed, eventsAggregated, bucketsQueued, projectBucketsQueued };
 }
 
-function decodeAntigravityVarint(buf, offset) {
-  if (!Buffer.isBuffer(buf) || !Number.isSafeInteger(offset) || offset < 0) {
-    throw new RangeError("invalid Antigravity protobuf offset");
-  }
-  const start = offset;
-  let res = 0;
-  for (let count = 0; count < 10; count++) {
-    if (offset >= buf.length) throw new RangeError("truncated Antigravity protobuf varint");
-    const b = buf[offset++];
-    // 64 bits is nine 7-bit groups plus one bit of a tenth byte.
-    if (count === 9 && b > 1) throw new RangeError("Antigravity protobuf varint exceeds 64 bits");
-    res += (b & 0x7f) * 2 ** (count * 7);
-    if (!(b & 0x80)) {
-      if (Number.isSafeInteger(res)) return [res, offset];
-      // Antigravity writes 2^64 - 1 in fields the extractor never reads. The
-      // float sum has already lost precision, so re-read the bytes exactly.
-      let exact = 0n;
-      for (let i = start; i < offset; i++) {
-        exact |= BigInt(buf[i] & 0x7f) << BigInt((i - start) * 7);
-      }
-      return [exact, offset];
-    }
-  }
-  throw new RangeError("overlong Antigravity protobuf varint");
-}
-
-function findAntigravityProtoFields(buf) {
-  if (!Buffer.isBuffer(buf)) throw new RangeError("invalid Antigravity protobuf payload");
-  const fields = [];
-  let offset = 0;
-  while (offset < buf.length) {
-    const [tag, next] = decodeAntigravityVarint(buf, offset);
-    if (typeof tag !== "number") throw new RangeError("unsafe Antigravity protobuf field tag");
-    offset = next;
-    const fieldNum = Math.floor(tag / 8);
-    const wireType = tag & 7;
-    if (fieldNum <= 0) throw new RangeError("invalid Antigravity protobuf field number");
-    if (wireType === 0) {
-      // May be a BigInt; token reads use Number.isSafeInteger, so it is never billed.
-      const [val, vNext] = decodeAntigravityVarint(buf, offset);
-      offset = vNext;
-      fields.push({ num: fieldNum, val });
-    } else if (wireType === 2) {
-      const [len, lNext] = decodeAntigravityVarint(buf, offset);
-      offset = lNext;
-      if (len > buf.length - offset) {
-        throw new RangeError("truncated Antigravity protobuf field");
-      }
-      fields.push({ num: fieldNum, val: buf.subarray(offset, offset + len) });
-      offset += len;
-    } else if (wireType === 1) {
-      if (buf.length - offset < 8) throw new RangeError("truncated Antigravity protobuf field");
-      offset += 8;
-    } else if (wireType === 5) {
-      if (buf.length - offset < 4) throw new RangeError("truncated Antigravity protobuf field");
-      offset += 4;
-    } else {
-      throw new RangeError("unsupported Antigravity protobuf wire type");
-    }
-  }
-  return fields;
-}
-
-function extractAntigravityGenInfo(buf) {
-  try {
-    const root = findAntigravityProtoFields(buf);
-    const f1 = root.find((f) => f.num === 1)?.val;
-    if (!f1) return null;
-
-    const inner = findAntigravityProtoFields(f1);
-    let model = null;
-    const f19 = inner.find((f) => f.num === 19)?.val;
-    if (f19) model = Buffer.from(f19).toString("utf8").trim();
-
-    let contextTokens = 0;
-    const f9 = inner.find((f) => f.num === 9)?.val;
-    if (f9) {
-      const f10 = findAntigravityProtoFields(f9).find((f) => f.num === 10)?.val;
-      if (f10) {
-        const tok = findAntigravityProtoFields(f10).find((f) => f.num === 1)?.val;
-        if (Number.isSafeInteger(tok)) contextTokens = tok;
-      }
-    }
-
-    let lastStepIndex = null;
-    for (const f of inner) {
-      if (f.num !== 20 || !f.val) continue;
-      const kv = findAntigravityProtoFields(f.val);
-      const k = kv.find((x) => x.num === 1)?.val;
-      const v = kv.find((x) => x.num === 2)?.val;
-      if (k && Buffer.from(k).toString("utf8") === "last_step_index" && v) {
-        const rawStepIndex = Buffer.from(v).toString("utf8").trim();
-        if (/^\d+$/.test(rawStepIndex)) {
-          const parsed = Number(rawStepIndex);
-          if (Number.isSafeInteger(parsed)) lastStepIndex = parsed;
-        }
-      }
-    }
-
-    let uncachedInput;
-    let cachedInput;
-    let outputTokens;
-    let textOutput;
-    let reasoningOutput;
-    let hasUsageMetadata = false;
-
-    const f4 = inner.find((f) => f.num === 4)?.val;
-    if (f4) {
-      // Antigravity internal usage message layout (Field 4):
-      // - f4.1: system / tool instruction prefix tokens (per-model fixed prefix)
-      // - f4.2: user / prompt tokens for this turn
-      // - f4.3: total output tokens checksum (f4.9 text + f4.10 reasoning)
-      // - f4.5: cached prompt tokens (cache read)
-      // - f4.9: text output tokens
-      // - f4.10: reasoning / thought tokens
-      const f4fields = findAntigravityProtoFields(f4);
-      const sTok = f4fields.find((f) => f.num === 1)?.val;
-      const pTok = f4fields.find((f) => f.num === 2)?.val;
-      const cTok = f4fields.find((f) => f.num === 5)?.val;
-      const oTok = f4fields.find((f) => f.num === 3)?.val;
-      const tTok = f4fields.find((f) => f.num === 9)?.val;
-      const rTok = f4fields.find((f) => f.num === 10)?.val;
-      if (
-        Number.isSafeInteger(sTok) ||
-        Number.isSafeInteger(pTok) ||
-        Number.isSafeInteger(cTok) ||
-        Number.isSafeInteger(oTok) ||
-        Number.isSafeInteger(tTok) ||
-        Number.isSafeInteger(rTok)
-      ) {
-        hasUsageMetadata = true;
-        const sysTokens = Number.isSafeInteger(sTok) ? sTok : 0;
-        const promptTokens = Number.isSafeInteger(pTok) ? pTok : 0;
-        uncachedInput = sysTokens + promptTokens;
-        cachedInput = Number.isSafeInteger(cTok) ? cTok : 0;
-        outputTokens = Number.isSafeInteger(oTok) ? oTok : 0;
-        textOutput = Number.isSafeInteger(tTok) ? tTok : 0;
-        reasoningOutput = Number.isSafeInteger(rTok) ? rTok : 0;
-      }
-    }
-
-    return {
-      model,
-      contextTokens,
-      lastStepIndex,
-      ...(hasUsageMetadata
-        ? {
-            uncachedInput,
-            cachedInput,
-            outputTokens,
-            textOutput,
-            reasoningOutput,
-            hasUsageMetadata: true,
-          }
-        : {}),
-    };
-  } catch (_error) {
-    return null;
-  }
-}
-
 function resolveAntigravityDbPath(transcriptPath) {
   if (!transcriptPath || typeof transcriptPath !== "string") return null;
+  if (/[/\\]conversations[/\\][^/\\]+\.db$/.test(transcriptPath)) return transcriptPath;
   const m = transcriptPath.match(/^(.*)[/\\]brain[/\\]([^/\\]+)[/\\]\.system_generated[/\\]logs[/\\]transcript.*\.jsonl$/);
   if (!m) return null;
   return path.join(m[1], "conversations", `${m[2]}.db`);
@@ -24231,7 +24175,7 @@ function extractAntigravityStepInfo(buffer, sessionId) {
     const origin = get(generation, 4)?.toString();
     if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin) &&
         origin.toLowerCase() !== sessionId.toLowerCase()) {
-      return { borrowed: true };
+      return { borrowed: true, generationIndex: get(generation, 3) ?? 0 };
     }
     const usage = findAntigravityProtoFields(get(fields, 9));
     const created = findAntigravityProtoFields(get(fields, 1));
@@ -24247,7 +24191,7 @@ function extractAntigravityStepInfo(buffer, sessionId) {
     );
     const bucketStart = millis > 0 ? toUtcHalfHourStart(millis) : null;
     return totals && bucketStart
-      ? { totals, bucketStart, generationIndex: reference ? (get(generation, 3) ?? 0) : null }
+      ? { totals, bucketStart, timestamp: new Date(millis).toISOString(), generationIndex: reference ? (get(generation, 3) ?? 0) : null }
       : null;
   } catch (_err) {
     return null;
@@ -24293,6 +24237,8 @@ function readAntigravityConversationDb(dbPath) {
     const generationsByStep = new Map();
     const generationsByIndex = new Map();
     const nativeSteps = new Map();
+    const generations = new Map();
+    const linkedGenerations = [];
     const sessionId = path.basename(dbPath, ".db");
     for (const r of queries.length ? read(queries.join(" UNION ALL ") + " ORDER BY kind,idx") : []) {
       if (!r.hex) continue;
@@ -24301,21 +24247,25 @@ function readAntigravityConversationDb(dbPath) {
         const step = extractAntigravityStepInfo(buf, sessionId);
         if (step) {
           const generation = generationsByIndex.get(step.generationIndex);
-          nativeSteps.set(r.idx, { ...step, model: generation?.model });
+          nativeSteps.set(r.idx, { ...step, model: generation?.model, generationIdentity: generation?.generationIdentity });
         }
         continue;
       }
       const info = extractAntigravityGenInfo(buf);
-      if (info?.model) generationsByIndex.set(r.idx, info);
-      if (
-        info &&
-        info.lastStepIndex != null &&
-        (info.hasUsageMetadata || info.contextTokens > 0)
-      ) {
-        generationsByStep.set(info.lastStepIndex + 1, info);
+      if (!info) continue;
+      info.generationIdentity = antigravityGenerationIdentity(info, r.idx);
+      generationsByIndex.set(r.idx, info);
+      if (!(info.hasUsageMetadata || info.contextTokens > 0)) continue;
+      if (info.hasUsageMetadata && !generations.has(info.generationIdentity)) {
+        generations.set(info.generationIdentity, info);
       }
+      if (info.lastStepIndex != null) linkedGenerations.push(info);
     }
-    return { generationsByStep, nativeSteps };
+    // A context-only alias can precede the reported counters in the database.
+    for (const info of linkedGenerations) {
+      generationsByStep.set(info.lastStepIndex + 1, generations.get(info.generationIdentity) || info);
+    }
+    return { generationsByStep, nativeSteps, generations };
   } catch (_) {
     return null;
   } finally {
@@ -24336,6 +24286,7 @@ async function parseAntigravityFile({
   initialModel,
   initialLastPlannerModel,
   initialUsageSource,
+  supplementUncovered = !(Number(lastLine) > 0),
   hourlyState,
   touchedBuckets,
   source,
@@ -24343,8 +24294,9 @@ async function parseAntigravityFile({
   projectTouchedBuckets,
   projectRef,
   projectKey,
+  onUsage,
 }) {
-  const raw = Buffer.isBuffer(rawBuffer)
+  const raw = filePath.endsWith(".db") ? "" : Buffer.isBuffer(rawBuffer)
     ? rawBuffer.toString("utf8")
     : await fs.readFile(filePath, "utf8").catch(() => null);
   if (raw === null) {
@@ -24392,7 +24344,7 @@ async function parseAntigravityFile({
     };
   }
   const sqliteCursor = initialUsageSource === "sqlite";
-  const hasSqliteMetadata = Boolean(stepMap?.size) || hasNativeSteps;
+  const hasSqliteMetadata = Boolean(stepMap?.size || database?.generations.size) || hasNativeSteps;
   const resumed =
     canResume &&
     (cachedTokens > 0 || cachedModel !== null) &&
@@ -24413,6 +24365,18 @@ async function parseAntigravityFile({
       typeof initialLastPlannerModel === "string" ? initialLastPlannerModel : cachedModel;
   }
   let lastCompletedLine = Math.min(Number.isFinite(lastLine) ? lastLine : 0, lines.length);
+  let supplementedSteps = null;
+  const seenGenerations = new Set();
+  // Reconstruct dedup state from the persisted transcript prefix on resumes.
+  for (let i = 0; i < scanStart; i++) {
+    try {
+      const event = JSON.parse(lines[i]);
+      const info = event.type === "PLANNER_RESPONSE" && stepMap?.get(event.step_index);
+      if (info?.hasUsageMetadata && (!event.status || event.status === "DONE") && event.created_at && toUtcHalfHourStart(event.created_at)) {
+        seenGenerations.add(info.generationIdentity);
+      }
+    } catch { /* same readable-prefix behavior as the parser */ }
+  }
 
   const addStep = (model, bucketStart, totals) => {
     const cKey = `${source}|${model}|${bucketStart}|${projectKey || ""}`;
@@ -24454,6 +24418,7 @@ async function parseAntigravityFile({
     const isPlanner = parsed.type === "PLANNER_RESPONSE";
     const nativeStep = isPlanner ? nativeSteps?.get(parsed.step_index) : null;
     if (nativeStep?.borrowed || (nativeStep && matchedNativeSteps.has(parsed.step_index))) {
+      if (nativeStep?.borrowed) seenGenerations.add(stepMap?.get(parsed.step_index)?.generationIdentity);
       lastCompletedLine = i + 1;
       continue;
     }
@@ -24461,6 +24426,16 @@ async function parseAntigravityFile({
       isPlanner && stepMap && Number.isFinite(parsed.step_index)
         ? stepMap.get(parsed.step_index)
         : null;
+    if (dbTurn?.hasUsageMetadata) {
+      const identity = dbTurn.generationIdentity;
+      if (seenGenerations.has(identity)) {
+        lastCompletedLine = i + 1;
+        continue;
+      }
+      // A malformed timestamp cannot consume a generation: a later alias
+      // or the native supplemental pass must still be able to account for it.
+      if ((!parsed.status || parsed.status === "DONE") && (nativeStep?.bucketStart || (parsed.created_at && toUtcHalfHourStart(parsed.created_at)))) seenGenerations.add(identity);
+    }
     const dbContextTokens = dbTurn && dbTurn.contextTokens > 0 ? dbTurn.contextTokens : 0;
     const recordedModel = isPlanner ? normalizeAntigravityTranscriptModel(
       nativeStep?.model || parsed.model || dbTurn?.model,
@@ -24489,7 +24464,7 @@ async function parseAntigravityFile({
       continue;
     }
 
-    const timestamp = parsed.created_at;
+    const timestamp = nativeStep?.timestamp || parsed.created_at;
     const bucketStart = nativeStep?.bucketStart || (timestamp ? toUtcHalfHourStart(timestamp) : null);
     if (!bucketStart) {
       contextTokens += eventContextTokens;
@@ -24500,6 +24475,7 @@ async function parseAntigravityFile({
     let model = currentModel || "antigravity-unknown";
     let delta = initTotals();
     let billedPlanner = false;
+    let reportedUsage = false;
 
     if (isPlanner && (!parsed.status || parsed.status === "DONE")) {
       const nativeTotals = nativeStep?.totals;
@@ -24507,10 +24483,14 @@ async function parseAntigravityFile({
         parsed.input_tokens, parsed.output_tokens, parsed.cache_read_tokens, parsed.cache_write_tokens,
         nativeTotals?.reasoning_output_tokens,
       );
+      reportedUsage = Boolean(reported || nativeTotals || dbTurn?.hasUsageMetadata);
       if (reported || nativeTotals) {
         delta = reported || nativeTotals;
         billedPlanner = true;
-        if (nativeStep) matchedNativeSteps.add(parsed.step_index);
+        if (nativeStep) {
+          matchedNativeSteps.add(parsed.step_index);
+          if (nativeStep.generationIdentity) seenGenerations.add(nativeStep.generationIdentity);
+        }
         contextTokens = dbContextTokens || delta.input_tokens + delta.cached_input_tokens;
       } else if (dbTurn?.hasUsageMetadata) {
         const uncached = dbTurn.uncachedInput || 0;
@@ -24525,9 +24505,10 @@ async function parseAntigravityFile({
 
         delta.input_tokens = uncached;
         delta.cached_input_tokens = cached;
+        delta.cache_creation_input_tokens = dbTurn.cacheWrite || 0;
         delta.output_tokens = output;
         delta.reasoning_output_tokens = reasoning;
-        delta.total_tokens = uncached + cached + output + reasoning;
+        delta.total_tokens = uncached + cached + delta.cache_creation_input_tokens + output + reasoning;
         delta.billable_total_tokens = delta.total_tokens;
         delta.conversation_count = 1;
         billedPlanner = delta.total_tokens > 0;
@@ -24570,6 +24551,12 @@ async function parseAntigravityFile({
     }
 
     addStep(model, bucketStart, delta);
+    if (typeof onUsage === "function") {
+      onUsage({
+        timestamp: timestamp && toUtcHalfHourStart(timestamp) ? timestamp : bucketStart,
+        model, ...delta, usage_precision: reportedUsage ? "reported" : "estimated",
+      });
+    }
     const isNewForCounter = watermarkLine > 0 ? i >= watermarkLine : true;
     if (isNewForCounter) {
       eventsAggregated += 1;
@@ -24584,14 +24571,45 @@ async function parseAntigravityFile({
     lastCompletedLine = i + 1;
   }
 
-  // Legacy cursors already counted older history without per-file totals.
-  // Only reconcile native-only history when the ledger owns that history.
+  // Only the new per-file ledger owns native-only history. Keep the
+  // pre-ledger baseline intact; a fork's parent steps must never be billed.
   if (baselineLine === 0 && lastLine === 0) {
     for (const [index, step] of nativeSteps || []) {
+      const identity = step.generationIdentity || stepMap.get(index)?.generationIdentity;
+      if (identity && seenGenerations.has(identity)) continue;
+      if (identity) seenGenerations.add(identity);
       if (!step.totals || matchedNativeSteps.has(index)) continue;
       const model = normalizeAntigravityTranscriptModel(step.model) || "antigravity-unknown";
       addStep(model, step.bucketStart, step.totals);
+      if (typeof onUsage === "function") {
+        onUsage({ timestamp: step.timestamp || step.bucketStart, model, ...step.totals, usage_precision: "reported" });
+      }
       if (watermarkLine === 0) eventsAggregated += 1;
+    }
+  }
+
+  // A transcript can lag the database. Attribute remaining generations once;
+  // remember linked steps so a later append retracts the old contribution.
+  if (baselineLine === 0 && supplementUncovered && database?.generations.size) {
+    const uncovered = new Map([...database.generations].filter(([id]) => !seenGenerations.has(id)));
+    const links = [...stepMap].filter(([, info]) => uncovered.has(info.generationIdentity)).map(([step]) => step);
+    if (links.length) supplementedSteps = links;
+    if (uncovered.size) {
+      const native = await require("./antigravity-native").readAntigravityNativeSession(dbPath);
+      for (const event of native.events) {
+        const info = uncovered.get(event.generation_identity);
+        const timestamp = event.created_at;
+        const bucketStart = timestamp ? toUtcHalfHourStart(timestamp) : null;
+        if (!info || !bucketStart) continue;
+        const output = info.textOutput > 0 ? info.textOutput + info.reasoningOutput : info.outputTokens;
+        const delta = antigravityReportedTotals(info.uncachedInput, output, info.cachedInput,
+          info.cacheWrite, info.reasoningOutput);
+        if (!delta) continue;
+        const model = normalizeAntigravityTranscriptModel(info.model) || currentModel || "antigravity-unknown";
+        addStep(model, bucketStart, delta);
+        if (typeof onUsage === "function") onUsage({ timestamp, model, ...delta, usage_precision: "reported" });
+        eventsAggregated += 1;
+      }
     }
   }
 
@@ -24605,6 +24623,7 @@ async function parseAntigravityFile({
     usageSource: hasSqliteMetadata ? "sqlite" : "estimated",
     hasNativeSteps,
     dbReadOk: !dbPath || database !== null,
+    ...(supplementedSteps ? { supplementedSteps } : {}),
     contributions,
   };
 }
@@ -24613,8 +24632,10 @@ async function readAntigravityDefaultModel(filePath) {
   try {
     // filePath: …/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
     // Go up 5 levels to reach the variant root (e.g. …/antigravity-cli/)
-    let dir = filePath;
-    for (let i = 0; i < 5; i++) dir = path.dirname(dir);
+    let dir = filePath.endsWith(".db") ? path.dirname(path.dirname(filePath)) : filePath;
+    if (!filePath.endsWith(".db")) {
+      for (let i = 0; i < 5; i++) dir = path.dirname(dir);
+    }
     const raw = await fs.readFile(path.join(dir, "settings.json"), "utf8");
     const settings = JSON.parse(raw);
     if (settings.model && typeof settings.model === "string") {
@@ -27861,6 +27882,7 @@ module.exports = {
   ANTIGRAVITY_CURSOR_VERSION,
   ANTIGRAVITY_EXTRACTOR_REVISION,
   resolveAntigravityBrainDirs,
+  findAntigravityTranscript,
   listAntigravitySessionFiles,
   listAntigravityTranscripts,
   listAntigravityTranscriptsWithStatus,
@@ -27870,6 +27892,7 @@ module.exports = {
   resolveAntigravityDbPath,
   extractAntigravityGenInfo,
   readAntigravityConversationDb,
+  parseAntigravityFile,
 
   // Trae SOLO (ByteDance AI IDE)
   resolveTraePath,
