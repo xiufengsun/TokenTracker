@@ -1,56 +1,56 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chromium } from "playwright";
 
-const urlArg = process.argv[2] || process.env.DASHBOARD_URL;
-const url = urlArg || "http://localhost:5173/?screenshot=1";
+const url = process.argv[2] || process.env.DASHBOARD_URL || "http://localhost:5173/dashboard?mock=1";
+const browser = await chromium.launch(existsSync(chromium.executablePath()) ? {} : { channel: "chrome" });
 
-const browser = await chromium.launch();
-const context = await browser.newContext({
-  permissions: ["clipboard-read", "clipboard-write"],
-});
-
-await context.addInitScript(() => {
-  class ClipboardItemMock {
-    constructor(items) {
-      this.items = items;
-    }
-  }
-
-  Object.defineProperty(window, "ClipboardItem", {
-    value: ClipboardItemMock,
-    configurable: true,
-  });
-
-  Object.defineProperty(navigator, "clipboard", {
-    value: {
-      write: async () => {
-        window.__clipboardWrites = (window.__clipboardWrites || 0) + 1;
-        return Promise.resolve();
+try {
+  const context = await browser.newContext({ locale: "en-US" });
+  // Exercise the editor and PNG encoder without touching the system clipboard or sending a post.
+  await context.addInitScript(() => {
+    window.__posters = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async write([item]) {
+          const blob = await item.getType("image/png");
+          const bitmap = await createImageBitmap(blob);
+          window.__posters.push([bitmap.width, bitmap.height]);
+          bitmap.close();
+        },
       },
-      writeText: async () => Promise.resolve(),
-    },
-    configurable: true,
+    });
   });
-});
-
-const page = await context.newPage();
-let twitterIntentHit = false;
-
-await page.route("https://twitter.com/intent/tweet**", async (route) => {
-  twitterIntentHit = true;
-  await route.abort();
-});
-
-await page.goto(url, { waitUntil: "domcontentloaded" });
-await page.getByRole("button", { name: /share on x/i }).click();
-
-await page.waitForFunction(() => window.__clipboardWrites >= 1, {
-  timeout: 5000,
-});
-
-if (!twitterIntentHit) {
+  const page = await context.newPage();
+  const intentURL = "https://twitter.com/intent/tweet";
+  await context.route(intentURL + "**", (route) => route.abort());
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Open share card" }).click();
+  const dialog = page.getByRole("dialog");
+  const button = (name) => dialog.getByRole("button", { name });
+  assert.equal(await button("Stats").getAttribute("aria-pressed"), "true");
+  await dialog.getByLabel("Display name").fill("Alex");
+  await button(/Copy image/i).click();
+  await page.waitForFunction(() => window.__posters.length === 1);
+  await button("Orbit").click();
+  await button(/Copy image/i).click();
+  await page.waitForFunction(() => window.__posters.length === 2);
+  await button("Neon").click();
+  await button(/Copy image/i).click();
+  await page.waitForFunction(() => window.__posters.length === 3);
+  await button("Stats").click();
+  await dialog.getByLabel("Display name").fill("");
+  const [intent] = await Promise.all([
+    context.waitForEvent("request", { predicate: (req) => req.url().startsWith(intentURL) }),
+    button(/Share on X/i).click(),
+  ]);
+  await page.waitForFunction(() => window.__posters.length === 4);
+  const request = new URL(intent.url());
+  assert.equal(request.searchParams.get("url"), "https://www.tokentracker.cc/?ref=share");
+  assert.match(request.searchParams.get("text"), /tokens/i);
+  assert.deepEqual(await page.evaluate(() => window.__posters), [[2160, 3120], [2160, 2700], [2160, 3730], [2160, 3120]]);
+  console.log("OK: Stats, Orbit and Neon PNGs, style switching and anonymous X share URL verified.");
+} finally {
   await browser.close();
-  throw new Error("Expected navigation to X intent after clipboard write.");
 }
-
-await browser.close();
-console.log("OK: clipboard write + X intent navigation verified.");
