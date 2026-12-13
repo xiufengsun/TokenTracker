@@ -6,6 +6,7 @@ struct SyncResponse: Codable, Equatable {
     var error: String?
     var stdout: String?
     var stderr: String?
+    var skipped = false
     var warnings: [String] = []
 
     init(ok: Bool = false, code: Int? = nil, error: String? = nil, stdout: String? = nil, stderr: String? = nil) {
@@ -23,11 +24,13 @@ struct SyncResponse: Codable, Equatable {
         error = try container.decodeIfPresent(String.self, forKey: .error)
         stdout = try container.decodeIfPresent(String.self, forKey: .stdout)
         stderr = try container.decodeIfPresent(String.self, forKey: .stderr)
+        skipped = try container.decodeIfPresent(Bool.self, forKey: .skipped) ?? false
         warnings = try container.decodeIfPresent([String].self, forKey: .warnings) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
         case ok, code, error, stdout, stderr
+        case skipped = "sync_skipped"
         case warnings = "sync_warnings"
     }
 }

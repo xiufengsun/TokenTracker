@@ -52,3 +52,9 @@ it("only shows known scan warnings once and never renders raw diagnostics", () =
   expect(localSyncWarnings({ ok: true, stderr: "private" })).toEqual([]);
   expect(localSyncWarnings(null)).toEqual([]);
 });
+
+it("keeps notices across a skipped scan and clears them after a clean scan", () => {
+  const previous = ["qoder_unreadable"];
+  expect(localSyncWarnings({ ok: true, sync_skipped: true }, previous)).toEqual(previous);
+  expect(localSyncWarnings({ ok: true }, previous)).toEqual([]);
+});

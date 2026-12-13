@@ -74,7 +74,7 @@ function loadLocalApiWithSpawn(fakeSpawn) {
   };
 }
 
-function createSuccessfulSpawn(calls, run) {
+function createSuccessfulSpawn(calls, run, stderr = "") {
   return (cmd, args, options) => {
     calls.push({ cmd, args: args[0] === "-e" ? [path.join(process.cwd(), "bin/tracker.js"), "sync", ...args.slice(3)] : args, options });
     const child = new EventEmitter();
@@ -84,6 +84,7 @@ function createSuccessfulSpawn(calls, run) {
     process.nextTick(async () => {
       try {
         await run?.(options.env, args);
+        if (stderr) child.stderr.emit("data", stderr);
         child.stdout.emit("data", "sync ok");
         child.emit("close", 0);
       } catch (error) {
@@ -202,6 +203,18 @@ test("local-api treats lightweight true as background alias", async () => {
     "--auto",
     "--background",
   ]);
+});
+
+test("local sync distinguishes a skipped scan from a clean provider result", async () => {
+  for (const reason of ["lock_busy", "lock_debris"]) {
+    const call = await runLocalSync({ auto: true, background: true, allLocalSources: true }, {
+      spawnFactory: calls => createSuccessfulSpawn(calls, null, "Sync skipped: " + reason + " — fixture lock\n"),
+    });
+    assert.equal(call.response.ok, true);
+    assert.equal(call.response.sync_skipped, true);
+  }
+  const clean = await runLocalSync({ auto: true, background: true, allLocalSources: true });
+  assert.equal(clean.response.sync_skipped, undefined);
 });
 
 test("local-api combines background scan with drain upload", async () => {

@@ -1077,7 +1077,7 @@ export function DashboardPage({
     localReloadSyncPromiseRef.current
       .then((result) => {
         if (active && scan === 0 && localScanGeneration.current === scan) {
-          setSyncWarnings(localSyncWarnings(result));
+          setSyncWarnings((previous) => localSyncWarnings(result, previous));
         }
         if (active) return refreshUsageStatsRef.current();
         return undefined;
@@ -1110,7 +1110,7 @@ export function DashboardPage({
       if (isLocalMode) {
         const scan = ++localScanGeneration.current;
         const result = await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
-        if (scan === localScanGeneration.current) setSyncWarnings(localSyncWarnings(result));
+        if (scan === localScanGeneration.current) setSyncWarnings((previous) => localSyncWarnings(result, previous));
       }
       await refreshAll();
     } catch (error) {

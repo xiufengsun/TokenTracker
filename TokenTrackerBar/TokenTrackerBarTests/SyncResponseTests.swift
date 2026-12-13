@@ -9,6 +9,9 @@ final class SyncResponseTests: XCTestCase {
         XCTAssertEqual(result.warnings, ["qoder_unreadable", "cursor_export_failed"])
         let legacy = try JSONDecoder().decode(SyncResponse.self, from: Data(#"{"ok":true}"#.utf8))
         XCTAssertTrue(legacy.warnings.isEmpty)
+        XCTAssertFalse(legacy.skipped)
+        let skipped = try JSONDecoder().decode(SyncResponse.self, from: Data(#"{"ok":true,"sync_skipped":true}"#.utf8))
+        XCTAssertTrue(skipped.skipped)
     }
 
     func testCloudRetryTimeUsesExplicitDeadlineAndRelativeFallback() {

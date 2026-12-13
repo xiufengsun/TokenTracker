@@ -12,9 +12,13 @@ test("local dashboard reload scans all local sources before refreshing usage sna
     /triggerLocalSync\(\{\s*auto:\s*true,\s*background:\s*true,\s*allLocalSources:\s*true,?\s*\}\)/,
     "DMG page reloads should request the all-local background sync path",
   );
-  assert.match(
-    source,
-    /localReloadSyncPromiseRef\.current[\s\S]*\.then\(\(result\) => \{[\s\S]*setSyncWarnings\(localSyncWarnings\(result\)\)[\s\S]*refreshUsageStats(?:Ref\.current)?\(\)/,
-    "usage endpoints should be re-read after the reload-triggered sync finishes",
-  );
+  const start = source.search(/localReloadSyncPromiseRef\.current\s*\.then\(/);
+  const end = source.indexOf(".catch(", start);
+  assert.ok(start >= 0 && end > start, "reload handler should have a bounded success path");
+  const handler = source.slice(start, end);
+  const warning = handler.indexOf("setSyncWarnings((previous) => localSyncWarnings(result, previous))");
+  const refresh = handler.search(/refreshUsageStats(?:Ref\.current)?\(\)/);
+  assert.ok(handler.includes(".then((result) => {"));
+  assert.ok(warning >= 0 && refresh > warning,
+    "reload must publish the scan outcome before it refreshes usage");
 });

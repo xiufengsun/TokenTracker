@@ -1326,6 +1326,9 @@ function runSyncCommand(extraEnv = {}, opts = {}) {
       if (opts.signal?.aborted) { finish(reject, Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 })); return; }
       const r = { code: code ?? 1, stdout: trimOutput(stdout), stderr: trimOutput(stderr) };
       if (code === 0) {
+        // Lock contention exits zero without inspecting any provider.
+        // A skipped scan is not evidence that an earlier error has cleared.
+        if (/^Sync skipped: (?:lock_busy|lock_debris)\b/m.test(stderr)) r.sync_skipped = true;
         const warnings = localSyncWarnings(stderr);
         if (warnings.length) r.sync_warnings = warnings;
         finish(resolve, r);

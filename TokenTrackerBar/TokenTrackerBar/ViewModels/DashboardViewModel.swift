@@ -955,6 +955,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     private func acceptSync(_ result: SyncResponse) {
+        guard !result.skipped else { return }
         syncWarnings = Set(result.warnings)
         cloudUploadPausedUntil = nil
     }
