@@ -1643,7 +1643,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const accountViewFailures = new Map();
   const accountViewInFlight = new Map();
   let accountUploadState = readAccountUploadState();
+  // First-run init, device login and sync may also publish settings while
+  // this listener is already accepting dashboard changes.
+  const { withJsonFileLock } = require("./fs");
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const withConfigLock = (task) => withJsonFileLock(runtimeConfigPath, task);
   const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
   const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
 
@@ -1673,7 +1677,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return crypto.createHash("sha256").update(`${runtime.baseUrl}\0${runtime.anonKey || ""}`).digest("hex");
   }
 
-  function getRuntime() {
+  function readRuntimeSnapshot() {
     let config = {};
     let invalid = false;
     try { config = JSON.parse(fs.readFileSync(runtimeConfigPath, "utf8")); }
@@ -1681,6 +1685,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (!config || typeof config !== "object" || Array.isArray(config)) { config = {}; invalid = true; }
     const runtime = resolveRuntimeConfig({ config: config || {}, env: process.env });
     if (invalid) runtime.configurationError = "invalid_local_config";
+    return { config, runtime };
+  }
+
+  function pendingInstanceRepair() {
+    // Do not expose credentials before the old instance state is cleared.
+    const { runtime } = readRuntimeSnapshot();
+    return { ...runtime, deviceToken: null, anonKey: null, configurationError: "instance_cleanup_failed" };
+  }
+
+  function getRuntime() {
+    let { config, runtime } = readRuntimeSnapshot();
     if (runtime.configurationError || (!fs.existsSync(runtimeConfigPath) && !fs.existsSync(qp))) return runtime;
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
@@ -2485,7 +2500,18 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
     }
-    const selectedRuntime = getRuntime();
+    let selectedRuntime;
+    try {
+      selectedRuntime = getRuntime();
+    } catch (error) {
+      // Keep repair controls available if a previous save persisted the new
+      // target, but clearing old session state or saving its marker failed.
+      // Other handlers must not proceed with a partially switched backend.
+      if (!["/api/local-auth", "/api/runtime-config.js", "/functions/tokentracker-instance-config"].includes(p)) {
+        throw error;
+      }
+      selectedRuntime = pendingInstanceRepair();
+    }
     const callerInstance = req.headers?.["x-tokentracker-instance"];
     if (callerInstance && normalizeInstanceBaseUrl(callerInstance) !== selectedRuntime.baseUrl) {
       json(res, { code: "instance_changed", error: "The configured backend instance changed. Reload and sign in again." }, 409);
@@ -4039,29 +4065,35 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { ok: false, error: parsed.error }, 400);
           return true;
         }
-        const current = readConfig();
-        const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
-          ? current.proxy
-          : {};
-        current.proxy = {
-          ...prevProxy,
-          mode: parsed.value.mode,
-          protocol: parsed.value.protocol,
-          host: parsed.value.host,
-          port: parsed.value.port,
-        };
+        let proxyConfig;
         try {
-          await writeConfig(current);
+          // Read-modify-write under the shared config lock so a concurrent
+          // instance save cannot interleave and silently revert either change.
+          await withConfigLock(async () => {
+            const current = readConfig();
+            const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
+              ? current.proxy
+              : {};
+            current.proxy = {
+              ...prevProxy,
+              mode: parsed.value.mode,
+              protocol: parsed.value.protocol,
+              host: parsed.value.host,
+              port: parsed.value.port,
+            };
+            await writeConfig(current);
+            proxyConfig = current.proxy;
+          });
         } catch (error) {
           json(res, { ok: false, error: error?.message || "failed to save proxy config" }, 500);
           return true;
         }
         invalidateSystemProxyCache();
-        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig: current.proxy });
+        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig });
         json(res, {
           ok: applyResult?.ok !== false,
           unprotected: applyResult?.unprotected === true,
-          ...toResponse(current),
+          ...toResponse({ proxy: proxyConfig }),
         });
         return true;
       }
@@ -4111,6 +4143,138 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- cloud instance target (official cloud vs self-hosted InsForge) ---
+    // Persisted on config.json next to the queue. GET is unauthenticated so the
+    // settings page can probe availability; POST requires local-auth. Saving
+    // only writes the config — the next getRuntime() call notices the changed
+    // fingerprint and performs the instance switch cleanup (relay cookies,
+    // device identity, account-view state) itself.
+    if (p === "/functions/tokentracker-instance-config") {
+      const {
+        DEFAULT_BASE_URL,
+        DEFAULT_ANON_KEY,
+        normalizeInstanceBaseUrl: normalizeInstance,
+        isPublicAnonKey,
+      } = require("./runtime-config");
+      const { writeFileAtomic, chmod600IfPossible } = require("./fs");
+      const configPath = path.join(path.dirname(qp), "config.json");
+      const readConfig = () => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("invalid_local_config");
+          }
+          return parsed;
+        } catch (error) {
+          if (error?.code === "ENOENT") return {};
+          // A damaged or unreadable file is not an empty configuration.
+          throw new Error("invalid_local_config");
+        }
+      };
+      const writeConfig = async (next) => {
+        // config.json carries the device token; keep the replacement private
+        // from creation instead of relying on the chmod below (a crash between
+        // write and chmod would otherwise leave it world-readable under a
+        // permissive umask).
+        await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await chmod600IfPossible(configPath);
+      };
+      const describe = (runtime) => {
+        const normalized = normalizeInstance(runtime.baseUrl) || "";
+        const officialBase = normalized === CLOUDFLARE_API_URL || process.env.TOKENTRACKER_SESSION_MIGRATION === "1"
+          ? CLOUDFLARE_API_URL : DEFAULT_BASE_URL;
+        return {
+          baseUrl: normalized,
+          officialUrl: officialBase,
+          custom: Boolean(normalized) && ![DEFAULT_BASE_URL, CLOUDFLARE_API_URL].includes(normalized),
+          dashboardUrl: normalizeInstance(runtime.dashboardUrl) || "",
+          anonKeySet: Boolean(runtime.anonKey),
+          configurationError: runtime.configurationError || null,
+        };
+      };
+      const method = String(req.method || "GET").toUpperCase();
+      if (method === "GET") {
+        json(res, describe(selectedRuntime));
+        return true;
+      }
+      if (method === "POST" || method === "PUT") {
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const requested = typeof body?.baseUrl === "string" ? normalizeInstance(body.baseUrl) : null;
+        if (!requested) {
+          json(res, { ok: false, error: "invalid_instance_url" }, 400);
+          return true;
+        }
+        const official = [DEFAULT_BASE_URL, CLOUDFLARE_API_URL].includes(requested);
+        if (!official) {
+          const anonKey = typeof body?.anonKey === "string" ? body.anonKey.trim() : "";
+          if (!anonKey) {
+            json(res, { ok: false, error: "instance_anon_key_required" }, 400);
+            return true;
+          }
+          if (!isPublicAnonKey(anonKey) || anonKey === DEFAULT_ANON_KEY) {
+            json(res, { ok: false, error: "invalid_instance_anon_key" }, 400);
+            return true;
+          }
+        }
+        // Read-modify-write under the shared config lock so a concurrent proxy
+        // save cannot interleave and silently revert either change. Write
+        // failures surface as a JSON 500 (same contract as proxy-config),
+        // not an unhandled rejection.
+        let saved = false;
+        let updated;
+        try {
+          await withConfigLock(async () => {
+            let current = readConfig();
+            const previous = resolveRuntimeConfig({ config: current, env: process.env });
+            const nextKey = official ? DEFAULT_ANON_KEY : body.anonKey.trim();
+            // The new server must never see credentials issued by an old
+            // instance, even in the interval before getRuntime() runs.
+            if (normalizeInstance(previous.baseUrl) !== requested || previous.anonKey !== nextKey) {
+              current = clearDeviceIdentity(current);
+            }
+            if (official) {
+              // Persist the official selection explicitly: merely deleting the
+              // override would let a custom TOKENTRACKER_INSFORGE_BASE_URL in the
+              // environment become active again while the UI reports success.
+              current.baseUrl = requested;
+              current.anonKey = DEFAULT_ANON_KEY;
+              delete current.dashboardUrl;
+            } else {
+              current.baseUrl = requested;
+              current.anonKey = nextKey;
+              current.dashboardUrl = requested;
+            }
+            await writeConfig(current);
+            saved = true;
+            updated = describe(getRuntime());
+          });
+        } catch (error) {
+          if (saved) {
+            const pending = describe(pendingInstanceRepair());
+            json(res, { ok: false, error: pending.configurationError, ...pending }, 503);
+            return true;
+          }
+          json(res, { ok: false, error: error?.message === "invalid_local_config"
+            ? "invalid_local_config" : "failed to save instance config" }, 500);
+          return true;
+        }
+        json(res, { ok: true, ...updated });
+        return true;
+      }
+      json(res, { error: "Method Not Allowed" }, 405);
+      return true;
+    }
+
     // --- telemetry preference (anonymous analytics opt-out mirror) ---
     // The dashboard's analytics init on localhost / native-app surfaces asks
     // this before sending anything, so TOKENTRACKER_NO_TELEMETRY /
@@ -4134,7 +4298,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // getOrCreateMachineId above and dashboard/src/lib/cloud-sync.ts.
     if (p === "/functions/tokentracker-machine-id") {
       json(res, {
-        machineId: getOrCreateMachineId(qp),
+        machineId: await withConfigLock(() => getOrCreateMachineId(qp)),
         deviceName: getSystemDeviceName(),
       });
       return true;
