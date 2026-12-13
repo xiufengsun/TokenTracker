@@ -6,6 +6,7 @@ const BACKLOG_BYTES = 1_000_000;
 const CHUNK_BYTES = 64 * 1024;
 const SUPERSEDED_HOURLY_FIELDS = Buffer.from(',"kind":"account_sync_watermark","superseded_hourly":true');
 const { TOKEN_COLUMNS } = require("./account-usage-dedup");
+const { isProfileSource } = require("./profile-source");
 
 // The worker runs Date.parse in UTC. Supply that default on the client too,
 // and retain the three fractional digits beyond Date's millisecond precision.
@@ -35,6 +36,9 @@ function uploadTimestamp(value) {
 function hourlyUploadIdentity(row) {
   if (typeof row?.hour_start !== "string" || !row.hour_start) return null;
   const source = (typeof row.source === "string" ? row.source.trim().toLowerCase() : "") || "codex";
+  // Profile labels are local provenance, not part of the cloud identity.
+  // Drop them in the shared classifier, including repair and replay paths.
+  if (isProfileSource(source)) return null;
   const model = (typeof row.model === "string" ? row.model.trim() : "") || "unknown";
   const hourStart = uploadTimestamp(row.hour_start);
   return { source, model, hourStart, key: JSON.stringify(["hourly", source, model, hourStart ?? row.hour_start]) };

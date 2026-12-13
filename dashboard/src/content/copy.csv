@@ -352,7 +352,8 @@ dashboard.identity.title,dashboard,DashboardPage,IdentityCard,title,"Your Profil
 dashboard.identity.subtitle,dashboard,DashboardPage,IdentityCard,subtitle,"Track your coding journey",,active
 dashboard.identity.fallback,dashboard,DashboardPage,IdentityCard,handle_fallback,"Anonymous",,active
 dashboard.overview.layout.drag_handle,dashboard,DashboardPage,SortableCard,drag_handle_aria_label,"Drag to reorder",,active
-dashboard.screenshot.twitter_text,dashboard,DashboardPage,ScreenshotShare,share_text,"{{total_tokens}} tokens on the record.\n{{model_name}} led with {{model_percent}}%.\n\nMy AI usage, unaudited →",,active
+share.caption.total,share,DashboardPage,ShareModal,total,"{{period}} · {{total_tokens}} tokens",,active
+share.caption.model,share,DashboardPage,ShareModal,model,"{{model_name}} accounted for {{model_percent}}%.",,active
 nav.usage,shared,*,Sidebar,nav_usage,"Tokens",,active
 nav.limits,shared,*,Sidebar,nav_limits,"Limits",,active
 nav.widgets,shared,*,Sidebar,nav_widgets,"Menu Bar & Widgets",,active
@@ -667,16 +668,17 @@ menubar.metric.antigravity_claude_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_an
 menubar.metric.antigravity_gemini_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_7d,"Antigravity Gemini 7d Limit",,active
 menubar.metric.antigravity_gemini_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_5h,"Antigravity Gemini 5h Limit",,active
 share.modal.title,share,DashboardPage,ShareModal,title,"Share your stats",,active
-share.modal.subtitle,share,DashboardPage,ShareModal,subtitle,"Generate a poster-style card and share anywhere.",,active
+share.modal.subtitle,share,DashboardPage,ShareModal,subtitle,"PNG · {{width}} × {{height}}",,active
 share.modal.close,share,DashboardPage,ShareModal,close,"Close",,active
 share.modal.action.x,share,DashboardPage,ShareModal,action_x,"Share on X",,active
 share.modal.action.download,share,DashboardPage,ShareModal,action_download,"Download",,active
 share.modal.action.copy,share,DashboardPage,ShareModal,action_copy,"Copy image",,active
 share.modal.hint.x,share,DashboardPage,ShareModal,hint_x,"Paste image in tweet",,active
+share.modal.hint.attach,share,DashboardPage,ShareModal,hint_attach,"Attach the saved PNG",,active
 share.modal.hint.copy,share,DashboardPage,ShareModal,hint_copy,"to clipboard",,active
 share.modal.name_label,share,DashboardPage,ShareModal,name_label,"Display name",,active
 share.modal.name_placeholder,share,DashboardPage,ShareModal,name_placeholder,"Enter your name",,active
-share.modal.footer,share,DashboardPage,ShareModal,footer,"Your data stays local — images are generated in your browser and never uploaded.",,active
+share.modal.footer,share,DashboardPage,ShareModal,footer,"Clear your name to share anonymously. Your poster is generated on this device.",,active
 share.button.label,share,DashboardPage,DashboardHeader,share_button,"Share",,active
 share.button.aria,share,DashboardPage,DashboardHeader,share_button_aria,"Open share card",,active
 share.toast.copied,share,DashboardPage,ShareModal,toast_copied,"Image copied to clipboard",,active
@@ -685,7 +687,27 @@ share.toast.failed,share,DashboardPage,ShareModal,toast_failed,"Couldn't generat
 share.toast.working,share,DashboardPage,ShareModal,toast_working,"Generating…",,active
 share.modal.style_label,share,DashboardPage,ShareModal,style_label,"Style",,active
 share.variant.neon,share,DashboardPage,ShareModal,variant_neon,"Neon",,active
-share.variant.broadsheet,share,DashboardPage,ShareModal,variant_broadsheet,"Broadsheet",,active
+share.variant.stats,share,DashboardPage,ShareModal,variant_stats,"Stats",,active
+share.card.stats.sessions,share,DashboardPage,StatsCard,sessions,"Sessions",,active
+share.card.stats.models,share,DashboardPage,StatsCard,models,"Models used",,active
+share.card.stats.hourly,share,DashboardPage,StatsCard,hourly,"Hourly usage",,active
+share.card.stats.daily,share,DashboardPage,StatsCard,daily,"Daily usage",,active
+share.card.stats.monthly,share,DashboardPage,StatsCard,monthly,"Monthly usage",,active
+share.card.stats.recent,share,DashboardPage,StatsCard,recent,"Last 30 days",,active
+share.card.stats.peak,share,DashboardPage,StatsCard,peak,"Peak",,active
+share.card.stats.ranking,share,DashboardPage,StatsCard,ranking,"Top models",,active
+share.card.stats.share,share,DashboardPage,StatsCard,share,"Share",,active
+share.card.stats.others,share,DashboardPage,StatsCard,others,"Other models",,active
+share.card.stats.no_trend,share,DashboardPage,StatsCard,no_trend,"No trend data",,active
+share.card.stats.no_models,share,DashboardPage,StatsCard,no_models,"No model breakdown",,active
+share.card.stats.input,share,DashboardPage,StatsCard,input,"Input",,active
+share.card.stats.output,share,DashboardPage,StatsCard,output,"Output",,active
+share.card.stats.cache,share,DashboardPage,StatsCard,cache,"Cache reads",,active
+share.variant.orbit,share,DashboardPage,ShareModal,variant_orbit,"Orbit",,active
+share.card.orbit.model,share,DashboardPage,OrbitCard,model,"Top model",,active
+share.card.orbit.share,share,DashboardPage,OrbitCard,share,"Token share",,active
+share.card.orbit.cost,share,DashboardPage,OrbitCard,cost,"Est. cost",,active
+share.card.orbit.total,share,DashboardPage,OrbitCard,total,"Total tokens",,active
 share.date.month_year,share,DashboardPage,ShareCard,date_month_year,"{{month}} {{year}}",,active
 share.issue.all_time,share,DashboardPage,ShareCard,issue_all_time,"ALL TIME",,active
 share.month_short.jan,share,DashboardPage,ShareCard,month_short,"JAN",,active
@@ -706,21 +728,6 @@ share.hook.top_led,share,DashboardPage,ShareCard,hook_top_led,"Led by {{name}} (
 share.hook.multi_models,share,DashboardPage,ShareCard,hook_multi_models,"Across {{count}} models, {{days}} days.",,active
 share.hook.days_with_model,share,DashboardPage,ShareCard,hook_days_with_model,"{{days}} days with {{name}}.",,active
 share.hook.new_chapter,share,DashboardPage,ShareCard,hook_new_chapter,"The beginning of a new chapter.",,active
-share.card.broadsheet.issue,share,DashboardPage,BroadsheetCard,issue_label,"Issue",,active
-share.card.broadsheet.by,share,DashboardPage,BroadsheetCard,by_label,"By",,active
-share.card.broadsheet.tracked_since,share,DashboardPage,BroadsheetCard,tracked_since,"Tracked since",,active
-share.card.broadsheet.total_tokens,share,DashboardPage,BroadsheetCard,total_tokens,"Total tokens",,active
-share.card.broadsheet.estimated_spend,share,DashboardPage,BroadsheetCard,estimated_spend,"Estimated spend",,active
-share.card.broadsheet.billable_days,share,DashboardPage,BroadsheetCard,billable_days,"{{days}} billable days",,active
-share.card.broadsheet.heatmap_title,share,DashboardPage,BroadsheetCard,heatmap_title,"The Year in Print",,active
-share.card.broadsheet.heatmap_days_on_record,share,DashboardPage,BroadsheetCard,heatmap_days,"{{active}} / {{total}} days on record",,active
-share.card.broadsheet.roster_title,share,DashboardPage,BroadsheetCard,roster_title,"The Roster",,active
-share.card.broadsheet.roster_subtitle,share,DashboardPage,BroadsheetCard,roster_subtitle,"Models in regular rotation",,active
-share.card.broadsheet.empty,share,DashboardPage,BroadsheetCard,empty,"An empty week — the press was quiet.",,active
-share.card.broadsheet.global_rank,share,DashboardPage,BroadsheetCard,global_rank,"Global rank",,active
-share.card.broadsheet.active_days,share,DashboardPage,BroadsheetCard,active_days,"Active",,active
-share.card.broadsheet.days_count,share,DashboardPage,BroadsheetCard,days_count,"{{days}} days",,active
-share.card.broadsheet.track_yours,share,DashboardPage,BroadsheetCard,track_yours,"Track yours",,active
 share.card.annual.report_title,share,DashboardPage,AnnualReportCard,report_title,"Token Report",,active
 share.card.annual.less,share,DashboardPage,AnnualReportCard,legend_less,"Less",,active
 share.card.annual.more,share,DashboardPage,AnnualReportCard,legend_more,"More",,active
@@ -1294,6 +1301,9 @@ skills.inventory.source,ui,SkillsPage,SkillDetailPanel,inventory_source,"Source:
 skills.inventory.devices_title,ui,SkillsPage,SkillDetailPanel,inventory_devices_title,"Installed on other devices",,active
 dashboard.device_filter.all,dashboard,DashboardPage,UsageOverview,option_all,"All devices",,active
 dashboard.device_filter.aria,dashboard,DashboardPage,UsageOverview,select_aria,"Filter by device",,active
+dashboard.profile_filter.all,dashboard,DashboardPage,UsageOverview,profile_option_all,"All profiles",,active
+dashboard.profile_filter.aria,dashboard,DashboardPage,UsageOverview,profile_select_aria,"Filter by profile",,active
+dashboard.profile_filter.default,dashboard,DashboardPage,UsageOverview,profile_option_default,"{{provider}} (default)",,active
 dashboard.device_card.title,dashboard,DashboardPage,DeviceUsageCard,title,"By device",,active
 dashboard.device_card.current,dashboard,DashboardPage,DeviceUsageCard,current,"This device",,active
 dashboard.device_card.unnamed,dashboard,DashboardPage,DeviceUsageCard,unnamed,"Unnamed device",,active
