@@ -5,6 +5,7 @@ import {
   LB_STICKY_TH_RANK,
   LB_STICKY_TH_USER,
   DEFAULT_TOOL_COLUMN_COUNT,
+  TOOL_RANKING_PREVIEW_COUNT,
   lbStickyTdRank,
   lbStickyTdUser,
 } from "../lib/leaderboard-columns.js";
@@ -17,6 +18,36 @@ function Bone({ className }) {
         className,
       )}
     />
+  );
+}
+
+// Reserve the collapsed tool list and the heading above the member table.
+// Render no buttons or names before the current viewer is known.
+export function LeaderboardToolsSkeleton({ showHeading }) {
+  return (
+    <div aria-hidden="true" data-testid="leaderboard-tools-skeleton">
+      <div className="mb-5 rounded-2xl border border-oai-gray-200 p-2 dark:border-oai-gray-800">
+        <div className="flex h-[3.25rem] items-center justify-between px-2 sm:h-11 sm:px-3">
+          <Bone className="h-4 w-20" />
+          <Bone className="h-6 w-24 rounded-lg" />
+        </div>
+        <div className="grid grid-cols-1 gap-0.5 md:grid-cols-5 md:gap-1 xl:gap-x-2">
+          {Array.from({ length: TOOL_RANKING_PREVIEW_COUNT }, (_, i) => (
+            <div key={i} className="flex h-11 items-center justify-between gap-2 p-2 md:h-20 md:flex-col md:items-start">
+              <Bone className="h-4 w-1/2" />
+              <Bone className="h-4 w-1/3" />
+              <Bone className="hidden h-[3px] w-full md:block" />
+            </div>
+          ))}
+        </div>
+      </div>
+      {showHeading && (
+        <div className="mb-2 flex h-10 items-center justify-between sm:mb-3 sm:h-8">
+          <Bone className="h-4 w-20" />
+          <Bone className="h-5 w-16" />
+        </div>
+      )}
+    </div>
   );
 }
 

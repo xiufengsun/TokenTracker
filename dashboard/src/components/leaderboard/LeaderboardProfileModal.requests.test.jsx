@@ -1,8 +1,9 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import React from "react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getLeaderboardProfile } from "../../lib/api";
 import { resolveAuthAccessTokenWithRetry } from "../../lib/auth-token";
-import { useLeaderboardProfileData } from "./LeaderboardProfileModal.jsx";
+import { ProfileSkeleton, useLeaderboardProfileData } from "./LeaderboardProfileModal.jsx";
 
 const auth = vi.hoisted(() => ({ user: { id: "viewer" } }));
 vi.mock("../../contexts/InsforgeAuthContext.jsx", () => ({ useInsforgeAuth: () => auth }));
@@ -81,5 +82,13 @@ describe("profile request lifetime", () => {
     vi.mocked(getLeaderboardProfile).mockRejectedValueOnce({ status: 404 });
     const hook = renderHook(useLeaderboardProfileData, { initialProps: initial });
     await waitFor(() => expect(hook.result.current).toEqual({ loading: false, error: null, data: null }));
+  });
+
+  it("keeps the loading heatmap to seven static rows and one animation", () => {
+    const { container } = render(<ProfileSkeleton />);
+    const grid = container.querySelector(".grid-rows-7");
+    expect(grid.children).toHaveLength(7);
+    expect(grid).toHaveClass("tt-shimmer-bar");
+    expect(grid.querySelectorAll(".tt-shimmer-bar")).toHaveLength(0);
   });
 });

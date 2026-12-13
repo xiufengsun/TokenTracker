@@ -405,7 +405,9 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <LoginModalProvider>
-            <Suspense fallback={null}>{content}</Suspense>
+            <Suspense fallback={isLeaderboardPath || profileUserId ? <div aria-hidden className="min-h-screen" /> : null}>
+              {content}
+            </Suspense>
             {!isLocalMode && !showSidebar && !hasLandingFooter && (
               <footer className="px-4 py-6"><LegalLinks /></footer>
             )}

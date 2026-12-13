@@ -107,6 +107,9 @@ const shimmerStyle = `
       rgba(255, 255, 255, 0) 100%
     );
   }
+  @media (prefers-reduced-motion: reduce) {
+    .tt-shimmer-bar::after { animation: none; }
+  }
 `;
 
 /**
@@ -115,10 +118,10 @@ const shimmerStyle = `
  * to avoid layout shift on resolve.
  */
 export function ProfileSkeleton({ variant = "modal" }) {
-  const bar = "rounded bg-oai-gray-200/50 dark:bg-oai-gray-800/40 tt-shimmer-bar";
+  const bar = "max-w-full rounded bg-oai-gray-200/50 dark:bg-oai-gray-800/40 tt-shimmer-bar";
   const isPage = variant === "page";
   return (
-    <div>
+    <div aria-hidden="true" className={isPage ? undefined : "h-[min(60rem,calc(100dvh-2rem))] overflow-hidden"}>
       <style dangerouslySetInnerHTML={{ __html: shimmerStyle }} />
       {isPage ? (
         <div className="flex items-start gap-5 px-6 sm:px-8 pt-8 pb-7 animate-fade-in">
@@ -170,9 +173,14 @@ export function ProfileSkeleton({ variant = "modal" }) {
         </div>
         <div className="border-t border-oai-gray-200/70 dark:border-oai-gray-800/60 pt-5">
           <div className={cn(bar, "h-3 w-44 mb-4")} />
-          <div className="grid grid-cols-[repeat(52,1fr)] gap-[2px]">
-            {Array.from({ length: 7 * 52 }).map((_, i) => (
-              <div key={i} className="aspect-square rounded-[2px] bg-oai-gray-200/40 dark:bg-oai-gray-800/30 tt-shimmer-bar" />
+          {/* One shimmer across the grid avoids 364 independent animations while opening. */}
+          <div className="tt-shimmer-bar grid aspect-[52/7] grid-rows-7 gap-[2px]">
+            {Array.from({ length: 7 }, (_, i) => (
+              <div key={i} className="rounded-[2px] text-oai-gray-200/40 dark:text-oai-gray-800/30"
+                style={{
+                  backgroundImage: "linear-gradient(to right, currentColor calc(100% - 2px), transparent 0)",
+                  backgroundSize: "calc(100% / 52) 100%",
+                }} />
             ))}
           </div>
         </div>

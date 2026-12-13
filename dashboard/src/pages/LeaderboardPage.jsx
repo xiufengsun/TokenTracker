@@ -63,7 +63,7 @@ const CommunityStatsModal = lazy(() =>
   })),
 );
 import { LeaderboardTools } from "../components/leaderboard/LeaderboardTools.jsx";
-import { LeaderboardSkeleton } from "../components/LeaderboardSkeleton.jsx";
+import { LeaderboardSkeleton, LeaderboardToolsSkeleton } from "../components/LeaderboardSkeleton.jsx";
 import { LeaderboardTableScroll } from "../components/LeaderboardTableScroll.jsx";
 import { SortableColumnHeader } from "../components/SortableColumnHeader.jsx";
 import { useColumnOrder } from "../hooks/use-column-order.js";
@@ -769,8 +769,9 @@ export function LeaderboardPage({
   const generatedAtTime = formatLeaderboardUpdatedAt(generatedAt);
 
   const canReuseBoardCount = period === "total" && !agent;
+  const awaitingBoard = !listData && !currentListState.error && (authLoading || currentListState.loading);
   const communityStats = useCommunityStats({
-    enabled: !canReuseBoardCount || !currentListState.loading,
+    enabled: !canReuseBoardCount || !awaitingBoard,
     boardCount: canReuseBoardCount ? listData?.total_entries : null,
   });
   const me = mockEnabled && !demoJoined ? null : listData?.me || null;
@@ -806,7 +807,7 @@ export function LeaderboardPage({
 
   const hasEntries = Array.isArray(displayEntries) && displayEntries.length !== 0;
   let listBody = null;
-  if (currentListState.loading && !hasEntries) {
+  if (awaitingBoard && !hasEntries) {
     listBody = <LeaderboardSkeleton rows={pageSize} columns={orderedColumns.length} />;
   } else if (currentListState.error && !hasEntries) {
     listBody = (
@@ -1196,6 +1197,7 @@ export function LeaderboardPage({
             </div>
           </div>
 
+          {awaitingBoard && !tools.length && <LeaderboardToolsSkeleton showHeading={!agent} />}
           <LeaderboardTools tools={tools} columns={columns} agent={agent} onAgent={handleAgentChange}
             editing={editingColumns} onEdit={setEditingColumns}
             metric={metric} onMetric={setMetric} loading={currentListState.loading} available={Boolean(listData)} />

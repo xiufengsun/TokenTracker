@@ -16,6 +16,7 @@ import { LeaderboardPage } from "./LeaderboardPage.jsx";
 import { copy } from "../lib/copy";
 
 const openLoginModalMock = vi.hoisted(() => vi.fn());
+const communityRead = vi.hoisted(() => vi.fn());
 const statsModalMock = vi.hoisted(() => ({ load: vi.fn(), render: vi.fn(), unmount: vi.fn() }));
 const insforgeAuthMock = vi.hoisted(() => ({
   signedIn: true,
@@ -54,7 +55,10 @@ vi.mock("../hooks/useCurrency.js", () => ({
 }));
 
 vi.mock("../hooks/use-community-stats.js", () => ({
-  useCommunityStats: () => ({ status: "ready", tokenFloor: 1000, totalEntries: 10 }),
+  useCommunityStats: options => {
+    communityRead(options);
+    return { status: "ready", tokenFloor: 1000, totalEntries: 10 };
+  },
 }));
 
 vi.mock("../components/leaderboard/CommunityStatsModal.jsx", () => {
@@ -72,6 +76,7 @@ vi.mock("../components/leaderboard/CommunityStatsModal.jsx", () => {
 
 vi.mock("../components/LeaderboardSkeleton.jsx", () => ({
   LeaderboardSkeleton: () => <div data-testid="leaderboard-skeleton" />,
+  LeaderboardToolsSkeleton: () => <div data-testid="leaderboard-tools-skeleton" />,
 }));
 
 vi.mock("../components/LeaderboardAvatar.jsx", () => ({
@@ -523,6 +528,9 @@ describe("LeaderboardPage window-session cache reuse", () => {
 
     expect(getLeaderboard).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("leaderboard-tools-skeleton")).toBeInTheDocument();
+    expect(screen.getByTestId("leaderboard-skeleton")).toBeInTheDocument();
+    expect(communityRead).toHaveBeenLastCalledWith({ enabled: false, boardCount: undefined });
     expect(screen.queryAllByText("Preloaded User")).toHaveLength(0);
     expect(readLeaderboardPreloadState(cloudContextKey)).toMatchObject({ data: preloadedData });
     expect(
