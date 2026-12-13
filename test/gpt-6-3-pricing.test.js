@@ -159,6 +159,7 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
     ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
     ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
+    ["codex", "batch-gpt-6.3-astra"], ["codex", "openai/flex-gpt-6.3-astra"], ["grok", "free-tier/gpt-6.3-astra"],
   ];
   const ins = db.prepare("INSERT INTO report_model_rates VALUES (?, ?, 'peak', 0, 0, 0, 0, 0)");
   for (const [s, m] of zero) ins.run(s, m);
@@ -182,6 +183,7 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
     ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
     ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
+    ["codex", "batch-gpt-6.3-astra"], ["codex", "openai/flex-gpt-6.3-astra"], ["grok", "free-tier/gpt-6.3-astra"],
   ]) assert.deepEqual({ ...get(s, m) }, zeros, `${s}/${m}`);
   assert.deepEqual({ ...get("omp", "gpt-6.3-astra") }, { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
 });

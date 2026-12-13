@@ -23,6 +23,11 @@ WHERE input = 0 AND output = 0 AND cached = 0 AND creation = 0 AND reasoning = 0
   AND lower(model) NOT LIKE 'batch/%' AND lower(model) NOT LIKE 'flex/%'
   AND lower(model) NOT LIKE '%/batch/%' AND lower(model) NOT LIKE '%/flex/%'
   AND lower(model) NOT LIKE '%-batch%' AND lower(model) NOT LIKE '%-flex%'
+  AND lower(model) NOT LIKE 'batch-%' AND lower(model) NOT LIKE 'flex-%'
+  AND lower(model) NOT LIKE '%/batch-%' AND lower(model) NOT LIKE '%/flex-%'
+  AND lower(model) NOT LIKE '%batch.%' AND lower(model) NOT LIKE '%flex.%'
+  AND lower(model) NOT LIKE '%free-tier%' AND lower(model) NOT LIKE '%build-free%'
+  AND lower(model) NOT LIKE '%:free'
   AND lower(model) NOT LIKE '%cline-free/%'
   AND lower(model) NOT LIKE '%cline-pass/%'
   AND (

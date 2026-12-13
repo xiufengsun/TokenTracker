@@ -14,13 +14,16 @@ Official evidence retrieved 2026-12-13 (Asia/Singapore):
 Above 272,000 request input tokens, long-context rates apply to the whole
 request: 16 / 0.80 / 20 / 60. Fast is 2x Standard for the same context length
 (Healthcare Fast table is also exactly 2x). GPT-6.3 Astra does not support
-Ultrafast, so no Ultrafast multiplier is stored. Batch is 50% of Standard;
-Batch/Flex delivery SKUs stay unpriced as before.
+Ultrafast, so no Ultrafast multiplier is stored. Batch is 50% of Standard.
+Batch/Flex delivery SKUs stay unpriced as before, except the pre-existing
+LiteLLM canonical-provider path (`batch/openai/...`), which already prices them
+at Standard for GPT-6.2; those ids do not get the GPT-6.3 long-context premium.
 
 Lookup aliases follow GPT-6.2: provider prefixes and published reasoning-effort
 (`low|medium|high|xhigh|max`) / `-fast` decorations. Unknown SKUs (`-pro`,
-antigravity `-effort`, dated snapshots, `-latest`) stay unpriced. The public
-leaderboard/profile keeps Healthcare configurations unpriced, as for GPT-6.2.
+antigravity `-effort`, dated snapshots, `-latest`) stay unpriced. The Cloudflare public
+leaderboard/profile Worker keeps Healthcare configurations unpriced, as for
+GPT-6.2; the five InsForge functions price Healthcare, as they do for GPT-6.2.
 
 `cloudflare/migrations/0060_gpt_6_3_astra_report_rates.sql` repairs cached
 all-zero `report_model_rates` rows for confirmed GPT-6.3 Astra aliases after the
