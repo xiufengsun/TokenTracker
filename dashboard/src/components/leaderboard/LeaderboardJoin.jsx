@@ -1,3 +1,4 @@
+import { Control } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { CloudUpload, X } from "lucide-react";
@@ -161,14 +162,14 @@ export function LeaderboardJoin({ userId, auth, mock, previewJoined = false, onL
       : resume ? copy("leaderboard.join.resume") : startSync ? copy("leaderboard.join.start") : copy("leaderboard.join.publish");
   return (
     <>
-      <button type="button" className={cn(primary, "whitespace-nowrap px-3.5 text-xs sm:min-h-9 sm:text-[13px]")}
+      <Control material="tinted" type="button" className={cn(primary, "whitespace-nowrap px-3.5 text-xs sm:min-h-9 sm:text-[13px]")}
         onClick={() => {
           offered.current = true;
           if (mock || ready) setOpen(true);
           else onLogin();
         }}>
         {resume ? copy("leaderboard.join.resume") : copy("leaderboard.join.title")}
-      </button>
+      </Control>
       <Dialog.Root open={open} onOpenChange={next => { if (!next) dismiss(); }}>
         <Dialog.Portal>
           <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/45 backdrop-blur-[3px]" />
@@ -184,10 +185,10 @@ export function LeaderboardJoin({ userId, auth, mock, previewJoined = false, onL
               {failure && <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">
                 {failure === "upload" ? copy("leaderboard.join.upload_error") : copy("leaderboard.join.error")}
               </p>}
-              <button type="button" className={cn(primary, "mt-5 w-full")} disabled={loading} onClick={join}>
+              <Control material="tinted" type="button" className={cn(primary, "mt-5 w-full")} disabled={loading} onClick={join}>
                 {startSync && <CloudUpload size={16} />}
                 {action}
-              </button>
+              </Control>
               <Dialog.Close disabled={busy} className={cn("mt-1 min-h-10 w-full text-sm", muted)}>
                 {copy("leaderboard.join.later")}
               </Dialog.Close>

@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React, { useMemo } from "react";
 import { Download } from "lucide-react";
 import { detectOS } from "../../../lib/os";
@@ -32,7 +33,7 @@ export function DownloadButtons({ copy, githubLabel }) {
       {/* The primary pill sets the column width; the secondary pills split it
           exactly, so the whole group reads as one aligned block. */}
       <div className="flex min-w-[16rem] flex-col items-stretch">
-        <a
+        <Control as="a" material="tinted"
           href={nativeDownload.href}
           target="_blank"
           rel="noopener noreferrer"
@@ -40,10 +41,10 @@ export function DownloadButtons({ copy, githubLabel }) {
         >
           <nativeDownload.Icon className="h-4 w-4" />
           {nativeDownload.label}
-        </a>
+        </Control>
         <div className="mt-3 flex gap-3">
           {secondaryLinks.map((link) => (
-            <a
+            <Control as="a"
               key={link.key}
               href={link.href}
               target="_blank"
@@ -52,7 +53,7 @@ export function DownloadButtons({ copy, githubLabel }) {
             >
               <link.Icon className="h-4 w-4 shrink-0 text-oai-gray-400 group-hover:text-white" />
               <span className="truncate">{link.label}</span>
-            </a>
+            </Control>
           ))}
         </div>
       </div>

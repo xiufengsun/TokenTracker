@@ -1,3 +1,5 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Mail, ArrowLeft } from "lucide-react";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
@@ -73,6 +75,7 @@ export function LoginCard({
     resetPassword,
   } = useInsforgeAuth();
 
+  const kit = useGlass();
   const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
@@ -376,29 +379,29 @@ export function LoginCard({
             <label htmlFor="card-reset-email" className="block text-xs font-medium text-oai-gray-500 mb-1">
               {copy("login.field.email")}
             </label>
-            <input
+            <GlassTextField
               id="card-reset-email"
               type="email"
               autoComplete="email"
               required
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onValueChange={setEmail}
               className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
             />
           </div>
-          <button
+          <Control material="tinted"
             type="submit"
             disabled={busy}
             className="w-full h-10 rounded-lg bg-oai-gray-900 dark:bg-white text-white dark:text-oai-gray-950 text-sm font-semibold hover:bg-oai-gray-800 dark:hover:bg-oai-gray-100 transition-colors disabled:opacity-50"
           >
             {copy("reset_password.request.submit")}
-          </button>
+          </Control>
         </form>
       )}
 
       {mode === "reset_confirm" && (
         complete ? (
-          <button
+          <Control material="tinted"
             type="button"
             onClick={() => {
               setMode("signin");
@@ -411,7 +414,7 @@ export function LoginCard({
             className="w-full h-10 rounded-lg bg-oai-gray-900 dark:bg-white text-white dark:text-oai-gray-950 text-sm font-semibold hover:bg-oai-gray-800 dark:hover:bg-oai-gray-100 transition-colors text-center shadow-sm"
           >
             {copy("reset_password.success_cta")}
-          </button>
+          </Control>
         ) : (
           <form onSubmit={handleResetPassword} className="space-y-3">
             {!tokenFromUrl && (
@@ -420,13 +423,13 @@ export function LoginCard({
                   <label htmlFor="card-reset-email-confirm" className="block text-xs font-medium text-oai-gray-500 mb-1">
                     {copy("login.field.email")}
                   </label>
-                  <input
+                  <GlassTextField
                     id="card-reset-email-confirm"
                     type="email"
                     autoComplete="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onValueChange={setEmail}
                     className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
                   />
                 </div>
@@ -434,14 +437,14 @@ export function LoginCard({
                   <label htmlFor="card-reset-code" className="block text-xs font-medium text-oai-gray-500 mb-1">
                     {copy("reset_password.field.code")}
                   </label>
-                  <input
+                  <GlassTextField
                     id="card-reset-code"
                     type="text"
                     inputMode="numeric"
                     autoComplete="one-time-code"
                     required
                     value={code}
-                    onChange={(e) => setCode(e.target.value)}
+                    onValueChange={setCode}
                     className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
                   />
                 </div>
@@ -451,14 +454,14 @@ export function LoginCard({
               <label htmlFor="card-reset-password" className="block text-xs font-medium text-oai-gray-500 mb-1">
                 {copy("reset_password.field.new_password")}
               </label>
-              <input
+              <GlassTextField
                 id="card-reset-password"
                 type="password"
                 autoComplete="new-password"
                 required
                 minLength={8}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onValueChange={setPassword}
                 className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
               />
             </div>
@@ -466,24 +469,24 @@ export function LoginCard({
               <label htmlFor="card-reset-password-confirm" className="block text-xs font-medium text-oai-gray-500 mb-1">
                 {copy("reset_password.field.confirm_password")}
               </label>
-              <input
+              <GlassTextField
                 id="card-reset-password-confirm"
                 type="password"
                 autoComplete="new-password"
                 required
                 minLength={8}
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onValueChange={setConfirmPassword}
                 className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
               />
             </div>
-            <button
+            <Control material="tinted"
               type="submit"
               disabled={busy}
               className="w-full h-10 rounded-lg bg-oai-gray-900 dark:bg-white text-white dark:text-oai-gray-950 text-sm font-semibold hover:bg-oai-gray-800 dark:hover:bg-oai-gray-100 transition-colors disabled:opacity-50"
             >
               {copy("reset_password.reset.submit")}
-            </button>
+            </Control>
           </form>
         )
       )}
@@ -500,7 +503,7 @@ export function LoginCard({
               </div>
             ) : (
               oauthProviders.map((p) => (
-                <button
+                <Control
                   key={p}
                   type="button"
                   disabled={busy}
@@ -513,7 +516,7 @@ export function LoginCard({
                 >
                   {PROVIDER_ICONS[p] || null}
                   {copy("login.oauth.continue", { provider: providerLabel(p) })}
-                </button>
+                </Control>
               ))
             )}
           </div> : null}
@@ -531,7 +534,7 @@ export function LoginCard({
                   </span>
                 </div>
               </div> : null}
-              <button
+              <Control
                 type="button"
                 onClick={() => setEmailExpanded(true)}
                 className={cn(
@@ -542,7 +545,7 @@ export function LoginCard({
               >
                 <Mail className="h-[18px] w-[18px] text-oai-gray-500 dark:text-oai-gray-400" strokeWidth={1.75} />
                 {copy("login_modal.continue_email")}
-              </button>
+              </Control>
             </>
           ) : (
             <>
@@ -559,38 +562,53 @@ export function LoginCard({
               </div> : null}
 
               {/* Sign in / Sign up toggle */}
-              <div className="flex rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 bg-oai-gray-50 dark:bg-oai-gray-900/50 mb-4">
-                <button
-                  type="button"
-                  className={cn(
-                    "flex-1 py-1.5 text-xs font-medium rounded-md transition-colors",
-                    mode === "signin"
-                      ? "bg-white dark:bg-oai-gray-800 text-oai-black dark:text-white shadow-sm"
-                      : "text-oai-gray-500 hover:text-oai-gray-700 dark:hover:text-oai-gray-300",
-                  )}
-                  onClick={() => {
-                    setMode("signin");
-                    setError(null);
-                  }}
-                >
-                  {copy("login.tab.sign_in")}
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex-1 py-1.5 text-xs font-medium rounded-md transition-colors",
-                    mode === "signup"
-                      ? "bg-white dark:bg-oai-gray-800 text-oai-black dark:text-white shadow-sm"
-                      : "text-oai-gray-500 hover:text-oai-gray-700 dark:hover:text-oai-gray-300",
-                  )}
-                  onClick={() => {
-                    setMode("signup");
-                    setError(null);
-                  }}
-                >
-                  {copy("login.tab.sign_up")}
-                </button>
-              </div>
+              {kit ? (
+                <kit.GlassTabs
+                  size="sm"
+                  aria-label={copy("login.title")}
+                  value={mode}
+                  onValueChange={(next) => { setMode(next); setError(null); }}
+                  className="tt-glass-segments mb-4 w-full [&_button]:flex-1"
+                  highlightClassName="tt-glass-highlight"
+                  options={[
+                    { value: "signin", label: copy("login.tab.sign_in") },
+                    { value: "signup", label: copy("login.tab.sign_up") },
+                  ]}
+                />
+              ) : (
+                <div className="flex rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 bg-oai-gray-50 dark:bg-oai-gray-900/50 mb-4">
+                  <button
+                    type="button"
+                    className={cn(
+                      "flex-1 py-1.5 text-xs font-medium rounded-md transition-colors",
+                      mode === "signin"
+                        ? "bg-white dark:bg-oai-gray-800 text-oai-black dark:text-white shadow-sm"
+                        : "text-oai-gray-500 hover:text-oai-gray-700 dark:hover:text-oai-gray-300",
+                    )}
+                    onClick={() => {
+                      setMode("signin");
+                      setError(null);
+                    }}
+                  >
+                    {copy("login.tab.sign_in")}
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(
+                      "flex-1 py-1.5 text-xs font-medium rounded-md transition-colors",
+                      mode === "signup"
+                        ? "bg-white dark:bg-oai-gray-800 text-oai-black dark:text-white shadow-sm"
+                        : "text-oai-gray-500 hover:text-oai-gray-700 dark:hover:text-oai-gray-300",
+                    )}
+                    onClick={() => {
+                      setMode("signup");
+                      setError(null);
+                    }}
+                  >
+                    {copy("login.tab.sign_up")}
+                  </button>
+                </div>
+              )}
 
               {/* Email form */}
               <form onSubmit={handleEmailAuth} className="space-y-3">
@@ -599,12 +617,12 @@ export function LoginCard({
                     <label htmlFor="card-name" className="block text-xs font-medium text-oai-gray-500 mb-1">
                       {copy("login.field.name")}
                     </label>
-                    <input
+                    <GlassTextField
                       id="card-name"
                       type="text"
                       autoComplete="name"
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onValueChange={setName}
                       className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
                       placeholder={copy("login.field.name_placeholder")}
                     />
@@ -614,13 +632,13 @@ export function LoginCard({
                   <label htmlFor="card-email" className="block text-xs font-medium text-oai-gray-500 mb-1">
                     {copy("login.field.email")}
                   </label>
-                  <input
+                  <GlassTextField
                     id="card-email"
                     type="email"
                     autoComplete="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onValueChange={setEmail}
                     className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
                   />
                 </div>
@@ -628,14 +646,14 @@ export function LoginCard({
                   <label htmlFor="card-password" className="block text-xs font-medium text-oai-gray-500 mb-1">
                     {copy("login.field.password")}
                   </label>
-                  <input
+                  <GlassTextField
                     id="card-password"
                     type="password"
                     autoComplete={mode === "signup" ? "new-password" : "current-password"}
                     required
                     minLength={mode === "signup" ? passwordMinLength : undefined}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onValueChange={setPassword}
                     className="w-full h-10 rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-oai-gray-50 dark:bg-oai-gray-900 px-3 text-sm text-oai-black dark:text-white placeholder-oai-gray-400 dark:placeholder-oai-gray-600 focus:outline-none focus:ring-2 focus:ring-oai-brand-500"
                   />
                   {mode === "signup" && (
@@ -659,13 +677,13 @@ export function LoginCard({
                     </div>
                   )}
                 </div>
-                <button
+                <Control material="tinted"
                   type="submit"
                   disabled={busy}
                   className="w-full h-10 rounded-lg bg-oai-gray-900 dark:bg-white text-white dark:text-oai-gray-950 text-sm font-semibold hover:bg-oai-gray-800 dark:hover:bg-oai-gray-100 transition-colors disabled:opacity-50"
                 >
                   {mode === "signup" ? copy("login.submit.sign_up") : copy("login.submit.sign_in")}
-                </button>
+                </Control>
               </form>
             </>
           )}

@@ -1,4 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
+import { TabList, Tab } from "./GlassControls.jsx";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
 import { cn } from "../../lib/cn";
 
 /**
@@ -25,6 +27,7 @@ export function SegmentedControl({
   ariaLabel,
   className = "",
 }) {
+  const kit = useGlass();
   const trackRef = useRef(null);
   const buttonRefs = useRef(new Map());
   const [thumb, setThumb] = useState(null);
@@ -52,6 +55,7 @@ export function SegmentedControl({
   // Position the thumb over the active option. Runs before paint (no flash)
   // and re-measures on resize/label changes so the thumb stays aligned.
   useLayoutEffect(() => {
+    if (kit) return;
     const measure = () => {
       const active = buttonRefs.current.get(value);
       // offsetWidth is 0 in non-layout environments (jsdom); skip so we don't
@@ -79,10 +83,11 @@ export function SegmentedControl({
     observer.observe(trackRef.current);
     for (const node of buttonRefs.current.values()) observer.observe(node);
     return () => observer.disconnect();
-  }, [value, options]);
+  }, [value, options, kit]);
 
   return (
-    <div
+    <TabList
+      value={value}
       ref={trackRef}
       role="tablist"
       aria-label={ariaLabel}
@@ -92,7 +97,7 @@ export function SegmentedControl({
       )}
     >
       {leading}
-      {thumb ? (
+      {!kit && thumb ? (
         <span
           aria-hidden
           className="pointer-events-none absolute left-0 top-0 rounded-sm bg-white shadow-sm transition-[transform,width] duration-200 ease-out motion-reduce:transition-none dark:bg-oai-gray-700"
@@ -106,7 +111,7 @@ export function SegmentedControl({
       {options.map((option) => {
         const active = option.id === value;
         return (
-          <button
+          <Tab
             key={option.id}
             ref={(node) => {
               if (node) buttonRefs.current.set(option.id, node);
@@ -128,9 +133,9 @@ export function SegmentedControl({
           >
             {option.icon}
             {option.label}
-          </button>
+          </Tab>
         );
       })}
-    </div>
+    </TabList>
   );
 }

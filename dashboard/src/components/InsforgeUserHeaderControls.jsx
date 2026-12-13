@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useMemo } from "react";
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -95,7 +96,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
   if (!signedIn) {
     if (isSidebar) {
       return (
-        <button
+        <Control
           type="button"
           onClick={() => { openLoginModal(); onAfterAction?.(); }}
           className={cn(
@@ -116,11 +117,11 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
             />
           </span>
           {!collapsed && <span className="truncate flex-1 text-left">{copy("header.auth.sign_in_aria")}</span>}
-        </button>
+        </Control>
       );
     }
     return (
-      <button
+      <Control material="tinted"
         type="button"
         onClick={openLoginModal}
         className={cn(
@@ -130,7 +131,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
         aria-label={copy("header.auth.sign_in_aria")}
       >
         {copy("header.auth.sign_in_aria")}
-      </button>
+      </Control>
     );
   }
 
@@ -146,7 +147,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
         className,
       )}
     >
-      <button
+      <Control
         type="button"
         onClick={handleClick}
         className={cn(
@@ -225,7 +226,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
           </span>
         )}
         {proActive && !collapsed && <span aria-hidden title={copy("leaderboard.pro.badge_aria")} className="leaderboard-pro-badge shrink-0">{copy("leaderboard.pro.badge")}</span>}
-      </button>
+      </Control>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { Control } from "./GlassControls.jsx";
 import React from "react";
 import { Toast } from "@base-ui/react/toast";
 import { X } from "lucide-react";
@@ -44,7 +45,7 @@ function ToastList() {
       >
         <Toast.Title className="min-w-0 flex-1 text-sm font-medium text-oai-black dark:text-white" />
         {onUndo ? (
-          <button
+          <Control
             type="button"
             onClick={() => {
               onUndo();
@@ -53,7 +54,7 @@ function ToastList() {
             className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 dark:hover:text-white"
           >
             {copy("shared.action.undo")}
-          </button>
+          </Control>
         ) : null}
         <Toast.Close
           aria-label={copy("shared.action.dismiss")}

@@ -1,10 +1,30 @@
 import React from "react";
 import { cn } from "../../lib/cn";
 import { Card } from "../../ui/components";
+import { useGlass } from "../../ui/foundation/AppearanceProvider.jsx";
+import { ControlledChoice, useCanvasControls, useChoiceFocus } from "../../ui/components/GlassControls.jsx";
 
 export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescribedBy, id }) {
+  const controls = useCanvasControls();
+  const focusRef = useChoiceFocus();
+  if (controls && !id && !ariaDescribedBy && ariaLabel) {
+    return (
+      <ControlledChoice
+        component={controls.Switch}
+        focusRef={focusRef}
+        className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center"
+        size="sm"
+        label={ariaLabel}
+        color={getComputedStyle(document.documentElement).getPropertyValue("--brand-500").trim()}
+        checked={checked}
+        onChange={() => onChange()}
+        disabled={disabled}
+      />
+    );
+  }
   return (
     <button
+      ref={focusRef}
       type="button"
       id={id}
       role="switch"
@@ -71,7 +91,26 @@ export function SectionCard({ title, subtitle, action, children }) {
 export const SETTINGS_INPUT_CLASS =
   "w-full rounded-md border border-oai-gray-300 bg-transparent px-2.5 py-1.5 text-sm text-oai-black outline-none transition-colors focus:border-oai-brand-500 focus:ring-1 focus:ring-inset focus:ring-oai-brand-500 dark:border-oai-gray-700 dark:text-white";
 
-export function SegmentedControl({ options, value, onChange, disabled = false }) {
+export function SegmentedControl({ options, value, onChange, disabled = false, ariaLabel }) {
+  const kit = useGlass();
+  if (kit && !disabled) {
+    return (
+      <kit.GlassTabs
+        size="sm"
+        aria-label={ariaLabel || options.map((option) => option.label).join(" / ")}
+        value={value == null ? null : String(value)}
+        onValueChange={(next) => {
+          const selected = options.find((option) => String(option.value) === next);
+          if (selected) onChange(selected.value);
+        }}
+        className="tt-glass-segments"
+        highlightClassName="tt-glass-highlight"
+        options={options.map(({ value, label, Icon }) => ({
+          value: String(value), label, icon: Icon ? <Icon aria-hidden /> : undefined,
+        }))}
+      />
+    );
+  }
   return (
     <div className="inline-flex items-center rounded-lg border border-oai-gray-200 bg-oai-gray-50 p-0.5 dark:border-oai-gray-800 dark:bg-oai-gray-900">
       {options.map(({ value: optionValue, label, Icon }) => {

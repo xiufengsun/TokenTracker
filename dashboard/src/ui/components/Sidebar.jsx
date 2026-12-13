@@ -22,6 +22,8 @@ import {
   Cloud,
 } from "lucide-react";
 import { copy } from "../../lib/copy";
+import { Control, NavigationTab, NavigationTabs } from "./GlassControls.jsx";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
 import { cn } from "../../lib/cn";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
@@ -139,7 +141,9 @@ function NavGroupLabel({ label, collapsed, first }) {
 function NavItem({ item, collapsed, active, onClick }) {
   const Icon = item.icon;
   return (
-    <Link
+    <NavigationTab
+      as={Link}
+      active={active}
       to={item.to}
       onClick={onClick}
       title={collapsed ? item.label : undefined}
@@ -157,7 +161,7 @@ function NavItem({ item, collapsed, active, onClick }) {
         <Icon className="h-[15px] w-[15px]" aria-hidden />
       </span>
       {!collapsed && <span className="truncate">{item.label}</span>}
-    </Link>
+    </NavigationTab>
   );
 }
 
@@ -177,9 +181,9 @@ function IconButton({ as = "button", buttonRef, title, onClick, href, children, 
     );
   }
   return (
-    <button ref={buttonRef} type="button" title={title} aria-label={title} onClick={onClick} className={className} {...rest}>
+    <Control ref={buttonRef} type="button" title={title} aria-label={title} onClick={onClick} className={className} {...rest}>
       {children}
-    </button>
+    </Control>
   );
 }
 
@@ -211,7 +215,7 @@ function StarPill({ repo = "xiufengsun/TokenTracker", glassChrome = false }) {
       aria-label={stars !== null ? `Star on GitHub (${stars})` : "Star on GitHub"}
       className="tt-sidebar-star inline-flex shrink-0 items-center rounded-full no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
     >
-      <span className={cn(
+      <Control as="span" className={cn(
         "tt-sidebar-pill inline-flex items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors",
         glassChrome
           ? "border border-gray-500/20 dark:border-gray-500/30 bg-gray-500/[0.04] dark:bg-gray-500/[0.06] backdrop-blur-[2px] text-oai-gray-700 dark:text-oai-gray-300 hover:bg-gray-500/10 dark:hover:bg-gray-500/12 hover:border-gray-500/30 dark:hover:border-gray-500/40 hover:text-oai-black dark:hover:text-white"
@@ -226,7 +230,7 @@ function StarPill({ repo = "xiufengsun/TokenTracker", glassChrome = false }) {
           {stars}
         </span>
       )}
-      </span>
+      </Control>
     </a>
   );
 }
@@ -236,6 +240,7 @@ function StarPill({ repo = "xiufengsun/TokenTracker", glassChrome = false }) {
  * The popover opens upward from the sidebar footer.
  */
 function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
+  const kit = useGlass();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
   const ActiveIcon = resolvedTheme === "dark" ? Moon : Sun;
@@ -258,6 +263,34 @@ function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  if (kit && typeof HTMLElement.prototype.showPopover === "function") {
+    return (
+      <kit.GlassMenu>
+        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} material="clear" size="sm" className="!border-0">
+          <kit.GlassMenuTrigger asChild>
+            <kit.GlassButtonGroupItem
+              aria-label={copy("settings.appearance.theme.label")}
+              title={copy("settings.appearance.theme.label")}
+              className="!px-0"
+            >
+              <ActiveIcon aria-hidden />
+            </kit.GlassButtonGroupItem>
+          </kit.GlassMenuTrigger>
+        </kit.GlassButtonGroup>
+        <kit.GlassMenuContent side="top" align="start">
+          <kit.GlassMenuRadioGroup value={theme} onValueChange={onSetTheme}>
+            {themeOptions.map(({ value, label, Icon }) => (
+              <kit.GlassMenuRadioItem key={value} value={value} closeOnSelect className="!h-8 !text-sm">
+                <Icon aria-hidden />
+                {label}
+              </kit.GlassMenuRadioItem>
+            ))}
+          </kit.GlassMenuRadioGroup>
+        </kit.GlassMenuContent>
+      </kit.GlassMenu>
+    );
+  }
 
   return (
     <div ref={wrapRef} className="relative">
@@ -381,28 +414,30 @@ function SidebarBody({
       {/* Nav */}
       <nav
         aria-label={copy("nav.nav_label")}
-        className="flex-1 px-2 pb-2 flex flex-col overflow-y-auto"
+        className="tt-sidebar-nav flex-1 px-2 pb-2 flex flex-col overflow-y-auto"
       >
-        {navGroups.map((group, groupIdx) => (
-          <div key={group.id} className="flex flex-col">
-            <NavGroupLabel label={group.label} collapsed={collapsed} first={groupIdx === 0} />
-            <div className="flex flex-col gap-0.5">
-              {group.items
-                // Widgets is a macOS-only feature (system widget gallery); hide it in
-                // the Windows and Linux apps.
-                .filter((item) => !(item.to === "/widgets" && (isNativeWindowsApp() || isNativeLinuxApp())))
-                .map((item) => (
-                  <NavItem
-                    key={item.id}
-                    item={item}
-                    collapsed={collapsed}
-                    active={isActive(pathname, item.to)}
-                    onClick={onItemClick}
-                  />
-                ))}
+        <NavigationTabs value={pathname} label={copy("nav.nav_label")}>
+          {navGroups.map((group, groupIdx) => (
+            <div key={group.id} className="flex flex-col">
+              <NavGroupLabel label={group.label} collapsed={collapsed} first={groupIdx === 0} />
+              <div className="flex flex-col gap-0.5">
+                {group.items
+                  // Widgets is a macOS-only feature (system widget gallery); hide it in
+                  // the Windows and Linux apps.
+                  .filter((item) => !(item.to === "/widgets" && (isNativeWindowsApp() || isNativeLinuxApp())))
+                  .map((item) => (
+                    <NavItem
+                      key={item.id}
+                      item={item}
+                      collapsed={collapsed}
+                      active={isActive(pathname, item.to)}
+                      onClick={onItemClick}
+                    />
+                  ))}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </NavigationTabs>
       </nav>
 
       {/* Bottom: theme and GitHub utilities share a compact visual height. */}

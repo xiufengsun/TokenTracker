@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
@@ -148,13 +149,13 @@ export function NativeAuthCallbackPage() {
         {status === "failed" && (
           <div className="space-y-3">
             <p className="text-oai-gray-300 text-sm">{copy("auth.callback.failed")}</p>
-            <button
+            <Control material="tinted"
               type="button"
               onClick={handleClosePage}
               className="px-4 py-2 rounded-lg bg-oai-gray-800 text-sm text-white hover:bg-oai-gray-700 transition-colors"
             >
               {copy("auth.callback.close")}
-            </button>
+            </Control>
           </div>
         )}
       </div>

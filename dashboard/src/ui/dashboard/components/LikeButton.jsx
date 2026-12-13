@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Heart } from "lucide-react";
 import { copy } from "../../../lib/copy";
@@ -240,7 +241,7 @@ export function LikeButton({ userId }) {
         </span>
       ))}
 
-      <button
+      <Control
         type="button"
         onClick={handleLikeClick}
         disabled={!ready || pending}
@@ -271,7 +272,7 @@ export function LikeButton({ userId }) {
         >
           {ready ? likesCount : "·"}
         </span>
-      </button>
+      </Control>
 
     </div>
   );

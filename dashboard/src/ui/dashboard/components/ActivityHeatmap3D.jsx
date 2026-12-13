@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef, useEffect } from "react";
+import React, { useLayoutEffect, useMemo, useState, useRef, useEffect } from "react";
 import { copy } from "../../../lib/copy";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 
@@ -78,6 +78,99 @@ export function getAITooltipMessage(level, value, formatter = (next) => Number(n
   }
 }
 
+// The interactive chart used to reconcile more than 1,000 SVG paths for
+// every drag event. Draw the same depth-sorted faces into one backing store.
+// The small dashboard preview retains its SVG titles and per-day semantics.
+function HeatmapCanvas({ cells, floor, gridColor, view, hovered, onHover, onLeave, dragging }) {
+  const ref = useRef(null);
+  const transform = useRef(null);
+  const [size, setSize] = useState(null);
+
+  useLayoutEffect(() => {
+    const canvas = ref.current;
+    const update = () => {
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      const width = Math.round(canvas.clientWidth * ratio);
+      const height = Math.round(canvas.clientHeight * ratio);
+      setSize((old) => old?.width === width && old.height === height ? old : { width, height, ratio });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!size?.width || !size.height) return;
+    const canvas = ref.current;
+    const ctx = canvas.getContext("2d");
+    const { width, height } = size;
+    const [x, y, w, h] = view;
+    const scale = Math.min(width / w, height / h);
+    const tx = (width - w * scale) / 2 - x * scale;
+    const ty = (height - h * scale) / 2 - y * scale;
+    transform.current = { scale, tx, ty };
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(scale, 0, 0, scale, tx, ty);
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 0.25;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.setLineDash([1.5, 2.5]);
+    for (const line of floor) ctx.stroke(new Path2D(line.d));
+    ctx.setLineDash([]);
+    for (const cell of cells) {
+      ctx.setTransform(scale, 0, 0, scale, tx + cell.origin.x * scale, ty + cell.origin.y * scale);
+      for (const face of cell.renderedFaces) {
+        ctx.fillStyle = ctx.strokeStyle = face.fill;
+        ctx.fill(face.path);
+        ctx.stroke(face.path);
+        if (hovered === cell.key) {
+          ctx.fillStyle = "rgb(255 255 255 / 15%)";
+          ctx.fill(face.path);
+        }
+      }
+    }
+    ctx.resetTransform();
+  }, [size, view, cells, gridColor, floor, hovered]);
+
+  function inspect(event) {
+    if (dragging.current || !transform.current || !size) return;
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const { scale, tx, ty } = transform.current;
+    const x = ((event.clientX - rect.left) * size.ratio - tx) / scale;
+    const y = ((event.clientY - rect.top) * size.ratio - ty) / scale;
+    const ctx = canvas.getContext("2d");
+    // Reverse painter's order picks the front face at overlaps.
+    for (let i = cells.length - 1; i >= 0; i--) {
+      const cell = cells[i];
+      const dx = x - cell.origin.x;
+      const dy = y - cell.origin.y;
+      if (Math.abs(dx) > cell.reach || Math.abs(dy) > cell.reach) continue;
+      if (!cell.renderedFaces.some(face => ctx.isPointInPath(face.path, dx, dy))) continue;
+      onHover(cell, (tx + cell.origin.x * scale) / size.ratio,
+        (ty + (2 * cell.centerProj.y - cell.origin.y) * scale) / size.ratio, rect.width);
+      return;
+    }
+    onLeave();
+  }
+
+  return (
+    <canvas
+      ref={ref}
+      role="img"
+      aria-label={copy("heatmap.iso.aria")}
+      className="block h-full w-full"
+      width={size?.width || 1}
+      height={size?.height || 1}
+      onMouseMove={inspect}
+      onMouseLeave={onLeave}
+    />
+  );
+}
+
 export function ActivityHeatmap3D({
   weeks,
   palette = "auto",
@@ -104,6 +197,8 @@ export function ActivityHeatmap3D({
   const [angle, setAngle] = useState({ yaw: defaultYaw, pitch: defaultPitch });
   const [autoRotate, setAutoRotate] = useState(autoRotateInit);
   const [zoom, setZoom] = useState(1.0);
+  const canvasMode = useMemo(() => interactive && typeof Path2D !== "undefined" &&
+    typeof ResizeObserver !== "undefined" && Boolean(document.createElement("canvas").getContext("2d")), [interactive]);
 
   // 3D grid lines on the floor (z = 0)
   const UNIT_SIZE = interactive ? 13 : 10.5;
@@ -144,6 +239,8 @@ export function ActivityHeatmap3D({
     if (onResetViewRef) {
       onResetViewRef.current = {
         reset: () => {
+          cancelAnimationFrame(rafRef.current);
+          setHoveredCell(null);
           setAngle({ yaw: defaultYaw, pitch: defaultPitch });
           setAutoRotate(false);
           setZoom(1.0);
@@ -166,6 +263,7 @@ export function ActivityHeatmap3D({
   const velocityRef = useRef({ x: 0, y: 0 });
   const lastMousePosRef = useRef({ x: 0, y: 0, time: 0 });
   const rafRef = useRef(null);
+  const dragListeners = useRef(null);
 
   // 3. Voxel 高度波浪生长动画
   const [growthWave, setGrowthWave] = useState(0); // 范围 0 到 1
@@ -181,6 +279,10 @@ export function ActivityHeatmap3D({
   }, []);
   const triggerGrowthWave = () => {
     if (growthRafRef.current) cancelAnimationFrame(growthRafRef.current);
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setGrowthWave(1);
+      return;
+    }
     setGrowthWave(0);
     const start = performance.now();
     const duration = 1200; // 1.2s 生长动画
@@ -211,20 +313,23 @@ export function ActivityHeatmap3D({
   // motion, so a backgrounded dashboard doesn't burn CPU re-rendering 365
   // voxels at 60fps.
   useEffect(() => {
-    if (!autoRotate || isDraggingRef.current) return;
+    if (!autoRotate) return;
     if (typeof window === "undefined") return;
     const reducedMotion =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reducedMotion) return;
     let animRaf;
-    const tick = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    let lastFrame = performance.now();
+    const tick = (now) => {
+      const delta = Math.min(60, now - lastFrame);
+      lastFrame = now;
+      if (isDraggingRef.current || document.visibilityState === "hidden") {
         animRaf = requestAnimationFrame(tick);
         return;
       }
       setAngle((prev) => ({
-        yaw: prev.yaw + 0.002,
+        yaw: prev.yaw + delta * 0.00012,
         pitch: prev.pitch,
       }));
       animRaf = requestAnimationFrame(tick);
@@ -237,6 +342,7 @@ export function ActivityHeatmap3D({
   const handleStart = (clientX, clientY) => {
     if (!interactive) return;
     isDraggingRef.current = true;
+    setHoveredCell(null);
     dragStartRef.current = { x: clientX, y: clientY };
     angleStartRef.current = { yaw: angle.yaw, pitch: angle.pitch };
     velocityRef.current = { x: 0, y: 0 };
@@ -267,12 +373,14 @@ export function ActivityHeatmap3D({
     const maxPitch = Math.PI / 2.3;
     const newPitch = Math.max(-maxPitch, Math.min(maxPitch, angleStartRef.current.pitch - dy * sensitivity));
 
-    setAngle({ yaw: newYaw, pitch: newPitch });
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => setAngle({ yaw: newYaw, pitch: newPitch }));
   };
 
   const handleEnd = () => {
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
+    if (autoRotate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     // 开启带阻尼的惯性旋转
     let speedX = -velocityRef.current.x * 12; // 加上负号，与手势拖动方向一致
@@ -309,6 +417,8 @@ export function ActivityHeatmap3D({
   useEffect(() => {
     return () => {
       if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
+      cancelAnimationFrame(rafRef.current);
+      dragListeners.current?.();
     };
   }, []);
 
@@ -376,6 +486,9 @@ export function ActivityHeatmap3D({
     if (cells.length === 0) return [];
     const W = weeks.length;
 
+    // With an orthographic camera every voxel of a given height and
+    // level shares the same face paths and lighting, up to translation.
+    const shapes = new Map();
     return cells.map((c) => {
       const targetH = levelToHeight(c.level);
       // 水波波浪渐变生长：基于距离图表中心的距离产生延迟
@@ -387,8 +500,17 @@ export function ActivityHeatmap3D({
       const h = targetH * cellProgress;
 
       // 1. 三维空间中的中心坐标
-      const xc = (c.col - W / 2) * UNIT_SIZE;
-      const yc = (c.row - 3.5) * UNIT_SIZE;
+      const x = (c.col - W / 2) * UNIT_SIZE;
+      const y = (c.row - 3.5) * UNIT_SIZE;
+      const xc = canvasMode ? 0 : x;
+      const yc = canvasMode ? 0 : y;
+      const origin = canvasMode ? rotatePoint(x, y, 0, angle.yaw, angle.pitch) : null;
+      const centerProj = rotatePoint(x, y, h / 2, angle.yaw, angle.pitch);
+      const reach = UNIT_SIZE + h;
+      const shape = canvasMode && (c.level + ":" + h);
+      if (canvasMode && shapes.has(shape)) {
+        return { ...c, centerProj, origin, reach, renderedFaces: shapes.get(shape) };
+      }
 
       // 2. 立方体 8 个顶点的 3D 世界坐标
       const half = SIZE / 2;
@@ -407,7 +529,7 @@ export function ActivityHeatmap3D({
       const proj = pts.map((p) => rotatePoint(p.x, p.y, p.z, angle.yaw, angle.pitch));
 
       // 4. 计算立方体中心旋转后的 Z 深度，用于画家算法排序
-      const centerProj = rotatePoint(xc, yc, h / 2, angle.yaw, angle.pitch);
+
 
       // 5. 6 个面的配置与其在 3D 空间的标准法向量
       const facesConfig = [
@@ -449,17 +571,15 @@ export function ActivityHeatmap3D({
             name: f.name,
             d,
             fill: shadeColor(baseColor, factor),
+            path: canvasMode ? new Path2D(d) : null,
           });
         }
       });
 
-      return {
-        ...c,
-        centerProj,
-        renderedFaces,
-      };
+      if (canvasMode) shapes.set(shape, renderedFaces);
+      return { ...c, centerProj, origin, reach, renderedFaces };
     });
-  }, [cells, angle, colors, weeks.length, growthWave, UNIT_SIZE, SIZE, HEIGHT_MAX]);
+  }, [cells, angle, colors, isDark, canvasMode, weeks.length, growthWave, UNIT_SIZE, SIZE, HEIGHT_MAX]);
 
   // 8. 画家算法 (Painter's Algorithm)：由远及近（深度升序）排序渲染
   const sortedCells = useMemo(() => {
@@ -512,6 +632,7 @@ export function ActivityHeatmap3D({
   return (
     <div 
       ref={containerRef}
+      data-glass-skip=""
       className={`relative select-none outline-none ${
         interactive 
           ? "cursor-grab active:cursor-grabbing w-full h-full flex items-center justify-center" 
@@ -522,11 +643,18 @@ export function ActivityHeatmap3D({
         handleStart(e.clientX, e.clientY);
         // 绑定 window 级别的拖拽以支持移出 SVG 拖拽
         const moveHandler = (me) => handleMove(me.clientX, me.clientY);
+        dragListeners.current?.();
         const upHandler = () => {
           handleEnd();
+          dragListeners.current?.();
+        };
+        dragListeners.current = () => {
           window.removeEventListener("mousemove", moveHandler);
           window.removeEventListener("mouseup", upHandler);
+          window.removeEventListener("blur", upHandler);
+          dragListeners.current = null;
         };
+        window.addEventListener("blur", upHandler);
         window.addEventListener("mousemove", moveHandler);
         window.addEventListener("mouseup", upHandler);
       }}
@@ -538,16 +666,42 @@ export function ActivityHeatmap3D({
         if (!interactive || e.touches.length === 0) return;
         handleMove(e.touches[0].clientX, e.touches[0].clientY);
       }}
+      onTouchCancel={handleEnd}
       onTouchEnd={() => {
         if (!interactive) return;
         handleEnd();
       }}
     >
+      {canvasMode ? (
+        <HeatmapCanvas
+          cells={sortedCells}
+          view={[minX, minY, viewBoxWidth, viewBoxHeight]}
+          floor={floorGridLines}
+          gridColor={gridColor}
+          dragging={isDraggingRef}
+          hovered={hoveredCell?.key}
+          onHover={(cell, x, y, width) => {
+            clearTimeout(hideTimeoutRef.current);
+            hideTimeoutRef.current = null;
+            if (cell.key === hoveredCell?.key) return;
+            setHoveredCell(cell);
+            setTooltipPos({ x, y, shiftX: Math.min(width - 140, Math.max(140, x)) - x });
+          }}
+          onLeave={() => {
+            if (hoveredCell && !hideTimeoutRef.current) {
+              hideTimeoutRef.current = setTimeout(() => {
+                setHoveredCell(null);
+                hideTimeoutRef.current = null;
+              }, 150);
+            }
+          }}
+        />
+      ) : (
       <svg
         ref={svgRef}
         viewBox={viewBox}
         width={interactive ? "95%" : "100%"}
-        height={interactive ? "95%" : "auto"}
+        height={interactive ? "95%" : undefined}
         role="img"
         aria-label={copy("heatmap.iso.aria") || "3D interactive activity heatmap"}
         style={{ 
@@ -678,6 +832,7 @@ export function ActivityHeatmap3D({
           );
         })}
       </svg>
+      )}
 
       {/* 10. 交互模式下的 3D 浮动 Tooltip（解耦零尺寸锚点 + 零抖动边缘自适应避让） */}
       {interactive && hoveredCell && (

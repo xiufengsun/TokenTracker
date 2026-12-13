@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, Download, Monitor } from "lucide-react";
 import { copy } from "../lib/copy";
@@ -585,20 +586,20 @@ function HeaderCta() {
 
   if (platform === "native") {
     return (
-      <button
+      <Control
         type="button"
         onClick={() => nativeAction("openWidgetGallery")}
         className="inline-flex h-10 items-center gap-2 rounded-lg bg-oai-black px-4 text-sm font-medium text-white transition-colors hover:bg-oai-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 focus-visible:ring-offset-2 dark:bg-white dark:text-oai-black dark:hover:bg-oai-gray-200"
       >
         {copy("widgets.cta.open_gallery")}
         <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-      </button>
+      </Control>
     );
   }
 
   if (platform === "mac-web") {
     return (
-      <a
+      <Control as="a"
         href="https://github.com/xiufengsun/TokenTracker/releases/latest"
         target="_blank"
         rel="noopener noreferrer"
@@ -606,7 +607,7 @@ function HeaderCta() {
       >
         <Download className="h-4 w-4" aria-hidden="true" />
         {copy("widgets.cta.download")}
-      </a>
+      </Control>
     );
   }
 

@@ -650,6 +650,7 @@ internal sealed class DashboardWindow : Window
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             "window.__TOKENTRACKER_CLOUD_EXPORT__=true;" +
             "window.__TOKENTRACKER_LOCAL_EXPORT__=true;" +
+            "window.__TOKENTRACKER_NATIVE_APPEARANCE__=true;" +
             "try{if(!localStorage.getItem('tokentracker-theme')){" +
             "localStorage.setItem('tokentracker-theme','dark');" +
             "document.documentElement.classList.add('dark');}" +

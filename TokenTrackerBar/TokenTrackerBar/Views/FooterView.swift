@@ -23,6 +23,7 @@ struct FooterView: View {
                     .animation(.easeOut(duration: 0.12), value: hoveringDashboard)
                     .frame(minHeight: 28)
                     .contentShape(Rectangle())
+                    .modifier(CompactGlassControl())
             }
             .buttonStyle(.plain)
             .pointingHandCursor()
@@ -45,6 +46,7 @@ struct FooterView: View {
                     .animation(.easeOut(duration: 0.12), value: hoveringQuit)
                     .frame(minHeight: 28)
                     .contentShape(Rectangle())
+                    .modifier(CompactGlassControl())
             }
             .buttonStyle(.plain)
             .pointingHandCursor()

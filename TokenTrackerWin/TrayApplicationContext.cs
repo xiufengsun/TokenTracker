@@ -792,6 +792,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _dashboard.PushNativeSettings(new
         {
             platform = "windows",
+            appearance = NativeTheme.Appearance,
             autoUpdateEnabled = _updateChecker.AutoUpdateEnabled,
             launchAtLogin = LaunchAtStartup.IsEnabled,
             // Startup can still be toggled from the tray menu; keep the
@@ -823,6 +824,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         switch (key)
         {
+            case "appearance" when value is string appearance:
+                NativeTheme.StoreAppearance(appearance);
+                _menu.Invalidate();
+                _petMenu.Invalidate();
+                break;
             case "autoUpdateEnabled" when value is bool enabled:
                 _updateChecker.AutoUpdateEnabled = enabled;
                 break;

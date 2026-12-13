@@ -1,6 +1,8 @@
 import React from "react";
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { Control } from "./GlassControls.jsx";
 import { cn } from "../../lib/cn";
 
 // Shared rounded dropdown built on @base-ui/react Select. Replaces native
@@ -42,7 +44,28 @@ export function Select({
   popupClassName = "",
   align = "start",
   matchTriggerWidth = false,
+  compactWidth,
 }) {
+  const kit = useGlass();
+  // The kit owns both the trigger and animated list. Convert option keys
+  // at the boundary so numeric form values retain their original type.
+  if (kit && ariaLabel && !id && typeof HTMLElement.prototype.showPopover === "function") {
+    const width = compactWidth || (className.includes("sessions-filter-trigger") || className.includes("w-full")
+      ? "!w-full" : "!w-auto min-w-28");
+    return (
+      <kit.GlassSelect
+        label={<span className="sr-only">{ariaLabel}</span>}
+        className={cn("tt-glass-select min-w-0 max-w-full !gap-0", width)}
+        value={value == null ? null : String(value)}
+        options={options.map((option) => ({ ...option, value: String(option.value) }))}
+        disabled={disabled}
+        onValueChange={(next) => {
+          const selected = options.find((option) => String(option.value) === next);
+          if (selected && !disabled && !selected.disabled) onValueChange?.(selected.value);
+        }}
+      />
+    );
+  }
   const items = options.map((opt) => ({ value: opt.value, label: opt.label }));
 
   return (
@@ -55,6 +78,7 @@ export function Select({
       }}
     >
       <BaseSelect.Trigger
+        render={kit ? <Control /> : undefined}
         id={id}
         aria-label={ariaLabel}
         className={cn(

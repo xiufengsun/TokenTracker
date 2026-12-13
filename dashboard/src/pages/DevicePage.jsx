@@ -1,3 +1,4 @@
+import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useState } from "react";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext";
 import { copy } from "../lib/copy";
@@ -119,10 +120,11 @@ export default function DevicePage() {
             <span className="block text-xs font-medium uppercase tracking-wide text-oai-gray-500 dark:text-oai-gray-400 mb-1">
               {copy("device.approval.code_label")}
             </span>
-            <input
+            <GlassTextField
+              inputClassName="font-mono tracking-widest text-center"
               type="text"
               value={userCode}
-              onChange={(e) => setUserCode(normalizeUserCode(e.target.value))}
+              onValueChange={(value) => setUserCode(normalizeUserCode(value))}
               placeholder="XXXX-XXXX"
               spellCheck={false}
               autoCapitalize="characters"
@@ -131,7 +133,7 @@ export default function DevicePage() {
             />
           </label>
 
-          <button
+          <Control material="tinted"
             type="submit"
             disabled={status.kind === "working" || !auth?.signedIn}
             className="w-full rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:bg-oai-gray-300 disabled:cursor-not-allowed text-white font-medium py-3 transition-colors"
@@ -139,7 +141,7 @@ export default function DevicePage() {
             {status.kind === "working"
               ? copy("device.approval.action.approving")
               : copy("device.approval.action.approve")}
-          </button>
+          </Control>
         </form>
 
         {status.kind === "success" && (

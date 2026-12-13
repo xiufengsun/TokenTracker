@@ -1,4 +1,6 @@
 import React from "react";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { Control } from "./GlassControls.jsx";
 
 /**
  * Button - OpenAI 风格的按钮组件
@@ -45,6 +47,36 @@ export function Button({
     : "cursor-pointer";
 
   const mergedClassName = `${baseStyles} ${variantStyles[variant]} ${sizeStyles[size]} ${disabledStyles} ${className}`;
+  const kit = useGlass();
+  if (kit) {
+    // Compact icon controls and row actions have custom hit areas. Use
+    // GlassLayer on their existing host instead of resizing GlassButton.
+    if (variant === "ghost" || /(?:^|\s)!?(?:h-|w-\d|p-0)/.test(className)) {
+      return (
+        <Control as={Component} material={variant === "primary" ? "tinted" : "clear"} className={mergedClassName} onClick={onClick}
+          disabled={disabled} {...props}>{children}</Control>
+      );
+    }
+    const primary = variant === "primary";
+    const glassProps = {
+      size: "sm",
+      tint: 0.04,
+      material: primary ? "tinted" : "clear",
+      className: `${primary ? "bg-oai-black text-white dark:bg-oai-white dark:text-oai-black" : ""} ${className}`,
+    };
+    if (Component !== "button") {
+      return (
+        <kit.GlassButton {...glassProps} asChild>
+          <Component onClick={onClick} {...props}>{children}</Component>
+        </kit.GlassButton>
+      );
+    }
+    return (
+      <kit.GlassButton {...glassProps} onClick={onClick} disabled={disabled} {...props}>
+        {children}
+      </kit.GlassButton>
+    );
+  }
 
   return (
     <Component

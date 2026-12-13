@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Checkbox } from "@base-ui/react/checkbox";
@@ -226,7 +227,7 @@ function SkillDetailPanelInner({
               <span className="min-w-0 flex-1 text-xs text-sky-800 dark:text-sky-200">
                 {copy("skills.update.available")}
               </span>
-              <button
+              <Control
                 type="button"
                 onClick={() => onUpdate?.(skill)}
                 disabled={updating || Boolean(busyKey)}
@@ -236,7 +237,7 @@ function SkillDetailPanelInner({
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
                 ) : null}
                 {copy("skills.update.action")}
-              </button>
+              </Control>
             </div>
           ) : null}
           {skill.description ? (
@@ -370,7 +371,7 @@ function SkillDetailPanelInner({
 
         {/* Footer — destructive remove */}
         {!readOnly ? <footer className="border-t border-white/40 bg-white/30 px-5 py-4 dark:border-white/10 dark:bg-white/[0.02]">
-          <button
+          <Control
             type="button"
             onClick={() => onRemove?.(skill)}
             disabled={Boolean(busyKey)}
@@ -382,7 +383,7 @@ function SkillDetailPanelInner({
               <Trash2 className="h-3.5 w-3.5" aria-hidden />
             )}
             {copy("skills.detail.remove_button")}
-          </button>
+          </Control>
           <p className="mt-2 text-center text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
             {copy("skills.detail.remove_confirm_hint")}
           </p>

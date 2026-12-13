@@ -1,3 +1,4 @@
+import { GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Loader2 } from "lucide-react";
@@ -136,6 +137,7 @@ export function NetworkSection({ proxySettings }) {
         hint={copy("settings.network.mode.hint")}
         control={
           <SegmentedControl
+            ariaLabel={copy("settings.network.mode.label")}
             options={MODE_OPTIONS()}
             value={draft.mode}
             onChange={(mode) => updateDraft({ mode })}
@@ -172,10 +174,10 @@ export function NetworkSection({ proxySettings }) {
               label={copy("settings.network.host.label")}
               hint={errors.host}
               control={
-                <input
+                <GlassTextField
                   type="text"
                   value={draft.host}
-                  onChange={(event) => updateDraft({ host: event.target.value })}
+                  onValueChange={(value) => updateDraft({ host: value })}
                   placeholder={copy("settings.network.host.placeholder")}
                   autoComplete="off"
                   spellCheck={false}
@@ -189,11 +191,11 @@ export function NetworkSection({ proxySettings }) {
               label={copy("settings.network.port.label")}
               hint={errors.port}
               control={
-                <input
+                <GlassTextField
                   type="text"
                   inputMode="numeric"
                   value={draft.port}
-                  onChange={(event) => updateDraft({ port: event.target.value })}
+                  onValueChange={(value) => updateDraft({ port: value })}
                   placeholder={copy("settings.network.port.placeholder")}
                   autoComplete="off"
                   spellCheck={false}

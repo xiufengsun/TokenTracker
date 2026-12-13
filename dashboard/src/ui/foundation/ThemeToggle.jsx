@@ -1,3 +1,4 @@
+import { Control } from "../components/GlassControls.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 const ICON_SIZE = 18;
@@ -73,7 +74,7 @@ export function ThemeToggle({ theme, resolvedTheme, onSetTheme, className = "", 
 
   return (
     <div ref={ref} className={`relative ${className}`}>
-      <button
+      <Control
         type="button"
         aria-label="Theme"
         aria-expanded={open}
@@ -81,7 +82,7 @@ export function ThemeToggle({ theme, resolvedTheme, onSetTheme, className = "", 
         className="flex items-center justify-center w-9 h-9 rounded-lg text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors"
       >
         <ActiveIcon />
-      </button>
+      </Control>
 
       {open && (
         <div
