@@ -442,3 +442,36 @@ test("two concurrent controls write once and do not inflate the fallback count",
   assert.deepEqual(results.map(r => r.count), [21, 21]);
   assert.equal((await service.getStatus()).starred, true);
 });
+
+test("a status refresh during a pending star cannot increment its fallback count twice", async () => {
+  let releaseWrite;
+  const pending = new Promise(resolve => { releaseWrite = resolve; });
+  let receivedWrite;
+  const started = new Promise(resolve => { receivedWrite = resolve; });
+  let starred = false;
+  let failCount = false;
+  const service = createGithubStarService({
+    env: { GH_TOKEN: "test-only" },
+    fetchImpl: async (url, init) => {
+      if (init.method === "PUT") {
+        starred = true;
+        receivedWrite();
+        await pending;
+        return mockResponse(204);
+      }
+      if (url.endsWith("/user/starred/" + DEFAULT_GITHUB_REPO)) return mockResponse(starred ? 204 : 404);
+      return failCount ? mockResponse(503) : mockResponse(200, { stargazers_count: starred ? 21 : 20 });
+    },
+  });
+  assert.equal((await service.getStatus()).count, 20);
+  const write = service.starRepo();
+  await started;
+  try {
+    assert.equal((await service.getStatus({ forceRefresh: true })).count, 21);
+    failCount = true;
+  } finally {
+    releaseWrite();
+  }
+  assert.equal((await write).count, 21);
+  assert.equal((await service.getStatus()).count, 21);
+});

@@ -265,7 +265,9 @@ function createGithubStarService({
       return { ok: false, repo, starred: false, count: cachedStatus?.count ?? null, reason: "no_auth", fallbackUrl };
     }
 
+    // A concurrent refresh can already reflect this write while its PUT is pending.
     const wasStarred = cachedStatus?.starred === true;
+    const prevCount = typeof cachedStatus?.count === "number" ? cachedStatus.count : null;
     try {
       const response = await fetchWithTimeout(
         fetchImpl,
@@ -282,7 +284,6 @@ function createGithubStarService({
       );
 
       if (response?.status === 204 || response?.ok) {
-        const prevCount = typeof cachedStatus?.count === "number" ? cachedStatus.count : null;
         const freshCount = await fetchRepoStarCount({ repo, token, fetchImpl, timeoutMs });
         const nextCount =
           typeof freshCount === "number"
