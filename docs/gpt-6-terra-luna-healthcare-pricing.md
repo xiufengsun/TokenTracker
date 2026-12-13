@@ -29,5 +29,7 @@ rows keep the same numbers, while unknown suffixes now stay unpriced.
 
 The Cloudflare public leaderboard/profile Worker keeps Healthcare
 configurations unpriced, as for GPT-6.2/6.3. The five InsForge functions price
-Healthcare, as they do for GPT-6.2/6.3. Like `gpt-6-luna`, the local row tier
-logic does not apply the long-context premium to `gpt-6-luna-healthcare`.
+Healthcare, as they do for GPT-6.2/6.3. The local row tier logic applies the official
+long-context premium to both new Healthcare configurations, including the
+dashed `gpt-6-1-terra-healthcare` form. Base `gpt-6-luna` and base dashed
+`gpt-6-1-terra` keep their pre-existing behaviour (no long-context premium).
