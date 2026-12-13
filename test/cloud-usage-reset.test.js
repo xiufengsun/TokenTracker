@@ -322,3 +322,83 @@ test("a rebuild checkpoints before provider discovery and resumes a throttled ba
   assert.equal(readCloudUsageReset(tracker), null);
   assert.equal(readState(tracker).cloudBaselineOffset, Buffer.byteLength(lines.join("")));
 });
+
+for (const forceV2 of [false, true]) {
+  test(`a rebuild persists OpenCode before a later provider interrupts the scan (v2=${forceV2})`, async t => {
+    let sqlite;
+    try { sqlite = require("node:sqlite"); } catch { return t.skip("requires node:sqlite"); }
+    const { cmdSync } = require("../src/commands/sync");
+    const { openCursorStore } = require("../src/lib/cursor-store");
+    const f = fixture(t);
+    const trackerDir = f.trackerDir;
+    const home = path.dirname(path.dirname(trackerDir));
+    const opencode = path.join(home, ".local", "share", "opencode");
+    fs.mkdirSync(opencode, { recursive: true });
+    function addMessage(i) {
+      const db = new sqlite.DatabaseSync(path.join(opencode, "opencode.db"));
+      const ts = Date.parse("2026-12-01T10:05:00.000Z") + i * 2000;
+      try {
+        db.exec("CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)");
+        db.prepare("INSERT INTO message VALUES (?,'s1',?,?,?)").run("m" + i, ts, ts + 1000, JSON.stringify({
+          id: "m" + i, sessionID: "s1", modelID: "synthetic", role: "assistant", providerID: "opencode",
+          time: { created: ts, completed: ts + 1000 }, tokens: { input: 120, output: 5 },
+        }));
+      } finally {
+        db.close();
+      }
+    }
+    addMessage(1);
+    const cloud = await listen(t, async (req, res) => {
+      for await (const _ of req) { /* drain */ }
+      res.writeHead(429, { "Retry-After": "900" });
+      res.end('{"code":"cloud_sync_throttled"}');
+    });
+    const env = {
+      HOME: home, USERPROFILE: home, OPENCODE_HOME: opencode, TOKENTRACKER_NO_TELEMETRY: "1",
+      XDG_DATA_HOME: path.dirname(opencode), XDG_CONFIG_HOME: path.join(home, ".config"),
+      TOKENTRACKER_INSFORGE_BASE_URL: cloud, TOKENTRACKER_INSFORGE_ANON_KEY: require("./helpers/public-instance-fixture").publicAnonFor("replay"),
+      TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN: "test-device", TOKENTRACKER_CLOUD_OWNER_ID: ownerId,
+      TOKENTRACKER_CLOUD_DEVICE_ID: deviceId, TOKENTRACKER_CLOUD_RECHECK: "0", TOKENTRACKER_WSL_MODE: "native-only",
+    };
+    const saved = Object.keys(env).map(key => [key, process.env[key]]);
+    t.after(() => {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    });
+    Object.assign(process.env, env);
+    const queue = path.join(trackerDir, "queue.jsonl");
+    fs.writeFileSync(queue, JSON.stringify({
+      source: "codex", model: "m", hour_start: "2026-11-29T10:00:00Z", input_tokens: 7, total_tokens: 7,
+    }) + "\n");
+    fs.writeFileSync(path.join(trackerDir, "cloud-sync-pref.json"), '{"enabled":true}');
+    fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl: cloud }));
+    await resetCloudDeviceUsage({ ...f, baseUrl: cloud, fetchImpl: success });
+    const operation = readCloudUsageReset(trackerDir).operationId;
+    const args = ["--auto", "--background", "--all-local-sources", "--publish-account", "--drain"];
+    const context = { home, trackerDataDir: trackerDir, cursorStoreOptions: { forceV2 } };
+    const scanSources = ["opencode"];
+    scanSources.includes = source => {
+      if (source === "qoder") throw new Error("provider interrupted after OpenCode");
+      return source === "opencode";
+    };
+    await assert.rejects(cmdSync(args, { ...context, scanSources }), /provider interrupted after OpenCode/);
+    const readUsage = () => fs.readFileSync(queue, "utf8").trim().split("\n").map(row => JSON.parse(row))
+      .filter(row => row.source === "opencode").map(row => row.total_tokens);
+    assert.deepEqual(readUsage(), [125]);
+    const store = await openCursorStore({ trackerDir, forceV2 });
+    assert.equal(store.mode, forceV2 ? "v2" : "legacy");
+    assert.equal(store.cursors.opencode?.dbCursor?.v1?.maxRowId, 1);
+
+    // A new row goes through both the early and final commits. The next
+    // unchanged scan must neither duplicate that row nor checkpoint twice.
+    addMessage(2);
+    for (const commits of [2, 1]) {
+      const diagnostics = {};
+      await assert.rejects(cmdSync(args, { ...context, diagnostics, scanSources: ["opencode"] }), { code: "SYNC_UPLOAD_BACKOFF" });
+      assert.deepEqual(readUsage(), [125, 250]);
+      assert.equal(diagnostics.cursor_commits, commits);
+    }
+    assert.equal(readCloudUsageReset(trackerDir).operationId, operation);
+  });
+}

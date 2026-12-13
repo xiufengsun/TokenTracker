@@ -770,6 +770,17 @@ async function cmdSync(argv, context = {}) {
         : {}),
     });
     const cursors = cursorStore.cursors;
+    async function checkpointCursors() {
+      cursors.updatedAt = new Date().toISOString();
+      await cursorStore.commit(cursors);
+      if (syncDiagnostics) {
+        const cursorStat = await fs.stat(cursorStore.currentCorePath);
+        syncDiagnostics.cursor_commits = Number(syncDiagnostics.cursor_commits || 0) + 1;
+        syncDiagnostics.cursor_bytes = Number(syncDiagnostics.cursor_bytes || 0) + cursorStat.size;
+        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
+      }
+    }
+
     let grokHookSignal = null;
     let grokHookSignalPath = null;
     for (const candidate of [grokSignalPath, legacyGrokSignalPath]) {
@@ -1607,6 +1618,7 @@ async function cmdSync(argv, context = {}) {
 
     let opencodeResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opencode")) {
+      let opencodeWatermarkChanged = false;
       const nativeOpencode = resolveOpencodeNativeRoots({
         home,
         env: process.env,
@@ -1696,7 +1708,10 @@ async function cmdSync(argv, context = {}) {
             updateLegacyDbCursor: entry.isPrimary,
             opencodeCursorStore: cursorStore,
           });
-          if (entry.cursorChanged) cursorStore.requiresCommit = true;
+          if (entry.cursorChanged) {
+            cursorStore.requiresCommit = true;
+            opencodeWatermarkChanged = true;
+          }
           dbMessagesProcessed += dbResult.messagesProcessed || 0;
           dbEventsAggregated += dbResult.eventsAggregated || 0;
           dbBucketsQueued += dbResult.bucketsQueued || 0;
@@ -1777,6 +1792,11 @@ async function cmdSync(argv, context = {}) {
         }
       }
 
+      // A rebuilding desktop can hit memory pressure in a later provider.
+      // Save only after all roots, deduplication and both queue writes finish:
+      // the watermark and the messages it covers must be published together.
+      // Normal refreshes and unchanged databases keep the single final commit.
+      if (reset && opencodeWatermarkChanged) await checkpointCursors();
       opencodeResult = {
         filesProcessed: multiResult.recordsProcessed,
         eventsAggregated: multiResult.eventsAggregated,
@@ -3971,16 +3991,9 @@ async function cmdSync(argv, context = {}) {
       syncDiagnostics.cursor_path = cursorStore.currentCorePath;
     }
     if (!skipNoOpCursorCommit) {
-      cursors.updatedAt = new Date().toISOString();
-      await cursorStore.commit(cursors);
+      await checkpointCursors();
       if (codexAuditRecorded) {
         await cursorStore.clearDeferredCodexAuditSyncs();
-      }
-      if (syncDiagnostics) {
-        const cursorStat = await fs.stat(cursorStore.currentCorePath);
-        syncDiagnostics.cursor_commits += 1;
-        syncDiagnostics.cursor_bytes += cursorStat.size;
-        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
       }
     } else if (codexAuditRecorded) {
       await cursorStore.writeDeferredCodexAuditSyncs(
