@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchCloudUsageSummary, fetchCloudUsageDaily, fetchCloudUsageHeatmap, getCommunityModels,
   getUsageHeatmap, getUsageLimits, getUserStatus, getUsageSummary, invalidateAccountResponseCache,
+  getLeaderboardProfile, getProfileLikes,
 } from "./api";
 import { clearLocalApiAuthToken } from "./local-api-auth";
 import { expandHeatmapCompact } from "./heatmap-compact";
@@ -46,6 +47,23 @@ it("reads the hosted community overview directly from Cloudflare without an InsF
   for (const [url, options] of fetch.mock.calls) {
     expect(new URL(url).href).toBe("https://api.tokentracker.cc/functions/tokentracker-community-models");
     expect(options.headers).toEqual({ Accept: "application/json" });
+  }
+});
+
+it("propagates profile cancellation to both the official read route and the existing likes endpoint", async () => {
+  vi.stubEnv("VITE_TOKENTRACKER_CLOUDFLARE_READS", "1");
+  const controller = new AbortController();
+  const fetch = vi.fn().mockResolvedValueOnce(json({ user: { user_id: "x" } })).mockResolvedValueOnce(json({ count: 0 }));
+  vi.stubGlobal("fetch", fetch);
+  await getLeaderboardProfile({ userId: "x", period: "week", signal: controller.signal });
+  await getProfileLikes({ userId: "x", signal: controller.signal });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(new URL(fetch.mock.calls[0][0]).origin).toBe("https://api.tokentracker.cc");
+  expect(new URL(fetch.mock.calls[1][0]).origin).toBe("https://srctyff5.function2.insforge.app");
+  controller.abort();
+  for (const [, options] of fetch.mock.calls) {
+    expect(options.signal).toBe(controller.signal);
+    expect(options.signal.aborted).toBe(true);
   }
 });
 

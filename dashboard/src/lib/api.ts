@@ -180,10 +180,11 @@ export function isLocalhostHost() {
   return isLocalDashboardHost();
 }
 
-function fetchCloudflareRead(url: URL, headers: Record<string, string>, cache?: RequestCache) {
+function fetchCloudflareRead(url: URL, headers: Record<string, string>, cache?: RequestCache, signal?: AbortSignal) {
   return fetch(url, {
     headers: { Accept: headers.Accept, ...(headers.Authorization ? { Authorization: headers.Authorization } : {}) },
     cache, credentials: "omit", redirect: "error",
+    ...(signal && { signal }),
   });
 }
 
@@ -358,6 +359,7 @@ async function fetchInsforgeFunction(slug: string, options: {
   params?: AnyRecord;
   body?: unknown;
   cache?: RequestCache;
+  signal?: AbortSignal;
 } = {}) {
   const baseUrl = getInsforgeRemoteUrl();
   if (!baseUrl) throw new Error("InsForge base URL not configured");
@@ -393,12 +395,17 @@ async function fetchInsforgeFunction(slug: string, options: {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
 
-  const res = publishedRead && destination === CLOUDFLARE_API_URL
-    ? await fetchCloudflareRead(url, headers, options.cache)
+  // A public like-count GET on our Worker needs only Accept and any
+  // existing bearer. Avoid the legacy gateway headers and CORS preflight.
+  // Keep the selected backend for writes and for older deployments.
+  const directLikeRead = method === "GET" && slug === "tokentracker-profile-likes";
+  const res = (publishedRead || directLikeRead) && destination === CLOUDFLARE_API_URL
+    ? await fetchCloudflareRead(url, headers, options.cache, options.signal)
     : await fetchFunctionResponse(url.toString(), {
       method,
       headers,
       cache: options.cache,
+      ...(options.signal && { signal: options.signal }),
       ...(options.body != null ? { body: JSON.stringify(options.body) } : {}),
     });
   assertBackendInstance(baseUrl, anonKey);
@@ -501,6 +508,7 @@ export async function getLeaderboardProfile({
   period,
   timeZone,
   tzOffsetMinutes,
+  signal,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     // Minimal stub for dashboard:dev (no live edge). Frontend layout should
@@ -554,6 +562,7 @@ export async function getLeaderboardProfile({
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
   return fetchInsforgeFunction("tokentracker-leaderboard-profile", {
     accessToken,
+    signal,
     params: { user_id: userId, period, ...tzParams },
   });
 }
@@ -590,7 +599,7 @@ function mockLikeCount(userId: string | undefined | null) {
   return Math.abs(hash % 165) + 24;
 }
 
-export async function getProfileLikes({ userId, anonId, accessToken }: AnyRecord = {}) {
+export async function getProfileLikes({ userId, anonId, accessToken, signal }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return { count: mockLikeCount(userId), liked: false };
   }
@@ -602,6 +611,7 @@ export async function getProfileLikes({ userId, anonId, accessToken }: AnyRecord
   // falls back to count=0/liked=false rather than breaking the page.)
   return fetchInsforgeFunction("tokentracker-profile-likes", {
     accessToken,
+    signal,
     params: { target_user_id: userId, anon_id: anonId },
   });
 }

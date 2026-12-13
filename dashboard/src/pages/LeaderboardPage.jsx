@@ -768,7 +768,11 @@ export function LeaderboardPage({
   const generatedAt = listData?.generated_at || null;
   const generatedAtTime = formatLeaderboardUpdatedAt(generatedAt);
 
-  const communityStats = useCommunityStats();
+  const canReuseBoardCount = period === "total" && !agent;
+  const communityStats = useCommunityStats({
+    enabled: !canReuseBoardCount || !currentListState.loading,
+    boardCount: canReuseBoardCount ? listData?.total_entries : null,
+  });
   const me = mockEnabled && !demoJoined ? null : listData?.me || null;
   const entries = useMemo(() => {
     const rows = Array.isArray(listData?.entries) ? listData.entries : [];

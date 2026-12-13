@@ -149,9 +149,12 @@ describe("useCommunityStats", () => {
       generated_at: "2026-07-18T08:00:00.000Z",
     });
 
-    const { result } = renderHook(() => useCommunityStats());
+    const { result } = renderHook(() => useCommunityStats({ includeTop: true }));
 
     await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(getLeaderboard).toHaveBeenCalledWith({ period: "total", limit: 3, offset: 0 });
+    expect(result.current.top).toHaveLength(2);
+    expect(JSON.parse(window.localStorage.getItem(COMMUNITY_STATS_STORAGE_KEY)).data.top).toEqual([]);
     expect(result.current.tokenFloor).toBe(1000);
     expect(result.current.totalEntries).toBe(600);
     expect(result.current).toMatchObject({
@@ -165,6 +168,27 @@ describe("useCommunityStats", () => {
     });
     expect(JSON.parse(window.localStorage.getItem(COMMUNITY_STATS_STORAGE_KEY)).data)
       .toMatchObject({ activeDevelopers30d: 5, tokens30d: 450 });
+  });
+
+  it("reuses the unfiltered board count and fetches a fresh podium without storing its users", async () => {
+    vi.mocked(getCommunityModels).mockResolvedValue({
+      total_tokens: 900, top_models: [], providers: [], daily_growth: [], token_mix: [],
+      user_distribution: [], platforms: [], generated_at: "2026-07-18T08:00:00.000Z",
+    });
+    const board = renderHook(() => useCommunityStats({ boardCount: 123 }));
+    await waitFor(() => expect(board.result.current.status).toBe("ready"));
+    expect(board.result.current.totalEntries).toBe(123);
+    expect(getLeaderboard).not.toHaveBeenCalled();
+    const saved = JSON.parse(window.localStorage.getItem(COMMUNITY_STATS_STORAGE_KEY));
+    saved.data.top = [{ user_id: "no-longer-visible" }];
+    window.localStorage.setItem(COMMUNITY_STATS_STORAGE_KEY, JSON.stringify(saved));
+    vi.mocked(getLeaderboard).mockResolvedValue({ total_entries: 124, entries: [{ user_id: null, is_anonymous: true }] });
+    const page = renderHook(() => useCommunityStats({ includeTop: true }));
+    expect(page.result.current.top).toEqual([]);
+    await waitFor(() => expect(page.result.current.totalEntries).toBe(124));
+    expect(page.result.current.top).toEqual([{ user_id: null, is_anonymous: true }]);
+    expect(getLeaderboard).toHaveBeenCalledTimes(1);
+    expect(getCommunityModels).toHaveBeenCalledTimes(1);
   });
 
   it("does not mark a partial aggregate response as ready", async () => {

@@ -155,7 +155,7 @@ export function LeaderboardSection({ copy, animate, stats, tokenFallback, devsFa
               </div>
 
               <div className="divide-y divide-oai-gray-800/60">
-                {ready
+                {ready && top.length > 0
                   ? top.map((entry, i) => (
                       <PodiumRow
                         key={entry?.user_id || i}
