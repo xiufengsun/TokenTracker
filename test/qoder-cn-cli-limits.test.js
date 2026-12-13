@@ -14598,6 +14598,29 @@ test("PAT cache eligibility uses the leftover disk org recorded at write time (#
   assert.equal(offline.primary_window?.limit_credits, 100);
 });
 
+// Expire only the deliberately blocked identity lookup. A real 30 ms
+// deadline also starves the subsequent disk read on busy CI hosts.
+function controlQoderSelectionTimeout(t) {
+  const timeoutMs = 2137;
+  const schedule = globalThis.setTimeout;
+  let expireSelection;
+  const timer = t.mock.method(globalThis, "setTimeout", (cb, ms, ...args) => {
+    if (ms === timeoutMs && !expireSelection) {
+      expireSelection = cb;
+      return undefined;
+    }
+    return schedule(cb, ms, ...args);
+  });
+  return {
+    timeoutMs,
+    expire() {
+      timer.mock.restore();
+      assert.equal(typeof expireSelection, "function");
+      expireSelection();
+    },
+  };
+}
+
 test("overlapping getUsageLimits polls keep the latest selected account on disk (#1200)", async (t) => {
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const common = {
@@ -14741,9 +14764,10 @@ test("overlapping getUsageLimits polls keep the latest selected account on disk 
     }
     return origAsyncTimeout.apply(this, args);
   };
+  const selection = controlQoderSelectionTimeout(t);
   const pendingB = getUsageLimits({
     ...common, home: homeTimeout, env: {},
-    providerTimeoutMs: 30,
+    providerTimeoutMs: selection.timeoutMs,
     fetchImpl: async () => {
       bFetchStarted = true;
       await gateBFetch;
@@ -14753,18 +14777,23 @@ test("overlapping getUsageLimits polls keep the latest selected account on disk 
       });
     },
   });
-  assert.equal(await waitUntil(() => bFetchStarted), true);
-  writeEncryptedUser(homeTimeout, { id: "user-a", access_token: "disk-a" });
-  const cacheHitA = await getUsageLimits({
-    ...common, home: homeTimeout, env: {},
-    cliLimitsRequest: async () => { throw new Error("offline"); },
-    fetchImpl: async () => { throw new Error("offline"); },
-  });
-  assert.equal(cacheHitA.qoder?.primary_window?.limit_credits, 100);
-  releaseBFetch();
-  releaseBIdentity();
-  await pendingB;
-  fs.promises.readFile = origAsyncTimeout;
+  try {
+    assert.equal(await waitUntil(() => bIdentityReads === 1), true);
+    selection.expire();
+    assert.equal(await waitUntil(() => bFetchStarted), true);
+    writeEncryptedUser(homeTimeout, { id: "user-a", access_token: "disk-a" });
+    const cacheHitA = await getUsageLimits({
+      ...common, home: homeTimeout, env: {},
+      cliLimitsRequest: async () => { throw new Error("offline"); },
+      fetchImpl: async () => { throw new Error("offline"); },
+    });
+    assert.equal(cacheHitA.qoder?.primary_window?.limit_credits, 100);
+  } finally {
+    releaseBFetch();
+    releaseBIdentity();
+    fs.promises.readFile = origAsyncTimeout;
+    await pendingB;
+  }
   resetUsageLimitsCache();
   const laterTimeout = await getUsageLimits({
     ...common, home: homeTimeout, env: {},
@@ -14897,9 +14926,10 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
     return origAsync.apply(this, args);
   };
   t.after(() => { fs.promises.readFile = origAsync; });
+  const selection = controlQoderSelectionTimeout(t);
   const fromB = getUsageLimits({
     ...common, home, env: {},
-    providerTimeoutMs: 30,
+    providerTimeoutMs: selection.timeoutMs,
     fetchImpl: async () => response({
       displayMode: "qoder",
       qoderUsage: { userType: "personal_pro", userId: "user-b", userQuota: { total: 700, used: 0, remaining: 700, unit: "credits" } },
@@ -14908,11 +14938,15 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
   for (let i = 0; i < 100 && identityReads === 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  releaseBIdentity();
-  assert.equal((await fromB).qoder?.primary_window?.limit_credits, 700);
-  releaseA();
-  await pendingA;
+  assert.equal(identityReads, 1);
+  try {
+    selection.expire();
+    assert.equal((await fromB).qoder?.primary_window?.limit_credits, 700);
+  } finally {
+    releaseBIdentity();
+    releaseA();
+    await pendingA;
+  }
   fs.promises.readFile = origAsync;
   resetUsageLimitsCache();
   const later = await getUsageLimits({
@@ -18709,7 +18743,8 @@ test("a cache hit does not keep an obsolete same-account add-on (#1200)", async 
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const common = {
-    home, platform: "linux",
+    // Exercise cache replacement, not the 100 ms account-selection fallback.
+    home, platform: "linux", providerTimeoutMs: 2000,
     hiddenProviders: hidden,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
@@ -29470,14 +29505,13 @@ test("a mid-poll Claude reset does not receive a full cache TTL (#1200)", async 
 });
 
 test("a cache hit that waited on a lock does not return an Ultimate after reset (#1200)", async (t) => {
-  const { Worker } = require("node:worker_threads");
   const home = fixtureHome(t, {
     access_token: "token-a", organization_id: "org-a", id: "user-a",
   }, ".qoder");
   resetUsageLimitsCache({ invalidateInFlight: true });
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const nowMs = Date.now();
-  const resetMs = nowMs + 1500;
+  const resetMs = nowMs + 30_000;
   const resetAt = new Date(resetMs).toISOString();
   writeQoderActivityCache({
     used_percent: 20, reset_at: resetAt,
@@ -29518,28 +29552,26 @@ test("a cache hit that waited on a lock does not return an Ultimate after reset 
   const fetchesAfterFirst = usageFetches;
   assert.ok(fetchesAfterFirst > 0, "first call should hit the usage API");
   const limitsPath = path.join(home, ".tokentracker", "tracker", "qoder-usage-limits-cache.json");
-  const qoderLimitsPath = require.resolve("../src/lib/qoder-limits");
-  // Start the worker and acquire the lock before entering the reset timing
-  // window so a slow owner lookup cannot miss the second poll.
-  const worker = new Worker(`
-    const { parentPort, workerData } = require("node:worker_threads");
-    const { withQoderCacheLock } = require(workerData.qoderLimitsPath);
-    withQoderCacheLock(workerData.limitsPath, () => {
-      parentPort.postMessage("held");
-      while (Date.now() < workerData.holdUntilMs) { /* hold lock past reset */ }
-    });
-    parentPort.postMessage("released");
-  `, { eval: true, workerData: { limitsPath, qoderLimitsPath, holdUntilMs: resetMs + 250 } });
-  t.after(() => worker.terminate());
-  await new Promise((resolve, reject) => {
-    worker.once("message", (msg) => { if (msg === "held") resolve(); else reject(new Error(String(msg))); });
-    worker.once("error", reject);
+  // Move time across reset only when the cache-hit replay actually reaches
+  // the lock. On busy Windows runners worker startup alone could exceed the
+  // old 1.5s window; an 80ms timer margin could also turn a hit into a miss.
+  // Keep the clock ticking so the lock retry deadline can still expire.
+  const realNow = Date.now;
+  let offset = 0;
+  let reachedLockAt = null;
+  t.mock.method(Date, "now", () => realNow() + offset);
+  const link = fs.linkSync;
+  t.mock.method(fs, "linkSync", (from, to, ...rest) => {
+    if (to === `${limitsPath}.lock` && reachedLockAt === null) {
+      reachedLockAt = Date.now();
+      offset = resetMs - realNow() + 250;
+      throw Object.assign(new Error("cache lock is busy"), { code: "EEXIST" });
+    }
+    return link(from, to, ...rest);
   });
-  const waitFor = resetMs - Date.now() - 80;
-  if (waitFor > 0) await new Promise((resolve) => setTimeout(resolve, waitFor));
-  const enteredAt = Date.now();
-  assert.ok(enteredAt < resetMs, `second call must enter the cache-hit path before reset: ${enteredAt} >= ${resetMs}`);
   const second = await getUsageLimits({ ...providers, env: {} });
+  assert.ok(reachedLockAt !== null && reachedLockAt < resetMs,
+    "second call must enter the cache-hit lock before reset");
   assert.ok(Date.now() >= resetMs, "second call must return after reset");
   assert.equal(usageFetches, fetchesAfterFirst, "second call must be a cache hit, not a refetch");
   assert.notEqual(second.qoder?.secondary_window?.remaining_credits, 40);

@@ -1,0 +1,33 @@
+@font-face {
+  font-family: "TT Orbit";
+  src: url("./TTOrbit-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
+/* Fixed print palette. The host theme must never affect exported pixels. */
+[data-poster] {
+  --orbit-white: #f6fbff;
+  --orbit-ice: #b9d4e7;
+  --orbit-amber: #ffb560;
+  --orbit-shadow: #00081400;
+  --orbit-shade: #000814de;
+  --orbit-night: #020a16;
+  --orbit-highlight: #fff;
+  --orbit-metal: #f0faff;
+  --orbit-blue: #9ccdec;
+  --orbit-rule: #b2daf657;
+  background-color: var(--orbit-night);
+}
+
+[data-poster="stats"] {
+  --orbit-base: #040d1b;
+  --orbit-clear: #040d1b00;
+  --orbit-dim: #040d1bf2;
+  --orbit-sky: #81daff;
+  --orbit-ocean: #2865c5;
+  --orbit-sun: #ffdc8a;
+  --orbit-flame: #fd8732;
+  --orbit-mint: #72e1d1;
+  --orbit-track: #172942;
+  --orbit-grid: #25405e;
+}

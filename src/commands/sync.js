@@ -21,6 +21,11 @@ const {
   mergeAntigravityInventories,
 } = require("../lib/antigravity-discovery");
 const {
+  resolveOpencodeNativeRoots,
+  resolveOpencodeDbCursorKey,
+  dedupeOpencodeDbMessagesAcrossRoots,
+} = require("../lib/opencode-discovery");
+const {
   ensureDir,
   readJson,
   writeJson,
@@ -42,6 +47,8 @@ const {
   listOpencodeMessageFiles,
   readOpencodeDbMessages,
   readOpencodeDbMessagesIncremental,
+  opencodeDbIdentity,
+  sameOpencodeDbIdentity,
   readMimoDbMessages,
   readZcodeDbMessages,
   hasZcodeNativeUsageSchema,
@@ -223,9 +230,15 @@ const {
   extraScanRootPaths,
   hasAnyScanChild,
   resolveEnvRoot,
+  PROFILE_SOURCES_FILE,
+  loadProfileNames,
+  profileRootKey,
+  rememberProfileNames,
   resolveScanRoots,
   scanRootDirState,
 } = require("../lib/scan-roots");
+const { isProfileSource } = require("../lib/profile-source");
+const { writeJsonAtomicSync } = require("../lib/atomic-json");
 const { resolveRuntimeConfig, dataBaseUrlFor, isLegacyInsforgeBaseUrl, DEFAULT_BASE_URL, CLOUDFLARE_API_URL } = require("../lib/runtime-config");
 const { bindCloudUploadOwner, resolveDeviceTokenPresence } = require("../lib/cloud-device-token");
 
@@ -728,12 +741,25 @@ async function cmdSync(argv, context = {}) {
     // and that single value feeds discovery AND the cursor store below.
     // config.scanRoots adds roots for every process.
     const codexNativeValue = resolveEnvRoot("codex", { env: process.env, home }) || path.join(home, ".codex");
+    // A split root keeps the source it was first given (profile-sources.json),
+    // whatever order or set of roots this process happens to see.
+    const knownProfileNames = await loadProfileNames(trackerDir);
     const scanRoots = resolveScanRoots({
       home,
       env: process.env,
       config,
       base: { codex: [codexNativeValue], claude: [path.join(home, ".claude")] },
+      profileNames: knownProfileNames,
     });
+    const rememberedProfileNames = rememberProfileNames(knownProfileNames, scanRoots);
+    if (rememberedProfileNames !== knownProfileNames) {
+      try {
+        writeJsonAtomicSync(path.join(trackerDir, PROFILE_SOURCES_FILE), rememberedProfileNames);
+      } catch (err) {
+        // Not remembering a name must not stop collection; the next sync retries.
+        if (!opts.auto) process.stderr.write(`Could not save profile names: ${err?.message || err}\n`);
+      }
+    }
     const codexCursorRoots = scanRoots.codex.map((entry) => entry.path);
     const cursorStore = await openCursorStore({
       trackerDir,
@@ -783,6 +809,14 @@ async function cmdSync(argv, context = {}) {
     const claudeProjectsDirs = appendUniqueDirs(
       claudeInstallHomes.map((h) => path.join(h, "projects")),
       extraScanRootPaths(scanRoots.claude).map((h) => path.join(h, "projects")),
+    );
+    // splitScanRoots: an extra Claude root files its sessions under its own
+    // source ("claude@work") instead of adding to "claude". Keyed by the same
+    // projects/ path that claudeProjectsDirs holds.
+    const claudeProfileSourceByDir = new Map(
+      scanRoots.claude
+        .filter((entry) => entry.profile && entry.exists)
+        .map((entry) => [path.join(entry.path, "projects"), entry.source]),
     );
     const xdgDataHome = process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
     const kiloHome = process.env.KILO_HOME || path.join(xdgDataHome, "kilo");
@@ -1217,16 +1251,110 @@ async function cmdSync(argv, context = {}) {
     if (sourceAllowed("claude")) {
       const seenClaudeFiles = new Set();
       for (const dir of claudeProjectsDirs) {
+        const profileSource = claudeProfileSourceByDir.get(dir);
         for (const f of await listClaudeProjectFiles(dir)) {
           if (!seenClaudeFiles.has(f)) {
             seenClaudeFiles.add(f);
-            claudeFiles.push(f);
+            claudeFiles.push(profileSource ? { path: f, source: profileSource } : f);
           }
         }
       }
     }
     if (isFullSourceScan) {
-      await reincludeClaudeMemObserverFiles({ cursors, claudeFiles, queuePath, queueStatePath });
+      // Two one-time Claude migrations rewrite history from disk: the observer
+      // reinclusion drops the cursors of claude-mem observer files, and the
+      // ground-truth repair clears every "claude" row and rebuilds it. Both are
+      // unsafe around a split root that already has history, and the repair is
+      // also unsafe once any usage is filed under a profile:
+      //   - leaving such a root out of the repair erases the history it added to
+      //     "claude" before the split;
+      //   - counting it rebuilds the whole directory as "claude" (cursors move to
+      //     EOF, so usage added after the split lands there too);
+      //   - a root that a scoped sync already filed under its profile would be
+      //     counted twice, and so would profile rows left behind when the split
+      //     is turned off again;
+      //   - dropping an observer file's cursor makes a root that holds only
+      //     observer files look unscanned, and re-reads its legacy bytes under the
+      //     profile.
+      // Neither migration can tell pre-split bytes from later ones, so both wait:
+      // nothing is deleted or re-read, history stays under "claude", and new usage
+      // goes to the profile. They run on a later full scan once no split root has
+      // history and no profile usage is recorded. A NEW split root has no history,
+      // does not hold them back, and is simply left out of the repair.
+      // Cursor keys keep the spelling a file was first scanned under, so a root
+      // now reached through a symlink (or configured directly after being scanned
+      // through one) must be compared by its real location, not its spelling.
+      const cursorFilePaths = Object.keys(cursors.files || {});
+      const cursorRootIdentities = new Set();
+      // A root whose directory no longer exists (a symlink that was removed, a
+      // folder that was moved) cannot be resolved to a real location. Its cursor
+      // keys still say which files it once supplied, so keep their paths below
+      // projects/ and look for the same files under a configured root. All of
+      // them are kept: any cap could be filled with files that were pruned since,
+      // hiding a later one that still exists. The look-up stops at the first hit.
+      const vanishedRootFiles = new Map();
+      {
+        const spellings = new Map();
+        for (const filePath of cursorFilePaths) {
+          for (const match of filePath.matchAll(/[\\/]projects[\\/]/g)) {
+            const spelling = filePath.slice(0, match.index);
+            const relative = filePath.slice(match.index + match[0].length);
+            if (!spellings.has(spelling)) spellings.set(spelling, []);
+            spellings.get(spelling).push(relative);
+          }
+        }
+        for (const [spelling, samples] of spellings) {
+          try {
+            cursorRootIdentities.add(profileRootKey(fssync.realpathSync(spelling)));
+          } catch (_e) {
+            vanishedRootFiles.set(spelling, samples);
+            cursorRootIdentities.add(profileRootKey(spelling));
+          }
+        }
+      }
+      const vanishedRootHadFilesUnder = (entry) => {
+        for (const samples of vanishedRootFiles.values()) {
+          for (const relative of samples) {
+            try {
+              if (fssync.existsSync(path.join(entry.path, "projects", ...relative.split(/[\\/]/)))) return true;
+            } catch (_e) {
+              // An unreadable candidate is simply not a match.
+            }
+          }
+        }
+        return false;
+      };
+      const rootPreviouslySuppliedFiles = (entry) => {
+        const prefix = path.join(entry.path, "projects") + path.sep;
+        return (
+          cursorFilePaths.some((filePath) => filePath.startsWith(prefix)) ||
+          cursorRootIdentities.has(profileRootKey(entry.realPath || entry.path)) ||
+          vanishedRootHadFilesUnder(entry)
+        );
+      };
+      const legacyMigrationPending =
+        !cursors.migrations?.[CLAUDE_GROUND_TRUTH_REPAIR_KEY] ||
+        !cursors.migrations?.[CLAUDE_MEM_OBSERVER_REINCLUDE_KEY];
+      const splitRootsWithHistory = legacyMigrationPending
+        ? scanRoots.claude
+          .filter((entry) => entry.profile && entry.exists && rootPreviouslySuppliedFiles(entry))
+          .map((entry) => entry.path)
+        : [];
+      const profileUsageRecorded = legacyMigrationPending &&
+        Object.keys(cursors.hourly?.buckets || {}).some((key) => isProfileSource(key.split("|")[0]));
+      const holdLegacyClaudeMigrations = splitRootsWithHistory.length > 0 || profileUsageRecorded;
+      if (holdLegacyClaudeMigrations) {
+        if (!opts.auto) {
+          process.stderr.write(
+            `Claude ground-truth repair deferred: split profile usage already recorded${
+              splitRootsWithHistory.length > 0 ? ` (root(s) with history: ${splitRootsWithHistory.join(", ")})` : ""
+            }
+`,
+          );
+        }
+      } else {
+        await reincludeClaudeMemObserverFiles({ cursors, claudeFiles, queuePath, queueStatePath });
+      }
       // The ground-truth repair rebuilds every Claude queue row from the roots
       // it is given. A configured root that is absent or unreadable right now
       // (unmounted volume, permissions) may still hold history that an earlier
@@ -1240,34 +1368,32 @@ async function cmdSync(argv, context = {}) {
       // history. Defer in both cases: the migration key stays unset and the
       // repair runs on a later full scan once the root is back. Ordinary
       // scanning still proceeds.
-      const cursorFilePaths = Object.keys(cursors.files || {});
-      const rootPreviouslySuppliedFiles = (rootPath) => {
-        const prefix = path.join(rootPath, "projects") + path.sep;
-        return cursorFilePaths.some((filePath) => filePath.startsWith(prefix));
-      };
       const unavailableClaudeRoots = scanRoots.claude
         .filter((entry) => {
           if (entry.origin === "native") return false;
           if (!entry.exists) return true;
           const projectsState = scanRootDirState(path.join(entry.path, "projects"));
           if (projectsState.error !== null) return true;
-          return !projectsState.exists && rootPreviouslySuppliedFiles(entry.path);
+          return !projectsState.exists && rootPreviouslySuppliedFiles(entry);
         })
         .map((entry) => entry.path);
       if (unavailableClaudeRoots.length > 0) {
         if (!opts.auto) {
           process.stderr.write(
-            `Claude ground-truth repair deferred: configured scan root(s) unavailable: ${unavailableClaudeRoots.join(", ")}\n`,
+            `Claude ground-truth repair deferred: configured scan root(s) unavailable: ${unavailableClaudeRoots.join(", ")}
+`,
           );
         }
-      } else {
+      } else if (!holdLegacyClaudeMigrations) {
         await repairClaudeQueueFromGroundTruth({
           cursors,
           queuePath,
           queueStatePath,
           projectQueuePath,
           projectQueueStatePath,
-          rootDirs: claudeProjectsDirs,
+          // Split profiles are filed under their own source; the repair rebuilds
+          // plain "claude" rows only, so it must not count their files again.
+          rootDirs: claudeProjectsDirs.filter((dir) => !claudeProfileSourceByDir.has(dir)),
         });
       }
     }
@@ -1481,26 +1607,38 @@ async function cmdSync(argv, context = {}) {
 
     let opencodeResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opencode")) {
-      const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeStorageDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
+      const nativeOpencode = resolveOpencodeNativeRoots({
+        home,
+        env: process.env,
+        platform: process.platform,
+      });
+      const wslOpencodeDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
         ? wsl.discoverWslHome(".local/share/opencode")
         : null;
-      const storagePaths = resolveInstallPaths({
-        nativeValue: opencodeStorageNativeValue,
-        wslValue: wslOpencodeStorageDir,
+      const resolvedPaths = resolveInstallPaths({
+        nativeValue: nativeOpencode.primary,
+        wslValue: wslOpencodeDir,
       });
 
-      const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeDbDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
-        ? wsl.discoverWslHome(".local/share/opencode")
+      const probeNative = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+      const rootsByInstall = {};
+      if (probeNative) {
+        const nativeRoots = appendUniqueDirs(
+          resolvedPaths.native ? [resolvedPaths.native] : [],
+          nativeOpencode.extra,
+        );
+        if (nativeRoots.length > 0) rootsByInstall.native = nativeRoots;
+      }
+      if (resolvedPaths.wsl) {
+        rootsByInstall.wsl = [resolvedPaths.wsl];
+      }
+
+      const primaryDbKey = nativeOpencode.primary
+        ? resolveOpencodeDbCursorKey(path.join(nativeOpencode.primary, "opencode.db"))
         : null;
-      const dbPaths = resolveInstallPaths({
-        nativeValue: opencodeDbNativeValue,
-        wslValue: wslOpencodeDbDir,
-      });
 
       const parseOpencodeForInstall = async (options) => {
-        const { dbDir, cursors, messageFiles } = options;
+        const { roots, installKey, cursors, messageFiles } = options;
         let filesResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
         if (messageFiles.length > 0) {
           filesResult = await parseOpencodeIncremental({
@@ -1509,43 +1647,87 @@ async function cmdSync(argv, context = {}) {
           });
         }
 
-        let dbResult = { messagesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-        if (dbDir) {
-          const dbPath = path.join(dbDir, "opencode.db");
+        const reads = [];
+        for (const root of Array.isArray(roots) ? roots : []) {
+          const dbPath = path.join(root, "opencode.db");
+          if (!fssync.existsSync(dbPath)) continue;
+          const cursorKey = resolveOpencodeDbCursorKey(dbPath);
+          const dbCursorsMap =
+            cursors?.opencode?.dbCursors && typeof cursors.opencode.dbCursors === "object"
+              ? cursors.opencode.dbCursors
+              : null;
+          const legacyCursor = cursors?.opencode?.dbCursor || null;
+          const identity = opencodeDbIdentity(dbPath);
+          const prevCursor =
+            dbCursorsMap?.[cursorKey] ||
+            (sameOpencodeDbIdentity(legacyCursor?.identity, identity) ? legacyCursor : null);
           const dbRead = readOpencodeDbMessagesIncremental(
             dbPath,
-            cursors?.opencode?.dbCursor,
+            prevCursor,
             {},
             { usageOnly: true },
           );
-          if (dbRead.messages.length > 0 || dbRead.cursor) {
-            dbResult = await parseOpencodeDbIncremental({
-              ...options,
-              dbMessages: dbRead.messages,
-              dbCursor: dbRead.cursor,
-              dbPath,
-              opencodeCursorStore: cursorStore,
-            });
-          }
+          const cursorChanged = Boolean(
+            dbRead.cursor &&
+              JSON.stringify(dbRead.cursor) !== JSON.stringify(dbCursorsMap?.[cursorKey] || null),
+          );
+          const isPrimary = installKey === "wsl" || (primaryDbKey !== null && cursorKey === primaryDbKey);
+          reads.push({
+            dbPath,
+            cursorKey,
+            isPrimary,
+            dbRead,
+            cursorChanged,
+          });
+        }
+
+        const dedupedReads = dedupeOpencodeDbMessagesAcrossRoots(reads);
+        let dbMessagesProcessed = 0;
+        let dbEventsAggregated = 0;
+        let dbBucketsQueued = 0;
+        for (const entry of dedupedReads) {
+          if (entry.dbRead.messages.length === 0 && !entry.dbRead.cursor) continue;
+          const dbResult = await parseOpencodeDbIncremental({
+            ...options,
+            dbMessages: entry.dbRead.messages,
+            dbCursor: entry.dbRead.cursor,
+            dbPath: entry.dbPath,
+            dbCursorKey: entry.cursorKey,
+            updateLegacyDbCursor: entry.isPrimary,
+            opencodeCursorStore: cursorStore,
+          });
+          if (entry.cursorChanged) cursorStore.requiresCommit = true;
+          dbMessagesProcessed += dbResult.messagesProcessed || 0;
+          dbEventsAggregated += dbResult.eventsAggregated || 0;
+          dbBucketsQueued += dbResult.bucketsQueued || 0;
         }
 
         return {
-          recordsProcessed: filesResult.filesProcessed + dbResult.messagesProcessed,
-          eventsAggregated: filesResult.eventsAggregated + dbResult.eventsAggregated,
-          bucketsQueued: filesResult.bucketsQueued + dbResult.bucketsQueued,
+          recordsProcessed: filesResult.filesProcessed + dbMessagesProcessed,
+          eventsAggregated: filesResult.eventsAggregated + dbEventsAggregated,
+          bucketsQueued: filesResult.bucketsQueued + dbBucketsQueued,
         };
       };
 
       const opencodePaths = {
-        native: storagePaths.native || dbPaths.native,
-        wsl: storagePaths.wsl || dbPaths.wsl,
+        native: rootsByInstall.native?.[0] || null,
+        wsl: rootsByInstall.wsl?.[0] || null,
       };
       const installKeys = Object.keys(opencodePaths).filter((key) => opencodePaths[key]);
       const messageFilesByInstall = {};
       for (const key of installKeys) {
-        messageFilesByInstall[key] = storagePaths[key]
-          ? await listOpencodeMessageFiles(path.join(storagePaths[key], "storage"))
-          : [];
+        const files = [];
+        const seenFiles = new Set();
+        for (const root of rootsByInstall[key] || []) {
+          const storageDir = path.join(root, "storage");
+          for (const filePath of await listOpencodeMessageFiles(storageDir)) {
+            if (seenFiles.has(filePath)) continue;
+            seenFiles.add(filePath);
+            files.push(filePath);
+          }
+        }
+        files.sort((a, b) => a.localeCompare(b));
+        messageFilesByInstall[key] = files;
       }
       const storedOpencode = cursors.opencode;
       const storedNamespaced = Boolean(
@@ -1560,35 +1742,38 @@ async function cmdSync(argv, context = {}) {
         await cursorStore.materializeAllOpencodeState();
       }
 
-      let multiResult;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          multiResult = await multiInstallParse({
-            paths: opencodePaths,
-            parserFn: parseOpencodeForInstall,
-            providerName: "opencode",
-            cursors,
-            queuePath,
-            projectQueuePath,
-            getParams: (_p, key) => ({
-              dbDir: dbPaths[key],
-              messageFiles: messageFilesByInstall[key] || [],
-              opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
-            }),
-            onProgress: (p) => {
-              if (!progress?.enabled) return;
-              const pct = p.total > 0 ? p.index / p.total : 1;
-              progress.update(
-                `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
-                  p.index,
-                )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
-              );
-            },
-            source: "opencode",
-          });
-          break;
-        } catch (error) {
-          if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+      let multiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+      if (installKeys.length > 0) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            multiResult = await multiInstallParse({
+              paths: opencodePaths,
+              parserFn: parseOpencodeForInstall,
+              providerName: "opencode",
+              cursors,
+              queuePath,
+              projectQueuePath,
+              getParams: (_p, key) => ({
+                roots: rootsByInstall[key] || [],
+                installKey: key,
+                messageFiles: messageFilesByInstall[key] || [],
+                opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
+              }),
+              onProgress: (p) => {
+                if (!progress?.enabled) return;
+                const pct = p.total > 0 ? p.index / p.total : 1;
+                progress.update(
+                  `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
+                    p.index,
+                  )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
+                );
+              },
+              source: "opencode",
+            });
+            break;
+          } catch (error) {
+            if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+          }
         }
       }
 

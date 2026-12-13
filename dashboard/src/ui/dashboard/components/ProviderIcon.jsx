@@ -460,6 +460,8 @@ const PROVIDER_LOGO_MAP = {
   "QODER-CN": "/brand-logos/qoder-cn.svg",
   // Volcano Ark (火山方舟) Coding Plan — the Volcengine 3-mountain mark.
   "VOLCANO-ARK": "/brand-logos/volcano-ark.svg",
+  // Muse Code (Meta AI) — color Meta mark from @lobehub/icons.
+  MUSE: "/brand-logos/muse.svg",
   // Cline (CLI v3 / desktop app) — the official robot mark.
   CLINE: "/brand-logos/cline.png",
   // International TRAE mark from the installed app's resources/app/out/media/trae-logo.svg.
@@ -518,7 +520,8 @@ function PlaceholderIcon({ size = 16, className = "" }) {
  * /brand-logos/ when available, otherwise falls back to a mono SVG (currentColor).
  */
 export function ProviderIcon({ provider, size = 16, color, className = "" }) {
-  const normalized = provider?.toUpperCase?.() || "";
+  // A split profile ("claude@work", see splitScanRoots) wears its provider's icon.
+  const normalized = (provider?.toUpperCase?.() || "").split("@")[0];
   const logoKey = piAwareLogoKey(normalized);
   const logoSrc = PROVIDER_LOGO_MAP[logoKey];
 

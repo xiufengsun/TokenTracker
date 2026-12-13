@@ -8,6 +8,7 @@ import { useTrendData } from "../hooks/use-trend-data.js";
 import { useUsageData } from "../hooks/use-usage-data.js";
 import { useUsageLimits } from "../hooks/use-usage-limits.js";
 import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown.js";
+import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
   isAccessTokenReady,
   normalizeAccessToken,
@@ -383,6 +384,11 @@ export function DashboardPage({
 
   const [storedDevice, setSelectedDevice] = useState(null);
   const selectedDevice = storedDevice && (storedDevice.startsWith("local:") !== accountView) ? storedDevice : null;
+  // Split Claude profiles (tokentracker split-scan-roots) exist only in local
+  // data, so the profile choice is ignored in the account (cloud) view.
+  const [storedProfile, setSelectedProfile] = useState("");
+  const [knownProfiles, setKnownProfiles] = useState([]);
+  const selectedProfile = accountView ? "" : storedProfile;
   const [currentDeviceId, setCurrentDeviceId] = useState(() => getCurrentDeviceId());
   useEffect(() => {
     const refreshCurrentDevice = () => setCurrentDeviceId(getCurrentDeviceId());
@@ -538,6 +544,7 @@ export function DashboardPage({
     accountRevision,
     accountViewResolving,
     deviceId: selectedDevice,
+    profile: selectedProfile,
   });
   const {
     daily: dailyBreakdownDaily,
@@ -565,6 +572,7 @@ export function DashboardPage({
     // main usage/detail cards. Without this, choosing a device only filtered
     // some cards while the daily table continued to show account-wide rows.
     deviceId: selectedDevice,
+    profile: selectedProfile,
   });
 
   const {
@@ -586,6 +594,17 @@ export function DashboardPage({
     accountViewResolving,
     deviceId: selectedDevice,
   });
+
+  // The Profile selector lists the sources the (unfiltered) breakdown reports
+  // for a provider that has split profiles, and remembers them across periods.
+  useEffect(() => {
+    const ids = profileSourceIds((modelBreakdown?.sources || []).map((s) => s?.source));
+    if (ids.length) setKnownProfiles((prev) => mergeKnownProfiles(prev, ids));
+  }, [modelBreakdown]);
+  const profileOptions = useMemo(
+    () => (accountView ? [] : buildProfileOptions(knownProfiles)),
+    [accountView, knownProfiles, resolvedLocale],
+  );
 
   const [projectUsageLimit, setProjectUsageLimit] = useState(3);
   const {
@@ -635,6 +654,7 @@ export function DashboardPage({
     accountRevision,
     accountViewResolving,
     deviceId: selectedDevice,
+    profile: selectedProfile,
   });
 
   // Stable useTrendData config handed to the zoom modal so it can hold its OWN
@@ -657,11 +677,12 @@ export function DashboardPage({
       accountRevision,
       accountViewResolving,
       deviceId: selectedDevice,
+      profile: selectedProfile,
     }),
     [
       baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, mockNow,
       accountView, accountAccessToken, accountRevision, accountViewResolving,
-      selectedDevice,
+      selectedDevice, selectedProfile,
     ],
   );
 
@@ -684,6 +705,7 @@ export function DashboardPage({
     accountRevision,
     accountViewResolving,
     deviceId: selectedDevice,
+    profile: selectedProfile,
   });
 
   const {
@@ -963,6 +985,7 @@ export function DashboardPage({
       to || "",
       todayKey || "",
       selectedDevice || "all",
+      selectedProfile || "all",
       timeZone || "",
       tzOffsetMinutes ?? "",
     ].join("\u001f"),
@@ -974,6 +997,7 @@ export function DashboardPage({
       from,
       period,
       selectedDevice,
+      selectedProfile,
       timeZone,
       todayKey,
       to,
@@ -1213,6 +1237,7 @@ export function DashboardPage({
   const hasSummary = summary != null;
   const summaryTotalTokens = hasSummary ? getBillableTotal(summary) : 0;
   const summaryValue = formatTokens(summaryTotalTokens);
+  const displayTotalTokens = toDisplayNumber(summaryTotalTokens);
   const toggleSummaryFormat = useCallback(() => {
     setTokenFormatMode(
       tokenFormatMode === TOKEN_FORMAT_MODES.COMPACT
@@ -1226,52 +1251,6 @@ export function DashboardPage({
   const coreIndexCollapseAria = copy("dashboard.core_index.collapse_aria");
   const coreIndexExpandAria = copy("dashboard.core_index.expand_aria");
   const allowBreakdownToggle = !screenshotMode;
-  const placeholderShort = copy("shared.placeholder.short");
-  const agentSummary = useMemo(() => {
-    const sources = Array.isArray(modelBreakdown?.sources) ? modelBreakdown.sources : [];
-    let topSource = null;
-    let topSourceTokens = 0;
-
-    for (const source of sources) {
-      const tokens = resolveDisplayTokens(source?.totals);
-      if (!Number.isFinite(tokens) || tokens <= 0) continue;
-      if (tokens > topSourceTokens) {
-        topSourceTokens = tokens;
-        topSource = source;
-      }
-    }
-
-    let agentName = placeholderShort;
-    let modelName = placeholderShort;
-    let modelPercent = "0.0";
-
-    if (topSource && topSourceTokens > 0) {
-      agentName = topSource?.source ? String(topSource.source).toUpperCase() : placeholderShort;
-      const models = Array.isArray(topSource?.models) ? topSource.models : [];
-      let topModelTokens = 0;
-      for (const model of models) {
-        const tokens = resolveDisplayTokens(model?.totals);
-        if (!Number.isFinite(tokens) || tokens <= 0) continue;
-        if (tokens > topModelTokens) {
-          topModelTokens = tokens;
-          modelName = model?.model ? String(model.model) : placeholderShort;
-        }
-      }
-      if (topModelTokens > 0) {
-        modelPercent = ((topModelTokens / topSourceTokens) * 100).toFixed(1);
-      }
-    }
-
-    return { agentName, modelName, modelPercent };
-  }, [modelBreakdown, placeholderShort]);
-  const displayTotalTokens = toDisplayNumber(summaryTotalTokens);
-  const twitterTotalTokens = displayTotalTokens === "-" ? placeholderShort : displayTotalTokens;
-  const screenshotTwitterText = copy("dashboard.screenshot.twitter_text", {
-    total_tokens: twitterTotalTokens,
-    agent_name: agentSummary.agentName,
-    model_name: agentSummary.modelName,
-    model_percent: agentSummary.modelPercent,
-  });
   const periodsForDisplay = useMemo(() => (screenshotMode ? [] : PERIODS), [screenshotMode]);
 
   const metricsRows = useMemo(
@@ -1328,24 +1307,25 @@ export function DashboardPage({
     () => buildFleetData(modelBreakdown, { copyFn: copy }),
     [modelBreakdown],
   );
-  const topModels = useMemo(
-    () => buildTopModels(modelBreakdown, { limit: 3, copyFn: copy }),
+  const rankedModels = useMemo(
+    () => buildTopModels(modelBreakdown, { limit: Number.MAX_SAFE_INTEGER, copyFn: copy }),
     [modelBreakdown],
   );
+  const topModels = useMemo(() => rankedModels.slice(0, 3), [rankedModels]);
 
   const shareCardData = useShareCardData({
-    enabled: shareModalOpen,
-    handle: identityDisplayName,
+    handle: publicMode ? identityDisplayName : identityLabel,
     startDate: identityStartDate,
     activeDays,
     summary,
-    topModels,
+    topModels: rankedModels,
+    trendRows: trendRowsForDisplay,
+    today: todayKey,
     period,
     periodFrom: from,
     periodTo: to,
     heatmap,
-    accessToken: typeof accessToken === "string" ? accessToken : null,
-    userId: auth?.userId || null,
+    costLabel: summaryCostValue,
     currency,
     exchangeRate: rate,
   });
@@ -1558,6 +1538,9 @@ export function DashboardPage({
         if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "view");
         setSelectedDevice(v || null);
       }}
+      profileOptions={profileOptions}
+      selectedProfile={selectedProfile}
+      onProfileChange={(v) => setSelectedProfile(v || "")}
       deviceUsageBlock={deviceUsageBlock}
       localHistoryOnly={!accountView && activeDevices.some((device) => device.imported_at)}
       localHistoryRevision={accountView ? 0 : localUsageRevision}
@@ -1570,7 +1553,6 @@ export function DashboardPage({
       open={shareModalOpen}
       onClose={closeShareModal}
       data={shareCardData}
-      twitterText={screenshotTwitterText}
     />
     </>
   );

@@ -127,6 +127,7 @@ const {
   discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
 } = require("../lib/antigravity-discovery");
+const { resolveOpencodeNativeRoots } = require("../lib/opencode-discovery");
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath } = require("../lib/install-resolver");
 const {
@@ -134,6 +135,7 @@ const {
   describeScanRootState,
   hasAnyScanChild,
   resolveEnvRoot,
+  loadProfileNames,
   resolveScanRoots,
 } = require("../lib/scan-roots");
 const { probeGrokHookState, resolveGrokHome } = require("../lib/grok-hook");
@@ -265,6 +267,7 @@ async function cmdStatus(argv = []) {
     env: process.env,
     config,
     base: { codex: [codexHome], claude: [path.join(home, ".claude")] },
+    profileNames: await loadProfileNames(trackerDir),
   });
   const extraScanRoots = [];
   for (const provider of ["codex", "claude"]) {
@@ -284,6 +287,20 @@ async function cmdStatus(argv = []) {
   const scanRootsLine = extraScanRoots.length > 0
     ? `- Extra scan roots: ${extraScanRoots.map(describeExtraScanRoot).join(" | ")}`
     : null;
+  // splitScanRoots: name the profiles that are filed apart, and say what that
+  // means — their rows stay on this machine (never uploaded), and Codex roots
+  // cannot be split yet, so a request for it is reported instead of ignored.
+  const splitProfileSources = scanRoots.claude.filter((entry) => entry.profile).map((entry) => entry.source);
+  // Only an explicit { codex: true } is worth a note: "true" means every provider that supports it.
+  const codexSplitAskedFor = Boolean(config?.splitScanRoots) && typeof config.splitScanRoots === "object"
+    && config.splitScanRoots.codex === true;
+  const splitProfilesLines = [];
+  if (splitProfileSources.length > 0) {
+    splitProfilesLines.push(`- Split profiles: ${splitProfileSources.join(", ")} (local only: not uploaded to Cloud; history counted before the split stays under claude)`);
+  }
+  if (codexSplitAskedFor) {
+    splitProfilesLines.push("- Split profiles: Codex is not supported yet; its roots are merged into codex");
+  }
   const { cursors } = await readCursorStateSummary({ trackerDir, cursorsPath });
   const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
   const queueState = (await readJson(queueStatePath)) || { offset: 0 };
@@ -675,25 +692,39 @@ async function cmdStatus(argv = []) {
   const claudeScienceDbPath = claudeScienceActive.join(" | ");
 
   // OpenCode (JSON files + SQLite DB) — passive scan of storage/message/ and opencode.db.
-  const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeStorageDir = process.platform === "win32" && shouldProbeWsl(process.env)
+  const nativeOpencodeRoots = resolveOpencodeNativeRoots({
+    home,
+    env: process.env,
+    platform: process.platform,
+  });
+  const wslOpencodeDir = process.platform === "win32" && shouldProbeWsl(process.env)
     ? discoverWslHome(".local/share/opencode")
     : null;
-  const opencodeStoragePaths = resolveInstallPaths({
-    nativeValue: opencodeStorageNativeValue,
-    wslValue: wslOpencodeStorageDir,
+  const opencodePrimaryPaths = resolveInstallPaths({
+    nativeValue: nativeOpencodeRoots.primary,
+    wslValue: wslOpencodeDir,
   });
-  const opencodeStorageActive = formatResolvedPaths(opencodeStoragePaths);
-
-  const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeDbDir = process.platform === "win32" && shouldProbeWsl(process.env)
-    ? discoverWslHome(".local/share/opencode")
-    : null;
-  const opencodeDbPaths = resolveInstallPaths({
-    nativeValue: opencodeDbNativeValue,
-    wslValue: wslOpencodeDbDir,
-  });
-  const opencodeDbActive = formatResolvedPaths(opencodeDbPaths, "opencode.db");
+  const opencodeStorageActive = formatResolvedPaths(opencodePrimaryPaths);
+  const opencodeDbActive = formatResolvedPaths(opencodePrimaryPaths, "opencode.db");
+  const probeNativeOpencode = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+  if (probeNativeOpencode) {
+    const seenStorage = new Set(
+      opencodePrimaryPaths.native ? [path.resolve(opencodePrimaryPaths.native)] : [],
+    );
+    for (const extraRoot of nativeOpencodeRoots.extra) {
+      const resolvedExtra = path.resolve(extraRoot);
+      if (seenStorage.has(resolvedExtra)) continue;
+      seenStorage.add(resolvedExtra);
+      const storageDir = path.join(resolvedExtra, "storage");
+      try {
+        if (fssync.existsSync(storageDir)) opencodeStorageActive.push(`native: ${resolvedExtra}`);
+      } catch (_e) {}
+      const extraDbPath = path.join(resolvedExtra, "opencode.db");
+      try {
+        if (fssync.existsSync(extraDbPath)) opencodeDbActive.push(`native: ${extraDbPath}`);
+      } catch (_e) {}
+    }
+  }
   const opencodeInstalled = opencodeStorageActive.length > 0 || opencodeDbActive.length > 0;
 
   // Every Code (passive sessions scan)
@@ -724,6 +755,7 @@ async function cmdStatus(argv = []) {
       path.join(geminiPaths.native, "antigravity-ide", "brain"),
       path.join(geminiPaths.native, "antigravity-insiders", "brain"),
       path.join(geminiPaths.native, "antigravity-cli", "brain"),
+      path.join(geminiPaths.native, "antigravity-acp", "brain"),
     ];
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`native: ${geminiPaths.native}`);
@@ -735,6 +767,7 @@ async function cmdStatus(argv = []) {
       path.join(geminiPaths.wsl, "antigravity-ide", "brain"),
       path.join(geminiPaths.wsl, "antigravity-insiders", "brain"),
       path.join(geminiPaths.wsl, "antigravity-cli", "brain"),
+      path.join(geminiPaths.wsl, "antigravity-acp", "brain"),
     ];
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`WSL: ${geminiPaths.wsl}`);
@@ -1351,6 +1384,7 @@ async function cmdStatus(argv = []) {
       syncSkipLine,
       autoRetryLine,
       scanRootsLine,
+      ...splitProfilesLines,
       `- Codex notify: ${notifyConfigured ? JSON.stringify(codexNotify) : "unset"}`,
       `- AStudio notify: ${acodeConfigured ? JSON.stringify(acodeNotify) : "unset"}`,
       `- Every Code notify: ${everyCodeConfigured ? JSON.stringify(everyCodeNotify) : "unset"}`,
