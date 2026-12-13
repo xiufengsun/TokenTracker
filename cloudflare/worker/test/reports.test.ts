@@ -216,6 +216,54 @@ it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b acros
   }
 });
 
+it("prices official GPT-6.3 Astra rates with strict aliases in Worker account and public pricing", () => {
+  const row = (model: string, source = "codex") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+    }) as Parameters<typeof computeRowCost>[0];
+  // Standard short-context 8 + 0.4 + 10 + 40 per MTok.
+  for (const model of [
+    "gpt-6.3-astra",
+    "gpt-6-3-astra",
+    "openai/gpt-6.3-astra",
+    "codex/gpt-6.3-astra",
+    "aihub-s108/gpt-6.3-astra",
+    "bitwiseplus/gpt-6.3-astra",
+    "gpt-6.3-astra-high",
+    "gpt-6.3-astra-xhigh-fast",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    expect(getUsageModelPricing(model, "codex").status, model).toBe("priced");
+  }
+  for (const model of ["gpt-6.3-astra-healthcare", "codex/gpt-6.3-astra-healthcare", "gpt-6-3-astra-healthcare-high"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    // Public leaderboard/profile keeps Healthcare configurations unpriced, as for GPT-6.2.
+    expect(publicRowCost(row(model)), model).toBe(0);
+  }
+  for (const model of [
+    "gpt-6.3",
+    "gpt-6.3-sol",
+    "gpt-6.3-astra-pro",
+    "gpt-6.3-astra-effort",
+    "gpt-6.3-astra-effort-max",
+    "gpt-6.3-astra-latest",
+    "gpt-6.3-astra-2026-12-11",
+    "gpt-6.3-astra-batch",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(publicRowCost(row(model)), model).toBe(0);
+  }
+  expect(computeRowCost(row("gpt-6.2-astra"))).toBeCloseTo(58.4, 9);
+});
+
 it("serves all account usage representations and enforces older history and membership", async () => {
   const p =
     "?from=2026-11-01&to=2026-11-01&day=2026-11-01&weeks=1&tz=America%2FNew_York";
