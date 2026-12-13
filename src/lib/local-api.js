@@ -1655,7 +1655,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return crypto.createHash("sha256").update(`${runtime.baseUrl}\0${runtime.anonKey || ""}`).digest("hex");
   }
 
-  function getRuntime() {
+  function readRuntimeSnapshot() {
     let config = {};
     let invalid = false;
     try { config = JSON.parse(fs.readFileSync(runtimeConfigPath, "utf8")); }
@@ -1663,6 +1663,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (!config || typeof config !== "object" || Array.isArray(config)) { config = {}; invalid = true; }
     const runtime = resolveRuntimeConfig({ config: config || {}, env: process.env });
     if (invalid) runtime.configurationError = "invalid_local_config";
+    return { config, runtime };
+  }
+
+  function pendingInstanceRepair() {
+    // Do not expose credentials before the old instance state is cleared.
+    const { runtime } = readRuntimeSnapshot();
+    return { ...runtime, deviceToken: null, anonKey: null, configurationError: "instance_cleanup_failed" };
+  }
+
+  function getRuntime() {
+    let { config, runtime } = readRuntimeSnapshot();
     if (runtime.configurationError || (!fs.existsSync(runtimeConfigPath) && !fs.existsSync(qp))) return runtime;
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
@@ -2467,7 +2478,18 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
     }
-    const selectedRuntime = getRuntime();
+    let selectedRuntime;
+    try {
+      selectedRuntime = getRuntime();
+    } catch (error) {
+      // Keep repair controls available if a previous save persisted the new
+      // target, but clearing old session state or saving its marker failed.
+      // Other handlers must not proceed with a partially switched backend.
+      if (!["/api/local-auth", "/api/runtime-config.js", "/functions/tokentracker-instance-config"].includes(p)) {
+        throw error;
+      }
+      selectedRuntime = pendingInstanceRepair();
+    }
     const callerInstance = req.headers?.["x-tokentracker-instance"];
     if (callerInstance && normalizeInstanceBaseUrl(callerInstance) !== selectedRuntime.baseUrl) {
       json(res, { code: "instance_changed", error: "The configured backend instance changed. Reload and sign in again." }, 409);
@@ -4135,8 +4157,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
         await chmod600IfPossible(configPath);
       };
-      const describe = () => {
-        const runtime = getRuntime();
+      const describe = (runtime) => {
         const normalized = normalizeInstance(runtime.baseUrl) || "";
         const officialBase = normalized === CLOUDFLARE_API_URL || process.env.TOKENTRACKER_SESSION_MIGRATION === "1"
           ? CLOUDFLARE_API_URL : DEFAULT_BASE_URL;
@@ -4151,7 +4172,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       };
       const method = String(req.method || "GET").toUpperCase();
       if (method === "GET") {
-        json(res, describe());
+        json(res, describe(selectedRuntime));
         return true;
       }
       if (method === "POST" || method === "PUT") {
@@ -4166,7 +4187,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { ok: false, error: "invalid JSON" }, 400);
           return true;
         }
-        const requested = normalizeInstance(String(body?.baseUrl ?? ""));
+        const requested = typeof body?.baseUrl === "string" ? normalizeInstance(body.baseUrl) : null;
         if (!requested) {
           json(res, { ok: false, error: "invalid_instance_url" }, 400);
           return true;
@@ -4187,6 +4208,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // save cannot interleave and silently revert either change. Write
         // failures surface as a JSON 500 (same contract as proxy-config),
         // not an unhandled rejection.
+        let saved = false;
+        let updated;
         try {
           await withConfigLock(async () => {
             let current = readConfig();
@@ -4210,13 +4233,20 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
               current.dashboardUrl = requested;
             }
             await writeConfig(current);
+            saved = true;
+            updated = describe(getRuntime());
           });
         } catch (error) {
+          if (saved) {
+            const pending = describe(pendingInstanceRepair());
+            json(res, { ok: false, error: pending.configurationError, ...pending }, 503);
+            return true;
+          }
           json(res, { ok: false, error: error?.message === "invalid_local_config"
             ? "invalid_local_config" : "failed to save instance config" }, 500);
           return true;
         }
-        json(res, { ok: true, ...describe() });
+        json(res, { ok: true, ...updated });
         return true;
       }
       json(res, { error: "Method Not Allowed" }, 405);
@@ -4246,7 +4276,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // getOrCreateMachineId above and dashboard/src/lib/cloud-sync.ts.
     if (p === "/functions/tokentracker-machine-id") {
       json(res, {
-        machineId: getOrCreateMachineId(qp),
+        machineId: await withConfigLock(() => getOrCreateMachineId(qp)),
         deviceName: getSystemDeviceName(),
       });
       return true;

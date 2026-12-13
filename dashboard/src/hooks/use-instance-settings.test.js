@@ -60,6 +60,7 @@ describe("useInstanceSettings", () => {
       configurable: true,
     });
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("stays unavailable off a local dashboard host", () => {
@@ -67,6 +68,33 @@ describe("useInstanceSettings", () => {
     const { result } = renderHook(() => useInstanceSettings());
     expect(result.current.available).toBe(false);
     expect(result.current.loading).toBe(false);
+  });
+
+  it("does not edit a live runtime through a statically configured Vite dev server", () => {
+    setHostname("localhost");
+    vi.stubEnv("MODE", "development");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useInstanceSettings());
+    expect(result.current.available).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the persisted target, not the old server, if cleanup needs a retry", async () => {
+    setHostname("localhost");
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) =>
+      init.method === "POST" ? jsonResponse(503, {
+        ...GET_BODY, baseUrl: SELF_HOSTED, custom: true, ok: false,
+        configurationError: "instance_cleanup_failed", error: "instance_cleanup_failed",
+      }) : jsonResponse(200, GET_BODY)));
+    const { result } = renderHook(() => useInstanceSettings());
+    await waitFor(() => expect(result.current.available).toBe(true));
+    await act(async () => {
+      await expect(result.current.save({ baseUrl: SELF_HOSTED, anonKey: "anon_key" }))
+        .rejects.toThrow("instance_cleanup_failed");
+    });
+    expect(result.current.config.baseUrl).toBe(SELF_HOSTED);
+    expect(result.current.config.configurationError).toBe("instance_cleanup_failed");
   });
 
   it("loads the instance state on a local host", async () => {

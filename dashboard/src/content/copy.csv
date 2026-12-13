@@ -535,19 +535,20 @@ settings.instance.error.url,ui,SettingsPage,InstanceSectionCard,inst_error_url,"
 settings.instance.error.keyRequired,ui,SettingsPage,InstanceSectionCard,inst_error_key_required,"A custom server also needs its anon key.",,active
 settings.instance.error.keyInvalid,ui,SettingsPage,InstanceSectionCard,inst_error_key_invalid,"This key is not a valid anon key for a custom server.",,active
 settings.instance.error.generic,ui,SettingsPage,InstanceSectionCard,inst_error_generic,"Could not save the server configuration.",,active
+settings.instance.error.cleanup,ui,SettingsPage,InstanceSectionCard,inst_error_cleanup,"Server saved, but the previous session could not be cleared. Check local file permissions and save again.",,active
 settings.instance.error.invalidConfig,ui,SettingsPage,InstanceSectionCard,inst_error_invalid_config,"The saved server configuration is invalid — set it again below.",,active
 settings.instance.field.anonKeyPlaceholder,ui,SettingsPage,InstanceSectionCard,inst_field_key_placeholder,"eyJhbGciOi…",,active
-settings.instance.action.test,ui,SettingsPage,InstanceSectionCard,inst_action_test,"Test connection",,active
+settings.instance.action.test,ui,SettingsPage,InstanceSectionCard,inst_action_test,"Test in browser",,active
 settings.instance.testing,ui,SettingsPage,InstanceSectionCard,inst_testing,"Testing…",,active
 settings.instance.test.ok,ui,SettingsPage,InstanceSectionCard,inst_test_ok,"Server reachable (HTTP {{status}}).",,active
-settings.instance.test.unreachable,ui,SettingsPage,InstanceSectionCard,inst_test_unreachable,"Could not reach this server. Check the address and try again.",,active
+settings.instance.test.unreachable,ui,SettingsPage,InstanceSectionCard,inst_test_unreachable,"The browser could not reach this address. The CLI proxy was not tested.",,active
 settings.instance.test.replied,ui,SettingsPage,InstanceSectionCard,inst_test_replied,"Server responded. Sign-in and sync were not tested.",,active
 settings.instance.confirm.title,ui,SettingsPage,InstanceSectionCard,inst_confirm_title,"Switch server?",,active
 settings.instance.confirm.description,ui,SettingsPage,InstanceSectionCard,inst_confirm_description,"Switching servers signs you out: every server keeps its own accounts, so you'll sign in again on the new server.",,active
 settings.instance.confirm.confirm,ui,SettingsPage,InstanceSectionCard,inst_confirm_confirm,"Switch and reconnect",,active
 settings.instance.guide,ui,SettingsPage,InstanceSectionCard,inst_guide,"Self-hosting guide",,active
-settings.instance.health.ok,ui,SettingsPage,InstanceSectionCard,inst_health_ok,"Reachable",,active
-settings.instance.health.unreachable,ui,SettingsPage,InstanceSectionCard,inst_health_down,"Server unreachable",,active
+settings.instance.health.ok,ui,SettingsPage,InstanceSectionCard,inst_health_ok,"Browser connected",,active
+settings.instance.health.unreachable,ui,SettingsPage,InstanceSectionCard,inst_health_down,"No browser response",,active
 qpd.card.title,ui,DashboardView,QualityPerDollarCard,title,"Quality & Avg Cost/PR",,active
 qpd.card.badge,ui,DashboardView,QualityPerDollarCard,badge,"BETA",,active
 qpd.card.subtitle,ui,DashboardView,QualityPerDollarCard,subtitle,"Avg token cost per delivery, from merged PRs and AI-attributed commits.",,active

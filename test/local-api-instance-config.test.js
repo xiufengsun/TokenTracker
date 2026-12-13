@@ -290,3 +290,48 @@ test("a server switch never replaces malformed config with a partial configurati
   assert.ok(res.statusCode >= 400);
   assert.equal(fs.readFileSync(configPath(), "utf8"), damaged);
 });
+
+test("instance settings remain repairable after saving if runtime cleanup is interrupted", async t => {
+  const queue = setupQueue();
+  const handler = freshHandler(queue);
+  const token = await authToken(handler);
+  const endpoint = "/functions/tokentracker-instance-config";
+  const post = (baseUrl) => call(handler, {
+    method: "POST", endpoint,
+    headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
+    body: JSON.stringify({ baseUrl, anonKey: ANON_KEY }),
+  });
+  const write = fs.writeFileSync;
+  const denied = t.mock.method(fs, "writeFileSync", (file, ...args) => {
+    if (path.basename(String(file)) === "runtime-instance.json") {
+      throw Object.assign(new Error("fixture: interrupted marker write"), { code: "EACCES" });
+    }
+    return write(file, ...args);
+  });
+  const interrupted = await post(SELF_HOSTED_URL);
+  assert.equal(interrupted.statusCode, 503);
+  assert.equal(interrupted.json().error, "instance_cleanup_failed");
+  assert.equal(interrupted.json().baseUrl, SELF_HOSTED_URL);
+  assert.ok(!JSON.stringify(interrupted.json()).includes(ANON_KEY));
+  assert.ok(await authToken(handler));
+  const current = await call(handler, { endpoint });
+  assert.equal(current.statusCode, 200);
+  assert.equal(current.json().configurationError, "instance_cleanup_failed");
+  assert.equal(current.json().baseUrl, SELF_HOSTED_URL);
+  denied.mock.restore();
+  const retry = await post(SELF_HOSTED_URL);
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().configurationError, null);
+});
+
+test("the instance URL must be a string", async () => {
+  const handler = freshHandler(setupQueue());
+  const token = await authToken(handler);
+  const result = await call(handler, {
+    method: "POST", endpoint: "/functions/tokentracker-instance-config",
+    headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
+    body: JSON.stringify({ baseUrl: [SELF_HOSTED_URL], anonKey: ANON_KEY }),
+  });
+  assert.equal(result.statusCode, 400);
+  assert.equal(result.json().error, "invalid_instance_url");
+});

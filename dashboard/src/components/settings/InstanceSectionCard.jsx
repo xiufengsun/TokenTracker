@@ -9,6 +9,7 @@ import { ConfirmModal } from "../../ui/components/ConfirmModal.jsx";
 
 const ERROR_COPY_KEYS = {
   invalid_instance_url: "settings.instance.error.url",
+  instance_cleanup_failed: "settings.instance.error.cleanup",
   instance_anon_key_required: "settings.instance.error.keyRequired",
   invalid_instance_anon_key: "settings.instance.error.keyInvalid",
 };
@@ -113,6 +114,7 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
       resetInsforgeClientForInstanceChange();
       window.setTimeout(() => window.location.reload(), 600);
     } catch (reason) {
+      if (reason?.message === "instance_cleanup_failed") resetInsforgeClientForInstanceChange();
       setError(errorMessage(reason));
       setBusy(false);
     }
@@ -139,7 +141,7 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
     }
     if (
       signedIn &&
-      (!sameServer(payload.baseUrl, config.baseUrl) || payload.anonKey)
+      (!sameServer(payload.baseUrl, config.baseUrl) || payload.anonKey || config.configurationError)
     ) {
       setPendingSwitch(payload);
       return;
@@ -180,7 +182,8 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
           </span>
           {config.configurationError ? (
             <span className="shrink-0 text-xs text-red-600 dark:text-red-400">
-              {copy("settings.instance.error.invalidConfig")}
+              {config.configurationError === "instance_cleanup_failed"
+                ? copy("settings.instance.error.cleanup") : copy("settings.instance.error.invalidConfig")}
             </span>
           ) : null}
           <span

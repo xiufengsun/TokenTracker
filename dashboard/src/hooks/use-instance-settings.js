@@ -75,7 +75,9 @@ export function useInstanceSettings() {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
 
   useEffect(() => {
-    if (!isLocalDashboardHost()) {
+    // Vite's SDK and auth proxy are statically configured. Only a served
+    // dashboard can reload into the newly selected runtime configuration.
+    if (import.meta.env.MODE === "development" || !isLocalDashboardHost()) {
       setAvailable(false);
       setLoading(false);
       return;
@@ -124,6 +126,10 @@ export function useInstanceSettings() {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data || data.ok !== true) {
+      if (data?.error === "instance_cleanup_failed") {
+        const pending = normalizeLoaded(data);
+        if (pending) setConfig(pending);
+      }
       throw new Error(
         (data && typeof data.error === "string" && data.error) || `HTTP ${res.status}`,
       );
