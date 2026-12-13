@@ -338,7 +338,9 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     model === "gpt-5.6" || model.includes("gpt-5.6-sol") || model.includes("gpt-6-astra") ||
     model.includes("gpt-6-sol") || model.includes("gpt-6.1-sol") ||
     model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model) ||
-    /gpt-6[.-]3-(?:astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model);
+    (/gpt-6[.-]3-(?:astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
+      // Batch/Flex delivery SKUs are not Standard requests; never add the long premium.
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model));
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns

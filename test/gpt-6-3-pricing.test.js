@@ -50,6 +50,20 @@ test("gpt-6.3-astra: observed long context and Fast compose; no Ultrafast; large
   close(pricing.computeRowCost({ ...long, model: "codex/gpt-6.3-astra" }), 10.8);
   close(pricing.computeRowCost({ ...long, model: "gpt-6-3-astra" }), 10.8);
   close(pricing.computeRowCost({ ...long, model: "gpt-6.2-astra" }), 10.8);
+  // Batch/Flex delivery ids priced at Standard through the pre-existing LiteLLM
+  // canonical-provider lookup must not gain the long premium (same as origin/main).
+  const state = pricing.__getStateForTests();
+  const saved = state.litellmPerMillionMap;
+  try {
+    state.litellmPerMillionMap = { ...saved, "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 } };
+    state.negativeCache.clear();
+    close(pricing.computeRowCost({ ...long, model: "batch/openai/gpt-6.3-astra" }), 0.3 * 8 + 0.1 * 40);
+    close(pricing.computeRowCost({ ...long, model: "flex/openai/gpt-6.3-astra" }), 0.3 * 8 + 0.1 * 40);
+    close(pricing.computeRowCost({ ...long, model: "openai/gpt-6.3-astra" }), 10.8);
+  } finally {
+    state.litellmPerMillionMap = saved;
+    state.negativeCache.clear();
+  }
   // 1M input on Fast: 8 * 2 = 16
   close(pricing.computeRowCost({ source: "codex", model, input_tokens: 1000000, priority_input_tokens: 1000000 }), 16);
   close(pricing.computeRowCost({ source: "codex", model: "codex/gpt-6.3-astra", input_tokens: 1000000, priority_input_tokens: 1000000 }), 16);
@@ -139,6 +153,9 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["codex", "gpt-6.3-astra-high"], ["codex", "gpt-6.3-astra-xhigh-fast"], ["codex", "gpt-6.3-astra-pro"],
     ["codex", "gpt-6.3-astra-healthcare"], ["codex", "gpt-6.3-astra-2026-12-11"], ["codex", "gpt-6.3-astra-batch"],
     ["codex", "gpt-6.3-astra-latest"], ["codex", "gpt-6.2-astra"],
+    ["codex", "gpt-6.3-astramedium"], ["codex", "gpt-6.3-astrahigh-fast"], ["claude", "group/auto-gpt-6-3-astra"],
+    ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
+    ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
   ];
   const ins = db.prepare("INSERT INTO report_model_rates VALUES (?, ?, 'peak', 0, 0, 0, 0, 0)");
   for (const [s, m] of zero) ins.run(s, m);
@@ -151,11 +168,15 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["antigravity", "gpt-6.3-astra", 40], ["capy", "openai/gpt-6.3-astra", 40], ["zcode", "codex/gpt-6.3-astra", 40],
     ["codex", "aihub-s108/gpt-6.3-astra", 0], ["codex", "gpt-6.3-astra", 0], ["codex", "bitwiseplus/gpt-6.3-astra", 0],
     ["codex", "gpt-6-3-astra", 0], ["codex", "gpt-6.3-astra-high", 0], ["codex", "gpt-6.3-astra-xhigh-fast", 0],
-  ]) assert.deepEqual({ ...get(s, m) }, priced(reasoning), `${s}/${m}`);
+    ["codex", "gpt-6.3-astramedium", 0], ["codex", "gpt-6.3-astrahigh-fast", 0], ["claude", "group/auto-gpt-6-3-astra", 40],
+  ])
+ assert.deepEqual({ ...get(s, m) }, priced(reasoning), `${s}/${m}`);
   for (const [s, m] of [
     ["antigravity", "gpt-6.3-astra-effort"], ["antigravity", "gpt-6.3-astra-effort-max"], ["codex", "gpt-6.3-astra-pro"],
     ["codex", "gpt-6.3-astra-healthcare"], ["codex", "gpt-6.3-astra-2026-12-11"], ["codex", "gpt-6.3-astra-batch"],
     ["codex", "gpt-6.3-astra-latest"], ["codex", "gpt-6.2-astra"],
+    ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
+    ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
   ]) assert.deepEqual({ ...get(s, m) }, zeros, `${s}/${m}`);
   assert.deepEqual({ ...get("omp", "gpt-6.3-astra") }, { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
 });
