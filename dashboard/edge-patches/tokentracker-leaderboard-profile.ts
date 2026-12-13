@@ -545,6 +545,8 @@ function getModelPricing(model: string, source = "") {
     .trim()
     .match(/(?:^|[^a-z0-9])(gpt-6[.-]1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
   if (terraLunaHealthcare) {
+    // Flattened Cline gateway ids (cline-free-..., cline-pass-...) bill nothing.
+    if (/(?:^|[^a-z0-9])cline-(?:free|pass)-/.test(lower.trim())) return ZERO_PRICING;
     const suffix = terraLunaHealthcare[2];
     const known = suffix === "" || /^-?(?:low|medium|high|xhigh|max)(?:-fast)?$|^-fast$/.test(suffix);
     if (!known) return ZERO_PRICING;

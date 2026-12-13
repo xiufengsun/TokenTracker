@@ -364,6 +364,22 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  // Source normalizers (antigravity, cursor) strip unsupported effort suffixes
+  // such as -minimal / -thinking, which would turn e.g.
+  // gpt-6-luna-healthcare-minimal into the bare curated Healthcare key. Validate
+  // the raw Healthcare suffix first; unknown suffixes stay unpriced.
+  {
+    const rawHealthcare = String(model)
+      .toLowerCase()
+      .trim()
+      .match(/(?:^|[^a-z0-9])(?:gpt-6[.-]1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
+    if (rawHealthcare) {
+      const suffix = rawHealthcare[1];
+      if (!(suffix === "" || /^(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)$/.test(suffix))) {
+        return { hit: false, source: "miss", value: null };
+      }
+    }
+  }
   // Cline free/pass gateway ids for the GPT-6.1 Terra / GPT-6 Luna Healthcare
   // configurations bill nothing. Source normalizers (antigravity, claude) drop
   // the "/", and claude drops the gateway prefix entirely, so check the raw id

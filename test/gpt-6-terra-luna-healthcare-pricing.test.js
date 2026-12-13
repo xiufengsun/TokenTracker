@@ -28,6 +28,7 @@ const unknown = [
   "gpt-6-luna-healthcare-pro", "gpt-6-luna-healthcare-preview", "gpt-6-luna-healthcare-latest",
   "gpt-6-luna-healthcare:free", "openai/gpt-6-luna-healthcare-preview",
   "gpt-6-luna-healthcarefast", "gpt-6.1-terra-healthcarefast", "gpt-6-1-terra-healthcarefast",
+  "gpt-6-luna-healthcare-minimal", "gpt-6-luna-healthcare-thinking", "gpt-6.1-terra-healthcare-minimal", "gpt-6-1-terra-healthcare-thinking",
 ];
 const delivery = ["gpt-6.1-terra-healthcare-batch", "batch/gpt-6.1-terra-healthcare", "gpt-6-luna-healthcare-flex", "batch/gpt-6-luna-healthcare"];
 
@@ -56,7 +57,7 @@ test("Terra/Luna Healthcare: local curated official rates, strict aliases, cache
     assert.equal(pricing.getModelPricingInfo(model, { source: "codex" }).status, "unpriced", model);
   }
   for (const model of delivery) assert.equal(pricing.getModelPricing(model, { source: "codex" }).input, 0, model);
-  for (const prefix of ["cline-free/", "cline-pass/"]) for (const model of Object.keys(models)) {
+  for (const prefix of ["cline-free/", "cline-pass/", "cline-free-", "cline-pass-"]) for (const model of Object.keys(models)) {
     for (const source of ["cline", "codex", "antigravity", "claude"]) {
       assert.equal(pricing.getModelPricing(prefix + model, { source }).input, 0, `${source} ${prefix}${model}`);
     }
@@ -119,6 +120,7 @@ for (const slug of slugs) test(`${slug}: Terra/Luna Healthcare Standard estimate
   for (const name of unknown) assert.equal(get(name, "codex").input, 0, name);
   for (const name of delivery) assert.equal(get(name, "codex").input, 0, name);
   assert.equal(get("cline-free/gpt-6.1-terra-healthcare", "codex").input, 0);
+  for (const prefix of ["cline-free/", "cline-pass/", "cline-free-", "cline-pass-"]) for (const model of Object.keys(models)) assert.equal(get(prefix + model, "codex").input, 0, prefix + model);
   // Base models unchanged, including the pre-existing broad Terra alias behaviour.
   assert.equal(get("gpt-6.1-terra", "codex").input, 1);
   assert.equal(get("gpt-6.1-terra-high", "codex").input, 1);
@@ -150,6 +152,7 @@ test("Cloudflare Worker: account pricing covers Terra/Luna Healthcare; public pr
     for (const name of variants(model)) close(pub(row(name, { input_tokens: 1e6 })), 0, `public ${name}`);
   }
   for (const name of [...unknown, ...delivery]) close(acct(row(name, { input_tokens: 1e6 })), 0, name);
+  for (const prefix of ["cline-free/", "cline-pass/", "cline-free-", "cline-pass-"]) for (const model of Object.keys(models)) close(acct(row(prefix + model, { input_tokens: 1e6 })), 0, prefix + model);
   close(acct(row("gpt-6.1-terra", { input_tokens: 1e6 })), 1);
   close(acct(row("gpt-6-luna", { input_tokens: 1e6 })), 0.1);
 });
