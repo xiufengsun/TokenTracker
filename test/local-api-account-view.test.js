@@ -765,7 +765,7 @@ test("an account read that times out is tagged transient-timeout", async () => {
   }
 });
 
-test("a slow-but-successful account read finishes in the background and ends the backoff", async () => {
+test("a slow-but-successful account read finishes in the background and ends the backoff", async (t) => {
   const queuePath = path.join(tmpHome, "queue.jsonl");
   writeQueue(queuePath, [SAMPLE_ROW]);
   seedSignedInTracker();
@@ -778,11 +778,14 @@ test("a slow-but-successful account read finishes in the background and ends the
   // Callers wait 20 ms; the background probe stays gated until we release it so
   // the mid-poll assertion is not a timing race on fast CI runners.
   process.env.TOKENTRACKER_HTTP_TIMEOUT_MS = "20";
+  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   const realFetch = global.fetch;
   let functionCalls = 0;
   let releaseProbe;
   const probeGate = new Promise((resolve) => { releaseProbe = resolve; });
+  let startProbe;
+  const probeStarted = new Promise((resolve) => { startProbe = resolve; });
   let finished;
   const finishedPromise = new Promise((resolve) => { finished = resolve; });
   global.fetch = async (urlStr, opts) => {
@@ -791,6 +794,7 @@ test("a slow-but-successful account read finishes in the background and ends the
     }
     if (String(urlStr).includes("/tokentracker-account-heatmap")) {
       functionCalls += 1;
+      startProbe();
       return new Promise((resolve, reject) => {
         let settled = false;
         const settleOk = () => {
@@ -818,7 +822,10 @@ test("a slow-but-successful account read finishes in the background and ends the
   };
   try {
     const handler = freshHandler(queuePath);
-    const first = await call(handler, { endpoint: HEATMAP_ENDPOINT });
+    const firstRequest = call(handler, { endpoint: HEATMAP_ENDPOINT });
+    await probeStarted;
+    t.mock.timers.tick(20);
+    const first = await firstRequest;
     assert.equal(first._headers["x-tokentracker-account-view"], "0");
     assert.equal(first._headers["x-tokentracker-account-fallback"], "transient-timeout");
 
@@ -827,7 +834,6 @@ test("a slow-but-successful account read finishes in the background and ends the
 
     releaseProbe();
     assert.ifError(await finishedPromise);
-    await new Promise((resolve) => setTimeout(resolve, 5));
     const after = await call(handler, { endpoint: HEATMAP_ENDPOINT });
     assert.equal(after._headers["x-tokentracker-account-view"], "1",
       "the background completion must clear the backoff and fill the payload cache");

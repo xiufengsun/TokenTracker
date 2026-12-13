@@ -1,11 +1,34 @@
 # Antigravity quota and local usage
 
-TokenTracker reads local Antigravity session metadata to count tokens. You can
-check quota directly with [`/usage`](https://antigravity.google/docs/cli/commands/usage)
-in the official Antigravity CLI (`agy`). To show quota in TokenTracker, opt in to
-snapshots from the official CLI's [status line](https://antigravity.google/docs/cli/statusline/).
+TokenTracker reads local Antigravity session metadata to count tokens. Quota
+appears automatically when the [official Antigravity CLI](https://antigravity.google/docs/getting-started) is installed, signed
+in, and supports `agy usage --json`. If the command is unavailable, update the
+official CLI. Users who only have the desktop app can check quota in
+Antigravity's model settings.
 
-## Enable quota snapshots
+## Local transcript discovery
+
+TokenTracker reads Antigravity transcripts from the standard Gemini directories,
+T3 Code profiles, and Orca's per-session directories. For each Orca session,
+it looks for `<session-hash>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
+under the following directory.
+
+| Platform | Orca session directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/orca/agy-sessions` |
+| Windows | `%APPDATA%\orca\agy-sessions` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/orca/agy-sessions` |
+
+If the same conversation appears in Orca and another discovered Antigravity
+location, TokenTracker counts it once. It keeps reading the copy it already
+tracks; for a new conversation it reads the copy with the conversation
+database, or else the longer transcript.
+
+## Status line snapshots for older CLI versions
+
+Users who already configured the official CLI's [status line](https://antigravity.google/docs/cli/statusline/)
+can keep using it. A recent snapshot can serve quota without launching a
+separate CLI process.
 
 Add a `statusLine` block to `~/.gemini/antigravity-cli/settings.json`. This
 example uses the standard macOS desktop installation path.
@@ -35,7 +58,7 @@ Keep your other settings when adding this block. If you already use a custom
 status line, keep it and call the TokenTracker script from your existing
 command, passing it a copy of the same standard input.
 
-Restart `agy`. The Limits page shows the last snapshot emitted by the official
+Restart `agy`. The Limits page can show the last snapshot emitted by the official
 CLI, including the available Gemini and Claude/GPT windows. To refresh the
 official CLI, open `/usage` there. TokenTracker drops windows that have reset
 and stops showing snapshots older than 30 minutes.
@@ -45,9 +68,10 @@ handles sign-in and quota requests. Section 6 of the
 [Antigravity terms](https://antigravity.google/terms) restricts the use of its
 credentials outside the official runtime.
 
-To stop capturing quota, remove the command or disable the custom status line
-in `agy`. To also hide any saved snapshot immediately, restart TokenTracker
-with `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` in its environment.
+To stop the status line snapshots, remove the command or disable the custom
+status line in `agy`. To turn off automatic quota queries and hide saved
+snapshots, restart TokenTracker with `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1`
+in its environment.
 
 If you are still running TokenTracker v1.5.36, set
 `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` in the environment of the TokenTracker

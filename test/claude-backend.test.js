@@ -310,7 +310,7 @@ test("SessionStart joins existing usage hooks and uninstall preserves foreign co
   await upsertClaudeUsageHooks({ settingsPath, hookCommand });
   assert.equal(await areClaudeUsageHooksConfigured({ settingsPath, hookCommand }), true);
   const installed = JSON.parse(fs.readFileSync(settingsPath));
-  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"]) {
     assert.ok(JSON.stringify(installed.hooks[event]).includes("notify.cjs"));
   }
   await removeClaudeUsageHooks({ settingsPath, hookCommand });

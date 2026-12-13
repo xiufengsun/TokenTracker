@@ -92,11 +92,13 @@ function saveConfig(options, input) {
   }
   const config = validateConfig(input, { previous });
   writeJsonAtomicSync(configPath(options), config);
+  observeCreditConfig(options, config);
   return publicConfig(config);
 }
 
 function clearConfig(options) {
   fs.rmSync(configPath(options), { force: true });
+  observeCreditConfig(options, null);
   return publicConfig(null);
 }
 
@@ -213,13 +215,28 @@ function dailyHistory(rows, calendar) {
   return history;
 }
 
+class GatewayRequestError extends Error {
+  constructor(status = null) {
+    super(status == null ? "Gateway request failed." : "Gateway returned HTTP " + status + ".");
+    this.transient = status === null || status === 408 || status === 429 || status >= 500;
+    this.authRejected = status === 401 || status === 403;
+  }
+}
+
 async function fetchGatewayList(config, requestPath, fetchImpl) {
-  const response = await fetchImpl(config.gatewayBaseUrl + requestPath, {
-    headers: { Authorization: "Bearer " + config.apiKey, Accept: "application/json" },
-    redirect: "error",
-  });
-  if (!response.ok) throw new Error("Gateway returned HTTP " + response.status + ".");
-  const body = await response.json();
+  let body;
+  try {
+    const response = await fetchImpl(config.gatewayBaseUrl + requestPath, {
+      headers: { Authorization: "Bearer " + config.apiKey, Accept: "application/json" },
+      redirect: "error",
+    });
+    if (!response.ok) throw new GatewayRequestError(response.status);
+    body = await response.json();
+  } catch (error) {
+    // A malformed payload is distinct from a transport failure during fetch or body consumption.
+    if (error instanceof GatewayRequestError || error instanceof SyntaxError) throw error;
+    throw new GatewayRequestError();
+  }
   if (!Array.isArray(body?.data) || body.mock === true) throw new Error("Invalid gateway credit response.");
   return body;
 }
@@ -276,19 +293,42 @@ async function fetchBilledDays(config, fetchImpl, nowMs) {
 
 // Quota caches live in this process. Give each observed change a new cache
 // partition, including when another process rotates a key of the same length.
-let lastConfig = null;
+const configsByDir = new Map();
 let configRevision = 0;
+const samplesBySnapshot = new WeakMap();
+const authorityByReading = new WeakMap();
+const authorityByWindow = new WeakMap();
+const authorityByHistoryPoint = new WeakMap();
+const retainedWindowsByReading = new WeakMap();
+const UNAVAILABLE_ERROR = "Gateway credit usage is unavailable. Check the connection, key, and model credit data.";
+const CREDIT_CACHE_MAX_AGE_MS = 12 * 3_600_000;
+
+function observeCreditConfig(options, config) {
+  const dir = path.resolve(resolveProviderKeyDir(options));
+  const previous = configsByDir.get(dir);
+  if (previous && isDeepStrictEqual(previous.config, config)) return previous.snapshot;
+  if (previous) samplesBySnapshot.get(previous.snapshot).superseded = true;
+  if (!config) {
+    configsByDir.delete(dir);
+    return null;
+  }
+  const snapshot = Object.freeze({ ...config, revision: ++configRevision });
+  configsByDir.set(dir, { config, snapshot });
+  samplesBySnapshot.set(snapshot, createSampleState());
+  return snapshot;
+}
+
+function createSampleState() {
+  return { windows: new Map(), history: new Map(), pending: null, authority: {}, superseded: false };
+}
+
 function readCreditLimitsConfig(options) {
   if (!resolveProviderKeyDir(options)) return null;
   let config;
   try { config = readConfig(options); } catch {
     config = { error: "Invalid custom credit configuration." };
   }
-  if (!isDeepStrictEqual(lastConfig, config)) {
-    lastConfig = config;
-    configRevision += 1;
-  }
-  return config && { ...config, revision: configRevision };
+  return observeCreditConfig(options, config);
 }
 
 async function fetchCustomCreditLimits({
@@ -296,22 +336,52 @@ async function fetchCustomCreditLimits({
 } = {}) {
   if (!config) return { configured: false };
   if (config.error) return { configured: true, error: config.error };
-  // The gateway chooses periods when it receives the request. If the four
-  // reads straddle billing midnight, take a fresh, consistent sample.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const startedAt = nowMs ?? Date.now();
-    const limits = await fetchCreditPeriods(config, fetchImpl, startedAt);
-    const endedAt = nowMs ?? Date.now();
-    if (Math.floor((startedAt + OFFSET_MS) / DAY_MS) === Math.floor((endedAt + OFFSET_MS) / DAY_MS)) return limits;
+  // Different aggregate selections may poll the same account concurrently. A
+  // single flight per immutable configuration keeps cache updates in sample order.
+  let state = samplesBySnapshot.get(config);
+  if (!state) {
+    state = createSampleState();
+    samplesBySnapshot.set(config, state);
   }
-  return { configured: true, error: "Gateway billing period changed during the request." };
+  if (state.superseded) return { configured: false, daily_history: [] };
+  if (!state.pending) {
+    state.pending = sampleCreditLimits(config, fetchImpl, nowMs, state)
+      .finally(() => { state.pending = null; });
+  }
+  return state.pending;
 }
 
-async function fetchCreditPeriods(config, fetchImpl, nowMs) {
-  const [results, billedDays] = await Promise.all([
-    Promise.allSettled(PERIODS.map((period) => fetchWindow(config, period, fetchImpl, nowMs))),
-    fetchBilledDays(config, fetchImpl, nowMs).catch(() => null),
-  ]);
+async function sampleCreditLimits(config, fetchImpl, nowMs, state) {
+  // The gateway chooses periods when it receives the request. A batch that
+  // straddled midnight must not publish or populate the last-good readings.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const startedAt = nowMs ?? Date.now();
+    const responses = await Promise.allSettled([
+      ...PERIODS.map((period) => fetchWindow(config, period, fetchImpl, startedAt)),
+      fetchBilledDays(config, fetchImpl, startedAt),
+    ]);
+    if (state.superseded) return { configured: false, daily_history: [] };
+    // Losing authorization invalidates even otherwise-unexpired cached values.
+    const authRejected = responses.some((r) => r.reason?.authRejected);
+    if (authRejected) {
+      state.windows.clear();
+      state.history.clear();
+      state.authority.unavailable = {
+        configured: true, plan_label: config.displayName || null, error: UNAVAILABLE_ERROR, daily_history: [],
+      };
+      state.authority = {};
+    }
+    const endedAt = nowMs ?? Date.now();
+    if (Math.floor((startedAt + OFFSET_MS) / DAY_MS) !== Math.floor((endedAt + OFFSET_MS) / DAY_MS)) continue;
+    const billedDays = responses.pop().value;
+    const limits = assembleCreditPeriods(config, endedAt, responses, billedDays, state, !authRejected);
+    authorityByReading.set(limits, { state, authorization: state.authority });
+    return limits;
+  }
+  return { configured: true, plan_label: config.displayName || null, error: "Gateway billing period changed during the request." };
+}
+
+function assembleCreditPeriods(config, nowMs, results, billedDays, state, canRetain) {
   const limits = { configured: true, plan_label: config.displayName || null, error: null };
   const history = new Map();
   const partialDates = new Set();
@@ -337,19 +407,152 @@ async function fetchCreditPeriods(config, fetchImpl, nowMs) {
     limits.primary_window = creditWindow(measured.used_credits, config.dailyCreditLimit, day, false);
   }
   for (const [date, credits] of billedDays || []) {
-    if (credits === null) history.delete(date);
-    else history.set(date, {
+    if (credits === null) {
+      partialDates.add(date);
+      history.delete(date);
+      continue;
+    }
+    history.set(date, {
       date, used_credits: credits, source: "reported",
       ...(partialDates.has(date) ? { partial: true } : {}),
     });
   }
+  retainCreditWindows(limits, results, state.windows, partialDates, nowMs, canRetain);
   limits.daily_history_end = day.today;
   limits.partial = PERIODS.some(({ cap, slot }) => (config[cap] ?? config.dailyCreditLimit) && !limits[slot]);
   limits.daily_history = [...history.values()].sort((a, b) => a.date.localeCompare(b.date));
+  trackCreditHistory(state.history, limits.daily_history, partialDates, nowMs);
   if (!PERIODS.some(({ slot }) => limits[slot])) {
-    limits.error = "Gateway credit usage is unavailable. Check the connection, key, and model credit data.";
+    limits.error = UNAVAILABLE_ERROR;
   }
   return limits;
 }
 
-module.exports = { ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };
+function retainCreditWindows(limits, results, windows, unpricedDates, nowMs, canRetain) {
+  const retained = new Map();
+  const modelDaysUnavailable = results.slice(1).every((result) => result.reason?.transient);
+  for (const [index, { slot, window }] of PERIODS.entries()) {
+    const { value, reason } = results[index];
+    const period = billingPeriod(window, nowMs);
+    const previous = windows.get(slot);
+    // An unpriced day disqualifies even a successful by-model total from
+    // becoming the fallback for a later poll.
+    const unpriced = [...unpricedDates].some((date) => date >= period.firstDate && date <= period.today);
+    if (previous && (unpriced || !previous.usage)) {
+      previous.authority.invalidated = true;
+      windows.delete(slot);
+    }
+    if (limits[slot]) {
+      // Fresh and retained readings from the same billing period can both
+      // outlive this poll in another aggregate selection.
+      const usage = limits[slot];
+      const authority = !unpriced && previous?.usage?.reset_at === usage.reset_at ? previous.authority : {};
+      authorityByWindow.set(usage, authority);
+      // A by-model total with an unpriced day is displayable for this poll.
+      // Keep its revocation handle until the next poll, without a fallback.
+      windows.set(slot, unpriced ? { authority } : {
+        capturedAt: nowMs, usage, fromModelDays: !value?.usage, authority, canRetain,
+      });
+      continue;
+    }
+    if (unpriced || !previous?.usage) continue;
+    // A daily total reconstructed from model-days needs complete coverage
+    // whenever those endpoints respond.
+    const age = nowMs - previous.capturedAt;
+    if (!reason?.transient || (previous.fromModelDays && !modelDaysUnavailable) ||
+        age < 0 || age >= CREDIT_CACHE_MAX_AGE_MS || Date.parse(previous.usage.reset_at) <= nowMs) {
+      previous.authority.invalidated = true;
+      windows.delete(slot);
+      continue;
+    }
+    if (!previous.canRetain || !canRetain) continue;
+    limits[slot] = previous.usage;
+    retained.set(slot, previous);
+  }
+  if (retained.size) {
+    retainedWindowsByReading.set(limits, retained);
+    const oldestCachedAt = Math.min(...Array.from(retained.values(), (reading) => reading.capturedAt));
+    limits.stale = true;
+    limits.source = "memory-cache";
+    limits.cached_at = new Date(oldestCachedAt).toISOString();
+  }
+}
+
+function trackCreditHistory(authorities, history, unpricedDates, nowMs) {
+  const first = new Date(nowMs + OFFSET_MS - 30 * DAY_MS).toISOString().slice(0, 10);
+  for (const date of authorities.keys()) {
+    if (date < first) authorities.delete(date);
+  }
+  for (const date of unpricedDates) {
+    const authority = authorities.get(date);
+    if (authority) authority.invalidated = true;
+    authorities.delete(date);
+  }
+  for (const point of history) {
+    const authority = authorities.get(point.date) ?? {};
+    authorities.set(point.date, authority);
+    authorityByHistoryPoint.set(point, authority);
+  }
+}
+
+function creditReadingWithProvenance(limits, provenance) {
+  const reading = { ...limits, provenance };
+  const authority = authorityByReading.get(limits);
+  if (authority) authorityByReading.set(reading, authority);
+  const retained = retainedWindowsByReading.get(limits);
+  if (retained) retainedWindowsByReading.set(reading, retained);
+  return reading;
+}
+
+// A slow sibling provider can hold an aggregate across a reset, an outage
+// deadline or an authoritative correction observed by a different selection.
+function currentCreditReading(limits, nowMs) {
+  const authority = authorityByReading.get(limits);
+  if (authority?.state.superseded) return { configured: false, daily_history: [] };
+  const unavailable = authority?.authorization.unavailable;
+  if (unavailable) return unavailable;
+  if (!limits?.configured) return limits;
+  const retained = retainedWindowsByReading.get(limits);
+  let current;
+  let oldestCachedAt = Infinity;
+  for (const { slot } of PERIODS) {
+    const window = limits[slot];
+    if (!window) continue;
+    const previous = retained?.get(slot);
+    if (Date.parse(window.reset_at) <= nowMs || authorityByWindow.get(window)?.invalidated ||
+        (previous && (nowMs < previous.capturedAt || nowMs - previous.capturedAt >= CREDIT_CACHE_MAX_AGE_MS))) {
+      current ??= { ...limits, partial: true };
+      current[slot] = null;
+    } else if (previous) {
+      oldestCachedAt = Math.min(oldestCachedAt, previous.capturedAt);
+    }
+  }
+  const history = limits.daily_history;
+  if (history?.some((point) => authorityByHistoryPoint.get(point)?.invalidated)) {
+    current ??= { ...limits };
+    current.daily_history = history.filter((point) => !authorityByHistoryPoint.get(point)?.invalidated);
+  }
+  if (!current) return limits;
+  if (Number.isFinite(oldestCachedAt)) {
+    current.cached_at = new Date(oldestCachedAt).toISOString();
+  } else {
+    delete current.cached_at;
+    delete current.source;
+    delete current.stale;
+  }
+  if (!PERIODS.some(({ slot }) => current[slot])) current.error = UNAVAILABLE_ERROR;
+  return current;
+}
+
+// The aggregate cache normally allows a five-second minimum lifetime. A
+// private calendar budget must expire exactly at its reset or fallback deadline.
+function creditCacheExpiresAtMs(limits) {
+  let expiry = Infinity;
+  if (limits?.stale) expiry = Date.parse(limits.cached_at) + CREDIT_CACHE_MAX_AGE_MS;
+  for (const { slot } of PERIODS) {
+    if (limits?.[slot]) expiry = Math.min(expiry, Date.parse(limits[slot].reset_at));
+  }
+  return expiry;
+}
+
+module.exports = { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, ConfigError, readConfig, publicConfig, saveConfig, clearConfig, readCreditLimitsConfig, fetchCustomCreditLimits };

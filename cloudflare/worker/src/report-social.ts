@@ -1,4 +1,5 @@
 import { reportJson } from "./report-account";
+import { publicProfile } from "./report-public";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function likes(
   req: Request,
@@ -30,31 +31,30 @@ export async function likes(
   const liker = caller ?? anon;
   const bound = db
     .prepare(
-      `SELECT count(*) AS n,coalesce(max(liker_id IN(?,?)),0) AS liked
-      FROM tokentracker_profile_likes WHERE target_user_id=?`,
+      `SELECT count(*) AS n,coalesce(max(liker_id IN(?2,?3)),0) AS liked
+      FROM tokentracker_profile_likes WHERE target_user_id=?1 HAVING EXISTS(${publicProfile})`,
     )
-    .bind(liker, anon, target);
+    .bind(target, liker, anon);
   if (req.method === "GET") {
     const state = await bound.first<{ n: number; liked: number }>();
-    return reportJson({ count: state!.n, liked: Boolean(state!.liked) });
+    if (!state) return reportJson({ error: "Not found" }, 404);
+    return reportJson({ count: state.n, liked: Boolean(state.liked) });
   }
   const delta = body.action == null && (body.delta === 1 || body.delta === -1);
   if (!delta && body.action !== "like" && body.action !== "unlike")
     return reportJson({ error: "action must be 'like' or 'unlike'" }, 400);
   if (!delta && !liker) return reportJson({ error: "identity required" }, 401);
-  const found = await db
-    .prepare(
-      "SELECT 1 FROM tokentracker_leaderboard_snapshots WHERE user_id=? LIMIT 1",
-    )
-    .bind(target)
-    .first();
-  if (!found) return reportJson({ error: "Not found" }, 404);
+  // Check the target inside the write batch so a withdrawn profile cannot
+  // receive an interaction between a visibility preflight and the write.
+  const removeLike = db.prepare(`DELETE FROM tokentracker_profile_likes
+    WHERE target_user_id=?1 AND liker_id=?2 AND EXISTS(${publicProfile})`);
   const ops: D1PreparedStatement[] = [];
   if (delta && body.delta === -1) {
     ops.push(
       db
         .prepare(
-          "DELETE FROM tokentracker_profile_likes WHERE id=(SELECT id FROM tokentracker_profile_likes WHERE target_user_id=? AND substr(liker_id,1,7)='compat_' LIMIT 1)",
+          `DELETE FROM tokentracker_profile_likes WHERE id=(SELECT id FROM tokentracker_profile_likes
+            WHERE target_user_id=?1 AND substr(liker_id,1,7)='compat_' LIMIT 1) AND EXISTS(${publicProfile})`,
         )
         .bind(target),
     );
@@ -63,36 +63,24 @@ export async function likes(
       db
         .prepare(
           `INSERT INTO tokentracker_profile_likes (id,target_user_id,liker_id,is_authenticated,created_at)
-      VALUES (?,?,?,?,?) ON CONFLICT(target_user_id,liker_id) DO NOTHING`,
+      SELECT ?2,?1,?3,?4,?5 WHERE EXISTS(${publicProfile}) ON CONFLICT(target_user_id,liker_id) DO NOTHING`,
         )
         .bind(
-          crypto.randomUUID(),
           target,
+          crypto.randomUUID(),
           delta ? "compat_" + crypto.randomUUID() : liker,
           Number(!delta && !!caller),
           new Date().toISOString(),
         ),
     );
   } else {
-    ops.push(
-      db
-        .prepare(
-          "DELETE FROM tokentracker_profile_likes WHERE target_user_id=? AND liker_id=?",
-        )
-        .bind(target, liker),
-    );
+    ops.push(removeLike.bind(target, liker));
   }
-  if (!delta && caller && anon)
-    ops.push(
-      db
-        .prepare(
-          "DELETE FROM tokentracker_profile_likes WHERE target_user_id=? AND liker_id=?",
-        )
-        .bind(target, anon),
-    );
+  if (!delta && caller && anon) ops.push(removeLike.bind(target, anon));
   ops.push(bound);
   const result = await db.batch<{ n: number; liked: number }>(ops);
   const state = result[result.length - 1].results[0];
+  if (!state) return reportJson({ error: "Not found" }, 404);
   return reportJson({ count: state.n, liked: !delta && Boolean(state.liked) });
 }
 
@@ -101,8 +89,9 @@ export async function visibility(req: Request, db: D1Database, user: string) {
     const row = await db
       .prepare(
         `SELECT s.leaderboard_public,s.leaderboard_anonymous,s.updated_at,s.github_url,s.show_github_url,
-      p.display_name, (SELECT token_hash FROM tokentracker_public_views WHERE user_id=? AND revoked_at IS NULL LIMIT 1) AS share_token
-      FROM tokentracker_user_profiles p LEFT JOIN tokentracker_user_settings s ON s.user_id=p.user_id WHERE p.user_id=?`,
+      coalesce(s.display_name,json_extract(a.profile,'$.name')) AS display_name,
+      (SELECT token_hash FROM tokentracker_public_views WHERE user_id=? AND revoked_at IS NULL LIMIT 1) AS share_token
+      FROM tt_auth_accounts a LEFT JOIN tokentracker_user_settings s ON s.user_id=a.id WHERE a.id=?`,
       )
       .bind(user, user)
       .first<{
@@ -140,7 +129,9 @@ export async function visibility(req: Request, db: D1Database, user: string) {
     ["show_github_url", "show_github_url"],
   ]) {
     if (body[key] !== undefined) {
-      result[key] = Boolean(body[key]);
+      if (typeof body[key] !== "boolean")
+        return reportJson({ error: "Expected a boolean for " + key }, 400);
+      result[key] = body[key];
       cols[col] = Number(result[key]);
     }
   }

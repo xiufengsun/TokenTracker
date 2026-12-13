@@ -23,6 +23,7 @@ const { createPendingUploadReader, mergeAccountPayload, readUploadStateSync } = 
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
 const { functionUrlFor, fetchFunctionResponse } = require("./function-url");
 const { createCloudDeviceTokenStore } = require("./cloud-device-token");
+const { createCloudLimitsPublisher } = require("./cloud-device-limits");
 const { parseBearerToken } = require("./bearer-token");
 const { t3QuotaSourceConfig, isT3QuotaAuthorized, buildT3QuotaResponse } = require("./t3-quota-source");
 const { writeJsonAtomicSync } = require("./atomic-json");
@@ -1115,19 +1116,115 @@ function parseCookieHeader(value) {
   return out;
 }
 
-function isLoopbackHostname(hostname) {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+const LOCAL_HOST_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PRODUCTION_HOSTNAMES = new Set(["tokentracker.cc", "www.tokentracker.cc"]);
+
+function normalizeHostToken(hostname) {
+  if (typeof hostname !== "string") return null;
+  if (/[\u0000-\u001f\u007f]/.test(hostname)) return null;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw || /[\s@/?#\\]/.test(raw)) return null;
+  if (raw === "::1" || raw === "[::1]") return "::1";
+  if (raw.includes(":")) return null;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return null;
+  return h;
 }
 
-function hasAllowedLoopbackOrigin(headers = {}) {
-  const candidates = [headers.origin, headers.referer];
+function isBuiltinLoopbackHostname(hostname) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (h === "127.0.0.1" || h === "::1" || h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  if (!prefix) return false;
+  return prefix.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label));
+}
+
+function normalizeLocalHostAlias(value) {
+  const h = normalizeHostToken(value);
+  if (!h) return null;
+  if (PRODUCTION_HOSTNAMES.has(h)) return null;
+  if (/^\d+(?:\.\d+){3}$/.test(h) && h !== "127.0.0.1") return null;
+  if (h === "::1") return "::1";
+  if (!h.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label))) return null;
+  return h;
+}
+
+function parseLocalHosts(input) {
+  let items;
+  if (typeof input === "string") {
+    items = input.split(",");
+  } else if (Array.isArray(input)) {
+    items = input;
+  } else {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const normalized = normalizeLocalHostAlias(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function isLoopbackHostname(hostname, { localHosts = [] } = {}) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (isBuiltinLoopbackHostname(h)) return true;
+  return parseLocalHosts(localHosts).includes(h);
+}
+
+function hasAllowedLoopbackOrigin(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const candidates = [h.origin, h.Origin, h.referer, h.Referer];
   for (const raw of candidates) {
-    if (raw == null || raw === "") continue;
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== "string" || !raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return false;
     try {
-      const url = new URL(String(raw));
-      if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) return false;
+      const url = new URL(raw);
+      if (url.protocol !== "http:" || url.username || url.password) return false;
+      if (!isLoopbackHostname(url.hostname, { localHosts })) return false;
     } catch (_e) {
       return false;
+    }
+  }
+  return true;
+}
+
+function isAllowedHostToken(rawHost, { localHosts = [] } = {}) {
+  if (typeof rawHost !== "string" || !rawHost) return false;
+  if (/[\s@/?#\\]/.test(rawHost) || /[\u0000-\u001f\u007f]/.test(rawHost)) return false;
+  try {
+    const parsed = new URL(`http://${rawHost}`);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      return false;
+    }
+    return isLoopbackHostname(parsed.hostname, { localHosts });
+  } catch (_e) {
+    return false;
+  }
+}
+
+function isAllowedHostHeader(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const hostCandidates = [h.host, h.Host];
+  for (const rawHost of hostCandidates) {
+    if (rawHost === undefined || rawHost === null) continue;
+    if (!isAllowedHostToken(rawHost, { localHosts })) return false;
+  }
+  const forwardedCandidates = [h["x-forwarded-host"], h["X-Forwarded-Host"]];
+  for (const rawForwarded of forwardedCandidates) {
+    if (rawForwarded === undefined || rawForwarded === null) continue;
+    if (typeof rawForwarded !== "string" || !rawForwarded || /[\u0000-\u001f\u007f]/.test(rawForwarded)) {
+      return false;
+    }
+    const tokens = rawForwarded.split(",");
+    for (const token of tokens) {
+      if (!isAllowedHostToken(token.trim(), { localHosts })) return false;
     }
   }
   return true;
@@ -1445,7 +1542,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, githubStarService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, githubStarService = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
@@ -1479,12 +1576,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   let localCloudGeneration = 0;
   const activeCloudSyncs = new Set();
   const localSyncDeviceMetadata = new Map();
+  const cloudLimits = createCloudLimitsPublisher({
+    getRuntime,
+    enabled: () => getCloudSyncPref() && require("./cloud-sync-prefs").readCloudSyncEnabled(trackerDataDir),
+  });
   function invalidateLocalCloudSession() {
     localCloudGeneration += 1;
     localCloudSession = null;
     for (const controller of activeCloudSyncs) controller.abort();
   }
-  function clearLocalSyncDeviceTokenCache() {
+  function clearLocalSyncDeviceTokenCache(nextOwner) {
+    cloudLimits.clear(nextOwner);
     invalidateLocalCloudSession();
     localSyncDeviceMetadata.clear();
     localSyncDeviceTokenCache.clear();
@@ -1494,6 +1596,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   }
   function invalidateLocalSyncDeviceToken(token) {
     if (!token) return;
+    cloudLimits.invalidate(token);
     for (const [key, value] of localSyncDeviceTokenCache) {
       if (value === token) localSyncDeviceTokenCache.delete(key);
     }
@@ -1521,6 +1624,26 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const accountViewInFlight = new Map();
   let accountUploadState = readAccountUploadState();
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
+  const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
+
+  function getEffectiveLocalHostsSafe() {
+    if (hasExplicitLocalHosts) return explicitLocalHosts;
+    const envLocalHosts = process.env.TOKENTRACKER_LOCAL_HOSTS;
+    if (typeof envLocalHosts === "string" && envLocalHosts.trim().length > 0) {
+      return parseLocalHosts(envLocalHosts);
+    }
+    try {
+      const raw = fs.readFileSync(runtimeConfigPath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parseLocalHosts(parsed.localHosts);
+      }
+    } catch {
+      /* missing or malformed config.json fails closed to [] */
+    }
+    return [];
+  }
   const instancePath = path.join(trackerDataDir, "runtime-instance.json");
   const issuedAccessTokenInstances = new Map();
   let instanceFingerprint = "";
@@ -1838,6 +1961,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       userId = typeof payload.sub === "string" ? payload.sub : "";
     } catch { /* legacy opaque access tokens retain their isolated refresh key */ }
     if (options.expectedOwnerId && userId !== options.expectedOwnerId) {
+      if (generationAtStart === localCloudGeneration) cloudLimits.clear();
       throw Object.assign(new Error("Account owner mismatch"), { status: 409, code: "auth_owner_mismatch" });
     }
     if (userId && localSyncDeviceTokenUserId && userId !== localSyncDeviceTokenUserId) {
@@ -1847,17 +1971,26 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const identity = userId || `refresh:${rotatedRefreshToken || refreshToken}`;
     const cacheKey = localSyncDeviceTokenCacheKey(identity, machineId, baseUrl);
     const binding = { userId, baseUrl, machineId };
+    function issuedResult(token) {
+      if (options.returnSession) return localSyncDeviceMetadata.get(token) || null;
+      // Native sync proves ownership even when it reuses a disk-cache hit.
+      if (token && userId && localSyncDeviceTokenCache.get(cacheKey) === token &&
+          generationAtStart === localCloudGeneration && sessionAtStart === getCloudAccountSessionGeneration()) {
+        cloudLimits.bind(userId, baseUrl, token);
+      }
+      return token;
+    }
     const cachedToken = !options.accessToken && (localSyncDeviceTokenCache.get(cacheKey) ||
       (userId ? localSyncDeviceTokenStore.get(binding) : null));
     if (cachedToken) {
       localSyncDeviceTokenCache.set(cacheKey, cachedToken);
       if (userId) localSyncDeviceTokenStore.set(binding, cachedToken);
-      return options.returnSession ? localSyncDeviceMetadata.get(cachedToken) || null : cachedToken;
+      return issuedResult(cachedToken);
     }
     const inflightToken = localSyncDeviceTokenInflight.get(cacheKey);
     if (inflightToken?.sessionGeneration === sessionAtStart && inflightToken.generation === generationAtStart) {
       const token = await inflightToken.promise;
-      return options.returnSession ? localSyncDeviceMetadata.get(token) || null : token;
+      return issuedResult(token);
     }
 
     const issuePromise = (async () => {
@@ -1923,7 +2056,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     localSyncDeviceTokenInflight.set(cacheKey, { promise: issuePromise, sessionGeneration: sessionAtStart, generation: generationAtStart });
     try {
       const token = await issuePromise;
-      return options.returnSession ? localSyncDeviceMetadata.get(token) || null : token;
+      return issuedResult(token);
     } finally {
       if (localSyncDeviceTokenInflight.get(cacheKey)?.promise === issuePromise) localSyncDeviceTokenInflight.delete(cacheKey);
     }
@@ -2254,7 +2387,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       ? headerToken.trim()
       : cookieToken || "";
     if (!token || token !== localAuthToken) return false;
-    return hasAllowedLoopbackOrigin(req?.headers || {});
+    return hasAllowedLoopbackOrigin(req?.headers || {}, { localHosts: getEffectiveLocalHostsSafe() });
   }
 
   // status.deepseek.com (no public JSON API) and status.opencode.ai (official
@@ -2285,7 +2418,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return true;
   };
 
-  return async function handleLocalApi(req, res, url) {
+  async function handleLocalApi(req, res, url) {
     const p = url.pathname;
     if (p === "/api/deepseek-status") return relayProviderStatus("deepseek", "DeepSeek")(req, res);
     if (p === "/api/opencode-status") return relayProviderStatus("opencode", "OpenCode")(req, res);
@@ -2342,7 +2475,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // clients. Reject foreign requests before consuming either, including preflights.
     const nativeMarkerRead = p === "/api/auth-bridge/verifier" && String(req.method).toUpperCase() === "GET";
     if (p.startsWith("/api/auth/") || nativeMarkerRead) {
-      if (!hasAllowedLoopbackOrigin(req.headers || {}) || req.headers?.["sec-fetch-site"] === "cross-site") {
+      if (!hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() }) || req.headers?.["sec-fetch-site"] === "cross-site") {
         json(res, { code: "untrusted_auth_origin", error: "Authentication requests must come from the local dashboard." }, 403);
         return true;
       }
@@ -2369,11 +2502,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
     if (p === "/api/runtime-config.js") {
       if (String(req.method).toUpperCase() !== "GET") { json(res, { error: "Method Not Allowed" }, 405); return true; }
+      const effectiveLocalHosts = getEffectiveLocalHostsSafe();
       const descriptor = { baseUrl: normalizeInstanceBaseUrl(selectedRuntime.baseUrl) || "",
         anonKey: selectedRuntime.configurationError ? null : selectedRuntime.anonKey,
         dashboardUrl: normalizeInstanceBaseUrl(selectedRuntime.dashboardUrl) || "", configurationError: selectedRuntime.configurationError,
         sessionMigration: process.env.TOKENTRACKER_SESSION_MIGRATION === "1",
-        cloudflareReads: dataBaseUrlFor(selectedRuntime.baseUrl) === CLOUDFLARE_API_URL };
+        cloudflareReads: dataBaseUrlFor(selectedRuntime.baseUrl) === CLOUDFLARE_API_URL,
+        ...(effectiveLocalHosts.length > 0 ? { localHosts: effectiveLocalHosts } : {}) };
       const value = JSON.stringify(descriptor).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
       res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.end(`window.__TOKENTRACKER_RUNTIME_CONFIG__=${value};`);
@@ -2417,7 +2552,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         "X-Content-Type-Options": "nosniff",
       });
       if (method === "HEAD") res.end();
-      else fs.createReadStream(pet.spritesheetPath).pipe(res);
+      else {
+        // An unhandled "error" event on the source stream would crash the process.
+        const stream = fs.createReadStream(pet.spritesheetPath);
+        stream.on("error", (error) => res.destroy(error));
+        stream.pipe(res);
+      }
       return true;
     }
 
@@ -2497,6 +2637,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         invalidateCloudAccountPayloadCache({ sessionChanged: true });
       }
       const authSessionAtStart = getCloudAccountSessionGeneration();
+      const uploadSessionAtStart = localCloudGeneration;
+      function stopLimitsForExpiredSession() {
+        if (uploadSessionAtStart === localCloudGeneration) cloudLimits.clear();
+      }
       const runtime = getRuntime();
       try { assertInsforgeRuntime(runtime); } catch (error) { json(res, { code: error.code, error: error.message }, 503); return true; }
       const insforgeBase = runtime.baseUrl || DEFAULT_BASE_URL;
@@ -2584,6 +2728,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             // Only a real 401 means the credential was consumed/invalid;
             // 429/503 must not sign the SPA out.
             if (error?.status === 401) {
+              stopLimitsForExpiredSession();
               json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
               return true;
             }
@@ -2591,8 +2736,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           }
           if (rejectIfRefreshContextChanged()) return true;
           if (!minted?.accessToken) {
+            stopLimitsForExpiredSession();
             json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
             return true;
+          }
+          if (minted.user?.id && localSyncDeviceTokenUserId && minted.user.id !== localSyncDeviceTokenUserId) {
+            stopLimitsForExpiredSession();
           }
           const payload = { accessToken: minted.accessToken };
           if (minted.refreshToken) payload.refreshToken = minted.refreshToken;
@@ -2712,6 +2861,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { error: "Account session changed", code: "auth_session_changed" }, 409);
           return true;
         }
+        if (p === "/api/auth/refresh" && proxyRes.status === 401) stopLimitsForExpiredSession();
         const allowRelayCapture = proxyRes.status < 400;
         // fetch has already decoded gzip/br. The upstream byte count and
         // encoding no longer describe the body returned on loopback.
@@ -2719,7 +2869,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           .filter(([k]) => !["transfer-encoding", "connection", "content-encoding", "content-length"].includes(k.toLowerCase()))
           .map(([k, v]) => {
             if (k.toLowerCase() === "set-cookie") {
-              const rewritten = v.replace(/;\s*[Dd]omain=[^;]*/g, "; Domain=localhost");
+              const rewritten = v.replace(/;\s*[Dd]omain=[^;]*/gi, "");
               if (allowRelayCapture) captureSetCookies(rewritten);
               return [k, rewritten];
             }
@@ -2945,13 +3095,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         if (!accessToken || !ownerId) { json(res, { code: "auth_required" }, 401); return true; }
         const baseUrl = resolveAllowedInsforgeBaseUrl(body.insforgeBaseUrl || getRuntime().baseUrl, getRuntime());
         if (!baseUrl) { json(res, { error: "Unsupported insforgeBaseUrl override" }, 400); return true; }
-        clearLocalSyncDeviceTokenCache();
+        clearLocalSyncDeviceTokenCache(ownerId);
         const generation = localCloudGeneration;
         await Promise.all([...activeCloudSyncs].map(controller => controller.done).filter(Boolean));
         const issued = await issueDeviceTokenForLocalSync(qp, { baseUrl, accessToken, expectedOwnerId: ownerId, returnSession: true });
         if (generation !== localCloudGeneration) { json(res, { code: "auth_session_changed" }, 409); return true; }
         if (!issued?.token || !issued.deviceId) { json(res, { code: "auth_rejected" }, 401); return true; }
         localCloudSession = { id: crypto.randomUUID(), ownerId, baseUrl, generation, token: issued.token };
+        cloudLimits.bind(ownerId, baseUrl, issued.token);
         json(res, { session_id: localCloudSession.id, device_id: issued.deviceId, created_at: issued.issuedAt });
       } catch (error) { json(res, { error: error.message, code: error.code || null, recovery_url: error.recoveryUrl || null }, error.status || 502); }
       return true;
@@ -3605,6 +3756,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- user-status (stub) ---
+    // Live "agent is working" state for the web pet (Windows/Linux hosts).
+    if (p === "/functions/tokentracker-agent-activity") {
+      json(res, require("./agent-activity").readAgentActivitySummary(trackerDataDir));
+      return true;
+    }
+
     if (p === "/functions/tokentracker-user-status") {
       json(res, {
         user_id: "local-user", email: "local@localhost", name: "Local User", is_public: false,
@@ -4330,6 +4487,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // Authorization is evaluated unconditionally so the check never depends
         // on the user-controlled opt-in flag itself.
         const localAuthorized = isAuthorizedLocalMutation(req);
+        const publishLimits = localAuthorized && req.method === "GET" && req.headers["sec-fetch-site"] !== "cross-site" &&
+          !selectedRuntime.configurationError && getCloudSyncPref();
+        const limitsGeneration = cloudLimits.generation;
         const devinParam = url.searchParams.get("devin");
         const devinEnabled = devinParam === "1" || devinParam === "true";
         // Provider visibility gate (#956): hidden=<csv> names provider rows to
@@ -4363,7 +4523,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           hiddenProviders,
         });
         const { publicUsageLimitsSnapshot } = require("./usage-limits");
-        json(res, publicUsageLimitsSnapshot(data));
+        const snapshot = publicUsageLimitsSnapshot(data);
+        json(res, snapshot);
+        if (publishLimits && !res.destroyed) cloudLimits.observe(snapshot, selectedRuntime.baseUrl, limitsGeneration);
       } catch (e) {
         json(res, { error: e?.message || "Unknown error" }, 500);
       }
@@ -4371,11 +4533,21 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     return false;
-  };
+  }
+
+  handleLocalApi.isAllowedRequestHost = (headers) =>
+    isAllowedHostHeader(headers, { localHosts: getEffectiveLocalHostsSafe() });
+
+  return handleLocalApi;
 }
 
 module.exports = {
   createLocalApiHandler,
+  normalizeLocalHostAlias,
+  parseLocalHosts,
+  isLoopbackHostname,
+  hasAllowedLoopbackOrigin,
+  isAllowedHostHeader,
   resolveAllowedInsforgeBaseUrl,
   resolveQueuePath,
   // Exported for cross-consumer tests (pricing + native contract lock).

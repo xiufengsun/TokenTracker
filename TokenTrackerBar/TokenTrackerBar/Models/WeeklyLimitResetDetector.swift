@@ -68,6 +68,7 @@ struct WeeklyLimitResetDetector {
     var cooldown: TimeInterval = 3600
 
     struct Snapshot: Codable, Equatable {
+        var codexAccountKey: String?
         var lastPercent: [String: Double] = [:]
         var lastEventAt: [String: Double] = [:]   // unix seconds
         var lastResetAt: [String: Double] = [:]   // unix seconds — last seen window reset_at
@@ -79,6 +80,7 @@ struct WeeklyLimitResetDetector {
         /// memory instead of discarding it.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            codexAccountKey = try c.decodeIfPresent(String.self, forKey: .codexAccountKey)
             lastPercent = try c.decodeIfPresent([String: Double].self, forKey: .lastPercent) ?? [:]
             lastEventAt = try c.decodeIfPresent([String: Double].self, forKey: .lastEventAt) ?? [:]
             lastResetAt = try c.decodeIfPresent([String: Double].self, forKey: .lastResetAt) ?? [:]
@@ -91,8 +93,18 @@ struct WeeklyLimitResetDetector {
     func evaluate(
         readings: [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)],
         snapshot: Snapshot,
-        now: Double
+        now: Double,
+        codexAccountKey: String? = nil
     ) -> (events: [LimitResetEvent], snapshot: Snapshot) {
+        var snapshot = snapshot
+        // A different account has independent windows, including ones missing
+        // from its first response. Keep all other providers' history intact.
+        if snapshot.codexAccountKey != codexAccountKey, readings.contains(where: { $0.provider == "codex" }) {
+            snapshot.codexAccountKey = codexAccountKey
+            snapshot.lastPercent = snapshot.lastPercent.filter { !$0.key.hasPrefix("codex.") }
+            snapshot.lastResetAt = snapshot.lastResetAt.filter { !$0.key.hasPrefix("codex.") }
+            snapshot.lastEventAt = snapshot.lastEventAt.filter { !$0.key.hasPrefix("codex.") }
+        }
         var updated = snapshot
         var events: [LimitResetEvent] = []
 

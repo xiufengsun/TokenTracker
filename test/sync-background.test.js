@@ -706,6 +706,7 @@ test("all-local background sync refreshes Cursor while default background stays 
           fetchCalls += 1;
           return csvText;
         },
+        fetchGrokBotBillingItems: async () => [],
       },
     };
 
@@ -722,6 +723,48 @@ test("all-local background sync refreshes Cursor while default background stays 
     assert.equal(fetchCalls, 2);
     assert.equal(await readQueue(home), firstQueue, "the repeated full-history CSV is idempotent");
   });
+});
+
+test("a Cursor export that cannot be read is reported even when Bot usage arrives", async () => {
+  // The Limits card and the Tokens tab read Cursor through two different
+  // routes. When the export fails but the Bot RPC delivers, the Bot rows show
+  // and nothing else does — and the export's failure used to be swallowed.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    // Rows, but without a column the parser needs.
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns/],
+    // No export at all.
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+          fetchGrokBotBillingItems: async () => [],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        await cmdSync([], context);
+      } finally {
+        process.stderr.write = realWrite;
+      }
+
+      // The Bot rows are imported all the same, and the export says why it was not.
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+      assert.match(written.join(""), expected);
+    });
+  }
 });
 
 test("default background auto sync includes Reasonix telemetry", async () => {
@@ -1933,5 +1976,157 @@ test("lightweight flag aliases bounded background sync", async () => {
     const queue = await readQueue(home);
     assert.match(queue, /"total_tokens":36/);
     assert.doesNotMatch(queue, /"total_tokens":58/);
+  });
+});
+
+test("the desktop apps' refresh reports a Cursor export it cannot read, and still imports Bot usage", async () => {
+  // The macOS, Windows and Linux apps refresh Cursor through --auto; Linux
+  // with --auto --background --all-local-sources. #1128 was reported from the
+  // app, so the warning has to reach the server log there as well.
+  const bot = {
+    date: "2026-06-30T10:15:00.000Z", model: "grok-bot-automation",
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20, tokenUsage: { totalCents: 8.1732 },
+  };
+  for (const [exported, expected] of [
+    ['Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"',
+      /Cursor sync: Cursor usage export has no Input \(w\/ Cache Write\),[^\n]*columns/],
+    ["<html><body>Please sign in</body></html>",
+      /Cursor sync: Cursor usage export is not a CSV: the answer looks like a sign-in or error page/],
+    [() => Promise.reject(new Error("Cursor session expired — re-login in Cursor to refresh")), /Cursor sync: Cursor session expired/],
+  ]) {
+    await withTempSyncEnv(async (home) => {
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: typeof exported === "string" ? async () => exported : exported,
+          fetchGrokBotUsage: async () => [bot],
+          fetchGrokBotBillingItems: async () => [],
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      try {
+        for (const flags of [["--auto"], ["--auto", "--background", "--all-local-sources"]]) {
+          written.length = 0;
+          await cmdSync(flags, context);
+          assert.match(written.join(""), expected);
+        }
+      } finally {
+        process.stderr.write = realWrite;
+      }
+      assert.match(await readQueue(home), /"source":"cursor","model":"grok-bot-automation"/);
+    });
+  }
+});
+
+test("Grok Bot billing items backfill once, then resume from their checkpoint without the usage-event RPC", async () => {
+  await withTempSyncEnv(async (home) => {
+    const hourMs = 60 * 60 * 1000;
+    const billingCalls = [];
+    let rpcCalls = 0;
+    const now = Date.now();
+    const recent = new Date(now - 3 * hourMs).toISOString();
+    const context = {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotUsage: async () => {
+          rpcCalls += 1;
+          return [];
+        },
+        fetchGrokBotBillingItems: async ({ cookie, sinceMs, untilMs }) => {
+          assert.equal(cookie, "WorkosCursorSessionToken=test");
+          billingCalls.push({ sinceMs, untilMs });
+          return [{
+            date: recent, model: "grok-bot-automation",
+            inputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 0, outputTokens: 5, tokenUsage: { totalCents: 0 },
+          }];
+        },
+      },
+    };
+
+    await cmdSync([], context);
+    assert.equal(billingCalls.length, 1);
+    assert.equal(rpcCalls, 1, "the RPC still runs until billing items have taken over");
+    const [first] = billingCalls;
+    assert.equal(first.sinceMs % (30 * 60 * 1000), 0);
+    assert.ok(first.untilMs - first.sinceMs >= 89 * 24 * hourMs && first.untilMs - first.sinceMs <= 91 * 24 * hourMs,
+      "the first read reaches back about 90 days");
+    const cursors = await readCursors(home);
+    assert.equal(cursors.cursorApi.grokBotBillingFrom, new Date(first.sinceMs).toISOString());
+    assert.equal(cursors.cursorApi.grokBotBillingSyncedThrough, first.untilMs);
+    const firstQueue = await readQueue(home);
+    assert.match(firstQueue, /"model":"grok-bot-automation"[^\n]*"total_tokens":115/);
+
+    await cmdSync([], context);
+    assert.equal(billingCalls.length, 2);
+    assert.equal(rpcCalls, 1, "billing items own Grok Bot now");
+    const second = billingCalls[1];
+    assert.ok(second.sinceMs <= first.untilMs - 2 * hourMs && second.sinceMs > first.untilMs - 3 * hourMs,
+      "later reads overlap the checkpoint by two hours");
+    assert.equal(await readQueue(home), firstQueue, "re-reading the same items queues nothing new");
+  });
+});
+
+test("an automatic refresh that finds no Grok Bot billing items still saves its checkpoint", async () => {
+  await withTempSyncEnv(async (home) => {
+    const calls = [];
+    const context = {
+      scanSources: ["cursor"],
+      cursorStoreOptions: { forceV2: true },
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotBillingItems: async ({ sinceMs, untilMs }) => {
+          calls.push({ sinceMs, untilMs });
+          return [];
+        },
+      },
+    };
+    const flags = ["--auto", "--background", "--all-local-sources"];
+    await cmdSync(flags, context);
+    await cmdSync(flags, context);
+    assert.equal(calls.length, 2);
+    // The second, otherwise no-op refresh must still commit its checkpoint.
+    const { openCursorStore } = require("../src/lib/cursor-store");
+    const store = await openCursorStore({ trackerDir: path.join(home, ".tokentracker", "tracker"), forceV2: true });
+    assert.equal(store.cursors.cursorApi.grokBotBillingSyncedThrough, calls[1].untilMs);
+  });
+});
+
+test("the plain background refresh still leaves Cursor alone, so it has nothing to warn about", async () => {
+  // --auto --background without --all-local-sources does not fetch Cursor at all.
+  await withTempSyncEnv(async () => {
+    let fetchCalls = 0;
+    const context = {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => {
+          fetchCalls += 1;
+          return "<html><body>Please sign in</body></html>";
+        },
+        fetchGrokBotUsage: async () => [],
+        fetchGrokBotBillingItems: async () => [],
+      },
+    };
+    const written = [];
+    const realWrite = process.stderr.write;
+    process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+    try {
+      await cmdSync(["--auto", "--background"], context);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+
+    assert.equal(fetchCalls, 0);
+    assert.doesNotMatch(written.join(""), /Cursor sync/);
   });
 });

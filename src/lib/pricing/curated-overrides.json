@@ -250,6 +250,22 @@
       "cache_write": 0.125,
       "note": "Dotted alias for claude-haiku-5-5. Same short-context rates."
     },
+    "gpt-6.3-astra": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "priority_multiplier": 2,
+      "note": "Official Standard USD/MTok, verified 2026-12-13 Asia/Singapore: https://developers.openai.com/api/docs/models/gpt-6.3-astra and https://developers.openai.com/api/docs/pricing. Short 8/0.4/10/40 input/cache-read/30m-write/output; 12h write 20 short / 40 long is not distinguishable in current rows. Input above 272K: 2x input/cache, 1.5x output (long 16/0.8/20/60), observed subsets only. Fast 2x the same context tier (priority_multiplier 2). GPT-6.3 Astra does not support Ultrafast, so no ultrafast multiplier. Batch is 50% of Standard; current rows cannot distinguish Batch. Only the published bare model ID is confirmed; reasoning/provider decorations are lookup aliases, not separate API SKUs. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-6.3-astra-healthcare": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "priority_multiplier": 2,
+      "note": "Official specialist Healthcare model configuration Standard USD/MTok, verified 2026-12-13 Asia/Singapore at https://developers.openai.com/api/docs/pricing#healthcare-model-configurations. Short 8/0.4/10/40 input/cache-read/30m-write/output; long 16/0.8/20/60. Official Fast table is exactly 2x Standard (16/0.8/80 short; 32/1.6/120 long), priority_multiplier 2. No Ultrafast price is published for this specialist ID. Official promotional Standard pricing is available at least through December 31, 2026; the catalog stores the current official Standard rates. Cloud aggregates remain Standard short-context estimates."
+    },
     "gpt-6.2-astra-law": {
       "input": 8,
       "output": 40,
@@ -589,6 +605,18 @@
       "output": 1.2,
       "cache_read": 0.06,
       "cache_write": 0
+    },
+    "MiniMax-M4": {
+      "input": 0.8,
+      "output": 3.1,
+      "cache_read": 0.05,
+      "cache_write": 0.8
+    },
+    "MiniMax-M3.1-Flash": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache_read": 0.015,
+      "cache_write": 0.15
     },
     "deepseek-v4-flash": {
       "input": 0.44,
@@ -1210,6 +1238,18 @@
     {
       "match": "claude-opus-4-8",
       "ref": "claude-opus-4-8"
+    },
+    {
+      "match": "minimax-m3.1-flash",
+      "ref": "MiniMax-M3.1-Flash"
+    },
+    {
+      "match": "minimax-m3-1-flash",
+      "ref": "MiniMax-M3.1-Flash"
+    },
+    {
+      "match": "minimax-m4",
+      "ref": "MiniMax-M4"
     },
     {
       "match": "minimax-m3",

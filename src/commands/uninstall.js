@@ -132,6 +132,30 @@ async function cmdUninstall(argv) {
   const openclawHookRemove = await removeOpenclawHookConfig({ home, trackerDir, env: process.env });
   const grokHookRemove = await removeGrokHook({ home, trackerDir, env: process.env });
   const ompHookRemove = await removeOmpHook({ home, trackerDir, env: process.env });
+  // MLX-LM hooks, found by their own files so a removed mlx_lm still gets cleaned.
+  const mlxHookLines = [];
+  {
+    const { findInstalledMlxHooks, removeMlxHook } = require("../lib/mlx-hook");
+    for (const env of findInstalledMlxHooks({ home, trackerDir })) {
+      try {
+        removeMlxHook(env);
+        mlxHookLines.push(`- MLX-LM usage hook removed: ${env}`);
+      } catch (e) {
+        mlxHookLines.push(`- MLX-LM usage hook NOT removed: ${env} (${e?.message || e})`);
+      }
+    }
+  }
+  // An enabled Ollama proxy moved Ollama to :11435; put it back on :11434 so
+  // clients keep working once TokenTracker is gone.
+  const ollamaProxyLines = [];
+  if (require("../lib/ollama-proxy").readOllamaProxyConfig(trackerDir).enabled) {
+    try {
+      await require("./ollama-proxy").cmdOllamaProxy(["disable"]);
+      ollamaProxyLines.push("- Ollama proxy disabled (Ollama back on :11434)");
+    } catch (e) {
+      ollamaProxyLines.push(`- Ollama proxy NOT disabled: ${e?.message || e} (run \`tokentracker ollama-proxy disable\`)`);
+    }
+  }
 
   // Remove installed notify handler.
   await fs.unlink(notifyPath).catch(() => {});
@@ -240,6 +264,8 @@ async function cmdUninstall(argv) {
         ? `- Grok Build hook removed: ${grokHookRemove.hookPath}`
         : "- Grok Build hook: no change",
       formatOmpHookRemoveLine(ompHookRemove),
+      ...mlxHookLines,
+      ...ollamaProxyLines,
       opts.purge ? `- Purged: ${path.join(home, ".tokentracker")}` : "- Purge: skipped (use --purge)",
       ...(machineIdSeedKept
         ? [`- Kept: ${machineIdSeedPath} (cloud device identity — a reinstall reuses the same device; delete it to fully reset)`]

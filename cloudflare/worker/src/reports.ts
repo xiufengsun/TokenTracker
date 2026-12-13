@@ -18,6 +18,7 @@ const accountKinds = new Set([
   "monthly",
   "heatmap",
   "devices",
+  "limits",
   "model-breakdown",
   "skills",
 ]);
@@ -119,6 +120,13 @@ export async function dispatchReports(
         { error: "Cloud access unavailable", code: "cloud_access_unavailable" },
         503,
       );
+    }
+    if (kind === "limits" || (!membership.can_read_cloud &&
+        new URL(req.url).searchParams.get("device_scope") === "single_if_free")) {
+      const blocked = publicBlocklist(env);
+      if (!blocked || !env.TOKENTRACKER_BILLING_ENVIRONMENT)
+        return reportJson({ error: "Cloud access unavailable" }, 503);
+      if (blocked.has(user.toLowerCase())) return reportJson({ error: "Account blocked" }, 403);
     }
     return await accountReport(req, env.DB, user, kind, membership);
   } catch {

@@ -23,6 +23,11 @@ for (const model of [
   "claude-haiku-5.5",
   "gpt-5.3-codex-spark",
   "gpt-6.1-terra",
+  "gpt-6.2-astra-healthcare",
+  "gpt-6.3-astra-healthcare",
+  "gpt-6.2-sol-healthcare",
+  "grok-4.7-latest",
+  "qwen4-max-preview",
   "gpt-6-luna",
   "gemini-3.5-flash",
   "gemini-3.8-flash",
@@ -64,8 +69,27 @@ function getModelPricing(model: string, source = "") {
   const lower = model.toLowerCase();
   if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
+  // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
+  // minimax-m2.5-free, Muse *-contributor-free). Exact PUBLIC_MODEL_PRICING hits
+  // above still win; this only blocks fuzzy/base-name inheritance (issue #744).
+  if (lower.endsWith("-free")) return ZERO_PRICING;
   if (lower.includes("cline-free/") || lower.includes("cline-pass/"))
     return ZERO_PRICING;
+  // Antigravity bridge alias is strictly source-scoped so openrouter/other
+  // gpt-oss-120b rows stay unpriced unless an explicit key matches.
+  if (
+    source.toLowerCase() === "antigravity" &&
+    /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())
+  )
+    return PUBLIC_MODEL_PRICING["antigravity-gpt-oss-120b"];
+  const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
+  if (gpt63) {
+    const known =
+      /^astra(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(
+        gpt63[1] || "",
+      );
+    return known ? PUBLIC_MODEL_PRICING["gpt-6.3-astra"] : ZERO_PRICING;
+  }
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
   if (gpt62) {
     const known =
@@ -124,7 +148,7 @@ function getModelPricing(model: string, source = "") {
   const gemini4 = lower
     .trim()
     .match(
-      /(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:minimal|low|medium|high|xhigh))?$/,
+      /(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/,
     );
   if (gemini4) return PUBLIC_MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (
@@ -140,6 +164,8 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5"))
     return PUBLIC_MODEL_PRICING["gemini-2.5-pro"];
+  if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return PUBLIC_MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4")) return PUBLIC_MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return PUBLIC_MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed"))
     return PUBLIC_MODEL_PRICING["MiniMax-M2.7-highspeed"];

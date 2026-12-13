@@ -146,7 +146,9 @@ interface UsageLimitsData {
   customCredits?: {
     configured: boolean;
     error?: string | null;
-    plan_label?: string;
+    plan_label?: string | null;
+    stale?: boolean;
+    cached_at?: string;
     primary_window?: CodexCreditWindow | null;
     secondary_window?: (CodexCreditWindow & { derived_limit?: boolean }) | null;
     tertiary_window?: (CodexCreditWindow & { derived_limit?: boolean }) | null;

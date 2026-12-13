@@ -1,3 +1,5 @@
+import type { BillingEnvironment } from "./billing-membership";
+import { accountLimits, singleActiveSlot, singleMachinePlan } from "./device-limits";
 import { cloudCostSource } from "./report-cost-provenance";
 import {
   accountUsage,
@@ -22,9 +24,11 @@ const deviceIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface ReportMembership {
+  environment?: BillingEnvironment;
   status: string;
   phase: string;
   can_read_cloud: boolean;
+  machine_limit?: number | null;
 }
 function historyStart(membership: ReportMembership, hourly: boolean) {
   if (membership.phase !== "active" || membership.status === "self_hosted")
@@ -268,14 +272,40 @@ interface Device {
   platform: string | null;
   created_at: string;
 }
+
+// Resolve the single physical slot before applying any client filter. All
+// subqueries in one response use the same server-approved set of device IDs.
+async function singleMachineDevices(
+  db: D1Database, user: string, environment: BillingEnvironment,
+  filter: string[],
+) {
+  if (filter.length > 1) return [];
+  // Hourly usage has no environment column. A shared live/sandbox device
+  // cannot be attributed safely.
+  const result = await db.prepare(
+    `SELECT d.id,d.device_name,d.platform,d.created_at
+     FROM tokentracker_cloud_machine_aliases a
+     JOIN tokentracker_devices d ON d.user_id=a.user_id AND d.id=a.alias AND d.revoked_at IS NULL
+     WHERE a.user_id=?1 AND a.environment=?2 AND a.kind='device'
+       AND a.machine_id=${singleActiveSlot}
+       AND (?3 IS NULL OR d.id=?3)
+       AND NOT EXISTS (
+         SELECT 1 FROM tokentracker_cloud_machine_aliases other WHERE other.user_id=?1
+           AND other.kind='device' AND other.alias=d.id AND other.environment<>?2)`,
+  ).bind(user, environment, filter[0] ?? null).all<Device>();
+  return result.results;
+}
+
 async function deviceReport(
   db: D1Database,
   user: string,
   from: string,
   to: string,
   clock: Clock,
+  scoped?: Device[],
 ) {
-  const devices = (
+  const allowed = scoped?.map((device) => device.id);
+  const devices = scoped ?? (
     await db
       .prepare(
         "SELECT id,device_name,platform,created_at FROM tokentracker_devices WHERE user_id=? AND revoked_at IS NULL",
@@ -296,6 +326,7 @@ async function deviceReport(
       clock,
       false,
       false,
+      allowed,
     );
     out.push({
       ...device,
@@ -315,6 +346,7 @@ async function deviceReport(
     clock,
     true,
     false,
+    allowed,
   );
   const bySource = new Map<string, number>();
   for (const row of accounts)
@@ -348,7 +380,9 @@ export async function accountReport(
 ) {
   const p = new URL(req.url).searchParams;
   const recovery_url = "https://www.tokentracker.cc/cloud";
-  if (!membership.can_read_cloud) {
+  const scope = p.getAll("device_scope");
+  const single = scope.length === 1 && scope[0] === "single_if_free" && singleMachinePlan(membership);
+  if (!membership.can_read_cloud && !single) {
     const code =
       membership.status === "expired"
         ? "cloud_read_only_expired"
@@ -358,6 +392,15 @@ export async function accountReport(
       402,
     );
   }
+  let scoped: Device[] | undefined;
+  if (single || kind === "limits") {
+    if (!membership.environment) return reportJson({ error: "Cloud access unavailable" }, 503);
+    const filter = p.getAll("device_id");
+    if (kind === "limits")
+      return reportJson(await accountLimits(db, user, membership.environment, single ? filter : undefined));
+    scoped = await singleMachineDevices(db, user, membership.environment, filter);
+  }
+  const allowed = scoped?.map((device) => device.id);
   const clock =
     kind === "monthly"
       ? reportClock(null, null)
@@ -413,7 +456,7 @@ export async function accountReport(
   const rawId = p.get("device_id");
   const id = rawId && deviceIdPattern.test(rawId) ? rawId : null;
   if (kind === "devices")
-    return reportJson(await deviceReport(db, user, from, to, clock));
+    return reportJson(await deviceReport(db, user, from, to, clock, scoped));
   const grain =
     kind === "model-breakdown"
       ? "all"
@@ -432,6 +475,7 @@ export async function accountReport(
     clock,
     false,
     ["daily", "summary", "model-breakdown"].includes(kind),
+    allowed,
   );
   if (kind === "model-breakdown") return reportJson(breakdown(rows, from, to));
   if (kind === "heatmap") return reportJson(heatmap(rows, from, to, p));
@@ -450,6 +494,7 @@ export async function accountReport(
             clock,
             false,
             false,
+            allowed,
           );
     return reportJson(summary(rows, rolling, from, to, today));
   }

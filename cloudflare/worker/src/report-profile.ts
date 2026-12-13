@@ -2,6 +2,8 @@ import { accountUsage, reportClock } from "./report-usage";
 import { publicRowCost as computeRowCost } from "./report-public-pricing";
 import {
   fullBadges,
+  publicName,
+  publicProfile,
   proBadges as queryProBadges,
   snapshotBounds,
   snapshotRow,
@@ -177,41 +179,25 @@ export async function profileReport(
       badges_include_unearned: true,
     });
   }
-  if (
-    !isSelf &&
-    !(await db
-      .prepare(
-        "SELECT 1 FROM tokentracker_leaderboard_snapshots WHERE user_id=? LIMIT 1",
-      )
-      .bind(userId)
-      .first())
-  ) {
-    return json({ error: "Not found" }, 404);
-  }
-  const settings = (await db
-    .prepare(
-      "SELECT leaderboard_anonymous,show_github_url,github_url FROM tokentracker_user_settings WHERE user_id=?",
-    )
+  const profile = await db
+    .prepare(isSelf ? `
+      SELECT p.display_name,p.avatar_url,s.leaderboard_anonymous AS is_anonymous,
+        CASE WHEN s.show_github_url=1 THEN s.github_url END AS github_url
+      FROM tokentracker_user_profiles p LEFT JOIN tokentracker_user_settings s USING(user_id)
+      WHERE p.user_id=?1` : publicProfile)
     .bind(userId)
     .first<{
-      leaderboard_anonymous: number;
-      show_github_url: number;
+      is_anonymous: number | null;
+      display_name: string | null;
+      avatar_url: string | null;
       github_url: string | null;
-    }>()) ?? { leaderboard_anonymous: 0, show_github_url: 0, github_url: null };
-  const profile = (await db
-    .prepare(
-      "SELECT display_name,avatar_url FROM tokentracker_user_profiles WHERE user_id=?",
-    )
-    .bind(userId)
-    .first<{ display_name: string | null; avatar_url: string | null }>()) ?? {
-    display_name: null,
-    avatar_url: null,
-  };
+    }>();
+  if (!profile && !isSelf) return json({ error: "Not found" }, 404);
   const badges = await fullBadges(db, userId, isSelf);
   const proBadges = await queryProBadges(db, [userId]);
   const periodBounds = windowBoundsForPeriod(period, todayDay);
   const sb = await snapshotBounds(db, period);
-  const snap = await snapshotRow(db, userId, period, sb.from_day, sb.to_day);
+  const snap = await snapshotRow(db, userId, period, sb.from_day, sb.to_day, blocked);
   const heatmapEndDay = addCalendarDays(todayDay, 1),
     heatmapStartDay = addCalendarDays(heatmapEndDay, -365);
   const periodEndDay = addCalendarDays(periodBounds.to_day, 1);
@@ -398,24 +384,14 @@ export async function profileReport(
   const periodDayCount = dailyTrend.length || 1;
   const avgPerDayUsd = periodTotalCost / periodDayCount;
 
-  const isAnonymous = Boolean(settings.leaderboard_anonymous);
-  const displayName = isAnonymous
-    ? "Anonymous"
-    : profile.display_name || snap?.display_name || "";
-  const avatarUrl = isAnonymous
-    ? null
-    : profile.avatar_url || snap?.avatar_url || null;
-  const githubUrl =
-    !isAnonymous && settings.show_github_url
-      ? settings.github_url || null
-      : null;
+  const isAnonymous = Boolean(profile?.is_anonymous);
 
   return json({
     user: {
       user_id: userId,
-      display_name: displayName,
-      avatar_url: avatarUrl,
-      github_url: githubUrl,
+      display_name: isAnonymous ? "Anonymous" : publicName(profile?.display_name),
+      avatar_url: isAnonymous ? null : profile?.avatar_url || null,
+      github_url: isAnonymous ? null : profile?.github_url || null,
       is_anonymous: isAnonymous,
       pro_active: !isAnonymous && proBadges.has(userId),
       rank: snap?.rank ?? null,

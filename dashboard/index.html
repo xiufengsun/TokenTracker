@@ -245,7 +245,7 @@
                 "name": "Does Token Tracker collect my prompts or conversations?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Token Tracker only records token counts, model names, timestamps, and project attribution. It never reads, stores, or uploads prompts, completions, or conversation content."
+                  "text": "No. Token Tracker uses local logs to calculate usage. Cloud sync includes usage metrics and supported quota readings. Prompts, responses and conversation content are never uploaded."
                 }
               },
               {
@@ -269,7 +269,7 @@
                 "name": "Does Token Tracker work offline?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Token Tracker is local-first. All parsing, aggregation, and dashboard rendering happens on your machine. Cloud sync is optional and powers only the public leaderboard."
+                  "text": "Yes. You can track usage and view your local dashboard offline. Optional Cloud sync shares usage and supported quota readings across your devices."
                 }
               }
             ]
@@ -286,7 +286,7 @@
         and cost across 48 AI coding tools — including Claude Code, OpenAI Codex, AStudio, Cursor, Gemini CLI, LM Studio, and Unsloth Studio. A desktop pet
         reacts to real token activity, four desktop widgets
         keep usage visible, and achievements turn coding history into progress. Native macOS and Windows apps
-        sit on top of accurate cross-provider deduplication. Token counts only — never prompts or conversations.
+        sit on top of accurate cross-provider deduplication. Prompts and conversations stay local.
       </p>
 
       <h2>Install in one command</h2>
@@ -317,7 +317,7 @@
         <li><strong>Skills browser</strong> — discover and install agent skills from the open ecosystem.</li>
         <li><strong>Native desktop apps</strong> — a macOS menu bar app and Windows system tray app.</li>
       </ul>
-      <p><em>Privacy by design</em>: token counts only, never prompts or conversation content. Local-first; cloud sync is optional and powers only the public leaderboard.</p>
+      <p><em>Privacy by design.</em> Optional Cloud sync includes usage metrics and supported quota readings. Prompts, code and provider credentials stay local.</p>
 
       <h2>Supported AI coding tools (48)</h2>
       <p>
@@ -410,7 +410,7 @@
       <p>Yes. Source on GitHub at <a href="https://github.com/xiufengsun/TokenTracker">github.com/xiufengsun/TokenTracker</a>; npm package <code>tokentracker-cli</code>.</p>
 
       <h3>Does Token Tracker collect my prompts or conversations?</h3>
-      <p>No. Only token counts, model names, timestamps, and project attribution are recorded. Prompts and completions are never read or uploaded.</p>
+      <p>No. Token Tracker uses local logs to calculate usage. Cloud sync includes usage metrics and supported quota readings. Prompts, responses and conversation content are never uploaded.</p>
 
       <h3>What does Token Tracker track?</h3>
       <p>__TOKENTRACKER_DISCOVERY_FAQ_USAGE__</p>
@@ -419,7 +419,7 @@
       <p>Token Tracker is an AI token usage and cost tracker: install it with <code>npx tokentracker-cli</code>, and it monitors token consumption and spend across all 48 tools in one dashboard, with per-model pricing across 2,200+ models so you can see cost by model, project, and time window without manual tracking.</p>
 
       <h3>Does Token Tracker work offline?</h3>
-      <p>Yes. Token Tracker is local-first. All parsing, aggregation, and dashboard rendering happen on your machine. Cloud sync is optional and powers only the public leaderboard.</p>
+      <p>Yes. You can track usage and view your local dashboard offline. Optional Cloud sync shares usage and supported quota readings across your devices.</p>
 
       <h2>Resources</h2>
       <ul>

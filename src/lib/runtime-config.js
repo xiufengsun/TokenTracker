@@ -114,10 +114,27 @@ function resolveRuntimeConfig({ cli = {}, config = {}, env = process.env, defaul
   };
 }
 
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isBuiltinLoopbackHostname(hostname) {
+  if (typeof hostname !== "string" || /[\u0000-\u001f\u007f]/.test(hostname)) return false;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw || /[\s@/?#\\]/.test(raw)) return false;
+  if (raw === "::1" || raw === "[::1]" || raw === "127.0.0.1") return true;
+  if (raw.includes(":")) return false;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return false;
+  if (h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  if (!prefix) return false;
+  return prefix.split(".").every((label) => DNS_LABEL_RE.test(label));
+}
+
 function normalizeInstanceBaseUrl(value) {
   try {
     const url = new URL(String(value || ""));
-    const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
+    const loopback = isBuiltinLoopbackHostname(url.hostname);
     if (url.username || url.password || url.search || url.hash ||
       (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) return null;
     return url.toString().replace(/\/$/, "");

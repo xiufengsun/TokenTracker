@@ -1,4 +1,4 @@
-import { snapshotBounds, snapshotRow } from "./report-public";
+import { snapshotBounds, snapshotRow, type Snapshot } from "./report-public";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -189,13 +189,13 @@ const FONT_STACK =
 const MONO_STACK =
   "ui-monospace, 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace";
 
-function svgResponse(svg: string, status = 200, cacheSeconds = 60): Response {
+function svgResponse(svg: string, status = 200): Response {
   return new Response(svg, {
     status,
     headers: {
       ...corsHeaders,
       "Content-Type": "image/svg+xml; charset=utf-8",
-      "Cache-Control": `public, max-age=${cacheSeconds}, s-maxage=${cacheSeconds}`,
+      "Cache-Control": "private, no-store",
     },
   });
 }
@@ -274,7 +274,7 @@ interface ProviderShare {
 
 // Provider shares, sorted so the panel can take the top three. Percentages are
 // of the providers listed here, not of total_tokens -- which covers more.
-function providerShares(row: SnapshotRow): ProviderShare[] {
+function providerShares(row: Snapshot): ProviderShare[] {
   const providers = [
     { label: "Claude", val: Number(row.claude_tokens ?? 0) },
     { label: "Codex", val: Number(row.gpt_tokens ?? 0) },
@@ -294,22 +294,6 @@ function providerShares(row: SnapshotRow): ProviderShare[] {
       // getProviderColor's scheme in the dashboard.
       color: PROVIDER_HUES[x.label] ?? `hsl(${150 + i * 40}, 60%, 45%)`,
     }));
-}
-
-interface SnapshotRow {
-  user_id: string;
-  display_name: string | null;
-  rank: number | null;
-  total_tokens: number | null;
-  estimated_cost_usd: number | null;
-  gpt_tokens: number | null;
-  claude_tokens: number | null;
-  gemini_tokens: number | null;
-  cursor_tokens: number | null;
-  hermes_tokens: number | null;
-  copilot_tokens: number | null;
-  is_public: boolean | null;
-  generated_at: string;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -932,7 +916,7 @@ function odoWidth(value: string, fontSize: number): number {
 }
 
 function renderProfileCard(opts: {
-  row: SnapshotRow;
+  row: Snapshot;
   theme: "light" | "dark";
   period: string;
 }): string {
@@ -1221,7 +1205,7 @@ export default async function (
   if (req.method === "OPTIONS")
     return new Response(null, { status: 204, headers: corsHeaders });
   if (req.method !== "GET")
-    return svgResponse(placeholderSvg("method not allowed", "light"), 405, 0);
+    return svgResponse(placeholderSvg("method not allowed", "light"), 405);
 
   const url = new URL(req.url);
   const userId = (url.searchParams.get("user_id") || "").trim().toLowerCase();
@@ -1232,13 +1216,13 @@ export default async function (
   const period = (url.searchParams.get("period") || "total").toLowerCase();
 
   if (!userId || !isUuid(userId)) {
-    return svgResponse(placeholderSvg("bad user_id", theme), 400, 0);
+    return svgResponse(placeholderSvg("bad user_id", theme), 400);
   }
   if (blocked.has(userId)) {
-    return svgResponse(placeholderSvg("not found", theme), 404, 0);
+    return svgResponse(placeholderSvg("not found", theme), 404);
   }
   if (!["week", "month", "total"].includes(period)) {
-    return svgResponse(placeholderSvg("bad period", theme), 400, 0);
+    return svgResponse(placeholderSvg("bad period", theme), 400);
   }
 
   let from_day: string;
@@ -1248,25 +1232,19 @@ export default async function (
     from_day = bounds.from_day;
     to_day = bounds.to_day;
   } catch {
-    return svgResponse(placeholderSvg("lookup failed", theme), 502, 0);
+    return svgResponse(placeholderSvg("lookup failed", theme), 502);
   }
 
-  let row: SnapshotRow | null;
+  let row: Snapshot | null;
   try {
-    row = (await snapshotRow(
-      db,
-      userId,
-      period,
-      from_day,
-      to_day,
-    )) as SnapshotRow | null;
+    row = await snapshotRow(db, userId, period, from_day, to_day, blocked);
   } catch {
-    return svgResponse(placeholderSvg("db error", theme), 502, 0);
+    return svgResponse(placeholderSvg("db error", theme), 502);
   }
 
-  if (!row) return svgResponse(placeholderSvg("not found", theme), 404, 0);
-  if (row.is_public === false)
-    return svgResponse(placeholderSvg("profile is private", theme), 403, 0);
+  if (!row) return svgResponse(placeholderSvg("not found", theme), 404);
+  if (row.is_public !== true)
+    return svgResponse(placeholderSvg("profile is private", theme), 403);
 
-  return svgResponse(renderProfileCard({ row, theme, period }), 200, 60);
+  return svgResponse(renderProfileCard({ row, theme, period }));
 }

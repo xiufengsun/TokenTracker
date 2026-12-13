@@ -330,7 +330,7 @@ final class NativeBridge {
             "menuBarIconStyle": MenuBarIconStyle.current().rawValue,
             // Legacy field kept so an older bundled dashboard still renders a
             // sensible toggle state.
-            "animatedIcon": MenuBarIconStyle.current() != .static,
+            "animatedIcon": ![MenuBarIconStyle.static, .none].contains(MenuBarIconStyle.current()),
             "toastOnReset": WeeklyLimitResetDetector.toastEnabled(),
             "confettiOnReset": WeeklyLimitResetDetector.confettiEnabled(),
             "autoUpdateEnabled": UpdateChecker.shared.autoUpdateEnabled,

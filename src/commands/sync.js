@@ -5,7 +5,7 @@ const fssync = require("node:fs");
 const cp = require("node:child_process");
 const readline = require("node:readline");
 const { functionUrlFor, fetchFunctionResponse } = require("../lib/function-url");
-const { cloudUsageResetBlocksUpload, finishCloudDeviceUsageReset } = require("../lib/cloud-usage-reset");
+const { cloudUsageResetBlocksUpload, finishCloudDeviceUsageReset, readCloudUsageReset } = require("../lib/cloud-usage-reset");
 const { KIMI_MODEL_REPAIR_KEY, repairKimiModelAttribution } = require("../lib/kimi-model-repair");
 const { readSqliteJsonRows } = require("../lib/sqlite-reader");
 
@@ -15,7 +15,8 @@ const { resolveDumateDbPaths, parseDumateIncremental } = require("../lib/dumate"
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  dedupeOrcaAntigravityConversations,
+  discoverAntigravityHostBrainDirs,
   hostDiscoveryIncomplete,
   mergeAntigravityInventories,
 } = require("../lib/antigravity-discovery");
@@ -51,6 +52,7 @@ const {
   resolveQoderCnProjectsDir,
   listQoderNewSessionFiles,
   parseQoderNewIncremental,
+  migrateLegacyQoderJsonlKeys,
   resolveKiroDbPath,
   resolveKiroJsonlPath,
   resolveKiroBasePath,
@@ -141,6 +143,8 @@ const {
   parseOpenSquillaIncremental,
   resolveUnslothDbPath,
   parseUnslothIncremental,
+  parseOllamaIncremental,
+  parseMlxIncremental,
   resolveAnythingllmDbPath,
   parseAnythingllmIncremental,
   resolveDevinDbPath,
@@ -196,6 +200,7 @@ const {
   extractCursorAuth,
   fetchCursorUsageCsv,
   fetchCursorGrokBotUsage,
+  fetchCursorGrokBotBillingItems,
   parseCursorCsv,
 } = require("../lib/cursor-config");
 const { purgeProjectUsage } = require("../lib/project-usage-purge");
@@ -210,6 +215,8 @@ const {
   openCursorStore,
 } = require("../lib/cursor-store");
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
+const { resolveOllamaLedgerPath } = require("../lib/ollama-proxy");
+const { resolveMlxLedgerPath } = require("../lib/mlx-hook");
 const { readCloudSyncEnabled } = require("../lib/cloud-sync-prefs");
 const {
   appendUniqueDirs,
@@ -405,12 +412,17 @@ const AUTO_SYNC_SOURCES = new Set([
   "roocode",
   "trae-cn",
   "trae",
+  "mlx",
+  "ollama",
   "unsloth",
   "workbuddy",
   "workbuddy-ai",
   "zcode",
   "zed",
 ]);
+// How far back the first read of Cursor's Grok Bot billing items reaches.
+// Grok Bot usage before then stays as the older sources recorded it.
+const CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS = 90;
 const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   // Keep unscoped native 5-minute syncs bounded to dated local session trees.
   "acode",
@@ -420,9 +432,25 @@ const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   "reasonix",
 ]);
 
-function warnProviderParseFailure(label, err, opts) {
-  if (opts?.auto) return;
+// `force` says it in an automatic run too. The desktop apps refresh through
+// `--auto`, and their server log keeps stderr, so a failure that would leave a
+// report inconclusive — Cursor's usage export, the one #1128 came from — is
+// said there as well.
+function warnProviderParseFailure(label, err, opts, { force = false } = {}) {
+  if (opts?.auto && !force) return;
   process.stderr.write(`${label} sync: ${err && err.message ? err.message : err}\n`);
+}
+
+// Unlike warnProviderParseFailure this is not silenced for --auto: the native
+// app's startup sync is exactly where unreadable Qoder files were skipped
+// without a trace (#1242). Previous usage is kept; say why it did not update.
+function warnQoderUnreadable(label, parsed) {
+  const count = Number(parsed?.unreadableFiles || 0);
+  if (count <= 0) return;
+  const code = parsed?.unreadableCode ? ` (${parsed.unreadableCode})` : "";
+  process.stderr.write(
+    `${label} sync: ${count} session path${count === 1 ? "" : "s"} could not be read${code}; kept previously recorded usage instead of treating it as deleted.\n`,
+  );
 }
 
 function mergeParseResult(total, next) {
@@ -598,6 +626,13 @@ async function cmdSync(argv, context = {}) {
   }) &&
     (!requiresCloudSyncPref || readCloudSyncEnabled(trackerDir));
 
+  const configPath = path.join(trackerDir, "config.json");
+  const queuePath = path.join(trackerDir, "queue.jsonl");
+  const queueStatePath = path.join(trackerDir, "queue.state.json");
+  const uploadThrottlePath = path.join(trackerDir, "upload.throttle.json");
+  const autoSourceScope = resolveAutoSourceScope(opts);
+  const isBackgroundLightweightSync = opts.auto && opts.background;
+
   await ensureDir(trackerDir);
   if (opts.fromOpenclaw) {
     await writeOpenclawSignal(trackerDir);
@@ -618,13 +653,9 @@ async function cmdSync(argv, context = {}) {
     // try/finally so an auxiliary diagnostic never strands the sync lock.
     await clearSyncSkip(trackerDir);
     progress = !opts.auto ? createProgress({ stream: process.stdout }) : null;
-    const configPath = path.join(trackerDir, "config.json");
     const cursorsPath = path.join(trackerDir, "cursors.json");
-    const queuePath = path.join(trackerDir, "queue.jsonl");
-    const queueStatePath = path.join(trackerDir, "queue.state.json");
     const projectQueuePath = path.join(trackerDir, "project.queue.jsonl");
     const projectQueueStatePath = path.join(trackerDir, "project.queue.state.json");
-    const uploadThrottlePath = path.join(trackerDir, "upload.throttle.json");
     const grokSignalPath = path.join(trackerDir, "grok-last-session.json");
     const legacyGrokSignalPath = path.join(trackerDir, "tracker", "grok-last-session.json");
 
@@ -669,6 +700,23 @@ async function cmdSync(argv, context = {}) {
         persistedAnonKey: config.anonKey,
       };
     }
+    // A rebuild already has a complete upload queue. Checkpoint its accepted
+    // batches before opening provider histories, so a crash during discovery
+    // cannot strand the same backlog. Only the authenticated bridge may do
+    // this, under the same owner, preference, lock and cooldown checks.
+    const reset = process.env.TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN &&
+      (!isBackgroundLightweightSync || opts.publishAccount) && canUpload() && readCloudUsageReset(trackerDir);
+    let replayResult;
+    let replayError;
+    if (reset) {
+      try {
+        replayResult = await uploadUsage(config, legacyBaseUrlMigration, reset.operationId);
+      } catch (error) {
+        // An upload cooldown must not prevent the independent local scan.
+        replayError = error;
+      }
+    }
+
     // Scan roots (#657). Every producer — hook-fired sync, native background
     // refresh, CLI — must derive the SAME root list, and the cursor store's
     // codexRoots must come from that list: a rollout under a root the store
@@ -745,10 +793,8 @@ async function cmdSync(argv, context = {}) {
       ? resolveOpenclawSignal({ env: process.env })
       : null;
 
-    const autoSourceScope = resolveAutoSourceScope(opts);
     // --background controls local scan breadth; --drain only controls upload
     // depth and lock priority. Plain `sync --drain` remains a full source scan.
-    const isBackgroundLightweightSync = opts.auto && opts.background;
     const isBackgroundAllLocalSync = isBackgroundLightweightSync && opts.allLocalSources;
     const isFullSourceScan = !autoSourceScope && !isBackgroundLightweightSync;
     const sourceAllowed = (...sources) => {
@@ -1374,7 +1420,7 @@ async function cmdSync(argv, context = {}) {
           extraT3Parents.push(path.join(wslT3Home, T3_ANTIGRAVITY_REL));
         }
       }
-      const hostDiscovery = await discoverT3AntigravityBrainDirs({
+      const hostDiscovery = await discoverAntigravityHostBrainDirs({
         home,
         env: process.env,
         parents: extraT3Parents,
@@ -1398,7 +1444,10 @@ async function cmdSync(argv, context = {}) {
       antigravityInventoryComplete =
         fileSets.every((set) => set.complete) &&
         !hostDiscoveryIncomplete(hostDiscovery.reports, knownAntigravityFiles);
-      antigravityFiles = mergeAntigravityInventories(fileSets, knownAntigravityFiles);
+      antigravityFiles = dedupeOrcaAntigravityConversations(
+        mergeAntigravityInventories(fileSets, knownAntigravityFiles),
+        knownAntigravityFiles,
+      );
     }
     let antigravityResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (antigravityFiles.length > 0) {
@@ -1466,6 +1515,8 @@ async function cmdSync(argv, context = {}) {
           const dbRead = readOpencodeDbMessagesIncremental(
             dbPath,
             cursors?.opencode?.dbCursor,
+            {},
+            { usageOnly: true },
           );
           if (dbRead.messages.length > 0 || dbRead.cursor) {
             dbResult = await parseOpencodeDbIncremental({
@@ -1550,6 +1601,10 @@ async function cmdSync(argv, context = {}) {
 
     let qoderResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("qoder")) {
+      // A single surviving DB install can flatten away the other install's JSONL keys.
+      if (migrateLegacyQoderJsonlKeys(cursors, "qoder", "qoderNew")) {
+        cursorStore.requiresCommit = true;
+      }
       const qoderPaths = resolveQoderDbPaths({
         home,
         env: process.env,
@@ -1596,9 +1651,18 @@ async function cmdSync(argv, context = {}) {
     // The legacy DB block above remains as a fallback for pre-migration rows.
     if (sourceAllowed("qoder")) {
       try {
-        const projectsDir = resolveQoderProjectsDir({ home, env: process.env });
-        const sessionFiles = await listQoderNewSessionFiles(projectsDir);
-        if (sessionFiles.length > 0) {
+        const listingUnreadable = [];
+        const projectsDir = resolveQoderProjectsDir({ home, env: process.env, unreadable: listingUnreadable });
+        const sessionFiles = await listQoderNewSessionFiles(projectsDir, { unreadable: listingUnreadable });
+        if (sessionFiles.length === 0 && listingUnreadable.length > 0) {
+          // Nothing listed and the root could not be read: do not run the
+          // snapshot parser at all (it would also touch legacy cursor
+          // migration state). Previously recorded usage stays as-is.
+          warnQoderUnreadable("Qoder (new)", {
+            unreadableFiles: new Set(listingUnreadable.map((u) => u.path)).size,
+            unreadableCode: listingUnreadable[0]?.code || null,
+          });
+        } else if (sessionFiles.length > 0) {
           if (progress?.enabled) {
             progress.start(`Parsing Qoder (new) ${renderBar(0)} | buckets 0`);
           }
@@ -1610,7 +1674,9 @@ async function cmdSync(argv, context = {}) {
             onProgress: makeProviderProgress("Qoder (new)"),
             sourceKey: "qoder",
             cursorKey: "qoderNew",
+            listingUnreadable,
           });
+          warnQoderUnreadable("Qoder (new)", parsed);
           qoderResult = {
             recordsProcessed: qoderResult.recordsProcessed + (parsed.messagesProcessed || 0),
             eventsAggregated: qoderResult.eventsAggregated + (parsed.eventsAggregated || 0),
@@ -1628,6 +1694,9 @@ async function cmdSync(argv, context = {}) {
     // a shared cursor would mis-dedup across installs.
     let qoderCnResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("qoder-cn")) {
+      if (migrateLegacyQoderJsonlKeys(cursors, "qoder-cn", "qoderCnNew")) {
+        cursorStore.requiresCommit = true;
+      }
       const qoderCnPaths = resolveQoderCnDbPaths({
         home,
         env: process.env,
@@ -1680,15 +1749,21 @@ async function cmdSync(argv, context = {}) {
     // under two sources.
     if (sourceAllowed("qoder-cn")) {
       try {
-        const cnProjectsDir = resolveQoderCnProjectsDir({ home, env: process.env });
+        const listingUnreadable = [];
+        const cnProjectsDir = resolveQoderCnProjectsDir({ home, env: process.env, unreadable: listingUnreadable });
         const intlProjectsDir = resolveQoderProjectsDir({ home, env: process.env });
         const projectsDirKey = (p) => {
           const normalized = path.normalize(p);
           return process.platform === "win32" ? normalized.toLowerCase() : normalized;
         };
         if (projectsDirKey(cnProjectsDir) !== projectsDirKey(intlProjectsDir)) {
-          const sessionFiles = await listQoderNewSessionFiles(cnProjectsDir);
-          if (sessionFiles.length > 0) {
+          const sessionFiles = await listQoderNewSessionFiles(cnProjectsDir, { unreadable: listingUnreadable });
+          if (sessionFiles.length === 0 && listingUnreadable.length > 0) {
+            warnQoderUnreadable("Qoder CN (new)", {
+              unreadableFiles: new Set(listingUnreadable.map((u) => u.path)).size,
+              unreadableCode: listingUnreadable[0]?.code || null,
+            });
+          } else if (sessionFiles.length > 0) {
             if (progress?.enabled) {
               progress.start(`Parsing Qoder CN (new) ${renderBar(0)} | buckets 0`);
             }
@@ -1700,7 +1775,9 @@ async function cmdSync(argv, context = {}) {
               onProgress: makeProviderProgress("Qoder CN (new)"),
               sourceKey: "qoder-cn",
               cursorKey: "qoderCnNew",
+              listingUnreadable,
             });
+            warnQoderUnreadable("Qoder CN (new)", parsed);
             qoderCnResult = {
               recordsProcessed: qoderCnResult.recordsProcessed + (parsed.messagesProcessed || 0),
               eventsAggregated: qoderCnResult.eventsAggregated + (parsed.eventsAggregated || 0),
@@ -2012,6 +2089,42 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // Ollama keeps no history; the TokenTracker proxy writes this ledger.
+    let ollamaResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (sourceAllowed("ollama")) {
+      const ollamaLedgerPath = resolveOllamaLedgerPath(trackerDir);
+      if (fssync.existsSync(ollamaLedgerPath)) {
+        try {
+          ollamaResult = await parseOllamaIncremental({
+            ledgerPath: ollamaLedgerPath,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("Ollama"),
+          });
+        } catch (err) {
+          warnProviderParseFailure("Ollama", err, opts);
+        }
+      }
+    }
+
+    // MLX-LM keeps no history; the TokenTracker Python hook writes this ledger.
+    let mlxResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (sourceAllowed("mlx")) {
+      const mlxLedgerPath = resolveMlxLedgerPath(trackerDir);
+      if (fssync.existsSync(mlxLedgerPath)) {
+        try {
+          mlxResult = await parseMlxIncremental({
+            ledgerPath: mlxLedgerPath,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("MLX"),
+          });
+        } catch (err) {
+          warnProviderParseFailure("MLX", err, opts);
+        }
+      }
+    }
+
     let opensquillaResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opensquilla")) {
       const opensquillaDbPaths = resolveOpenSquillaDbPaths(process.env)
@@ -2277,6 +2390,9 @@ async function cmdSync(argv, context = {}) {
     }
 
     let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    // A billing read that found nothing still moves its checkpoint, which the
+    // no-op commit gate below must not drop.
+    let cursorBillingCheckpointAdvanced = false;
     const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
     const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
     const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
@@ -2293,13 +2409,54 @@ async function cmdSync(argv, context = {}) {
           const priorFetch = cursors.cursorApi?.grokBotSyncedThrough || 0;
           const sinceMs = Math.floor(Math.max(oldest, priorFetch - 2 * hourMs) / hourMs) * hourMs;
           const grokBotFetcher = cursorSyncDeps.fetchGrokBotUsage || fetchCursorGrokBotUsage;
-          const [csv, bots] = await Promise.allSettled([
+          // Grok Bot tokens now come from Cursor's billing items (see
+          // fetchCursorGrokBotBillingItems). The first fetch reaches back a
+          // bounded CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS; later ones resume
+          // from the checkpoint with the same two-hour overlap as above. Once
+          // billing items own Grok Bot, the usage-event RPC has nothing left
+          // to add and is no longer called.
+          const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
+          const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
+          const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
+          const halfHourMs = 30 * 60 * 1000;
+          const billingSinceMs = Math.floor(Math.max(
+            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
+            billingChecked ? billingChecked - 2 * hourMs : 0,
+            Number.isFinite(billingFrom) ? billingFrom : 0,
+          ) / halfHourMs) * halfHourMs;
+          const [csv, bots, billing] = await Promise.allSettled([
             cursorUsageFetcher({ cookie: cursorAuth.cookie }),
-            cursorAuth.accessToken ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs }) : null,
+            cursorAuth.accessToken && !Number.isFinite(billingFrom)
+              ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
+              : null,
+            billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
           ]);
-          const records = csv.status === "fulfilled" ? parseCursorCsv(csv.value) : [];
+          if (billing.status === "rejected") {
+            // Once billing items own Grok Bot nothing else reports it, so a
+            // failure is said in the desktop apps' automatic refresh too.
+            warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
+          }
+          const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
+            ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
+            : null;
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way — in the desktop apps' automatic
+          // refresh too, since that is where #1128 was reported from and its
+          // server log keeps stderr. It used to be passed over in silence
+          // whenever the Bot RPC delivered rows, and Cursor then looked like it
+          // tracked nothing on the Tokens tab while its Bot usage did show.
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts, { force: true });
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
+          }
           const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
-          if (records.length || grokBotRecords.length) {
+          if (records.length || grokBotRecords.length || grokBotBilling) {
             if (progress?.enabled) {
               progress.start(
                 `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
@@ -2308,6 +2465,7 @@ async function cmdSync(argv, context = {}) {
             cursorResult = await parseCursorApiIncremental({
               records,
               grokBotRecords,
+              grokBotBilling,
               cursors,
               queuePath,
               onProgress: (p) => {
@@ -2326,7 +2484,11 @@ async function cmdSync(argv, context = {}) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotSyncedThrough = untilMs;
           }
-          if (csv.status === "rejected" && !grokBotRecords.length) throw csv.reason;
+          if (grokBotBilling) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
+            cursorBillingCheckpointAdvanced = true;
+          }
         } catch (err) {
           if (!opts.auto) {
             process.stderr.write(`Cursor sync: ${err.message}\n`);
@@ -3528,6 +3690,8 @@ async function cmdSync(argv, context = {}) {
       copilotResult.recordsProcessed +
       lmstudioResult.recordsProcessed +
       unslothResult.recordsProcessed +
+      ollamaResult.recordsProcessed +
+      mlxResult.recordsProcessed +
       opensquillaResult.recordsProcessed +
       anythingllmResult.recordsProcessed +
       devinResult.recordsProcessed +
@@ -3577,6 +3741,8 @@ async function cmdSync(argv, context = {}) {
       copilotResult.bucketsQueued +
       lmstudioResult.bucketsQueued +
       unslothResult.bucketsQueued +
+      ollamaResult.bucketsQueued +
+      mlxResult.bucketsQueued +
       opensquillaResult.bucketsQueued +
       anythingllmResult.bucketsQueued +
       devinResult.bucketsQueued +
@@ -3610,6 +3776,7 @@ async function cmdSync(argv, context = {}) {
       !codexColdAuditDue &&
       !codexFallbackRetryRan &&
       !grokHookSignalConsumed &&
+      !cursorBillingCheckpointAdvanced &&
       !cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction &&
       !opts.repairGrok;
 
@@ -3649,6 +3816,50 @@ async function cmdSync(argv, context = {}) {
 
     progress?.stop();
 
+    if (replayError) throw replayError;
+    const upload = replayResult || await uploadUsage(config, legacyBaseUrlMigration);
+
+    if (!opts.auto) {
+      const { runtime, uploadResult } = upload;
+      // A reset replays the queue as it stood at the start. New records
+      // discovered afterwards belong to the next permitted upload window.
+      const pendingBytes = replayResult
+        ? Math.max(0, await safeStatSize(queuePath) - Number((await readJson(queueStatePath))?.offset || 0))
+        : upload.pendingBytes;
+      const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
+      process.stdout.write(
+        [
+          "Sync finished:",
+          `- Parsed files: ${totalParsed}`,
+          `- New 30-min buckets queued: ${totalBuckets}`,
+          formatSyncUploadSummaryLine({
+            runtimeDeviceToken: runtime.deviceToken,
+            uploadResult,
+            tokenPresentOnDisk: resolveDeviceTokenPresence({ trackerDir, config, runtime }).set,
+          }),
+          runtime.deviceToken && pendingBytes > 0 && (!opts.drain || replayResult)
+            ? `- Remaining: ${formatBytes(pendingBytes)} pending (run sync again, or use --drain)`
+            : null,
+          codexRecordOnlyWarning ? `- Warning: ${codexRecordOnlyWarning}` : null,
+          "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
+
+    // Anonymous daily heartbeat (shared 24h throttle with serve — see
+    // src/lib/telemetry.js). Awaited because hook-spawned sync processes exit
+    // right after this function returns, which would kill an in-flight
+    // request; the throttle makes it a network no-op on all but the first
+    // sync of the day, and maybeSendHeartbeat never throws.
+    await maybeSendHeartbeat({ trackerDir });
+  } finally {
+    progress?.stop();
+    await lock.release();
+  }
+
+  async function uploadUsage(config, legacyBaseUrlMigration, uploadId) {
     const runtimeConfig = config ? { ...config } : {};
     if (legacyBaseUrlMigration) {
       delete runtimeConfig.anonKey;
@@ -3807,6 +4018,7 @@ async function cmdSync(argv, context = {}) {
             maxBatches: opts.drain ? 100 : (autoUploadDecision?.maxBatches || 5),
             batchSize: autoUploadDecision?.batchSize || 200,
             maxDurationMs: UPLOAD_BUDGET_MS,
+            uploadId,
             mirrorUsageToCloudflare,
             canUpload,
             recentFirst,
@@ -3944,38 +4156,7 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    if (!opts.auto) {
-      const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
-      process.stdout.write(
-        [
-          "Sync finished:",
-          `- Parsed files: ${totalParsed}`,
-          `- New 30-min buckets queued: ${totalBuckets}`,
-          formatSyncUploadSummaryLine({
-            runtimeDeviceToken: runtime.deviceToken,
-            uploadResult,
-            tokenPresentOnDisk: resolveDeviceTokenPresence({ trackerDir, config, runtime }).set,
-          }),
-          runtime.deviceToken && pendingBytes > 0 && !opts.drain
-            ? `- Remaining: ${formatBytes(pendingBytes)} pending (run sync again, or use --drain)`
-            : null,
-          codexRecordOnlyWarning ? `- Warning: ${codexRecordOnlyWarning}` : null,
-          "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
-    }
-
-    // Anonymous daily heartbeat (shared 24h throttle with serve — see
-    // src/lib/telemetry.js). Awaited because hook-spawned sync processes exit
-    // right after this function returns, which would kill an in-flight
-    // request; the throttle makes it a network no-op on all but the first
-    // sync of the day, and maybeSendHeartbeat never throws.
-    await maybeSendHeartbeat({ trackerDir });
-  } finally {
-    progress?.stop();
-    await lock.release();
+    return { runtime, uploadResult, pendingBytes };
   }
 }
 
@@ -4607,7 +4788,7 @@ async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
   await writeJson(queueStatePath, state);
 }
 
-async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false }) {
+async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false, uploadId = crypto.randomUUID() }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
   let offset = Number(state.offset || 0);
@@ -4617,7 +4798,6 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   let cloudAccess = null;
   let coverageSupported = false;
   let cloudflareMirrorReady = false;
-  const uploadId = crypto.randomUUID();
   let deadline = Date.now() + maxDurationMs;
   let batchBudget = Math.min(maxBatches, 100);
   let requestSignal = null;

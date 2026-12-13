@@ -3,7 +3,7 @@ import { EN_LOCALE, normalizeResolvedLocale } from "./locale-tag";
 
 export const LOCALE_STORAGE_KEY = "tokentracker-locale";
 export const SYSTEM_LOCALE = "system";
-export { EN_LOCALE, DE_LOCALE, JA_LOCALE, KO_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE, normalizeResolvedLocale } from "./locale-tag";
+export { EN_LOCALE, DE_LOCALE, FR_LOCALE, JA_LOCALE, KO_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE, normalizeResolvedLocale } from "./locale-tag";
 
 export function normalizeLocalePreference(value: any) {
   if (value === SYSTEM_LOCALE) return SYSTEM_LOCALE;

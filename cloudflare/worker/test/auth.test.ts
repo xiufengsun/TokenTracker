@@ -4,6 +4,7 @@ import { hash } from "bcryptjs";
 import schema from "../../migrations/0003_account_auth.sql?raw";
 import ambiguous from "../../migrations/0041_auth_ambiguous_email.sql?raw";
 import legacy from "../../migrations/0004_legacy_identities.sql?raw";
+import deletion from "../../migrations/0059_account_deletion.sql?raw";
 import { digest, getAccountId, nonce } from "../src/auth";
 import { legacyDigest, resolveSocial } from "../src/auth-oauth";
 import { dispatchAuth } from "../src/auth-router";
@@ -29,8 +30,9 @@ const make = (
   });
 beforeAll(async () => {
   await env.DB.batch(
-    [schema, legacy, ambiguous]
+    [schema, legacy, ambiguous, deletion.split("CREATE TRIGGER")[0]]
       .join("\n")
+      .replace(/^--.*$/gm, "")
       .split(";")
       .filter((s) => s.trim())
       .map((s) => env.DB.prepare(s)),

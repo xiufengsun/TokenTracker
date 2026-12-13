@@ -17,9 +17,11 @@ import publics from "../../migrations/0030_public_reports.sql?raw";
 import { accountReport } from "../src/report-account";
 import { accountUsage, reportClock } from "../src/report-usage";
 import { dispatchReports } from "../src/reports";
+import { likes, visibility } from "../src/report-social";
+import { snapshotBounds } from "../src/report-public";
 import { profileReport } from "../src/report-profile";
 import {publicRowCost} from "../src/report-public-pricing";
-import { computeRowCost } from "../src/report-pricing";
+import { computeRowCost, getUsageModelPricing } from "../src/report-pricing";
 import legacyPricing from "../../../dashboard/edge-patches/tokentracker-account-daily.ts?raw";
 import workerPricing from "../src/report-pricing.ts?raw";
 
@@ -61,6 +63,8 @@ beforeAll(async () => {
   for (const stmt of moderation.trim().split(/;\s*(?=CREATE |INSERT INTO tokentracker_anticheat|$)/).filter(s=>s.trim())) {
     await db.prepare(stmt).run();
   }
+  await account(user);
+  await account(other);
   for (const d of [d1, d2, "revoked", "otherdev"]) {
     await db
       .prepare(
@@ -153,6 +157,111 @@ it("keeps the source pricing table and matching rules in parity", () => {
       input_tokens: 1000,
     } as Parameters<typeof computeRowCost>[0]),
   ).toBe(0);
+});
+
+it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b across Worker account and public pricing", () => {
+  const row = (model: string, source = "antigravity") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+    }) as Parameters<typeof computeRowCost>[0];
+  for (const [model, expected] of [
+    ["gemini-4-neon-control", 18.15],
+    ["gemini-4-neon-tiered", 18.15],
+    ["gemini-4-neon-control-xhigh", 18.15],
+    ["gemini-4-neon-xhigh-control", 18.15],
+    ["gemini-4-carbon-control", 12.1],
+    ["gemini-4-hydrogen-tiered", 9.075],
+  ] as const) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(expected, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(expected, 9);
+    expect(getUsageModelPricing(model, "antigravity").status, model).toBe("priced");
+  }
+  for (const model of ["gemini-3.8-flash-control", "gemini-3.8-flash-tiered"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(4.575, 9);
+    // Public leaderboard/profile intentionally omits gemini-3.6/3.7/3.8-flash
+    // and routes gemini-3.* to gemini-3-flash-preview ($0.5/$3/$0.05).
+    expect(publicRowCost(row(model)), model).toBeCloseTo(3.55, 9);
+  }
+  expect(computeRowCost(row("gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(publicRowCost(row("gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(computeRowCost(row("gemini-gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(publicRowCost(row("gemini-gpt-oss-120b", "antigravity"))).toBeCloseTo(12.5, 9);
+  expect(computeRowCost(row("gpt-oss-120b", "openrouter"))).toBe(0);
+  expect(publicRowCost(row("gpt-oss-120b", "openrouter"))).toBe(0);
+  for (const [model, source] of [
+    ["gemini-4-neon-control-control", "antigravity"],
+    ["gemini-4-neon-tiered-control", "antigravity"],
+    ["gemini-4-neon-lite", "antigravity"],
+    ["gemini-4-neon-cyber", "antigravity"],
+    ["gemini-4-neon-batch", "antigravity"],
+    ["gemini-4-neon-flex", "antigravity"],
+    ["gemini-4-neon-priority", "antigravity"],
+    ["gemini-4-neon-control-free", "antigravity"],
+    ["gpt-oss-120b-free", "antigravity"],
+    ["cline-free/gemini-4-neon-control", "cline"],
+    ["cline-pass/gemini-3.8-flash-control", "cline"],
+  ] as const) {
+    expect(computeRowCost(row(model, source)), model).toBe(0);
+    expect(publicRowCost(row(model, source)), model).toBe(0);
+  }
+  for (const model of ["gemini-3.8-flash-n", "gemini-3.8-flash-control-control"]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(getUsageModelPricing(model, "antigravity").status, model).toBe("unpriced");
+  }
+});
+
+it("prices official GPT-6.3 Astra rates with strict aliases in Worker account and public pricing", () => {
+  const row = (model: string, source = "codex") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+    }) as Parameters<typeof computeRowCost>[0];
+  // Standard short-context 8 + 0.4 + 10 + 40 per MTok.
+  for (const model of [
+    "gpt-6.3-astra",
+    "gpt-6-3-astra",
+    "openai/gpt-6.3-astra",
+    "codex/gpt-6.3-astra",
+    "aihub-s108/gpt-6.3-astra",
+    "bitwiseplus/gpt-6.3-astra",
+    "gpt-6.3-astra-high",
+    "gpt-6.3-astra-xhigh-fast",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    expect(getUsageModelPricing(model, "codex").status, model).toBe("priced");
+  }
+  for (const model of ["gpt-6.3-astra-healthcare", "codex/gpt-6.3-astra-healthcare", "gpt-6-3-astra-healthcare-high"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(58.4, 9);
+    // Public leaderboard/profile keeps Healthcare configurations unpriced, as for GPT-6.2.
+    expect(publicRowCost(row(model)), model).toBe(0);
+  }
+  for (const model of [
+    "gpt-6.3",
+    "gpt-6.3-sol",
+    "gpt-6.3-astra-pro",
+    "gpt-6.3-astra-effort",
+    "gpt-6.3-astra-effort-max",
+    "gpt-6.3-astra-latest",
+    "gpt-6.3-astra-2026-12-11",
+    "gpt-6.3-astra-batch",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(publicRowCost(row(model)), model).toBe(0);
+  }
+  expect(computeRowCost(row("gpt-6.2-astra"))).toBeCloseTo(58.4, 9);
 });
 
 it("serves all account usage representations and enforces older history and membership", async () => {
@@ -248,7 +357,159 @@ it("rejects anonymous private report access, enforces the profile's separate own
   ).toBe(404);
 });
 
+const publicEnv = { DB: db, LEADERBOARD_BLOCKED_USER_IDS: "" };
+
+async function account(id: string) {
+  await db.prepare("INSERT INTO tt_auth_accounts(id,email,email_verified,created_at) VALUES (?,?,1,?)")
+    .bind(id, id + "@example.invalid", t).run();
+}
+
+function post(body: object) {
+  return new Request("https://x/", { method: "POST", body: JSON.stringify(body) });
+}
+
+async function publish(id: string, enabled: boolean, anonymous = false) {
+  const response = await visibility(
+    post({ enabled, anonymous, display_name: "Test Account A" }), db, id,
+  );
+  expect(response.status).toBe(200);
+}
+
+async function publicRead(name: string, id = user) {
+  const url = "https://x/tokentracker-" + name + "?period=total&user_id=" + id;
+  return (await dispatchReports(new Request(url), publicEnv))!;
+}
+
+it("honors withdrawal immediately and after refreshing the public leaderboard", async () => {
+  await publish(other, false);
+  await publish(user, true);
+  await refreshRanking(publicEnv, "total", true);
+  const before = await (await publicRead("leaderboard")).json();
+  expect(before).toMatchObject({ total_entries: 1, me: { user_id: user, total_tokens: 40, rank: 1 } });
+  for (const name of ["leaderboard-profile", "badge-svg", "embed-svg", "profile-likes"]) {
+    const response = await publicRead(name);
+    expect(response.status, name).toBe(200);
+    expect(response.headers.get("Cache-Control"), name).toContain("no-store");
+  }
+  await publish(user, false);
+  expect(await (await visibility(new Request("https://x/"), db, user)).json()).toMatchObject({ enabled: false });
+  for (const phase of ["before", "after"]) {
+    if (phase === "after") await refreshRanking(publicEnv, "total", true);
+    const page = await (await publicRead("leaderboard")).json();
+    expect(page, phase).toMatchObject({ entries: [], me: null, total_entries: 0, total_pages: 0 });
+    for (const name of ["leaderboard-profile", "badge-svg", "embed-svg", "profile-likes"]) {
+      const response = await publicRead(name);
+      expect(response.status, phase + " " + name).toBe(name.endsWith("svg") ? 403 : 404);
+      expect(response.headers.get("Cache-Control"), name).toContain("no-store");
+      expect(await response.text()).not.toContain("Test Account A");
+    }
+  }
+  const owner = await profileReport(new Request("https://x/?period=total&user_id=" + user), db, user, new Set());
+  expect(await owner.json()).toMatchObject({ totals: { total_tokens: 40 }, user: { rank: null } });
+  const row = await db.prepare("SELECT * FROM tokentracker_leaderboard_snapshots WHERE user_id=?").bind(user).first();
+  expect(row).toMatchObject({ is_public: 0, display_name: null, avatar_url: null, github_url: null });
+});
+
+it("anonymizes the live row without retaining a lookup key and rejects hidden likes atomically", async () => {
+  const vote = (data: object, caller: string | null = other) =>
+    likes(post({ target_user_id: user, ...data }), db, caller, new Set());
+  await publish(other, false);
+  await publish(user, true);
+  await refreshRanking(publicEnv, "total", true);
+  await db.prepare(`UPDATE tokentracker_leaderboard_snapshots
+    SET avatar_url='https://example.invalid/avatar', github_url='https://github.com/stale' WHERE user_id=?`).bind(user).run();
+  expect(await (await vote({ action: "like" })).json()).toEqual({ count: 1, liked: true });
+  for (const enabled of [true, false]) {
+    await publish(user, enabled, true);
+    const page = await publicRead("leaderboard");
+    const data = await page.json();
+    expect(data).toMatchObject({ me: null, total_entries: enabled ? 1 : 0 });
+    if (enabled) {
+      expect(data).toMatchObject({ entries: [{
+        user_id: null, is_public: true, is_anonymous: true, is_me: false,
+        display_name: "Anonymous", github_url: null, avatar_url: null, badges: [],
+        badge_count: 0, pro_active: false, rank: 1, total_tokens: 40,
+      }] });
+      expect(JSON.stringify(data)).not.toContain(user);
+    }
+    for (const name of ["leaderboard-profile", "profile-likes", "badge-svg", "embed-svg"])
+      expect((await publicRead(name)).status, name).toBe(name.endsWith("svg") ? 403 : 404);
+    for (const body of [{ action: "like" }, { action: "unlike" }, { delta: 1 }, { delta: -1 }]) {
+      expect((await vote(body)).status).toBe(404);
+      expect(await db.prepare("SELECT count(*) AS n FROM tokentracker_profile_likes WHERE target_user_id=?")
+        .bind(user).first<number>("n")).toBe(1);
+    }
+  }
+  await publish(user, true);
+  expect(await (await vote({ action: "unlike" })).json()).toEqual({ count: 0, liked: false });
+  expect(await (await vote({ action: "like", anon_id: other }, null)).json()).toEqual({ count: 1, liked: true });
+  expect(await (await vote({ action: "like", anon_id: other })).json()).toEqual({ count: 1, liked: true });
+  expect(await (await vote({ delta: 1 }, null)).json()).toEqual({ count: 2, liked: false });
+  expect(await (await vote({ delta: -1 }, null)).json()).toEqual({ count: 1, liked: false });
+});
+
+it("filters before pagination and computes the same live rank for highlight, profile and SVG", async () => {
+  const ids = Array.from({ length: 6 }, () => crypto.randomUUID());
+  const [unset, first, blocked, anonymous, withdrawn, last] = ids;
+  const { from_day, to_day } = await snapshotBounds(db, "week");
+  for (const [i, id] of ids.entries()) {
+    await account(id);
+    if (id !== unset) await publish(id, id !== withdrawn, id === anonymous);
+    await db.prepare(`INSERT INTO tokentracker_leaderboard_snapshots
+      (user_id,period,from_day,to_day,rank,total_tokens,is_public,display_name,generated_at)
+      VALUES (?,'week',?,?,?,?,1,'stale name',?)`).bind(id, from_day, to_day, i + 1, 600 - i, t).run();
+  }
+  const settings = { ...publicEnv, LEADERBOARD_BLOCKED_USER_IDS: blocked.toUpperCase() };
+  const get = async (name: string, id: string, params = "") => (await dispatchReports(
+    new Request(`https://x/tokentracker-${name}?period=week&user_id=${id}${params}`), settings,
+  ))!;
+  const board = (id: string, offset = 0) =>
+    get("leaderboard", id, "&limit=2&offset=" + offset).then(response => response.json());
+  const publicPage = await dispatchReports(new Request("https://x/tokentracker-leaderboard?period=week"), settings);
+  expect(await publicPage!.json()).toMatchObject({
+    entries: [{ user_id: first }, { user_id: null }, { user_id: last }],
+    total_entries: 3, me: null,
+  });
+  expect(await board(last)).toMatchObject({
+    entries: [{ rank: 1, user_id: first }, { rank: 2, user_id: null }],
+    total_entries: 3, total_pages: 2, me: { rank: 3, user_id: last },
+  });
+  expect(await board(last, 2)).toMatchObject({ entries: [{ rank: 3, user_id: last, is_me: true }] });
+  for (const id of [unset, blocked, anonymous, withdrawn]) {
+    expect(await board(id)).toMatchObject({ me: null });
+    expect((await get("leaderboard-profile", id)).status).toBe(404);
+    expect((await get("profile-likes", id)).status).toBe(404);
+    for (const name of ["badge-svg", "embed-svg"])
+      expect((await get(name, id)).status).toBe(id === blocked ? 404 : 403);
+  }
+  expect(await (await get("leaderboard-profile", last)).json()).toMatchObject({ user: { rank: 3 } });
+  expect(await (await get("badge-svg", last, "&metric=rank")).text()).toContain("#3");
+  await publish(first, false);
+  expect(await board(last)).toMatchObject({ total_entries: 2, total_pages: 1, me: { rank: 2 } });
+  expect(await (await get("badge-svg", last, "&metric=rank")).text()).toContain("#2");
+});
+
+it("reads identity updates from settings, never a stale snapshot or the account email", async () => {
+  await publish(user, true);
+  await refreshRanking(publicEnv, "total", true);
+  expect((await visibility(post({ enabled: "false" }), db, user)).status).toBe(400);
+  await visibility(post({ display_name: "Updated", github_url: "new-name", show_github_url: true }), db, user);
+  const current = { display_name: "Updated", github_url: "https://github.com/new-name", avatar_url: null };
+  expect(await (await publicRead("leaderboard")).json()).toMatchObject({ me: current });
+  expect(await (await publicRead("leaderboard-profile")).json()).toMatchObject({ user: current });
+  expect(await (await publicRead("embed-svg")).text()).toContain("Updated");
+  for (const name of ["", "name@example.invalid"]) {
+    await visibility(post({ display_name: name, show_github_url: false }), db, user);
+    const hidden = { display_name: "TokenTracker User", github_url: null };
+    expect(await (await publicRead("leaderboard")).json()).toMatchObject({ me: hidden });
+    expect(await (await publicRead("leaderboard-profile")).json()).toMatchObject({ user: hidden });
+  }
+});
+
 it("materializes D1-backed ranking, community and achievements with complete UTC day series", async () => {
+  for (const id of [user, other]) {
+    await publish(id, true);
+  }
   const settings = { DB: db, LEADERBOARD_BLOCKED_USER_IDS: "" };
   const result = await refreshRanking(settings, "total", true);
   expect(result.upserted).toBe(2);
@@ -322,6 +583,8 @@ it("runs bounded moderation, preserves reviewed flags and rejects stale reconcil
 
 it("matches recorded, partial, explicit zero, allocated and legacy costs across all five consumers",async()=>{
   const who="cost-reader", dev="cost-reader-laptop";
+  await account(who);
+  await publish(who, true);
   await db.prepare("INSERT INTO tokentracker_devices(id,user_id,device_name,created_at) VALUES(?,?,?,?)").bind(dev,who,"cost",t).run();
   const zeros={input_tokens:0,cached_input_tokens:0,cache_creation_input_tokens:0,output_tokens:0,reasoning_output_tokens:0};
   const proof=(n:number,missing:number,allocated=false)=>({version:1,reported_usd:n,reported_events:1,missing_events:missing>0?1:0,

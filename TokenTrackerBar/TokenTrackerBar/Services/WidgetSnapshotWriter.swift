@@ -121,6 +121,24 @@ enum WidgetSnapshotWriter {
         #endif // !DEBUG
     }
 
+    /// Updates `limitsDisplayMode` in each valid persisted snapshot copy
+    /// independently when the user toggles Used ↔ Remaining or at startup
+    /// (reconciling legacy snapshots), without waiting for the next poll or
+    /// issuing local API requests. Runs on the same serial `writeQueue` as
+    /// `update(from:capturedAt:)` so writes stay ordered.
+    static func syncDisplayMode(_ mode: WidgetLimitDisplayMode) {
+        #if !DEBUG // Dev variant: no widget snapshot writes, no timeline reloads, no container access (dev spec §4-3)
+        writeQueue.async {
+            if WidgetSnapshotStore.updateLimitsDisplayMode(mode) {
+                Task { @MainActor in
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+                logger.debug("Widget snapshot displayMode updated to \(mode.rawValue, privacy: .public)")
+            }
+        }
+        #endif // !DEBUG
+    }
+
     /// Serializes snapshot writes off the main actor.
     private static let writeQueue = DispatchQueue(label: "com.tokentracker.widget-snapshot-write", qos: .utility)
 
@@ -179,7 +197,8 @@ enum WidgetSnapshotWriter {
             topModels: topModelEntries(from: inputs.topModels),
             sources: sourceEntries(from: inputs.fleetData),
             heatmap: heatmapPayload(from: inputs.heatmap),
-            limits: limitProviders(from: inputs.usageLimits)
+            limits: limitProviders(from: inputs.usageLimits),
+            limitsDisplayMode: LimitsSettingsStore.shared.displayMode.widgetDisplayMode
         )
     }
 
@@ -420,14 +439,9 @@ enum WidgetSnapshotWriter {
             }
         }
 
-        // Antigravity
-        if limits.antigravity.configured {
-            if let w = limits.antigravity.primaryWindow {
-                out.append(LimitProvider(source: "antigravity", label: "Antigravity",
-                                         fraction: w.usedPercent / 100.0,
-                                         resetsAt: parseISO(w.resetAt)))
-            }
-        }
+        // Antigravity — emit 5h + 7d rows per active model family (Claude / Gemini)
+        // instead of only primaryWindow (Claude 7d) under a bare "Antigravity" label.
+        out.append(contentsOf: limits.antigravity.widgetLimitProviders(parseReset: parseISO))
 
         // OpenCode Go
         if let opencodeGo = limits.opencodeGo, opencodeGo.configured {

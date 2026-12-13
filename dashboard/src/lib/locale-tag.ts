@@ -4,6 +4,7 @@ export const ZH_TW_LOCALE = "zh-TW";
 export const JA_LOCALE = "ja";
 export const KO_LOCALE = "ko";
 export const DE_LOCALE = "de";
+export const FR_LOCALE = "fr";
 
 // Traditional-Chinese script (Hant) or Traditional-Chinese regions (Taiwan, Hong Kong, Macau).
 // Everything else under zh-* (zh, zh-Hans, zh-CN, zh-SG, …) resolves to Simplified.
@@ -17,6 +18,7 @@ function classifyLanguageTag(tag: string): string | null {
   if (/^ja(?:[-_]|$)/i.test(tag)) return JA_LOCALE;
   if (/^ko(?:[-_]|$)/i.test(tag)) return KO_LOCALE;
   if (/^de(?:[-_]|$)/i.test(tag)) return DE_LOCALE;
+  if (/^fr(?:[-_]|$)/i.test(tag)) return FR_LOCALE;
   return null;
 }
 
