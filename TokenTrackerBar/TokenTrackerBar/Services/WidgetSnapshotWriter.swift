@@ -52,6 +52,7 @@ enum WidgetSnapshotWriter {
     }
 
     static func update(from vm: DashboardViewModel, capturedAt: Date) async {
+        #if !DEBUG // Dev variant: no widget snapshot writes, no timeline reloads, no container access (dev spec §4-3)
         // Monotonic ticket (main-actor serialized): if a newer update starts
         // while we're suspended on the range fetches below, this call is stale
         // and must not write — otherwise its older snapshot could land after
@@ -83,17 +84,23 @@ enum WidgetSnapshotWriter {
         // each period comes from one response and one calendar window.
         let last7dRange = DateHelpers.dayRange(daysBack: 6, endingAt: inputs.capturedAt)
         let last30dRange = DateHelpers.dayRange(daysBack: 29, endingAt: inputs.capturedAt)
-        async let last7dSummary = fetchRangeSummary(last7dRange)
-        async let last30dSummary = fetchRangeSummary(last30dRange)
-        let (summary7d, summary30d) = await (last7dSummary, last30dSummary)
+        // Finish both reads before allocating the continuation for the snapshot write.
+        let summaries = await withTaskGroup(of: (String, UsageSummaryResponse?).self) { group in
+            for range in [last7dRange, last30dRange] {
+                group.addTask { (range.from, await fetchRangeSummary(range)) }
+            }
+            var results: [String: UsageSummaryResponse] = [:]
+            for await (startDay, summary) in group { results[startDay] = summary }
+            return results
+        }
 
         // Superseded while awaiting the range fetches — drop this stale write.
         guard ticket == updateGeneration else { return }
 
         let snapshot = buildSnapshot(
             from: inputs,
-            last7dSummary: summary7d,
-            last30dSummary: summary30d,
+            last7dSummary: summaries[last7dRange.from],
+            last30dSummary: summaries[last30dRange.from],
             last7dRange: last7dRange,
             last30dRange: last30dRange
         )
@@ -111,6 +118,25 @@ enum WidgetSnapshotWriter {
         } else {
             logger.warning("Failed to write widget snapshot")
         }
+        #endif // !DEBUG
+    }
+
+    /// Updates `limitsDisplayMode` in each valid persisted snapshot copy
+    /// independently when the user toggles Used ↔ Remaining or at startup
+    /// (reconciling legacy snapshots), without waiting for the next poll or
+    /// issuing local API requests. Runs on the same serial `writeQueue` as
+    /// `update(from:capturedAt:)` so writes stay ordered.
+    static func syncDisplayMode(_ mode: WidgetLimitDisplayMode) {
+        #if !DEBUG // Dev variant: no widget snapshot writes, no timeline reloads, no container access (dev spec §4-3)
+        writeQueue.async {
+            if WidgetSnapshotStore.updateLimitsDisplayMode(mode) {
+                Task { @MainActor in
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+                logger.debug("Widget snapshot displayMode updated to \(mode.rawValue, privacy: .public)")
+            }
+        }
+        #endif // !DEBUG
     }
 
     /// Serializes snapshot writes off the main actor.
@@ -171,7 +197,8 @@ enum WidgetSnapshotWriter {
             topModels: topModelEntries(from: inputs.topModels),
             sources: sourceEntries(from: inputs.fleetData),
             heatmap: heatmapPayload(from: inputs.heatmap),
-            limits: limitProviders(from: inputs.usageLimits)
+            limits: limitProviders(from: inputs.usageLimits),
+            limitsDisplayMode: LimitsSettingsStore.shared.displayMode.widgetDisplayMode
         )
     }
 
@@ -412,14 +439,9 @@ enum WidgetSnapshotWriter {
             }
         }
 
-        // Antigravity
-        if limits.antigravity.configured {
-            if let w = limits.antigravity.primaryWindow {
-                out.append(LimitProvider(source: "antigravity", label: "Antigravity",
-                                         fraction: w.usedPercent / 100.0,
-                                         resetsAt: parseISO(w.resetAt)))
-            }
-        }
+        // Antigravity — emit 5h + 7d rows per active model family (Claude / Gemini)
+        // instead of only primaryWindow (Claude 7d) under a bare "Antigravity" label.
+        out.append(contentsOf: limits.antigravity.widgetLimitProviders(parseReset: parseISO))
 
         // OpenCode Go
         if let opencodeGo = limits.opencodeGo, opencodeGo.configured {

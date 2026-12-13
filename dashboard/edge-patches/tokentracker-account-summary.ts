@@ -1,3 +1,4 @@
+import { attachCloudCostProvenance, coveredRowCost, type CloudCostProvenance } from "./cloud/cost-provenance.ts";
 /**
  * InsForge Edge: account-wide usage summary (cross-device, aggregated by user_id).
  * Mirrors local-api.js `tokentracker-usage-summary` response schema.
@@ -144,6 +145,22 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "claude-fable-5-2-fast": { input: 16, output: 80, cache_read: 0.4, cache_write: 20 },
   "claude-fable-5.2-fast": { input: 16, output: 80, cache_read: 0.4, cache_write: 20 },
   "claude-fable-5": { input: 10, output: 50, cache_read: 1, cache_write: 12.5 },
+  // Mythos family, official rates verified 2026-11-18. Same $8/$40/0.20/10
+  // standard and $16/$80 fast rates as Fable 5.2; Mythos 5.1 is $10/$50
+  // with cache hit $0.25; Mythos 5 is $10/$50 with cache hit $1. Exact
+  // dotted and provider-qualified keys are required: edge has no Claude
+  // normalizer. No broad mythos fallback and no -latest / -preview pin.
+  "claude-mythos-5-2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
+  "claude-mythos-5.2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
+  "anthropic/claude-mythos-5.2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
+  "anthropic/claude-mythos-5-2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
+  "claude-mythos-5-2-fast": { input: 16, output: 80, cache_read: 0.4, cache_write: 20 },
+  "claude-mythos-5.2-fast": { input: 16, output: 80, cache_read: 0.4, cache_write: 20 },
+  "claude-mythos-5-1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "claude-mythos-5.1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "anthropic/claude-mythos-5.1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "anthropic/claude-mythos-5-1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "claude-mythos-5": { input: 10, output: 50, cache_read: 1, cache_write: 12.5 },
   "claude-opus-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
   "claude-opus-5-fast": { input: 10, output: 50, cache_read: 1, cache_write: 12.5 },
   "claude-opus-4-6": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
@@ -209,6 +226,18 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // https://developers.openai.com/api/docs/models/gpt-6-astra
   // Cloud buckets do not retain per-request context/service tier. Use the
   // standard short-context estimate; never infer long context from totals.
+  // Official GPT-6.3 Astra Standard short-context USD/MTok, verified 2026-12-13:
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra and
+  // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
+  "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  // Official GPT-6.2 Standard short-context USD/MTok, verified 2026-11-18:
+  // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
+  "gpt-6.2-astra-law": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.2-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.2-sol-healthcare": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+  "gpt-6.2-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.2-sol": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
   "gpt-6-astra": { input: 10, output: 50, cache_read: 1, cache_write: 12.5 },
   // GPT-6 Sol Standard USD/MTok, verified 2026-09-24:
   // https://developers.openai.com/api/docs/models/gpt-6-sol
@@ -253,6 +282,7 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "gemini-4-argon": { input: 2, output: 10, cache_read: 0.1, cache_write: 0 },
   "gemini-4-carbon": { input: 2, output: 10, cache_read: 0.1, cache_write: 0 },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5, cache_read: 0.075, cache_write: 0 },
+  "gemini-4-neon": { input: 3, output: 15, cache_read: 0.15, cache_write: 0 },
   "muse-wonder-1.0": { input: 4, output: 20, cache_read: 0.2, cache_write: 0 },
   // ── Moonshot Kimi ──
   "kimi-for-coding": { input: 0.6, output: 2, cache_read: 0.15 },
@@ -300,6 +330,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "MiniMax-M2.7": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0.375 },
   "MiniMax-M2.7-highspeed": { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 },
   "minimax-m3": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0 },
+  "MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 },
+  "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 },
   "deepseek-v4-flash": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
   "deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 },
   "deepseek-v4-flash-vision-exp": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
@@ -324,6 +356,7 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // grok-4.7-build-fast). Explicit keys so they do not ride on the
   // "grok-4.7" / "grok-4.7"+fast fuzzy matchers below.
   "grok-4.7": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
+  "grok-4.7-latest": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-build-fast": { input: 4, output: 12, cache_read: 1, cache_write: 0 },
   "grok-4-0709": { input: 3.00, output: 15.00, cache_read: 0.75 },
   "grok-4": { input: 3.00, output: 15.00, cache_read: 0.75 },
@@ -348,6 +381,14 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "qwen3.8-max": { input: 2, output: 6, cache_read: 0.17, cache_write: 2.5 },
   "qwen3.8-max-0902": { input: 2, output: 6, cache_read: 0.17, cache_write: 2.5 },
   "qwen3.8-max-2026-09-02": { input: 2, output: 6, cache_read: 0.17, cache_write: 2.5 },
+  // Singapore International pay-as-you-go for official API id qwen4-max,
+  // verified 2026-11-18. cache_write is the 5-minute cache-creation rate;
+  // 1-hour creation ($3) cannot fit this field. Official docs retrieved
+  // 2026-11-25 17:11 Asia/Singapore: qwen4-max-preview retired at 10:00 on
+  // November 25, 2026 (UTC+8) and is billed at this same standard rate.
+  // Dated preview snapshots stay unpriced (strict lookup below).
+  "qwen4-max": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
+  "qwen4-max-preview": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
   "hy4-preview": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   "hy4-preview-agent": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   // ── Misc / Free ──
@@ -391,6 +432,9 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    cache_write = input. ──
   "step-3.7-flash": { input: 0.2, output: 1.15, cache_read: 0.04, cache_write: 0.2 },
   "step-3.5-flash": { input: 0.1, output: 0.3, cache_read: 0.02, cache_write: 0.1 },
+  // ── Antigravity GPT-OSS bridge alias (source-scoped to source === "antigravity";
+  //    mirrored from src/lib/pricing/curated-overrides.json). ──
+  "antigravity-gpt-oss-120b": { input: 2.5, output: 10, cache_read: 0 },
 };
 const ZERO_PRICING = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 // iFlytek MaaS prices used by the AStudio source: RMB per million tokens,
@@ -483,6 +527,9 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Unknown delivery SKUs must not inherit a standard synchronous rate.
+  // An explicitly curated exact Batch/Flex key above remains authoritative.
+  if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
   // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
   // minimax-m2.5-free, Muse *-contributor-free). Exact MODEL_PRICING hits above
@@ -496,11 +543,29 @@ function getModelPricing(model: string, source = "") {
   // reports its own positive cost still wins earlier via
   // SOURCES_WITH_AUTHORITATIVE_COST.
   if (lower.includes("cline-free/") || lower.includes("cline-pass/")) return ZERO_PRICING;
+  // Antigravity bridge alias is strictly source-scoped so openrouter/other
+  // gpt-oss-120b rows stay unpriced unless an explicit key matches.
+  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())) {
+    return MODEL_PRICING["antigravity-gpt-oss-120b"];
+  }
+  // Do not guess prices for unannounced GPT-6.3 SKUs or dated snapshots.
+  const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
+  if (gpt63) {
+    const known = /^(astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
+    return known ? MODEL_PRICING[`gpt-6.3-${known[1]}`] : ZERO_PRICING;
+  }
+  // Do not guess prices for unannounced GPT-6.2 SKUs or dated snapshots.
+  const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
+  if (gpt62) {
+    const known = /^(astra-law|astra-healthcare|sol-healthcare|astra|sol)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt62[1] || "");
+    return known ? MODEL_PRICING[`gpt-6.2-${known[1]}`] : ZERO_PRICING;
+  }
   // Fable 5.2 before the broad fable matcher, or claude-fable-5-2 bills at the
   // Fable 5 $10/$50 rate. Fast before 5.2 (the "fable-5.2" needle is a prefix
   // of "fable-5.2-fast"), and -latest never matches: it is a floating alias
   // the Anthropic docs did not pin to 5.2 on 2026-11-10.
   if (/(?:^|\/)claude-fable-latest(?:$|[^a-z0-9])/.test(lower)) return ZERO_PRICING;
+  if (/(?:^|\/)claude-mythos-(?:latest|preview)(?:$|[^a-z0-9])/.test(lower)) return ZERO_PRICING;
   const fableKey = lower.replace(/[^a-z0-9./]+/g, "-");
   // The minor must end or be followed by a non-digit. Without that boundary
   // the dated Fable 5 ids (claude-fable-5-20250901) and fable-5-20 contain
@@ -508,6 +573,14 @@ function getModelPricing(model: string, source = "") {
   if (/fable-5[.-]2-fast(?:$|[^0-9])/.test(fableKey)) return MODEL_PRICING["claude-fable-5-2-fast"];
   if (/fable-5[.-]2(?:$|[^0-9])/.test(fableKey)) return MODEL_PRICING["claude-fable-5-2"];
   if (lower.includes("fable")) return MODEL_PRICING["claude-fable-5"];
+  // Mythos family is version-bounded the same way. No broad mythos fallback:
+  // a generic includes("mythos") would bill Mythos 5 / 5.1 / unknown SKUs
+  // at the 5.2 rate. Bare mythos-5 uses a tighter end class so 5-1 / 5.2
+  // / 5-20 cannot inherit Mythos 5 ($10/$50, cache hit $1).
+  if (/mythos-5[.-]2-fast(?:$|[^0-9])/.test(fableKey)) return MODEL_PRICING["claude-mythos-5-2-fast"];
+  if (/mythos-5[.-]2(?:$|[^0-9])/.test(fableKey)) return MODEL_PRICING["claude-mythos-5-2"];
+  if (/mythos-5[.-]1(?:$|[^0-9])/.test(fableKey)) return MODEL_PRICING["claude-mythos-5-1"];
+  if (/mythos-5(?:$|[^0-9.-])/.test(fableKey)) return MODEL_PRICING["claude-mythos-5"];
   // Opus 5 fast mode bills at 2x the standard Opus tier ($10/$50), so the
   // -fast matcher must precede both the opus-5 and the generic opus fallback.
   if (/opus-5[.-]5(?:$|[^0-9.])/.test(lower)) return MODEL_PRICING["claude-opus-5-5"];
@@ -519,9 +592,9 @@ function getModelPricing(model: string, source = "") {
   if (/haiku-5[.-]5(?:$|[^0-9.])/.test(lower)) return MODEL_PRICING["claude-haiku-5-5"];
   if (lower.includes("haiku")) return MODEL_PRICING["claude-haiku-4-5-20251001"];
   if (lower.includes("sonnet")) return MODEL_PRICING["claude-sonnet-4-6"];
-  if (lower.includes("gpt-6-astra")) return MODEL_PRICING["gpt-6-astra"];
-  if (lower.includes("gpt-6-sol")) return MODEL_PRICING["gpt-6-sol"];
-  if (lower.includes("gpt-6.1-sol")) return MODEL_PRICING["gpt-6.1-sol"];
+  if (lower.includes("gpt-6-astra") && !lower.includes("healthcare")) return MODEL_PRICING["gpt-6-astra"];
+  if (lower.includes("gpt-6-sol") && !lower.includes("healthcare")) return MODEL_PRICING["gpt-6-sol"];
+  if (lower.includes("gpt-6.1-sol") && !lower.includes("healthcare")) return MODEL_PRICING["gpt-6.1-sol"];
   if (lower.includes("gpt-6.1-terra")) return MODEL_PRICING["gpt-6.1-terra"];
   // gpt-5.6 tiers: sol/terra/luna carry reasoning-effort suffixes (solhigh,
   // etc.), so match by substring. Specific tiers precede the generic gpt-5.6
@@ -541,29 +614,34 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("gpt-5.1-codex-mini")) return MODEL_PRICING["gpt-5.1-codex-mini"];
   if (lower.includes("gpt-5.1")) return MODEL_PRICING["gpt-5.1-codex"];
   if (lower.includes("gpt-5")) return MODEL_PRICING["gpt-5"];
-  // Standard Gemini 4 SKUs and their effort levels; other variants have
+  // Standard Gemini 4 SKUs, their effort levels, and verified Antigravity
+  // backend serving-arm suffixes (-control, -tiered); other variants have
   // independent prices, including Carbon Cyber Permissive.
   if (lower.includes("gemini-4-argon") || lower.includes("gemini-4.argon")) return MODEL_PRICING["gemini-4-argon"];
-  const gemini4 = lower.trim().match(/(?:^|\/)gemini-4[.-](carbon|hydrogen)(?:-(?:minimal|low|medium|high|xhigh))?$/);
+  const gemini4 = lower.trim().match(/(?:^|\/)gemini-4[.-](carbon|hydrogen|neon)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/);
   if (gemini4) return MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (/(?:^|\/)muse-wonder-1[.-]0(?:-(?:minimal|low|medium|high|xhigh|extra-high|max))?$/.test(lower)) return MODEL_PRICING["muse-wonder-1.0"];
   // Gemini 3.8/3.7/3.6 Flash introductory Standard rates must precede the
   // gemini-3 catch-all (which bills at gemini-3-flash-preview). Alternate
-  // SKUs (cyber, tts, lite, image, live) have different published rates.
-  // Unknown suffixes such as -n have no published independent SKU — return
-  // zero rather than inventing a rate or inheriting preview (#1063).
-  // Reasoning-effort suffixes (high/medium/low/...) match the local
-  // normalizeAntigravityModel strip and keep the published Flash rate.
-  if (/gemini-3\.[876]-flash-(?!cyber|tts|lite|image|live|thinking|xhigh|high|medium|low|fast)[a-z0-9]/.test(lower)) return ZERO_PRICING;
-  if (/gemini-3\.8-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.8-flash"];
-  if (/gemini-3\.7-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.7-flash"];
-  if (/gemini-3\.6-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.6-flash"];
+  // SKUs (cyber, tts, lite, image, live) and unknown suffixes such as -n have
+  // no published rate here — return zero rather than inventing a rate or
+  // inheriting preview (#1063). Reasoning-effort suffixes and Antigravity
+  // serving-arm suffixes (-control, -tiered) keep the published Flash rate.
+  const gemini3Flash = lower.trim().match(/(?:^|[^a-z0-9])gemini-3[.-]([678])-flash(.*)$/);
+  if (gemini3Flash) {
+    if (!/^(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))*|(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))+(?:-(?:control|tiered))?)?$/.test(gemini3Flash[2])) {
+      return ZERO_PRICING;
+    }
+    return MODEL_PRICING[`gemini-3.${gemini3Flash[1]}-flash`];
+  }
   if (/gemini-3\.5-flash(?!-(?:cyber|tts|lite|image|live))/.test(lower)) return MODEL_PRICING["gemini-3.5-flash"];
   // gemini-3 pro tiers (gemini-3-pro, gemini-3.1-pro, -high, -customtools…)
   // must not fall through to the flash rate (4x undercount).
   if (lower.includes("gemini-3") && lower.includes("pro")) return MODEL_PRICING["gemini-3-pro-preview"];
   if (lower.includes("gemini-3")) return MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5")) return MODEL_PRICING["gemini-2.5-pro"];
+  if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4")) return MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed")) return MODEL_PRICING["MiniMax-M2.7-highspeed"];
   if (lower.includes("minimax-m2.7")) return MODEL_PRICING["MiniMax-M2.7"];
@@ -642,6 +720,8 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("hy3")) return MODEL_PRICING["hy3-preview-agent"];
   if (/(?:^|\/)qwen3[.-]8-flash(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen3.8-flash"];
   if (/(?:^|\/)qwen3[.-]8-max(?:-0902|-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen3.8-max"];
+  if (/(?:^|\/)qwen4-max-preview$/.test(lower.trim())) return MODEL_PRICING["qwen4-max-preview"];
+  if (/(?:^|\/)qwen4-max(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen4-max"];
   if (lower.includes("hy4")) return MODEL_PRICING["hy4-preview"];
   if (lower.includes("composer-2.5") && lower.includes("fast")) return MODEL_PRICING["composer-2.5-fast"];
   if (lower.includes("composer-2.5")) return MODEL_PRICING["composer-2.5"];
@@ -717,6 +797,7 @@ interface GroupedRow {
   cache_creation_input_tokens: number | null;
   reasoning_output_tokens: number | null;
   total_cost_usd?: number | null;
+  cost_provenance?: CloudCostProvenance;
   conversations: number | null;
   pricing_tier?: string;
 }
@@ -739,7 +820,7 @@ interface GroupedRow {
  *                  [from, to].
  */
 interface CompactSummary {
-  cost_dims: [string | null, string | null, string | null, number | string, number | string, number | string, number | string, number | string][];
+  cost_dims: [string | null, string | null, string | null, number | string, number | string, number | string, number | string, number | string, CloudCostProvenance?][];
   day_rollup: [string, number | string, number | string][];
   range_totals: Record<string, number | string>;
 }
@@ -838,6 +919,13 @@ async function fetchCompactSummary(
       });
       if (error) throw new Error(error.message);
       const value = decodeSummaryWire(data);
+      const proven = await attachCloudCostProvenance(client, value.cost_dims.map(dim => ({
+        source: dim[0] || "", model: dim[1] || "unknown", pricing_tier: dim[2] || "peak",
+        input_tokens: dim[3], output_tokens: dim[4], cached_input_tokens: dim[5],
+        cache_creation_input_tokens: dim[6], reasoning_output_tokens: dim[7],
+      })), { p_user_id: userId, p_device_id: requestedDeviceId, p_from: fromIso, p_to: toIso,
+        p_tz: tz, p_offset_min: tzOffsetMinutes, p_range_from: rangeFrom, p_range_to: rangeTo }, true);
+      proven.forEach((row, index) => { if (row.cost_provenance) value.cost_dims[index][8] = row.cost_provenance; });
       compactCache.set(cacheKey, { fetchedAt: Date.now(), value });
       if (compactCache.size > 64) {
         const oldest = compactCache.keys().next().value;
@@ -855,6 +943,16 @@ async function fetchCompactSummary(
 }
 
 function computeRowCost(row: GroupedRow): number {
+  if (row.source === "grok") {
+    const free = String(row.model || "").toLowerCase();
+    if (free.includes("build-free") || free.includes("free-tier") || free.endsWith("-free")) return 0;
+  }
+  if (row.cost_provenance && (row.source === "grok" || row.source === "cursor")) {
+    const cost = coveredRowCost(row, computeRowCost);
+    if (cost !== undefined) return cost;
+  }
+  if (row.source === "cursor" && /^grok-bot-/i.test(String(row.model || ""))) return 0;
+
   // LM Studio developer-server and LM Link traffic is local inference. Its
   // logs do not represent Bionic Secure Cloud billing.
   if (row.source === "lmstudio") return 0;
@@ -870,6 +968,9 @@ function computeRowCost(row: GroupedRow): number {
   // WorkBuddy's auto-router logs model="auto"; price it as its default Hunyuan
   // model (hy3-preview-agent) so it isn't billed as Cursor's composer-1. Mirrors
   // normalizeWorkbuddyModel in src/lib/pricing/matcher.js.
+  // Local runtimes (Ollama, MLX) run on the user's machine: never priced per
+  // token. Mirrors the local-runtime rule in src/lib/pricing/matcher.js.
+  if (row.source === "ollama" || row.source === "mlx") return 0;
   const rawModel = String(row.model || "").trim();
   const unslothUnpriced =
     row.source === "unsloth" && /^(local|unpriced)\//i.test(rawModel);
@@ -910,6 +1011,7 @@ interface DayRoll {
 function costOfDim(dim: CompactSummary["cost_dims"][number]): number {
   return computeRowCost({
     bucket: "",
+    cost_provenance: dim[8],
     source: dim[0] ?? "",
     model: dim[1] ?? "unknown",
     pricing_tier: dim[2] ?? undefined,

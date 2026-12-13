@@ -16,6 +16,7 @@ const REQUIRED_COLUMNS = ["key", "module", "page", "component", "slot", "text"];
 // this key-based so a newly added English sentence cannot silently pass.
 const SOURCE_IDENTICAL_KEY_ALLOWLIST = [
   /^landing[.]install[.]command$/,
+  /^cli_upgrade[.](global|npx)_command$/,
   /^(landing|share)[.]meta[.]/,
   /^landing[.]cta[.]secondary$/,
   /^landing[.]v2[.]hero[.]title_line2$/,
@@ -33,9 +34,10 @@ const SOURCE_IDENTICAL_KEY_ALLOWLIST = [
   /^limits[.]zcode[.]region[.](?:zai|bigmodel)$/, // Region brand names.
   /^limits[.]zcode[.]other_region[.]title$/, // Formatting-only label.
   /^limits[.]apiKey[.]env_unset_command$/,
+  /^limits[.]antigravity[.]status[.]command_(?:unix|windows)$/,
   /^limits[.]agentPlan[.]setupHint[.]snippet_install$/,
   /^limits[.]commandCode[.]setupHint[.]snippet_(?:login|login_windows|env_windows|read|export|setenv)$/,
-  /^provider[.]display[.](?:omp|omo|pi|minimax_code|command_code|deepseek_harness|cline|trae|workbuddy_ai)$/,
+  /^provider[.]display[.](?:omp|omo|pi|minimax_code|command_code|deepai|deepseek_harness|cline|trae|workbuddy_ai)$/,
   /^limits[.]label[.](?:cursor_api|cursor_grok_bot|zcode_glm52|zcode_glm5t|claude_opus|codex_spark_[57][hd]|gemini_(?:pro|flash|lite)|antigravity_|grok_(?:bot|build|cursor|imagine|voice))/,
   /^skills[.]mode[.]skillssh$/,
   /^skills[.]repo[.]placeholder$/,

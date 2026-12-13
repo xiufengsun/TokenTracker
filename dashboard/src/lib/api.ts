@@ -14,10 +14,13 @@ import {
 } from "./mock-data";
 import { getInsforgeRemoteUrl, getInsforgeAnonKey } from "./insforge-config";
 import { isValidJwtShape, resolveAuthAccessToken, type AuthTokenProvider } from "./auth-token";
+import { customCreditRequestRevision } from "./custom-credit-config";
 import { getLocalApiAuthHeaders } from "./local-api-auth";
 import { expandHeatmapCompact } from "./heatmap-compact";
-import { functionUrlFor, fetchFunctionResponse } from "./function-url";
+import { dataBaseUrlFor, functionUrlFor, fetchFunctionResponse } from "./function-url";
+import { CLOUDFLARE_API_URL, OFFICIAL_INSFORGE_URL } from "./insforge-deployment-config.mjs";
 import { clearCloudPromptFailure, recordCloudPromptFailure } from "./cloud-prompt-policy.js";
+import { isLocalDashboardHost } from "./host-mode";
 
 type AnyRecord = Record<string, any>;
 
@@ -174,10 +177,20 @@ const USAGE_TO_ACCOUNT_SLUG: Record<string, string> = {
 };
 
 export function isLocalhostHost() {
-  return (
-    typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-  );
+  return isLocalDashboardHost();
+}
+
+function fetchCloudflareRead(url: URL, headers: Record<string, string>, cache?: RequestCache) {
+  return fetch(url, {
+    headers: { Accept: headers.Accept, ...(headers.Authorization ? { Authorization: headers.Authorization } : {}) },
+    cache, credentials: "omit", redirect: "error",
+  });
+}
+
+function fetchAccountResponse(url: URL, headers: Record<string, string>) {
+  return url.origin === CLOUDFLARE_API_URL
+    ? fetchCloudflareRead(url, headers, "no-store")
+    : fetchFunctionResponse(url.toString(), { method: "GET", headers, cache: "no-store" });
 }
 
 async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRecord) {
@@ -191,7 +204,7 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
   // (localhost) keeps the original same-origin usage-* path.
   if (!isLocalhostHost() && accessToken && accountSlug) {
     const base = getInsforgeRemoteUrl().replace(/\/$/, "");
-    const url = new URL(functionUrlFor(base, accountSlug));
+    const url = new URL(functionUrlFor(dataBaseUrlFor(base), accountSlug));
     if (params) {
       for (const [key, value] of Object.entries(params)) {
         if (value != null && value !== "") url.searchParams.set(key, String(value));
@@ -203,7 +216,7 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
     if (anonKey) headers.apikey = anonKey;
     if (isValidJwtShape(accessToken)) headers.Authorization = `Bearer ${accessToken}`;
     return cachedAccountJsonGet(url, accessToken, async () => {
-      const response = await fetchFunctionResponse(url.toString(), { headers, cache: "no-store" });
+      const response = await fetchAccountResponse(url, headers);
       if (!response.ok) {
         const err: any = new Error(`Request failed with HTTP ${response.status}`);
         err.status = response.status;
@@ -227,7 +240,8 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
     }
   }
   const { accessToken: _omit, ...fetchOptions } = options || {};
-  return coalesceJsonGet(url.toString(), async () => {
+  const requestKey = slug === PATHS.usageLimits ? url.toString() + "\0" + customCreditRequestRevision() : url.toString();
+  return coalesceJsonGet(requestKey, async () => {
     const response = await fetch(url.toString(), {
       headers: { Accept: "application/json" },
       cache: "no-store",
@@ -348,7 +362,17 @@ async function fetchInsforgeFunction(slug: string, options: {
   const baseUrl = getInsforgeRemoteUrl();
   if (!baseUrl) throw new Error("InsForge base URL not configured");
   const root = baseUrl.replace(/\/$/, "");
-  const url = new URL(functionUrlFor(root, slug));
+  const method = options.method || "GET";
+  const publishedRead = method === "GET" && [
+    "tokentracker-leaderboard", "tokentracker-leaderboard-profile", "tokentracker-community-models",
+  ].includes(slug);
+  const readCommunityFromCloudflare = slug === "tokentracker-community-models" &&
+    import.meta.env.VITE_TOKENTRACKER_CLOUDFLARE_COMMUNITY_READS === "1" &&
+    root === OFFICIAL_INSFORGE_URL && typeof window !== "undefined" && !isLocalhostHost();
+  const destination = readCommunityFromCloudflare
+    ? CLOUDFLARE_API_URL
+    : publishedRead ? dataBaseUrlFor(root) : root;
+  const url = new URL(functionUrlFor(destination, slug));
   if (options.params) {
     for (const [key, value] of Object.entries(options.params)) {
       if (value != null && value !== "") url.searchParams.set(key, String(value));
@@ -369,12 +393,14 @@ async function fetchInsforgeFunction(slug: string, options: {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
 
-  const res = await fetchFunctionResponse(url.toString(), {
-    method: options.method || "GET",
-    headers,
-    cache: options.cache,
-    ...(options.body != null ? { body: JSON.stringify(options.body) } : {}),
-  });
+  const res = publishedRead && destination === CLOUDFLARE_API_URL
+    ? await fetchCloudflareRead(url, headers, options.cache)
+    : await fetchFunctionResponse(url.toString(), {
+      method,
+      headers,
+      cache: options.cache,
+      ...(options.body != null ? { body: JSON.stringify(options.body) } : {}),
+    });
   assertBackendInstance(baseUrl, anonKey);
   if (!res.ok) {
     const err: any = new Error(`Request failed with HTTP ${res.status}`);
@@ -819,13 +845,38 @@ export async function getUsageLimits(
   if (hiddenProviders.length > 0 && isLocalhostHost()) {
     params.hidden = hiddenProviders.join(",");
   }
-  if ((params.devin || params.hidden) && isLocalhostHost()) {
+  // The configured private gateway is only available to authenticated local clients.
+  if (isLocalhostHost()) {
     options.headers = {
       Accept: "application/json",
       ...(await getLocalApiAuthHeaders()),
     };
   }
   return fetchLocalJson(PATHS.usageLimits, params, options);
+}
+
+export type CustomCreditConfig = {
+  gatewayBaseUrl: string;
+  displayName?: string;
+  hasApiKey: boolean;
+  dailyCreditLimit: number | null;
+  weeklyCreditLimit: number | null;
+  monthlyCreditLimit: number | null;
+};
+
+export async function customCreditConfig(
+  method: "GET" | "PUT" | "DELETE" = "GET",
+  config?: Omit<CustomCreditConfig, "hasApiKey"> & { apiKey?: string },
+): Promise<CustomCreditConfig> {
+  if (!isLocalhostHost()) throw new Error("Custom credit settings require the local dashboard");
+  const response = await fetch("/functions/tokentracker-custom-credits-config", {
+    method,
+    headers: { "Content-Type": "application/json", ...(await getLocalApiAuthHeaders()) },
+    ...(config ? { body: JSON.stringify(config) } : {}),
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
+  return response.json();
 }
 
 export type CursorConnection = {
@@ -946,7 +997,7 @@ async function fetchAccountFunction(
     throw err;
   }
   const root = baseUrl.replace(/\/$/, "");
-  const url = new URL(functionUrlFor(root, slug));
+  const url = new URL(functionUrlFor(dataBaseUrlFor(root), slug));
   if (params) {
     for (const [key, value] of Object.entries(params)) {
       if (value != null && value !== "") url.searchParams.set(key, String(value));
@@ -960,11 +1011,7 @@ async function fetchAccountFunction(
   if (anonKey) headers.apikey = anonKey;
   const result = await cachedAccountJsonGet(url, accessToken, async () => {
     assertInstance();
-    const response = await fetchFunctionResponse(url.toString(), {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
+    const response = await fetchAccountResponse(url, headers);
     assertInstance();
     if (!response.ok) {
       const err: any = new Error(`Request failed with HTTP ${response.status}`);

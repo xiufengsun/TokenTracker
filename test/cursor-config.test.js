@@ -183,6 +183,55 @@ describe("parseCursorCsv — empty/invalid", () => {
     const csv = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
     assert.deepStrictEqual(parseCursorCsv(csv), []);
   });
+
+  it("says which column an export with rows is missing, instead of reading it as empty", () => {
+    // Cost dropped: nothing in the export can be read, and that has to be
+    // said rather than look like "Cursor tracked nothing" (#1128).
+    const csv = `Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens
+"2026-06-30T10:15:00.000Z","Included","composer-2-fast","No","120","100","30","40","190"`;
+
+    assert.throws(
+      () => parseCursorCsv(csv),
+      /^Error: Cursor usage export has no Cost column$/,
+    );
+  });
+
+  it("names every missing column at once", () => {
+    assert.throws(
+      () => parseCursorCsv('Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"'),
+      /has no Input \(w\/ Cache Write\), Input \(w\/o Cache Write\), Cache Read, Output Tokens, Total Tokens, Cost columns$/,
+    );
+  });
+
+  it("does not mistake a page that is not a CSV for an empty export, in one line or more", () => {
+    // Cursor's site can answer with a sign-in or an error page in place of the
+    // export, on one line or more. It is said without echoing the page.
+    for (const page of [
+      "<html>",
+      "<html><body>Please sign in</body></html>",
+      "<html>\n<body>Please sign in</body>",
+      "<!DOCTYPE html>\n<html><body>Please sign in</body></html>",
+      '{"error":"unauthorized","message":"Please sign in"}',
+      '[{"error":"unauthorized"}]',
+    ]) {
+      assert.throws(
+        () => parseCursorCsv(page),
+        /^Error: Cursor usage export is not a CSV: the answer looks like a sign-in or error page$/,
+        page,
+      );
+    }
+  });
+
+  it("still reads an export that is a header alone as empty, whatever columns it names", () => {
+    assert.deepEqual(parseCursorCsv("Date,Model"), []);
+    assert.deepEqual(parseCursorCsv('"Date","Model"'), []);
+    assert.deepEqual(
+      parseCursorCsv("Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost"),
+      [],
+    );
+    assert.deepEqual(parseCursorCsv(""), []);
+    assert.deepEqual(parseCursorCsv("\n\n"), []);
+  });
 });
 
 // ── normalizeCursorUsage ──
@@ -965,7 +1014,7 @@ describe("fetchCursorUsageCsv — injectable fetch", () => {
             return jsonLikeResponse({ status: 502 });
           },
         }),
-      { message: `Cursor API returned 502 from ${location}` },
+      { message: "Cursor API returned 502 after redirect" },
     );
   });
 

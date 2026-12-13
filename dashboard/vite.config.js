@@ -1133,7 +1133,7 @@ async function handleLocalApi(req, res, url) {
   if (pathname === "/functions/tokentracker-usage-limits") {
     try {
       const esmRequire = createRequire(import.meta.url);
-      const { getUsageLimits, resetUsageLimitsCache } = esmRequire("../src/lib/usage-limits");
+      const { getUsageLimits, resetUsageLimitsCache, publicUsageLimitsSnapshot } = esmRequire("../src/lib/usage-limits");
       const forceRefresh = url.searchParams.get("refresh");
       if (forceRefresh === "1" || forceRefresh === "true") {
         resetUsageLimitsCache();
@@ -1144,7 +1144,7 @@ async function handleLocalApi(req, res, url) {
         platform: process.platform,
       });
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify(data));
+      res.end(JSON.stringify(publicUsageLimitsSnapshot(data)));
     } catch (e) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -1198,6 +1198,9 @@ async function proxyToLocalCli(req, res) {
 }
 
 function localDataApiPlugin() {
+  // Match bin/tracker.js. A dev server must not flip an official Cloudflare
+  // session back to the legacy origin and reset its cookies and upload cursor.
+  process.env.TOKENTRACKER_SESSION_MIGRATION ??= "1";
   // Pet packages are implemented in the current checkout's local API. Do not
   // proxy these routes to :7680: a developer may have an older packaged app
   // running there, which would make the import UI silently disappear even
@@ -1296,7 +1299,7 @@ function localDataApiPlugin() {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, ROOT_DIR, "VITE_");
   const backendConfiguration = validateInsforgeBuildEnv(env);
   if (backendConfiguration.errorCode)
@@ -1339,7 +1342,7 @@ export default defineConfig(({ mode }) => {
       react(),
       richLinkMetaPlugin(),
       routeSeoPagesPlugin(),
-      localDataApiPlugin(),
+      ...(command === "serve" ? [localDataApiPlugin()] : []),
     ],
     ...(Object.keys(define).length ? { define } : {}),
     build: {
