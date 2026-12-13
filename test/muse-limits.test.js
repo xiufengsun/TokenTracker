@@ -1073,3 +1073,48 @@ describe("muse-limits", () => {
     assert.equal(data.muse.provenance.confidence, "official");
   });
 });
+
+it("partitions aggregate cache hits and pending requests when Muse accounts change", async (t) => {
+  resetUsageLimitsCache({ invalidateInFlight: true });
+  t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
+  const home = makeTempHome(t);
+  writeUnixMuseBinary(home);
+  const accounts = ["first@example.test", "second@example.test", "third@example.test"];
+  const calls = [];
+  let start;
+  let finish;
+  const started = new Promise(resolve => { start = resolve; });
+  const pending = new Promise(resolve => { finish = resolve; });
+  const query = (value, delay = false) => getUsageLimits({
+    home, env: {}, platform: "linux",
+    hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter(id => id !== "muse"),
+    async commandRunner(_cmd, args) {
+      if (args?.[0] !== "usage") return { status: 1, stdout: "", stderr: "" };
+      calls.push(value);
+      if (delay) {
+        start();
+        await pending;
+      }
+      return { status: 0, stderr: "", stdout: JSON.stringify({
+        allowance: { tier: "power", window: { usedPercent: value, resetsAtMs: Date.now() + 10800000 } },
+      }) };
+    },
+  });
+  writeMuseAuth(home, { email: accounts[0] });
+  assert.equal((await query(11)).muse.primary_window.used_percent, 11);
+  assert.equal((await query(12)).muse.primary_window.used_percent, 11);
+  writeMuseAuth(home, { email: accounts[1] });
+  assert.equal((await query(22)).muse.primary_window.used_percent, 22);
+  resetUsageLimitsCache({ invalidateInFlight: true });
+  const delayed = query(23, true);
+  await started;
+  try {
+    writeMuseAuth(home, { email: accounts[2] });
+    assert.equal((await query(33)).muse.primary_window.used_percent, 33);
+  } finally {
+    finish();
+    await delayed;
+  }
+  assert.deepEqual(calls, [11, 22, 23, 33]);
+  assert.equal((await query(34)).muse.primary_window.used_percent, 33);
+});

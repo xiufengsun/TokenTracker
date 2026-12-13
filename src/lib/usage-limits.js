@@ -44,7 +44,7 @@ const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
 const { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
-const { fetchMuseLimits } = require("./muse-limits");
+const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
 const { fetchAntigravityLimits } = require("./antigravity-cli-limits");
@@ -4320,6 +4320,11 @@ async function getUsageLimits(options = {}) {
   const codexAccountKey = codexAuth?.accountId
     ? crypto.createHash("sha256").update(codexAuth.accountId).digest("hex").slice(0, 24)
     : null;
+  // Muse disk reads are account-bound. Keep aggregate cache hits and
+  // in-flight joins just as narrow, without touching a hidden provider.
+  const museAccount = hiddenSet.has("muse") ? null : readMuseAuthMetadata({ home: options.home, env });
+  const museKey = museAccount?.present
+    ? `${museAccount.identity || "unidentified"}:${museAccount.subsActive}` : "";
   const requestInvalidated = cacheGeneration !== usageLimitsCacheGeneration;
   // When identity lookup times out, do not reuse another account's empty-key
   // aggregate, and do not hand the provider a null "already loaded" snapshot.
@@ -4327,6 +4332,7 @@ async function getUsageLimits(options = {}) {
   const selection = usageLimitsSelectionKey({ ...options, env }) + (customOrigin ? `-claude:${customOrigin}` : "")
     + (creditKey ? `-credits:${creditKey}` : "")
     + (codexAccountKey ? `-codex:${codexAccountKey}` : "")
+    + (museKey ? `-muse:${museKey}` : "")
     + (qoderIdentityUnresolved
       ? `-qoder:unresolved:${process.hrtime.bigint()}`
       : (qoderAccount.key ? `-qoder:${qoderAccount.key}` : ""));
@@ -4570,6 +4576,7 @@ async function getUsageLimits(options = {}) {
     claudeBackend,
     codexAuth,
     codexAccountKey,
+    museAccount,
     customCreditsConfig,
     selectionKey: selection,
     cacheGeneration,
@@ -4615,6 +4622,7 @@ async function fetchUsageLimitsUncached({
   claudeBackend = null,
   codexAuth,
   codexAccountKey,
+  museAccount,
   customCreditsConfig = null,
   // Generation captured by getUsageLimits before the fetch began. A provider
   // key save bumps it, and this fetch must then stop at returning its own
@@ -4968,6 +4976,7 @@ async function fetchUsageLimitsUncached({
     // Muse Code is not installed; disk-cache fallback lives in muse-limits.js.
     hiddenSet.has("muse") ? hiddenSentinel : withAbortableProviderTimeout(
       (signal) => fetchMuseLimits({
+        expectedAccount: museAccount,
         commandRunner,
         home,
         trackerDir,

@@ -768,6 +768,11 @@ async function fetchMuseLimits(options = {}) {
   }
 
   const preSpawnAuth = readMuseAuthMetadata({ home, env });
+  const expected = options.expectedAccount;
+  if (expected && (expected.present !== preSpawnAuth.present ||
+      expected.identity !== preSpawnAuth.identity || expected.subsActive !== preSpawnAuth.subsActive)) {
+    return { configured: true, error: "Muse Code account changed while reading usage limits." };
+  }
   const commandEnv = {
     ...resolvedCliEnvironment(museCmd.binaryPath, { env, platform }),
     MUSE_NO_AUTO_UPDATE: "1",
