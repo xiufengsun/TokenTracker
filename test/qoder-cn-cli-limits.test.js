@@ -14598,6 +14598,29 @@ test("PAT cache eligibility uses the leftover disk org recorded at write time (#
   assert.equal(offline.primary_window?.limit_credits, 100);
 });
 
+// Expire only the deliberately blocked identity lookup. A real 30 ms
+// deadline also starves the subsequent disk read on busy CI hosts.
+function controlQoderSelectionTimeout(t) {
+  const timeoutMs = 2137;
+  const schedule = globalThis.setTimeout;
+  let expireSelection;
+  const timer = t.mock.method(globalThis, "setTimeout", (cb, ms, ...args) => {
+    if (ms === timeoutMs && !expireSelection) {
+      expireSelection = cb;
+      return undefined;
+    }
+    return schedule(cb, ms, ...args);
+  });
+  return {
+    timeoutMs,
+    expire() {
+      timer.mock.restore();
+      assert.equal(typeof expireSelection, "function");
+      expireSelection();
+    },
+  };
+}
+
 test("overlapping getUsageLimits polls keep the latest selected account on disk (#1200)", async (t) => {
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const common = {
@@ -14741,9 +14764,10 @@ test("overlapping getUsageLimits polls keep the latest selected account on disk 
     }
     return origAsyncTimeout.apply(this, args);
   };
+  const selection = controlQoderSelectionTimeout(t);
   const pendingB = getUsageLimits({
     ...common, home: homeTimeout, env: {},
-    providerTimeoutMs: 30,
+    providerTimeoutMs: selection.timeoutMs,
     fetchImpl: async () => {
       bFetchStarted = true;
       await gateBFetch;
@@ -14753,18 +14777,23 @@ test("overlapping getUsageLimits polls keep the latest selected account on disk 
       });
     },
   });
-  assert.equal(await waitUntil(() => bFetchStarted), true);
-  writeEncryptedUser(homeTimeout, { id: "user-a", access_token: "disk-a" });
-  const cacheHitA = await getUsageLimits({
-    ...common, home: homeTimeout, env: {},
-    cliLimitsRequest: async () => { throw new Error("offline"); },
-    fetchImpl: async () => { throw new Error("offline"); },
-  });
-  assert.equal(cacheHitA.qoder?.primary_window?.limit_credits, 100);
-  releaseBFetch();
-  releaseBIdentity();
-  await pendingB;
-  fs.promises.readFile = origAsyncTimeout;
+  try {
+    assert.equal(await waitUntil(() => bIdentityReads === 1), true);
+    selection.expire();
+    assert.equal(await waitUntil(() => bFetchStarted), true);
+    writeEncryptedUser(homeTimeout, { id: "user-a", access_token: "disk-a" });
+    const cacheHitA = await getUsageLimits({
+      ...common, home: homeTimeout, env: {},
+      cliLimitsRequest: async () => { throw new Error("offline"); },
+      fetchImpl: async () => { throw new Error("offline"); },
+    });
+    assert.equal(cacheHitA.qoder?.primary_window?.limit_credits, 100);
+  } finally {
+    releaseBFetch();
+    releaseBIdentity();
+    fs.promises.readFile = origAsyncTimeout;
+    await pendingB;
+  }
   resetUsageLimitsCache();
   const laterTimeout = await getUsageLimits({
     ...common, home: homeTimeout, env: {},
@@ -14897,20 +14926,10 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
     return origAsync.apply(this, args);
   };
   t.after(() => { fs.promises.readFile = origAsync; });
-  // Expire only the deliberately blocked identity lookup. A real 30 ms
-  // deadline also starved B's subsequent disk read on busy CI hosts.
-  const schedule = globalThis.setTimeout;
-  let expireSelection;
-  const timer = t.mock.method(globalThis, "setTimeout", (cb, ms, ...args) => {
-    if (ms === 2137 && !expireSelection) {
-      expireSelection = cb;
-      return undefined;
-    }
-    return schedule(cb, ms, ...args);
-  });
+  const selection = controlQoderSelectionTimeout(t);
   const fromB = getUsageLimits({
     ...common, home, env: {},
-    providerTimeoutMs: 2137,
+    providerTimeoutMs: selection.timeoutMs,
     fetchImpl: async () => response({
       displayMode: "qoder",
       qoderUsage: { userType: "personal_pro", userId: "user-b", userQuota: { total: 700, used: 0, remaining: 700, unit: "credits" } },
@@ -14920,9 +14939,8 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.equal(identityReads, 1);
-  timer.mock.restore();
   try {
-    expireSelection();
+    selection.expire();
     assert.equal((await fromB).qoder?.primary_window?.limit_credits, 700);
   } finally {
     releaseBIdentity();
