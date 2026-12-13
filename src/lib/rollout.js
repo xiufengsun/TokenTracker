@@ -307,7 +307,7 @@ async function listGeminiSessionFiles(tmpDir) {
     const chats = await safeReadDir(chatsDir);
     for (const entry of chats) {
       if (!entry.isFile()) continue;
-      if (!entry.name.startsWith("session-") || !entry.name.endsWith(".json")) continue;
+      if (!entry.name.startsWith("session-") || (!entry.name.endsWith(".json") && !entry.name.endsWith(".jsonl"))) continue;
       out.push(path.join(chatsDir, entry.name));
     }
   }
@@ -3338,6 +3338,45 @@ async function parseClaudeFile({
   return { endOffset: byteOffset, eventsAggregated, sdkRecoveryDeferred };
 }
 
+function parseGeminiSessionMessages(raw, filePath) {
+  if (typeof filePath === "string" && filePath.endsWith(".jsonl")) {
+    const messages = [];
+    const seenTokensById = new Map();
+    const lines = raw.split(/\r?\n/);
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      const line = lines[lineIdx].trim();
+      if (!line) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch (_e) {
+        continue;
+      }
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+      if (lineIdx === 0 && !obj.type && typeof obj.sessionId === "string") continue;
+      if ("$set" in obj && !obj.type) continue;
+      if (typeof obj.id === "string" && obj.id) {
+        const tok = normalizeGeminiTokens(obj.tokens);
+        if (seenTokensById.has(obj.id)) {
+          const prevTok = seenTokensById.get(obj.id);
+          if (!tok || (prevTok && sameGeminiTotals(tok, prevTok))) continue;
+        }
+        seenTokensById.set(obj.id, tok);
+      }
+      messages.push(obj);
+    }
+    return messages;
+  }
+
+  let session;
+  try {
+    session = JSON.parse(raw);
+  } catch (_e) {
+    return null;
+  }
+  return Array.isArray(session?.messages) ? session.messages : [];
+}
+
 async function parseGeminiFile({
   filePath,
   startIndex,
@@ -3355,14 +3394,10 @@ async function parseGeminiFile({
   const raw = await fs.readFile(filePath, "utf8").catch(() => "");
   if (!raw.trim()) return { lastIndex: startIndex, lastTotals, lastModel, eventsAggregated: 0 };
 
-  let session;
-  try {
-    session = JSON.parse(raw);
-  } catch (_e) {
+  const messages = parseGeminiSessionMessages(raw, filePath);
+  if (messages === null) {
     return { lastIndex: startIndex, lastTotals, lastModel, eventsAggregated: 0 };
   }
-
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
   if (startIndex >= messages.length) {
     startIndex = -1;
     lastTotals = null;
@@ -4364,11 +4399,20 @@ function normalizeProjectState(raw) {
 function normalizeOpencodeState(raw) {
   const state = raw && typeof raw === "object" ? raw : {};
   const messages = state.messages && typeof state.messages === "object" ? state.messages : {};
-  return {
+  const out = {
     messages,
     dbCursor: state.dbCursor && typeof state.dbCursor === "object" ? state.dbCursor : null,
     updatedAt: typeof state.updatedAt === "string" ? state.updatedAt : null,
   };
+  if (state.dbCursors && typeof state.dbCursors === "object" && !Array.isArray(state.dbCursors)) {
+    const dbCursors = {};
+    for (const [key, value] of Object.entries(state.dbCursors)) {
+      if (!key || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      dbCursors[key] = value;
+    }
+    out.dbCursors = dbCursors;
+  }
+  return out;
 }
 
 function normalizeQoderState(raw) {
@@ -4543,6 +4587,7 @@ function recordOpencodeMessage({
   fingerprint,
   attribution,
   dedupedForkCopy = false,
+  sourceUpdatedAt = null,
 }) {
   if (!messageIndex || !messageKey) return;
   const prev = messageIndex[messageKey];
@@ -4552,11 +4597,21 @@ function recordOpencodeMessage({
   const prevAttribution = normalizeOpencodeAttribution(prev?.attribution);
   const nextAttribution = normalizeOpencodeAttribution(attribution) || prevAttribution;
   const prevDeduped = prev?.dedupedForkCopy === true;
+  const prevUpdatedAt =
+    Number.isFinite(Number(prev?.sourceUpdatedAt)) && Number(prev.sourceUpdatedAt) > 0
+      ? Math.floor(Number(prev.sourceUpdatedAt))
+      : null;
+  const incomingUpdatedAt =
+    Number.isFinite(Number(sourceUpdatedAt)) && Number(sourceUpdatedAt) > 0
+      ? Math.floor(Number(sourceUpdatedAt))
+      : null;
+  const nextUpdatedAt = incomingUpdatedAt || prevUpdatedAt;
   if (
     sameGeminiTotals(totals, prevTotals) &&
     prevFingerprint === nextFingerprint &&
     sameOpencodeAttribution(prevAttribution, nextAttribution) &&
-    prevDeduped === Boolean(dedupedForkCopy)
+    prevDeduped === Boolean(dedupedForkCopy) &&
+    prevUpdatedAt === nextUpdatedAt
   ) return;
 
   if (
@@ -4576,6 +4631,7 @@ function recordOpencodeMessage({
   if (nextFingerprint) entry.fingerprint = nextFingerprint;
   if (nextAttribution) entry.attribution = encodeOpencodeAttribution(nextAttribution);
   if (dedupedForkCopy) entry.dedupedForkCopy = true;
+  if (nextUpdatedAt) entry.sourceUpdatedAt = nextUpdatedAt;
   messageIndex[messageKey] = entry;
   if (fingerprintIndex && nextFingerprint && !dedupedForkCopy) {
     if (!fingerprintIndex.has(nextFingerprint)) {
@@ -6513,6 +6569,8 @@ async function parseOpencodeDbIncremental({
   dbMessages,
   dbPath,
   dbCursor,
+  dbCursorKey = null,
+  updateLegacyDbCursor = true,
   cursors,
   queuePath,
   projectQueuePath,
@@ -6584,6 +6642,21 @@ async function parseOpencodeDbIncremental({
 
     // Skip messages already indexed (from prior JSON-file parsing or previous DB sync)
     const prev = messageIndex[messageKey];
+    const entryUpdatedAt =
+      Number.isFinite(Number(entry?.timeUpdated)) && Number(entry.timeUpdated) > 0
+        ? Math.floor(Number(entry.timeUpdated))
+        : 0;
+    const prevSourceUpdatedAt = Number(prev?.sourceUpdatedAt);
+    if (
+      prev &&
+      Number.isFinite(prevSourceUpdatedAt) &&
+      prevSourceUpdatedAt > 0 &&
+      entryUpdatedAt > 0 &&
+      entryUpdatedAt < Math.floor(prevSourceUpdatedAt)
+    ) {
+      messagesProcessed += 1;
+      continue;
+    }
     const lastTotals = prev && typeof prev.lastTotals === "object" ? prev.lastTotals : null;
 
     const currentTotals = normalizeOpencodeTokens(msg?.tokens);
@@ -6633,6 +6706,7 @@ async function parseOpencodeDbIncremental({
         totals: currentTotals,
         fingerprint,
         dedupedForkCopy: true,
+        sourceUpdatedAt: entryUpdatedAt,
       });
       messagesProcessed += 1;
       continue;
@@ -6692,6 +6766,7 @@ async function parseOpencodeDbIncremental({
         fingerprint,
         attribution: prev?.attribution ? attribution : null,
         dedupedForkCopy: false,
+        sourceUpdatedAt: entryUpdatedAt,
       });
       messagesProcessed += 1;
       if (cb) {
@@ -6746,6 +6821,7 @@ async function parseOpencodeDbIncremental({
       fingerprint,
       attribution,
       dedupedForkCopy: false,
+      sourceUpdatedAt: entryUpdatedAt,
     });
     messagesProcessed += 1;
     if (delta && !isAllZeroUsage(delta)) eventsAggregated += 1;
@@ -6767,7 +6843,19 @@ async function parseOpencodeDbIncremental({
     : 0;
   hourlyState.updatedAt = new Date().toISOString();
   cursors.hourly = hourlyState;
-  if (dbCursor && typeof dbCursor === "object") opencodeState.dbCursor = dbCursor;
+  if (dbCursor && typeof dbCursor === "object") {
+    if (typeof dbCursorKey === "string" && dbCursorKey.length > 0) {
+      opencodeState.dbCursors = {
+        ...(opencodeState.dbCursors && typeof opencodeState.dbCursors === "object"
+          ? opencodeState.dbCursors
+          : {}),
+        [dbCursorKey]: dbCursor,
+      };
+      if (updateLegacyDbCursor) opencodeState.dbCursor = dbCursor;
+    } else {
+      opencodeState.dbCursor = dbCursor;
+    }
+  }
   opencodeState.updatedAt = new Date().toISOString();
   cursors[cursorNamespace] = opencodeState;
   if (projectState) {
@@ -23092,6 +23180,7 @@ function resolveAntigravityBrainDirs(geminiHome) {
     path.join(geminiHome, "antigravity-ide", "brain"),
     path.join(geminiHome, "antigravity-insiders", "brain"),
     path.join(geminiHome, "antigravity-cli", "brain"),
+    path.join(geminiHome, "antigravity-acp", "brain"),
   ];
 }
 
@@ -27538,6 +27627,8 @@ module.exports = {
   listOpencodeMessageFiles,
   readOpencodeDbMessages,
   readOpencodeDbMessagesIncremental,
+  opencodeDbIdentity,
+  sameOpencodeDbIdentity,
   readMimoDbMessages,
   readZcodeDbMessages,
   coerceEpochMs,

@@ -3,6 +3,7 @@ const fssync = require("node:fs");
 const path = require("node:path");
 const { readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const { readStoredApiKey } = require("./provider-api-key-store");
+const { resolveOpencodeNativeRoots } = require("./opencode-discovery");
 
 // OpenCode Go usage limits.
 //
@@ -364,7 +365,7 @@ function isOpencodeDbFilename(name) {
   return channel.length > 0 && /^[A-Za-z0-9._-]+$/.test(channel);
 }
 
-function discoverOpencodeDbPaths({ home, env = process.env } = {}) {
+function discoverOpencodeDbPaths({ home, env = process.env, platform = process.platform } = {}) {
   const override = String((env && env.OPENCODE_DB) || "").trim();
   if (override) {
     try {
@@ -373,15 +374,36 @@ function discoverOpencodeDbPaths({ home, env = process.env } = {}) {
       /* fall through to directory scan */
     }
   }
-  const dir = resolveOpencodeDataDir({ home, env });
-  if (!dir) return [];
-  let entries;
-  try {
-    entries = fssync.readdirSync(dir);
-  } catch (_e) {
-    return [];
+  const { roots } = resolveOpencodeNativeRoots({
+    home,
+    env,
+    platform,
+    allowHomeFallback: false,
+  });
+  if (roots.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const dir of roots) {
+    let entries;
+    try {
+      entries = fssync.readdirSync(dir);
+    } catch (_e) {
+      continue;
+    }
+    for (const name of entries.filter(isOpencodeDbFilename).sort()) {
+      const dbPath = path.join(dir, name);
+      let key;
+      try {
+        key = fssync.realpathSync(dbPath);
+      } catch (_e) {
+        key = path.resolve(dbPath);
+      }
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(dbPath);
+    }
   }
-  return entries.filter(isOpencodeDbFilename).sort().map((n) => path.join(dir, n));
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
 function weekStartMs(nowMs) {

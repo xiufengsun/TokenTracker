@@ -555,3 +555,47 @@ it("keeps a failed WSL T3 home probe incomplete when native profiles remain visi
   assert.equal(hostDiscoveryIncomplete([], [lostWsl]), true);
   assert.equal(hostDiscoveryIncomplete(native.reports, []), false);
 });
+
+it("discovers Orca antigravity-chat brains, ~/.gemini/antigravity-acp brains, and dedupes copies", async () => {
+  const home = await makeSandbox();
+  const appData = {
+    darwin: path.join(home, "Library", "Application Support"),
+    linux: path.join(home, "config"),
+    win32: path.join(home, "AppData", "Roaming"),
+  }[process.platform];
+  const transcript = (...parts) =>
+    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
+
+  const orcaChatBrain = path.join(appData, "orca", "antigravity-chat", "antigravity-acp", "brain");
+  const orcaChatTranscript = transcript(orcaChatBrain, "chat-conv");
+  await fs.mkdir(path.dirname(orcaChatTranscript), { recursive: true });
+  await fs.writeFile(orcaChatTranscript, "a\n");
+
+  const geminiHome = path.join(home, ".gemini");
+  const acpTranscript = transcript(geminiHome, "antigravity-acp", "brain", "acp-conv");
+  await fs.mkdir(path.dirname(acpTranscript), { recursive: true });
+  await fs.writeFile(acpTranscript, "b\n");
+
+  const host = await discoverAntigravityHostBrainDirs({
+    home,
+    env: { APPDATA: appData, XDG_CONFIG_HOME: appData, TOKENTRACKER_WSL_MODE: "native-only" },
+  });
+  assert.deepEqual(host.brainDirs, [orcaChatBrain]);
+  assert.deepEqual(formatAntigravityHostStatus(host.reports), [`Orca: ${path.dirname(orcaChatBrain)}`]);
+
+  const inventory = await listAntigravityTranscriptsWithStatus(geminiHome, null, host.brainDirs);
+  assert.deepEqual(inventory.files.sort(), [acpTranscript, orcaChatTranscript].sort());
+
+  // Copied conversation between ~/.gemini/antigravity-acp and orca/antigravity-chat collapses to one copy.
+  const copyInAcp = transcript(geminiHome, "antigravity-acp", "brain", "chat-conv");
+  await fs.mkdir(path.dirname(copyInAcp), { recursive: true });
+  await fs.writeFile(copyInAcp, "a\nb\n");
+  assert.deepEqual(
+    dedupeOrcaAntigravityConversations([copyInAcp, orcaChatTranscript], new Set()),
+    [copyInAcp],
+  );
+  assert.deepEqual(
+    dedupeOrcaAntigravityConversations([copyInAcp, orcaChatTranscript], new Set([orcaChatTranscript])),
+    [orcaChatTranscript],
+  );
+});

@@ -56,25 +56,30 @@ function resolveT3AntigravityParent(options = {}) {
   return path.join(resolveT3Home(options), T3_ANTIGRAVITY_REL);
 }
 
-function resolveOrcaAgyParent({ home, env, platform }) {
-  // Orca stores agy-sessions under Electron's userData directory (appData/orca).
-  let appData;
+function resolveOrcaAppDataDir({ home, env, platform }) {
+  // Orca stores userData under Electron's appData/orca directory.
   switch (platform) {
     case "darwin":
-      appData = path.join(home, "Library", "Application Support");
-      break;
+      return path.join(home, "Library", "Application Support");
     case "win32":
-      appData = env.APPDATA || path.join(home, "AppData", "Roaming");
-      break;
+      return env.APPDATA || path.join(home, "AppData", "Roaming");
     case "linux":
-      appData = path.isAbsolute(env.XDG_CONFIG_HOME || "")
+      return path.isAbsolute(env.XDG_CONFIG_HOME || "")
         ? env.XDG_CONFIG_HOME
         : path.join(home, ".config");
-      break;
     default:
       return null;
   }
-  return path.join(appData, "orca", "agy-sessions");
+}
+
+function resolveOrcaAgyParent({ home, env, platform }) {
+  const appData = resolveOrcaAppDataDir({ home, env, platform });
+  return appData ? path.join(appData, "orca", "agy-sessions") : null;
+}
+
+function resolveOrcaAntigravityChatParent({ home, env, platform }) {
+  const appData = resolveOrcaAppDataDir({ home, env, platform });
+  return appData ? path.join(appData, "orca", "antigravity-chat") : null;
 }
 
 function realpathOrSelf(target) {
@@ -123,6 +128,7 @@ async function discoverAntigravityHostBrainDirs({
   }
   if (probeNative) {
     addParent(resolveOrcaAgyParent({ home, env, platform }), "brain", { host: "Orca" });
+    addParent(resolveOrcaAntigravityChatParent({ home, env, platform }), "brain", { host: "Orca" });
   }
 
   const seenBrains = new Set();
@@ -203,7 +209,7 @@ function antigravityConversationId(filePath) {
 }
 
 function orcaConversationId(filePath) {
-  if (!/[\\/]orca[\\/]agy-sessions[\\/][^\\/]+[\\/]brain[\\/]/i.test(filePath)) return null;
+  if (!/[\\/]orca[\\/](?:agy-sessions|antigravity-chat)[\\/][^\\/]+[\\/]brain[\\/]/i.test(filePath)) return null;
   return antigravityConversationId(filePath);
 }
 
