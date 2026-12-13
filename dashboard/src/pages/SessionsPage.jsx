@@ -1,5 +1,5 @@
 import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
-import { Control } from "../ui/components/GlassControls.jsx";
+import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar, ChevronRight, Copy, Info, RefreshCw, Search, X as XIcon } from "lucide-react";
 import { Input, Select } from "../ui/components";
@@ -182,7 +182,7 @@ function SessionsSkeleton({ rows = 6 }) {
     <div data-testid="sessions-skeleton" role="status" aria-busy="true" aria-live="polite">
       <span className="sr-only">{copy("sessions.loading")}</span>
       <section className="mb-6 flex items-start gap-3 rounded-lg border border-oai-gray-200 px-4 py-3 dark:border-oai-gray-800" aria-hidden="true">
-        <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-y-3 sm:grid-cols-4">
+        <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-x-0">
           {Array.from({ length: 4 }, (_, index) => (
             <div key={index}>
               <SessionSkeletonBone className="h-3 w-16" />
@@ -771,7 +771,7 @@ export function SessionsPage() {
             </Control>
           </div>
 
-          <div className="mb-6 space-y-3">
+          <div className="sessions-filters mb-6 space-y-3">
             <div className="sessions-toolbar">
             <div className="sessions-toolbar-search relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />
@@ -802,11 +802,11 @@ export function SessionsPage() {
               <div className="grid max-w-lg grid-cols-2 gap-3">
                 <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
                   <span className="mb-1 block">{copy("sessions.filter.from")}</span>
-                  <input type="date" aria-label={copy("sessions.filter.from")} value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
+                  <GlassTextField type="date" aria-label={copy("sessions.filter.from")} value={customFrom} onValueChange={setCustomFrom} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
                 </label>
                 <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
                   <span className="mb-1 block">{copy("sessions.filter.to")}</span>
-                  <input type="date" aria-label={copy("sessions.filter.to")} value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
+                  <GlassTextField type="date" aria-label={copy("sessions.filter.to")} value={customTo} onValueChange={setCustomTo} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
                 </label>
               </div>
             ) : null}
@@ -814,7 +814,7 @@ export function SessionsPage() {
 
           {!isLoading && data ? (
             <section className="mb-6 flex items-start gap-3 rounded-lg border border-oai-gray-200 px-4 py-3 dark:border-oai-gray-800">
-              <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-y-3 sm:grid-cols-4">
+              <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-x-0">
                 <div><dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.summary.count")}</dt><dd className="mt-1 text-lg font-medium tabular-nums">{formatCompactNumber(summary.count)}</dd></div>
                 <div>
                   <dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.col.tokens")}</dt>
@@ -842,9 +842,20 @@ export function SessionsPage() {
                 <span>
                   {grouped.foldedCount > 0 ? copy("sessions.thread.result_count", { roots: grouped.roots.length, subagents: grouped.foldedCount }) : copy("sessions.filter.result_count", { filtered: filtered.length, total: lifetimeSessionCount })}
                 </span>
-                {anyFilter ? <Control type="button" onClick={clearFilters} className="inline-flex min-h-10 items-center rounded text-oai-gray-700 underline decoration-oai-gray-300 underline-offset-4 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:decoration-oai-gray-600 dark:hover:text-white sm:min-h-0">{copy("sessions.filter.clear")}</Control> : null}
+                {anyFilter ? (
+                  <Control
+                    type="button"
+                    onClick={clearFilters}
+                    className={cn(
+                      "inline-flex min-h-10 items-center rounded text-oai-gray-700 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:hover:text-white sm:min-h-0",
+                      kit ? "px-3" : "underline decoration-oai-gray-300 underline-offset-4 dark:decoration-oai-gray-600",
+                    )}
+                  >
+                    {copy("sessions.filter.clear")}
+                  </Control>
+                ) : null}
               </div>
-              <div className="flex min-w-0 items-center gap-2">
+              <div className={cn("flex min-w-0 items-center gap-2", kit && "flex-wrap")}>
                 <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
                 <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
               </div>

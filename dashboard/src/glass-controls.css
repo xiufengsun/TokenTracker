@@ -368,17 +368,25 @@ html[data-appearance="glass"] .tt-command-search > svg {
 html[data-appearance="glass"] .tt-glass-select.tt-session-order {
   width: max-content;
   min-width: 8.25rem;
-  max-width: min(14rem, calc(50vw - 2rem));
+  max-width: min(14rem, 100%);
   flex-shrink: 0;
 }
 .tt-session-order [role="combobox"] > span {
   flex: none;
   max-width: calc(100% - 22px);
 }
+@media (max-width: 399px) {
+  html[data-appearance="glass"] .tt-glass-select.tt-session-order {
+    min-width: 7rem;
+  }
+  html[data-appearance="glass"] .tt-session-order [role="combobox"] {
+    padding-inline: 9px;
+  }
+}
 
 /* Canvas shadow bounds deliberately extend beyond a pill. Keep them out
    of scroll measurements without clipping the controls' own focus rings. */
-html[data-appearance="glass"] :is(.sessions-toolbar, .tt-skills-search, .tt-ip-mask) {
+html[data-appearance="glass"] :is(.sessions-filters, .tt-session-order, .tt-skills-search, .tt-ip-mask) {
   overflow: clip;
   overflow-clip-margin: 10px;
 }

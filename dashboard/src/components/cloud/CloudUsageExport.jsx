@@ -1,4 +1,4 @@
-import { Control } from "../../ui/components/GlassControls.jsx";
+import { Control, GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, ChevronDown, Download } from "lucide-react";
@@ -147,11 +147,11 @@ export function CloudUsageExport({ from, to, deviceId = null, auth: providedAuth
           </Popover.Portal>
         </Popover.Root> : <>
         <label className="min-w-0 text-xs text-oai-gray-700 dark:text-oai-gray-200">{copy("cloud.export.from")}
-          <input type="date" value={start} onChange={event => updateDate(setStart, event.target.value)}
+          <GlassTextField type="date" value={start} onValueChange={value => updateDate(setStart, value)} glassClassName="mt-1 w-full"
             className={`${settingsRow ? "min-h-10 min-w-0 w-full " : ""}mt-1 block rounded-md border border-oai-gray-300 bg-white px-2 py-1.5 text-sm text-oai-black focus:outline-none focus:ring-2 focus:ring-inset focus:ring-oai-gray-500/40 dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-white`} />
         </label>
         <label className="min-w-0 text-xs text-oai-gray-700 dark:text-oai-gray-200">{copy("cloud.export.to")}
-          <input type="date" value={end} onChange={event => updateDate(setEnd, event.target.value)}
+          <GlassTextField type="date" value={end} onValueChange={value => updateDate(setEnd, value)} glassClassName="mt-1 w-full"
             className={`${settingsRow ? "min-h-10 min-w-0 w-full " : ""}mt-1 block rounded-md border border-oai-gray-300 bg-white px-2 py-1.5 text-sm text-oai-black focus:outline-none focus:ring-2 focus:ring-inset focus:ring-oai-gray-500/40 dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-white`} />
         </label>
         </>}
