@@ -8,6 +8,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import os from "node:os";
 import { copyRegistryPlugin } from "./scripts/copy-registry-plugin.mjs";
+import { addLeaderboardPreloads, leaderboardModules } from "./scripts/leaderboard-preload.mjs";
 import { glassShaderSources } from "./scripts/glass-shader-sources.mjs";
 import { validateInsforgeBuildEnv } from "./src/lib/insforge-deployment-config.mjs";
 
@@ -378,11 +379,20 @@ const ROUTE_SEO_PAGES = [
 ];
 
 function routeSeoPagesPlugin() {
+  let basePath;
+  let distDir;
+  let modules = [];
   return {
     name: "tokentracker-route-seo-pages",
     apply: "build",
+    configResolved(config) {
+      basePath = config.base;
+      distDir = path.resolve(config.root, config.build.outDir);
+    },
+    generateBundle(_options, bundle) {
+      modules = leaderboardModules(bundle, basePath);
+    },
     closeBundle() {
-      const distDir = path.resolve(ROOT_DIR, "dist");
       const indexPath = path.join(distDir, "index.html");
       let base;
       try {
@@ -409,6 +419,7 @@ function routeSeoPagesPlugin() {
           const ldMarkup = `<script type="application/ld+json">\n${JSON.stringify(route.jsonld, null, 2)}\n    </script>`;
           html = html.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, () => ldMarkup);
         }
+        if (route.file === "leaderboard.html") html = addLeaderboardPreloads(html, modules);
         fs.writeFileSync(path.join(distDir, route.file), html, "utf8");
         console.log(`[tokentracker] route SEO page emitted: dist/${route.file}`);
       }
