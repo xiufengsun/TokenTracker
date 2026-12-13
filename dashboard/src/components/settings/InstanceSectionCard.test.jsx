@@ -307,14 +307,22 @@ describe("InstanceSectionCard", () => {
       await user.click(screen.getByRole("button", { name: "settings.instance.action.save" }));
     });
 
-    // Same server modulo the trailing slash and no key change: save directly.
-    expect(hookMock.save).toHaveBeenCalledWith({ baseUrl: `${SELF_HOSTED}/`, anonKey: "" });
+    // Same server and no key change: keep the current SDK session.
+    expect(hookMock.save).not.toHaveBeenCalled();
+    expect(resetMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("settings.instance.field.url")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not probe a remote server when opening Settings in local-only mode", async () => {
+    render(<InstanceSectionCard />);
+    await act(async () => {});
+    expect(hookMock.test).not.toHaveBeenCalled();
   });
 
   it("probes the active server on load and reflects its health next to the badge", async () => {
     hookMock.test.mockResolvedValue({ reachable: true, status: 200, error: null });
-    render(<InstanceSectionCard />);
+    render(<InstanceSectionCard signedIn />);
     await act(async () => {});
 
     expect(hookMock.test).toHaveBeenCalledWith(OFFICIAL);
@@ -322,7 +330,7 @@ describe("InstanceSectionCard", () => {
 
     // A downed server flips the indicator.
     hookMock.test.mockResolvedValue({ reachable: false, status: null, error: "unreachable" });
-    const { unmount } = render(<InstanceSectionCard />);
+    const { unmount } = render(<InstanceSectionCard signedIn />);
     await act(async () => {});
     expect(screen.getAllByText("settings.instance.health.unreachable").length).toBeGreaterThan(0);
     unmount();

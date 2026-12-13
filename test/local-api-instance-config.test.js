@@ -252,65 +252,41 @@ test("restoring the official cloud overrides a custom environment base URL", asy
   }
 });
 
-test("POST instance-test requires auth and a valid URL", async () => {
-  const queuePath = setupQueue();
-  const handler = freshHandler(queuePath);
-
-  const denied = await call(handler, {
-    method: "POST",
-    endpoint: "/functions/tokentracker-instance-test",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ baseUrl: SELF_HOSTED_URL }),
-  });
-  assert.equal(denied.statusCode, 401);
-
+test("the Cloudflare endpoint is official and switching never carries the old device identity", async () => {
+  const queue = setupQueue();
+  const handler = freshHandler(queue);
   const token = await authToken(handler);
-  const bad = await call(handler, {
-    method: "POST",
-    endpoint: "/functions/tokentracker-instance-test",
+  const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  fs.writeFileSync(configPath(), JSON.stringify({
+    baseUrl: SELF_HOSTED_URL, anonKey: ANON_KEY, machineId: "machine-abcdef12",
+    deviceTokenBaseUrl: SELF_HOSTED_URL, deviceToken: "fixture-only", user_id: "fixture",
+  }));
+  const res = await call(handler, {
+    method: "POST", endpoint: "/functions/tokentracker-instance-config",
     headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
-    body: JSON.stringify({ baseUrl: "not-a-url" }),
+    body: JSON.stringify({ baseUrl: CLOUDFLARE_API_URL }),
   });
-  assert.equal(bad.statusCode, 400);
-  assert.equal(bad.json().error, "invalid_instance_url");
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().custom, false);
+  assert.equal(res.json().officialUrl, CLOUDFLARE_API_URL);
+  const persisted = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+  assert.equal(persisted.baseUrl, CLOUDFLARE_API_URL);
+  assert.equal(persisted.machineId, "machine-abcdef12");
+  assert.equal(persisted.deviceToken, undefined);
+  assert.equal(persisted.user_id, undefined);
 });
 
-test("POST instance-test reports reachability without insisting on a 2xx", async (t) => {
-  const queuePath = setupQueue();
-  const handler = freshHandler(queuePath);
+test("a server switch never replaces malformed config with a partial configuration", async () => {
+  const queue = setupQueue();
+  const handler = freshHandler(queue);
   const token = await authToken(handler);
-
-  // Probe outcomes are stubbed: CI must not depend on the public cloud being
-  // reachable. A 404 still proves the address is routable (the official
-  // cloud's root answers 404), and a rejected fetch models DNS failure.
-  const realFetch = global.fetch;
-  t.after(() => { global.fetch = realFetch; });
-  global.fetch = async (target) => {
-    if (String(target) === "https://srctyff5.us-east.insforge.app") {
-      return { ok: false, status: 404 };
-    }
-    throw new Error("getaddrinfo ENOTFOUND instance.unreachable.invalid");
-  };
-
-  const probe = (baseUrl) =>
-    call(handler, {
-      method: "POST",
-      endpoint: "/functions/tokentracker-instance-test",
-      headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
-      body: JSON.stringify({ baseUrl }),
-    });
-
-  const reachable = await probe("https://srctyff5.us-east.insforge.app");
-  assert.equal(reachable.statusCode, 200);
-  const body = reachable.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.reachable, true);
-  assert.equal(body.status, 404);
-
-  const unreachable = await probe("https://instance.unreachable.invalid");
-  assert.equal(unreachable.statusCode, 200);
-  const down = unreachable.json();
-  assert.equal(down.ok, true);
-  assert.equal(down.reachable, false);
-  assert.equal(typeof down.error, "string");
+  const damaged = '{"machineId":"fixture",';
+  fs.writeFileSync(configPath(), damaged);
+  const res = await call(handler, {
+    method: "POST", endpoint: "/functions/tokentracker-instance-config",
+    headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
+    body: JSON.stringify({ baseUrl: SELF_HOSTED_URL, anonKey: ANON_KEY }),
+  });
+  assert.ok(res.statusCode >= 400);
+  assert.equal(fs.readFileSync(configPath(), "utf8"), damaged);
 });

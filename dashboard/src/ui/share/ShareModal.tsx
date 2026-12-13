@@ -1,13 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { ORBIT_BACKGROUND, STATS_BACKGROUND, SHARE_PIXEL_RATIO } from "./share-card-constants";
+import { shareCaption, type ShareCardData } from "./build-share-card-data";
 import { copy } from "../../lib/copy";
 import { safeWriteClipboardImage } from "../../lib/safe-browser";
 import { useInsforgeAuth } from "../../contexts/InsforgeAuthContext.jsx";
-import {
-  saveShareImageToDownloads,
-  copyShareImageToClipboard,
-  type SaveImageResult,
-} from "./native-save";
+import { saveShareImageToDownloads, copyShareImageToClipboard } from "./native-save";
 import {
   captureShareCard,
   downloadBlobAsFile,
@@ -19,18 +18,54 @@ import {
   getShareVariantLabel,
   getVariantSize,
 } from "./ShareCard.jsx";
+import "./share-modal.css";
 
 function isNativeEmbed(): boolean {
   if (typeof window === "undefined") return false;
   return Boolean((window as any)?.webkit?.messageHandlers?.nativeBridge);
 }
 
-const PREVIEW_MAX_WIDTH = 440;
+function SharePreview({ variant, data, cardRef, busy }: {
+  variant: string;
+  data: ShareCardData;
+  cardRef: { current: HTMLDivElement | null };
+  busy: boolean;
+}) {
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(0);
+  const { width, height } = getVariantSize(variant);
+  useLayoutEffect(() => {
+    const box = viewport.current!;
+    const resize = () => setScale(Math.min(box.clientWidth / width, box.clientHeight / height));
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [width, height]);
+
+  return (
+    <div className="h-[min(42dvh,440px)] shrink-0 py-4 px-12 md:p-6 md:h-auto md:flex-1 md:min-w-0 bg-oai-gray-50 dark:bg-oai-gray-950">
+      <div ref={viewport} className="w-full h-full flex items-center justify-center">
+        <div className="relative rounded-xl overflow-hidden shadow-oai-md ring-1 ring-black/5"
+             style={{ width: width * scale, height: height * scale }}>
+          {busy && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/30">
+              <span className="animate-spin h-6 w-6 border-2 border-white border-t-transparent rounded-full" />
+            </div>
+          )}
+          <div style={{ width, height, transform: `scale(${scale})`, transformOrigin: "top left" }}>
+            <ShareCard ref={variant === "annual-report" ? null : cardRef} data={data} variant={variant} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 type ToastKind = "info" | "success" | "error";
 type Toast = { id: number; kind: ToastKind; text: string };
 
-function useToast() {
+function useToast(open: boolean) {
   const [toast, setToast] = useState<Toast | null>(null);
   const timerRef = useRef<number | null>(null);
   const push = useCallback((text: string, kind: ToastKind = "info") => {
@@ -38,12 +73,12 @@ function useToast() {
     setToast({ id: Date.now(), kind, text });
     timerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    if (!open) setToast(null);
+    return () => {
       if (timerRef.current) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+    };
+  }, [open]);
   return { toast, push };
 }
 
@@ -68,12 +103,16 @@ function ActionButton({ onClick, disabled, children, emphasis, ariaLabel }: any)
   );
 }
 
-export function ShareModal({ open, onClose, data, twitterText }: any) {
-  const [busy, setBusy] = useState<null | "x" | "copy" | "download">(null);
-  const [handleOverride, setHandleOverride] = useState<string>("");
-  const [variant, setVariant] = useState<string>("annual-report");
+export function ShareModal({ open, onClose, data }: {
+  open: boolean;
+  onClose: () => void;
+  data: ShareCardData;
+}) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const { toast, push } = useToast();
+  const [variant, setVariant] = useState(SHARE_VARIANTS[0].id);
+  const { toast, push } = useToast(open);
+  const [busy, setBusy] = useState<null | "x" | "copy" | "download">(null);
+  const [handleOverride, setHandleOverride] = useState("");
 
   // Grab avatar URL from auth context for share card
   const insforge = useInsforgeAuth();
@@ -87,28 +126,21 @@ export function ShareModal({ open, onClose, data, twitterText }: any) {
   }, [insforge?.user]);
 
   // Reset state on open
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setBusy(null);
-    setHandleOverride(data?.handle || "");
+    setHandleOverride(data?.handle === copy("dashboard.identity.fallback") ? "" : data?.handle || "");
   }, [open, data?.handle]);
 
   // Merge handle override + avatar into data for the card
-  const cardData = data ? { ...data, handle: handleOverride || data.handle, avatarUrl } : data;
+  const handle = handleOverride.trim() || copy("dashboard.identity.fallback");
+  const isOwner = handle === data?.handle && handle !== copy("dashboard.identity.fallback");
+  const cardData = useMemo(() => ({
+    ...data, handle, avatarUrl: isOwner ? avatarUrl : null,
+  }), [data, handle, isOwner, avatarUrl]);
 
   // Variant-aware dimensions
   const { width: cardW, height: cardH } = getVariantSize(variant);
-  const previewScale = PREVIEW_MAX_WIDTH / cardW;
-
-  // ESC to close
-  useEffect(() => {
-    if (!open) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose?.();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [open, onClose]);
 
   const ensureCardBlob = useCallback(async (): Promise<Blob | null> => {
     const node = cardRef.current;
@@ -144,77 +176,40 @@ export function ShareModal({ open, onClose, data, twitterText }: any) {
     setBusy(null);
   }, [busy, ensureCardBlob, push]);
 
-  const buildFilename = useCallback(
-    () => `tokentracker-share-${Date.now()}.png`,
-    [],
-  );
+  const saveImage = useCallback(async (blob: Blob) => {
+    const filename = `tokentracker-share-${Date.now()}.png`;
+    // Opening a blob URL in WKWebView would navigate away from the dashboard.
+    if (!isNativeEmbed()) return downloadBlobAsFile(blob, filename);
+    const url = await blobToPngDataUrl(blob);
+    return url ? (await saveShareImageToDownloads(url, filename)).ok : false;
+  }, []);
 
   const handleDownload = useCallback(async () => {
     if (busy) return;
     setBusy("download");
     const blob = await ensureCardBlob();
-    if (!blob) {
-      push(copy("share.toast.failed"), "error");
-      setBusy(null);
-      return;
-    }
-    if (isNativeEmbed()) {
-      const dataUrl = await blobToPngDataUrl(blob);
-      if (dataUrl) {
-        const result: SaveImageResult = await saveShareImageToDownloads(
-          dataUrl,
-          buildFilename(),
-        );
-        if (result.ok) {
-          push(copy("share.toast.downloaded"), "success");
-          setBusy(null);
-          return;
-        }
-      }
-    }
-    const ok = downloadBlobAsFile(blob, buildFilename());
+    const ok = blob && await saveImage(blob);
     push(ok ? copy("share.toast.downloaded") : copy("share.toast.failed"), ok ? "success" : "error");
     setBusy(null);
-  }, [busy, ensureCardBlob, buildFilename, push]);
+  }, [busy, ensureCardBlob, saveImage, push]);
 
   const handleShareX = useCallback(async () => {
     if (busy) return;
     setBusy("x");
     const blob = await ensureCardBlob();
-    if (!blob) {
+    const copied = blob && !isNativeEmbed() && await safeWriteClipboardImage(blob);
+    if (!blob || (!copied && !(await saveImage(blob)))) {
       push(copy("share.toast.failed"), "error");
       setBusy(null);
       return;
     }
-    // In native WKWebView: save image via bridge, then open URL via bridge.
-    // downloadBlobAsFile creates a blob: URL <a> click which navigates the
-    // entire WKWebView away from the dashboard. Avoid it in native context.
-    if (isNativeEmbed()) {
-      const dataUrl = await blobToPngDataUrl(blob);
-      if (dataUrl) {
-        await saveShareImageToDownloads(dataUrl, buildFilename());
-        push(copy("share.toast.downloaded"), "success");
-      }
-    } else {
-      const copied = await safeWriteClipboardImage(blob);
-      if (!copied) {
-        downloadBlobAsFile(blob, buildFilename());
-      } else {
-        push(copy("share.toast.copied"), "success");
-      }
-    }
+    push(copied ? copy("share.toast.copied") : copy("share.toast.downloaded"), "success");
     const intentUrl = new URL("https://twitter.com/intent/tweet");
-    if (twitterText) intentUrl.searchParams.set("text", twitterText);
-    // Attach a clickable link so the tweet drives traffic back (and is
-    // attributable via ?ref=share). Point at the sharer's own profile when
-    // signed in so it lands on their stats + badge, not the generic homepage.
-    // Without `url` the X intent only carries the pasted image.
-    const shareUserId = (insforge?.user as any)?.id;
+    intentUrl.searchParams.set("text", shareCaption(cardData));
+    // Clearing or changing the name must also remove the identifying profile URL.
+    const shareUserId = isOwner ? (insforge?.user as any)?.id : null;
     const sharePath = typeof shareUserId === "string" && shareUserId ? `/u/${shareUserId}` : "/";
     intentUrl.searchParams.set("url", `https://www.tokentracker.cc${sharePath}?ref=share`);
-    // Use location.href in native embed so WKUIDelegate.createWebView
-    // (which intercepts window.open and opens in system browser) fires.
-    // window.open with _blank sometimes navigates the WKWebView itself.
     if (isNativeEmbed()) {
       try {
         (window as any).webkit?.messageHandlers?.nativeBridge?.postMessage({
@@ -227,243 +222,191 @@ export function ShareModal({ open, onClose, data, twitterText }: any) {
       window.open(intentUrl.toString(), "_blank", "noopener,noreferrer");
     }
     setBusy(null);
-  }, [busy, ensureCardBlob, push, twitterText, buildFilename, insforge]);
-
-
-  if (!open) return null;
+  }, [busy, ensureCardBlob, push, cardData, saveImage, insforge, isOwner]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={copy("share.modal.title")}
-      data-screenshot-exclude="true"
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6"
-      style={{ background: "rgba(10,10,10,0.72)" }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
-    >
-      {/* Hidden render target for html-to-image — variant-sized.
-          Uses clip + opacity to hide visually while keeping the element
-          in-layout so WKWebView actually paints it (off-screen positioning
-          with left:-20000 causes WKWebView to skip rendering). */}
-      <div
-        aria-hidden
-        style={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          width: cardW,
-          height: cardH,
-          pointerEvents: "none",
-          opacity: 0,
-          zIndex: -1,
-          clip: "rect(0,0,0,0)",
-          overflow: "hidden",
-        }}
-      >
-        <ShareCard ref={cardRef} data={cardData} variant={variant} />
-      </div>
-
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: 12 }}
-        transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-        className="relative w-full max-w-[1040px] max-h-[92vh] overflow-hidden rounded-2xl border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-black shadow-oai-lg"
-      >
-        <div className="flex flex-col lg:flex-row max-h-[92vh]">
-          {/* Preview column */}
-          <div className="flex-1 min-w-0 p-4 sm:p-7 bg-oai-gray-50 dark:bg-oai-gray-950 flex items-center justify-center overflow-auto">
-            <div
-              style={{
-                width: cardW * previewScale,
-                height: cardH * previewScale,
-                flexShrink: 0,
-                position: "relative",
-              }}
-              className="rounded-xl overflow-hidden shadow-oai-md ring-1 ring-black/5"
-            >
-              {/* Generating overlay */}
-              {busy ? (
-                <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/70 dark:bg-black/50">
-                  <svg className="animate-spin h-6 w-6 text-oai-gray-500" viewBox="0 0 24 24" fill="none">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                  </svg>
-                </div>
-              ) : null}
-              <div
-                style={{
-                  width: cardW,
-                  height: cardH,
-                  transform: `scale(${previewScale})`,
-                  transformOrigin: "top left",
-                }}
-              >
-                <ShareCard data={cardData} variant={variant} />
+    <Dialog.Root open={open} onOpenChange={(show) => { if (!show) onClose?.(); }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="tt-share-backdrop fixed inset-0 z-[9998] bg-black/55 backdrop-blur-sm" />
+        <Dialog.Viewport className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-5">
+          <Dialog.Popup
+            data-screenshot-exclude="true"
+            className="tt-share-popup relative w-full max-w-[910px] max-h-[92dvh] md:h-[min(672px,92dvh)] overflow-hidden rounded-2xl border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-black shadow-oai-lg"
+          >
+            {/* Keep Neon's full-size DOM in the viewport for WKWebView. Canvas posters export the visible preview. */}
+            {variant === "annual-report" && (
+              <div aria-hidden className="fixed left-0 top-0 pointer-events-none opacity-0 overflow-hidden"
+                   style={{ width: cardW, height: cardH, clip: "rect(0,0,0,0)" }}>
+                <ShareCard ref={cardRef} data={cardData} variant={variant} />
               </div>
-            </div>
-          </div>
+            )}
 
-          {/* Actions column */}
-          <div className="w-full lg:w-[340px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-oai-gray-200 dark:border-oai-gray-800 p-5 sm:p-6 flex flex-col gap-5 overflow-y-auto">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-semibold text-oai-black dark:text-oai-white">
-                  {copy("share.modal.title")}
-                </h2>
-                <p className="mt-1 text-xs text-oai-gray-500 dark:text-oai-gray-400">
-                  {copy("share.modal.subtitle")}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={copy("share.modal.close")}
-                className="p-1.5 -mt-1 -mr-1 rounded-md text-oai-gray-500 hover:text-oai-black dark:hover:text-oai-white hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
-              >
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M18 6L6 18M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Display name */}
-            <div>
-              <label
-                htmlFor="share-handle"
-                className="text-[11px] tracking-[0.18em] uppercase text-oai-gray-500 dark:text-oai-gray-400 mb-1.5 block"
-              >
-                {copy("share.modal.name_label")}
-              </label>
-              <input
-                id="share-handle"
-                type="text"
-                value={handleOverride}
-                onChange={(e) => setHandleOverride(e.target.value)}
-                placeholder={copy("share.modal.name_placeholder")}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white placeholder:text-oai-gray-400 dark:placeholder:text-oai-gray-600 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-oai-brand transition-colors"
-              />
-            </div>
-
-            {/* Variant selector */}
-            <div>
-              <label
-                className="text-[11px] tracking-[0.18em] uppercase text-oai-gray-500 dark:text-oai-gray-400 mb-1.5 block"
-              >
-                {copy("share.modal.style_label")}
-              </label>
-              <div className="flex gap-2">
-                {(SHARE_VARIANTS as { id: string; labelKey?: string }[]).map((v) => (
-                  <button
-                    key={v.id}
+            <div className="flex flex-col md:flex-row max-h-[92dvh] md:h-full overflow-y-auto md:overflow-hidden">
+              <SharePreview variant={variant} data={cardData} cardRef={cardRef} busy={Boolean(busy)} />
+              <div className="w-full md:w-[354px] flex-shrink-0 border-t md:border-t-0 md:border-l border-oai-gray-200 dark:border-oai-gray-800 p-4 md:p-7 flex flex-col gap-3 md:gap-6 md:overflow-y-auto">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <Dialog.Title className="text-xl font-semibold tracking-tight text-oai-black dark:text-oai-white">
+                      {copy("share.modal.title")}
+                    </Dialog.Title>
+                    <p className="mt-1 text-xs text-oai-gray-500 dark:text-oai-gray-400">
+                      {copy("share.modal.subtitle", { width: cardW * SHARE_PIXEL_RATIO, height: cardH * SHARE_PIXEL_RATIO })}
+                    </p>
+                  </div>
+                  <Dialog.Close
                     type="button"
-                    onClick={() => setVariant(v.id)}
+                    aria-label={copy("share.modal.close")}
+                    className="cursor-pointer absolute right-3 top-3 z-20 md:static bg-white/90 dark:bg-oai-black/90 p-2 md:-mt-1 md:-mr-1 rounded-full text-oai-gray-500 hover:text-oai-black dark:hover:text-oai-white hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
+                  >
+                    <svg
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M18 6L6 18M6 6l12 12" />
+                    </svg>
+                  </Dialog.Close>
+                </div>
+
+                {/* Variant selector */}
+                <div>
+                  <div
+                    id="poster-style" className="text-sm font-medium text-oai-gray-700 dark:text-oai-gray-300 mb-2 block"
+                  >
+                    {copy("share.modal.style_label")}
+                  </div>
+                  <div role="group" aria-labelledby="poster-style" className="grid grid-cols-3 gap-2">
+                    {SHARE_VARIANTS.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setVariant(v.id)}
+                        aria-pressed={variant === v.id}
+                        disabled={Boolean(busy)}
+                        className={[
+                          "flex min-w-0 flex-col items-center gap-1.5 p-1.5 pb-2 text-[13px] rounded-xl border transition-colors cursor-pointer disabled:cursor-wait",
+                          variant === v.id
+                            ? "border-oai-black dark:border-oai-white bg-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white font-medium"
+                            : "border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 text-oai-gray-500 dark:text-oai-gray-400 hover:border-oai-gray-400 dark:hover:border-oai-gray-600",
+                        ].join(" ")}
+                      >
+                        <img alt="" className="w-full h-11 rounded-md object-cover"
+                             src={v.id === "stats" ? STATS_BACKGROUND : v.id === "orbit" ? ORBIT_BACKGROUND : "/neon_bg.png"} />
+                        {getShareVariantLabel(v.id)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Display name */}
+                <div>
+                  <label
+                    htmlFor="share-handle"
+                    className="text-sm font-medium text-oai-gray-700 dark:text-oai-gray-300 mb-2 block"
+                  >
+                    {copy("share.modal.name_label")}
+                  </label>
+                  <input
+                    id="share-handle"
+                    type="text"
+                    value={handleOverride}
+                    disabled={Boolean(busy)}
+                    onChange={(e) => setHandleOverride(e.target.value)}
+                    placeholder={copy("dashboard.identity.fallback")}
+                    className="w-full px-3 py-2.5 text-sm rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white placeholder:text-oai-gray-400 dark:placeholder:text-oai-gray-600 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-oai-brand transition-colors"
+                  />
+                </div>
+
+                {/* Actions */}
+                <div className="grid grid-cols-1 gap-2">
+                  <ActionButton onClick={handleShareX} disabled={Boolean(busy)} emphasis>
+                    <span className="flex items-center gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                      </svg>
+                      <span className="font-medium text-sm">
+                        {copy("share.modal.action.x")}
+                      </span>
+                    </span>
+                    <span className="text-[11px] opacity-70">
+                      {busy === "x" ? copy("share.toast.working") :
+                        isNativeEmbed() ? copy("share.modal.hint.attach") : copy("share.modal.hint.x")}
+                    </span>
+                  </ActionButton>
+
+                  <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
+                    <span className="flex items-center gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                      <span className="font-medium text-sm">
+                        {copy("share.modal.action.download")}
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
+                  </ActionButton>
+
+                  <ActionButton onClick={handleCopy} disabled={Boolean(busy)}>
+                    <span className="flex items-center gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                      </svg>
+                      <span className="font-medium text-sm">
+                        {copy("share.modal.action.copy")}
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+                      {copy("share.modal.hint.copy")}
+                    </span>
+                  </ActionButton>
+
+                </div>
+
+                <div className="mt-auto pt-4 border-t border-oai-gray-200 dark:border-oai-gray-800">
+                  <p className="text-[11px] leading-relaxed text-oai-gray-500 dark:text-oai-gray-400">
+                    {copy("share.modal.footer")}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Toast */}
+            <AnimatePresence>
+              {toast ? (
+                <motion.div
+                  role="status"
+                  key={toast.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 8 }}
+                  className="pointer-events-none absolute left-1/2 bottom-4 -translate-x-1/2"
+                >
+                  <div
                     className={[
-                      "flex-1 px-3 py-2 text-sm rounded-lg border transition-colors",
-                      variant === v.id
-                        ? "border-oai-black dark:border-oai-white bg-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white font-medium"
-                        : "border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 text-oai-gray-500 dark:text-oai-gray-400 hover:border-oai-gray-400 dark:hover:border-oai-gray-600",
+                      "px-4 py-2 rounded-full text-xs font-medium shadow-oai-md",
+                      toast.kind === "error"
+                        ? "bg-red-600 text-white"
+                        : toast.kind === "success"
+                          ? "bg-oai-black dark:bg-oai-white text-oai-white dark:text-oai-black"
+                          : "bg-oai-gray-800 text-white",
                     ].join(" ")}
                   >
-                    {getShareVariantLabel(v.id)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div className="grid grid-cols-1 gap-2">
-              <ActionButton onClick={handleShareX} disabled={Boolean(busy)} emphasis>
-                <span className="flex items-center gap-3">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                  </svg>
-                  <span className="font-medium text-sm">
-                    {copy("share.modal.action.x")}
-                  </span>
-                </span>
-                <span className="text-[11px] opacity-70">
-                  {busy === "x" ? copy("share.toast.working") : copy("share.modal.hint.x")}
-                </span>
-              </ActionButton>
-
-              <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
-                <span className="flex items-center gap-3">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  <span className="font-medium text-sm">
-                    {copy("share.modal.action.download")}
-                  </span>
-                </span>
-                <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
-              </ActionButton>
-
-              <ActionButton onClick={handleCopy} disabled={Boolean(busy)}>
-                <span className="flex items-center gap-3">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                  <span className="font-medium text-sm">
-                    {copy("share.modal.action.copy")}
-                  </span>
-                </span>
-                <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
-                  {copy("share.modal.hint.copy")}
-                </span>
-              </ActionButton>
-
-            </div>
-
-            <div className="mt-auto pt-4 border-t border-oai-gray-200 dark:border-oai-gray-800">
-              <p className="text-[11px] leading-relaxed text-oai-gray-500 dark:text-oai-gray-400">
-                {copy("share.modal.footer")}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Toast */}
-        <AnimatePresence>
-          {toast ? (
-            <motion.div
-              key={toast.id}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 8 }}
-              className="pointer-events-none absolute left-1/2 bottom-4 -translate-x-1/2"
-            >
-              <div
-                className={[
-                  "px-4 py-2 rounded-full text-xs font-medium shadow-oai-md",
-                  toast.kind === "error"
-                    ? "bg-red-600 text-white"
-                    : toast.kind === "success"
-                      ? "bg-oai-black dark:bg-oai-white text-oai-white dark:text-oai-black"
-                      : "bg-oai-gray-800 text-white",
-                ].join(" ")}
-              >
-                {toast.text}
-              </div>
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
-      </motion.div>
-    </div>
+                    {toast.text}
+                  </div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

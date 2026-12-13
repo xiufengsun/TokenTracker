@@ -43,6 +43,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _petCharacterEmber;
     private readonly ToolStripMenuItem _petCharacterBot;
     private readonly ToolStripMenuItem _startupItem;
+    private readonly ToolStripMenuItem _silentItem;
+    private readonly bool _silentEffective;
     private readonly ToolStripMenuItem _checkUpdatesItem;
 
     // Right-click-the-pet context menu (separate ToolStrip items — an item can't
@@ -78,6 +80,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly UpdateChecker _updateChecker = new();
     private UpdateStrings _updateStrings = UpdateStrings.For(NativeLocalization.CurrentResolvedLocale);
     private bool _updateBalloonShown;
+    private string? _lastUpdateError;
+    private bool _integrityCheckFailedDuringInstall;
+    private bool _confirmingUpdate;
 
     // Theme and tray state refresh independently of WebView script execution.
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 2000 };
@@ -96,8 +101,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private (string Symbol, decimal Rate) _summaryCurrency = Currency.ReadPersisted() ?? ("$", 1m);
     private int _currencyReadRevision;
 
-    public TrayApplicationContext(bool showPetOnLaunch = false)
+    public TrayApplicationContext(bool showPetOnLaunch = false, bool silentEffective = false)
     {
+        _silentEffective = silentEffective;
         _poller = new UsagePoller(() => _server.BaseUrl);
         SystemEvents.UserPreferenceChanged += OnSystemUserPreferenceChanged;
         _menuRenderer = new TrayMenuRenderer(_menuPalette);
@@ -171,6 +177,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _startupItem = CreateMenuItem("", OnToggleStartup);
         _startupItem.Checked = LaunchAtStartup.IsEnabled;
         _startupItem.CheckOnClick = false;
+        _silentItem = CreateMenuItem("", OnToggleSilentStart);
+        _silentItem.Checked = SilentStart.Enabled;
+        _silentItem.CheckOnClick = false;
         _checkUpdatesItem = CreateMenuItem("", (_, _) => OnCheckUpdatesClicked());
         _starItem = CreateMenuItem("", (_, _) => OpenInBrowser(Constants.GitHubUrl));
         _quitItem = CreateMenuItem("", (_, _) => Quit());
@@ -196,6 +205,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(_petCharacterItem);
         _menu.Items.Add(CreateSeparator());
         _menu.Items.Add(_startupItem);
+        _menu.Items.Add(_silentItem);
         _menu.Items.Add(_checkUpdatesItem);
         _menu.Items.Add(_starItem);
         _menu.Items.Add(CreateSeparator());
@@ -243,9 +253,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         // Click-to-update: keep the menu item in sync with the checker, quit when it's
         // ready to hand off to the installer, and run one quiet check on launch. The
-        // checker self-skips dev builds; installed builds auto-install when enabled.
+        // checker self-skips dev builds; installed builds check in the background when enabled.
         _updateChecker.Changed += () => PostToUi(() =>
         {
+            if (_updateChecker.State is UpdateChecker.UpdateState.Downloading
+                or UpdateChecker.UpdateState.Installing
+                or UpdateChecker.UpdateState.Idle)
+            {
+                _lastUpdateError = null;
+            }
             RefreshUpdateMenuItem();
             PushDashboardNativeSettings();
         });
@@ -253,8 +269,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // A failed checksum is not transient noise — the download was discarded and
         // nothing was installed, so say so instead of silently reverting the menu item.
         _updateChecker.IntegrityCheckFailed += () => PostToUi(() =>
+        {
+            _integrityCheckFailedDuringInstall = true;
+            _lastUpdateError = _updateStrings.IntegrityErrorMessage;
             _trayIcon.ShowBalloonTip(8000, _updateStrings.IntegrityErrorTitle,
-                _updateStrings.IntegrityErrorMessage, ToolTipIcon.Warning));
+                _updateStrings.IntegrityErrorMessage, ToolTipIcon.Warning);
+            PushDashboardNativeSettings();
+        });
         _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
         _updateCheckTimer.Tick += (_, _) => _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
         _updateCheckTimer.Start();
@@ -268,7 +289,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (_quotaWindow.Enabled)
             _uiDispatcher.BeginInvoke(new Action(() => { _quotaWindow.SetEnabled(true); UpdateLimitsPolling(); _poller.RefreshNow(); }));
 
-        if (PetWindow.StoredVisible ?? showPetOnLaunch)
+        if (!_silentEffective && (PetWindow.StoredVisible ?? showPetOnLaunch))
         {
             _uiDispatcher.BeginInvoke(new Action(() =>
             {
@@ -345,6 +366,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         _strings = TrayStrings.For(NativeLocalization.ResolveLocale(_localePreference));
         _updateStrings = UpdateStrings.For(NativeLocalization.ResolveLocale(_localePreference));
+        if (_lastUpdateError is not null)
+        {
+            _lastUpdateError = _integrityCheckFailedDuringInstall
+                ? _updateStrings.IntegrityErrorMessage
+                : _updateStrings.ErrorMessage;
+        }
 
         _menuFont?.Dispose();
         _summaryFont?.Dispose();
@@ -387,9 +414,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdatePetSizeChecks();
         UpdatePetCharacterChecks();
         _startupItem.Text = _strings.LaunchAtLogin;
+        _silentItem.Text = _strings.SilentStart;
         _starItem.Text = _strings.StarOnGitHub;
         _quitItem.Text = _strings.Quit;
         RefreshUpdateMenuItem();
+        PushDashboardNativeSettings();
 
         ApplyThemeToMenu();
 
@@ -463,11 +492,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     public void ActivateDashboard() => PostToUi(OpenDashboard);
 
-    private void OpenDashboard()
+    internal void OpenDashboard() => PostToUi(() =>
     {
         EnsureDashboard();
         _dashboard!.ShowDashboard();
-    }
+    });
 
     private void ToggleDashboard()
     {
@@ -768,7 +797,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // Startup can still be toggled from the tray menu; keep the
             // macOS-specific settings row out of the Windows page.
             launchAtLoginSupported = false,
+            // Unlike startup, Silent Start is offered in the panel as well as
+            // the tray menu.
+            launchSilently = SilentStart.Enabled,
+            launchSilentlySupported = true,
             updateStatus,
+            updateError = _lastUpdateError,
+            updateAvailable = _updateChecker.State == UpdateChecker.UpdateState.UpdateAvailable,
+            updateInProgress = _updateChecker.State is UpdateChecker.UpdateState.Downloading
+                or UpdateChecker.UpdateState.Installing,
+            latestVersion = _updateChecker.LatestVersion,
             updateBusy = _updateChecker.State is UpdateChecker.UpdateState.Checking
                 or UpdateChecker.UpdateState.Downloading
                 or UpdateChecker.UpdateState.Installing,
@@ -792,6 +830,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 if (launch) LaunchAtStartup.Enable();
                 else LaunchAtStartup.Disable();
                 break;
+            case "launchSilently" when value is bool silent:
+                // The tray menu is a persistent WinForms object (unlike the macOS
+                // rebuild-per-open menu): keep its check in step with
+                // dashboard-driven changes so the next click toggles, not reverts —
+                // but only reflect state that actually persisted to disk.
+                if (SilentStart.Set(silent))
+                    _silentItem.Checked = silent;
+                break;
             case TokenUnits.SettingKey when value is string unitSystem:
                 // Display-only preference: persist it, then re-render the tray summary
                 // and pet so they pick up 万/亿 vs K/M/B without waiting for a poll.
@@ -804,6 +850,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         PushDashboardNativeSettings();
     }
 
+    /// <summary>Dispatch an action requested by the dashboard WebView bridge.</summary>
     private void RunDashboardNativeAction(string name)
     {
         switch (name)
@@ -814,9 +861,33 @@ internal sealed class TrayApplicationContext : ApplicationContext
             case "checkForUpdates":
                 OnCheckUpdatesClicked();
                 break;
+            case "updateNow":
+                _ = RunDashboardUpdateNowAsync();
+                break;
             case "openAbout":
                 OpenInBrowser(Constants.GitHubUrl);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Download and install the pending release when triggered from the dashboard,
+    /// surfacing any download, checksum, or installer-launch failure back to the UI.
+    /// </summary>
+    private async Task RunDashboardUpdateNowAsync()
+    {
+        if (_updateChecker.State != UpdateChecker.UpdateState.UpdateAvailable) return;
+        _integrityCheckFailedDuringInstall = false;
+        _lastUpdateError = null;
+        PushDashboardNativeSettings();
+
+        var installed = await Task.Run(() => _updateChecker.DownloadAndInstallAsync());
+        if (!installed)
+        {
+            _lastUpdateError = _integrityCheckFailedDuringInstall
+                ? _updateStrings.IntegrityErrorMessage
+                : _updateStrings.ErrorMessage;
+            PushDashboardNativeSettings();
         }
     }
 
@@ -861,22 +932,55 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _startupItem.Checked = LaunchAtStartup.IsEnabled;
     }
 
+    private void OnToggleSilentStart(object? sender, EventArgs e)
+    {
+        var value = !_silentItem.Checked;
+        // Only reflect the new state when the write landed; the echo below still
+        // carries the stored value so an open dashboard converges on truth.
+        if (SilentStart.Set(value))
+            _silentItem.Checked = value;
+        // Echo to an open dashboard so the panel toggle stays in step
+        // (no-op when the dashboard is closed).
+        PushDashboardNativeSettings();
+    }
+
     /// <summary>
-    /// Tray "Check for Updates" / "Update to vX". When a prior (silent) check already
-    /// found a version, the item IS the update action — go straight to download+install.
-    /// Otherwise run a manual check and report the outcome via a dialog.
+    /// Tray "Check for Updates" / "Update to vX" (also invoked by Settings "Check
+    /// for updates"). Every path prompts the user for confirmation before
+    /// downloading, installing, and exiting the app.
     /// </summary>
     private void OnCheckUpdatesClicked()
     {
         switch (_updateChecker.State)
         {
             case UpdateChecker.UpdateState.UpdateAvailable:
-                _ = Task.Run(() => _updateChecker.DownloadAndInstallAsync());
+                PromptAndInstallPendingUpdate();
                 break;
             case UpdateChecker.UpdateState.Idle:
                 _ = RunManualCheckAsync();
                 break;
             // Checking / Downloading / Installing: already busy — ignore the click.
+        }
+    }
+
+    private void PromptAndInstallPendingUpdate()
+    {
+        if (_confirmingUpdate || _updateChecker.State != UpdateChecker.UpdateState.UpdateAvailable)
+            return;
+
+        _confirmingUpdate = true;
+        try
+        {
+            var confirm = MessageBox.Show(
+                string.Format(_updateStrings.UpdateFoundPrompt, _updateChecker.LatestVersion, _updateChecker.CurrentVersion),
+                _updateStrings.UpdateFoundTitle,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (confirm == DialogResult.Yes)
+                _ = RunDashboardUpdateNowAsync();
+        }
+        finally
+        {
+            _confirmingUpdate = false;
         }
     }
 
@@ -886,11 +990,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         switch (outcome)
         {
             case UpdateChecker.CheckOutcome.UpdateAvailable:
-                var confirm = MessageBox.Show(
-                    string.Format(_updateStrings.UpdateFoundPrompt, _updateChecker.LatestVersion, _updateChecker.CurrentVersion),
-                    _updateStrings.UpdateFoundTitle,
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (confirm == DialogResult.Yes) _ = Task.Run(() => _updateChecker.DownloadAndInstallAsync());
+                PromptAndInstallPendingUpdate();
                 break;
             case UpdateChecker.CheckOutcome.UpToDate:
                 MessageBox.Show(
@@ -927,13 +1027,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
             case UpdateChecker.UpdateState.UpdateAvailable:
                 _checkUpdatesItem.Text = string.Format(_updateStrings.UpdateNow, _updateChecker.LatestVersion);
                 _checkUpdatesItem.Enabled = true;
-                if (_updateChecker.AutoUpdateEnabled && _updateChecker.State == UpdateChecker.UpdateState.UpdateAvailable)
-                {
-                    // An enabled automatic check will immediately start the
-                    // background installer, so a "click the tray to update"
-                    // balloon would be both noisy and misleading.
-                    break;
-                }
                 if (!_updateBalloonShown)
                 {
                     _updateBalloonShown = true;

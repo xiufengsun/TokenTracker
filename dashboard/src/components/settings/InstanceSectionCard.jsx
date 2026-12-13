@@ -71,9 +71,10 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
   // instance is visible at a glance instead of surfacing as vague login or
   // sync failures elsewhere.
   useEffect(() => {
-    if (!available || !config.baseUrl) return undefined;
-    let active = true;
     setHealth(null);
+    // Opening Settings on a local-only machine must not contact the cloud.
+    if (!available || !signedIn || !config.baseUrl) return undefined;
+    let active = true;
     test(config.baseUrl)
       .then((result) => {
         if (active) setHealth(result.reachable ? "reachable" : "unreachable");
@@ -82,7 +83,7 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
     return () => {
       active = false;
     };
-  }, [available, config.baseUrl, test]);
+  }, [available, signedIn, config.baseUrl, test]);
 
   // A pending availability check is not the same as an unavailable API: show
   // the card's loading line while the probe is in flight so Settings does not
@@ -127,6 +128,15 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
   // invalidates the session material. Confirm before either save; anything
   // else applies immediately.
   const request = (payload) => {
+    // A no-op edit must not reload the app and silently discard the active
+    // session. Never send a blank key to replace a configured custom key.
+    if (sameServer(payload.baseUrl, config.baseUrl) && !payload.anonKey && !config.configurationError) {
+      setEditing(false);
+      setError(null);
+      setTestResult(null);
+      setBaseUrl(config.custom ? config.baseUrl : "");
+      return;
+    }
     if (
       signedIn &&
       (!sameServer(payload.baseUrl, config.baseUrl) || payload.anonKey)
@@ -335,10 +345,10 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
           className={`pb-3 text-xs ${testResult.reachable ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}
         >
           {testResult.reachable
-            ? copy("settings.instance.test.ok", { status: testResult.status ?? "—" })
-            : testResult.error === "certificate"
-              ? copy("settings.instance.test.certificate")
-              : copy("settings.instance.test.unreachable")}
+            ? testResult.status == null
+              ? copy("settings.instance.test.replied")
+              : copy("settings.instance.test.ok", { status: testResult.status })
+            : copy("settings.instance.test.unreachable")}
         </p>
       ) : null}
       {applied ? (

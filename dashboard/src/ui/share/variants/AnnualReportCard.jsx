@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { copy } from "../../../lib/copy";
+import { isNamedModel } from "../share-stats";
 import { formatTokens, formatCost } from "../build-share-card-data";
 import { VARIANT_SIZES } from "../share-card-constants";
 
@@ -221,7 +222,7 @@ export function AnnualReportCard({ data }) {
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={ACCENT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><circle cx="12" cy="12" r="4"/></svg>
               <span style={{fontSize:20,color:DIM}}>{copy("share.card.annual.top_model")}</span>
             </div>
-            <span style={{fontFamily:F,fontSize:28,fontWeight:700,color:WHITE}}>{top?top.name:"—"}</span>
+            <span style={{fontFamily:F,fontSize:28,fontWeight:700,color:WHITE}}>{top ? (isNamedModel(top) ? top.name : copy("share.card.stats.others")) : "—"}</span>
           </div>
         </div>
 

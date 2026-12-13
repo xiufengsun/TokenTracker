@@ -5,6 +5,7 @@ import {
   isNativeWindowsApp,
   postNativeMessage,
 } from "./native-bridge.js";
+import { isLoopbackHostname } from "./host-mode";
 import { getInsforgeRemoteUrl } from "./insforge-config";
 
 const STORAGE_PREFIX = "tt.cloud.purchase.";
@@ -122,7 +123,7 @@ export async function openCloudExternal(url, { sameTab = false } = {}) {
       target.protocol !== "https:" &&
       !(
         target.protocol === "http:" &&
-        ["localhost", "127.0.0.1"].includes(target.hostname)
+        isLoopbackHostname(target.hostname)
       )
     )
   )

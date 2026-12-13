@@ -57,7 +57,9 @@ describe("explicit Settings Cloud sync", () => {
     expect(state.setPreference).not.toHaveBeenCalled();
     await act(async () => { await result.current.handleCloudSyncToggle(); });
     expect(state.setPreference.mock.calls).toEqual([[true]]);
-    expect(state.sync).toHaveBeenCalledTimes(1);
+    // The Cloud switch starts usage sync only. Provider credentials remain
+    // under the normal Limits read path, including macOS Keychain access.
+    expect(state.sync.mock.calls).toEqual([[expect.any(Function)]]);
     expect(result.current.cloudSyncOn).toBe(true);
     expect(result.current.cloudSyncPending).toBe(false);
     expect(result.current.cloudSyncError).toBeNull();
@@ -179,6 +181,13 @@ describe("explicit Settings Cloud sync", () => {
 });
 
 describe("Settings sync feedback", () => {
+  it("discloses quota uploads without applying hosted retention rules to private instances", () => {
+    render(<MemoryRouter><CloudSection /></MemoryRouter>);
+    expect(screen.getByText(copy("settings.account.cloudSyncHint"))).toBeVisible();
+    expect(screen.getByText(copy("cloud.self_host.sync_hint"))).toBeVisible();
+    expect(screen.queryByText(copy("settings.account.cloudQuotaHint"))).not.toBeInTheDocument();
+  });
+
   it("disables the pending toggle and offers an inline retry after failure without promising upload success", async () => {
     const pending = deferred();
     state.sync.mockReturnValueOnce(pending.promise);
