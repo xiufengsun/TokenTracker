@@ -18772,7 +18772,14 @@ async function loadPiIdOrigins(state, key, roots, readEntry) {
   for (const [file, entry] of Object.entries(offsets || {})) {
     let root = roots(file) || null;
     let ids = Array.isArray(entry?.messageIds) ? entry.messageIds : null;
-    if (root && Number.isFinite(entry?.ino)) {
+    // A previous install can still disprove ownership: its IDs were counted
+    // before a shared root skipped them as duplicates. Recover only a known
+    // consumed transcript prefix, using the same file identity checks. Its
+    // null root can mark an ID ambiguous, never make it eligible for sharing.
+    const historical = !root && !ids && path.isAbsolute(file) &&
+      path.extname(file) === ".jsonl" && path.normalize(file).split(path.sep).includes("sessions") &&
+      Number.isSafeInteger(entry?.size) && entry.size > 0;
+    if ((root || historical) && Number.isFinite(entry?.ino)) {
       let handle;
       try {
         const flags = fssync.constants.O_RDONLY | fssync.constants.O_NONBLOCK | fssync.constants.O_NOFOLLOW;

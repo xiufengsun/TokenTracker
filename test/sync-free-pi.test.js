@@ -221,8 +221,8 @@ function parserFixture(t) {
   return { dir, project, options, rows };
 }
 
-for (const legacy of [false, true]) {
-  test(`copied-turn dedupe with ${legacy ? "legacy" : "new"} cursors isolates roots and project backfill`, async t => {
+for (const format of ["new", "unlabelled", "pre-upgrade"]) {
+  test(`copied-turn dedupe with ${format} cursors isolates roots and project backfill`, async t => {
     const { dir, project, options, rows } = parserFixture(t);
     const cwd = project("repo");
     const solo = path.join(dir, "solo");
@@ -243,10 +243,17 @@ for (const legacy of [false, true]) {
     await parsePiIncremental({ ...usageOnly, sessionFiles: [files.shared] });
     const fork = path.join(path.dirname(files.shared), "fork.jsonl");
     fs.copyFileSync(files.shared, fork);
-    if (legacy) {
+    if (format !== "new") {
       // No root labels: both old per-file histories contain the same ID, but
       // only the solo install actually counted it. Don't guess it was shared.
       delete options.cursors.pi.seenIdsByRoot;
+      if (format === "pre-upgrade") {
+        for (const entry of Object.values(options.cursors.pi.fileOffsets)) {
+          for (const field of ["messageIds", "inoExact", "dev", "birthtimeMs", "ctimeMs", "prefixHash", "sequence"]) {
+            delete entry[field];
+          }
+        }
+      }
     } else {
       // Stored root provenance survives the original file's disappearance.
       fs.unlinkSync(files.shared);
