@@ -1299,6 +1299,8 @@ skills.inventory.read_only_remote,ui,SkillsPage,SkillDetailPanel,inventory_read_
 skills.inventory.read_only_managed,ui,SkillsPage,SkillDetailPanel,inventory_read_only_managed,"This plugin skill is managed by its tool and cannot be changed or removed from Token Tracker.",,active
 skills.inventory.source,ui,SkillsPage,SkillDetailPanel,inventory_source,"Source: {{source}}",,active
 skills.inventory.devices_title,ui,SkillsPage,SkillDetailPanel,inventory_devices_title,"Installed on other devices",,active
+dashboard.sync.qoder_unreadable,ui,DashboardPage,DashboardPage,sync_qoder_unreadable,"Some Qoder sessions could not be read. Check file access and refresh.",,active
+dashboard.sync.cursor_export_failed,ui,DashboardPage,DashboardPage,sync_cursor_export_failed,"Cursor could not export usage. Check your Cursor connection and try again.",,active
 dashboard.device_filter.all,dashboard,DashboardPage,UsageOverview,option_all,"All devices",,active
 dashboard.device_filter.aria,dashboard,DashboardPage,UsageOverview,select_aria,"Filter by device",,active
 dashboard.profile_filter.all,dashboard,DashboardPage,UsageOverview,profile_option_all,"All profiles",,active

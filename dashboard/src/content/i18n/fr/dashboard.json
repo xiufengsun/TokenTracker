@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "Certaines sessions Qoder sont illisibles. Vérifiez les droits d’accès aux fichiers puis actualisez la page.",
+  "dashboard.sync.cursor_export_failed": "Impossible d’exporter les données d’utilisation de Cursor. Vérifiez la connexion à Cursor et réessayez.",
   "limits.antigravity.status.setup": "Afficher les quotas depuis le CLI officiel",
   "limits.antigravity.status.disabled": "La vérification automatique des quotas est désactivée. Utilisez /usage dans le CLI Antigravity pour voir vos limites.",
   "limits.antigravity.status.not_installed": "Le CLI Antigravity n'est pas installé.",

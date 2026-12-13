@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "無法讀取部分 Qoder 工作階段，請檢查檔案存取權限後重新整理。",
+  "dashboard.sync.cursor_export_failed": "Cursor 用量匯出失敗，請檢查 Cursor 連線後再試。",
   "limits.antigravity.status.setup": "設定官方 CLI 額度顯示",
   "limits.antigravity.status.disabled": "自動查詢已關閉。可在 Antigravity CLI 中執行 /usage 查看額度。",
   "limits.antigravity.status.not_installed": "未偵測到 Antigravity CLI。",
