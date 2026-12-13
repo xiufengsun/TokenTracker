@@ -60,6 +60,9 @@ vi.mock("./pages/SelfHostPage.jsx", () => ({
 vi.mock("./pages/DashboardPage.jsx", () => ({
   DashboardPage: ({ cloudNotice }) => <section aria-label="Usage overview">{cloudNotice}<h1>{labels.dashboard}</h1></section>,
 }));
+// React 19 may pre-render the public landing route while the redirect
+// commits. Keep this routing test independent of the GSAP/WebGL renderer.
+vi.mock("./pages/LandingPage.jsx", () => ({ LandingPage: () => null }));
 vi.mock("./pages/LoginPage.jsx", () => ({
   LoginPage: () => <h1>{useLocation().pathname + useLocation().search}</h1>,
 }));

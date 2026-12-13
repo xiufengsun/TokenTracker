@@ -1,3 +1,4 @@
+import { Control, DownloadAction, GlassTextField } from "../components/GlassControls.jsx";
 import { Dialog } from "@base-ui/react/dialog";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -84,7 +85,7 @@ function useToast(open: boolean) {
 
 function ActionButton({ onClick, disabled, children, emphasis, ariaLabel }: any) {
   return (
-    <button
+    <Control material={emphasis ? "tinted" : "clear"}
       type="button"
       onClick={onClick}
       disabled={disabled}
@@ -99,7 +100,7 @@ function ActionButton({ onClick, disabled, children, emphasis, ariaLabel }: any)
       ].join(" ")}
     >
       {children}
-    </button>
+    </Control>
   );
 }
 
@@ -185,12 +186,19 @@ export function ShareModal({ open, onClose, data }: {
   }, []);
 
   const handleDownload = useCallback(async () => {
-    if (busy) return;
+    if (busy) return false;
     setBusy("download");
-    const blob = await ensureCardBlob();
-    const ok = blob && await saveImage(blob);
-    push(ok ? copy("share.toast.downloaded") : copy("share.toast.failed"), ok ? "success" : "error");
-    setBusy(null);
+    try {
+      const blob = await ensureCardBlob();
+      const ok = Boolean(blob && await saveImage(blob));
+      push(ok ? copy("share.toast.downloaded") : copy("share.toast.failed"), ok ? "success" : "error");
+      return ok;
+    } catch {
+      push(copy("share.toast.failed"), "error");
+      return false;
+    } finally {
+      setBusy(null);
+    }
   }, [busy, ensureCardBlob, saveImage, push]);
 
   const handleShareX = useCallback(async () => {
@@ -282,7 +290,7 @@ export function ShareModal({ open, onClose, data }: {
                   </div>
                   <div role="group" aria-labelledby="poster-style" className="grid grid-cols-3 gap-2">
                     {SHARE_VARIANTS.map((v) => (
-                      <button
+                      <Control tile onIntent={variant !== v.id}
                         key={v.id}
                         type="button"
                         onClick={() => setVariant(v.id)}
@@ -298,7 +306,7 @@ export function ShareModal({ open, onClose, data }: {
                         <img alt="" className="w-full h-11 rounded-md object-cover"
                              src={v.id === "stats" ? STATS_BACKGROUND : v.id === "orbit" ? ORBIT_BACKGROUND : "/neon_bg.png"} />
                         {getShareVariantLabel(v.id)}
-                      </button>
+                      </Control>
                     ))}
                   </div>
                 </div>
@@ -311,12 +319,12 @@ export function ShareModal({ open, onClose, data }: {
                   >
                     {copy("share.modal.name_label")}
                   </label>
-                  <input
+                  <GlassTextField
                     id="share-handle"
                     type="text"
                     value={handleOverride}
                     disabled={Boolean(busy)}
-                    onChange={(e) => setHandleOverride(e.target.value)}
+                    onValueChange={setHandleOverride}
                     placeholder={copy("dashboard.identity.fallback")}
                     className="w-full px-3 py-2.5 text-sm rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white placeholder:text-oai-gray-400 dark:placeholder:text-oai-gray-600 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-oai-brand transition-colors"
                   />
@@ -339,19 +347,21 @@ export function ShareModal({ open, onClose, data }: {
                     </span>
                   </ActionButton>
 
-                  <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
-                    <span className="flex items-center gap-3">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                        <polyline points="7 10 12 15 17 10" />
-                        <line x1="12" y1="15" x2="12" y2="3" />
-                      </svg>
-                      <span className="font-medium text-sm">
-                        {copy("share.modal.action.download")}
+                  <DownloadAction resetKey={variant} disabled={Boolean(busy) && busy !== "download"} onDownload={handleDownload}>
+                    <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
+                      <span className="flex items-center gap-3">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                          <polyline points="7 10 12 15 17 10" />
+                          <line x1="12" y1="15" x2="12" y2="3" />
+                        </svg>
+                        <span className="font-medium text-sm">
+                          {copy("share.modal.action.download")}
+                        </span>
                       </span>
-                    </span>
-                    <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
-                  </ActionButton>
+                      <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
+                    </ActionButton>
+                  </DownloadAction>
 
                   <ActionButton onClick={handleCopy} disabled={Boolean(busy)}>
                     <span className="flex items-center gap-3">

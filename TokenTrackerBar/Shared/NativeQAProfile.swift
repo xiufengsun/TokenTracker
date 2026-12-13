@@ -216,6 +216,9 @@ struct NativeQAProfile: Codable {
                 ["system", "light", "dark"].contains(message["theme"] as? String ?? "")
         case "setSetting":
             guard fields == ["type", "key", "value"], let key = message["key"] as? String else { return false }
+            if key == "appearance" {
+                return ["classic", "glass"].contains(message["value"] as? String ?? "")
+            }
             if key == "exchangeRate" {
                 guard let value = message["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return false }
                 let number = value.doubleValue

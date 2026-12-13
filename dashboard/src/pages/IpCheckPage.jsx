@@ -1,3 +1,4 @@
+import { Control, useCanvasControls } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { copy } from "../lib/copy";
 import { isLocalDashboardHost } from "../lib/host-mode";
@@ -170,6 +171,7 @@ const TAG_CLASSES = {
 export default function IpCheckPage() {
   const containerRef = useRef(null);
   const [maskOn, setMaskOn] = useState(false);
+  const controls = useCanvasControls();
 
   useEffect(() => {
     const root = containerRef.current;
@@ -1119,7 +1121,7 @@ export default function IpCheckPage() {
                 {copy("ipcheck.page.subtitle")}
               </p>
             </div>
-            <label className="shrink-0 inline-flex items-center gap-2.5 cursor-pointer select-none group">
+            <label className="tt-ip-mask shrink-0 inline-flex items-center gap-2.5 cursor-pointer select-none group">
               <div className="text-oai-gray-400 group-hover:text-oai-gray-600 dark:text-oai-gray-500 dark:group-hover:text-oai-gray-300 transition-colors duration-200">
                 {maskOn ? (
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4.5 w-4.5 animate-scale-up-fade">
@@ -1138,16 +1140,20 @@ export default function IpCheckPage() {
               <span className="text-xs font-medium text-oai-gray-500 group-hover:text-oai-gray-700 dark:text-oai-gray-400 dark:group-hover:text-oai-gray-200 transition-colors duration-200">
                 {copy("ipcheck.mask.toggle")}
               </span>
-              <span className="relative inline-block w-9 h-5">
-                <input
-                  type="checkbox"
-                  checked={maskOn}
-                  onChange={(e) => handleMaskToggle(e.target.checked)}
-                  className="peer sr-only"
-                />
-                <span className="absolute inset-0 rounded-full bg-oai-gray-200 dark:bg-oai-gray-800 peer-checked:bg-oai-brand-500 transition-colors duration-200" />
-                <span className="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 peer-checked:translate-x-4" />
-              </span>
+              {controls ? (
+                <controls.Switch label="" size="sm" checked={maskOn} onChange={handleMaskToggle} />
+              ) : (
+                <span className="relative inline-block w-9 h-5">
+                  <input
+                    type="checkbox"
+                    checked={maskOn}
+                    onChange={(e) => handleMaskToggle(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span className="absolute inset-0 rounded-full bg-oai-gray-200 dark:bg-oai-gray-800 peer-checked:bg-oai-brand-500 transition-colors duration-200" />
+                  <span className="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 peer-checked:translate-x-4" />
+                </span>
+              )}
             </label>
           </div>
 
@@ -1271,13 +1277,13 @@ function Card({ title, subtitle, action, children, className = "" }) {
 
 function CardAction({ label, onClick }) {
   return (
-    <button
+    <Control
       type="button"
       onClick={onClick}
       className="shrink-0 inline-flex h-7 items-center px-2.5 rounded-md text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 border border-oai-gray-200 dark:border-oai-gray-700 hover:bg-oai-gray-50 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
     >
       {label}
-    </button>
+    </Control>
   );
 }
 

@@ -1,3 +1,5 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar, ChevronRight, Copy, Info, RefreshCw, Search, X as XIcon } from "lucide-react";
 import { Input, Select } from "../ui/components";
@@ -353,7 +355,7 @@ const SessionRow = React.memo(function SessionRow({
           <dd className="mt-1 min-h-5 text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 md:mt-0"><SessionPerformance performance={session.performance} /></dd>
         </div>
       </dl>
-      <button
+      <Control onIntent
         type="button"
         onClick={handleCopy}
         disabled={!command}
@@ -362,7 +364,7 @@ const SessionRow = React.memo(function SessionRow({
         className="sessions-row-action inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-oai-gray-500 transition hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-white md:h-8 md:w-8"
       >
         <Copy className="h-4 w-4" aria-hidden />
-      </button>
+      </Control>
     </li>
   );
 });
@@ -403,7 +405,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
         <span className="mr-1 text-xs text-oai-gray-500 dark:text-oai-gray-400">
           {copy("sessions.thread.model_usage")}
         </span>
-        <button
+        <Control
           type="button"
           aria-pressed={selectedModel === "all"}
           onClick={() => onSelect("all")}
@@ -413,9 +415,9 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
             count: sessions.length,
             tokens: formatCompactNumber(totalTokens),
           })}
-        </button>
+        </Control>
         {groups.map((group) => (
-          <button
+          <Control
             key={group.model}
             type="button"
             aria-pressed={selectedModel === group.model}
@@ -427,7 +429,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
               count: group.count,
               tokens: formatCompactNumber(group.tokens),
             })}
-          </button>
+          </Control>
         ))}
       </div>
     </li>
@@ -435,6 +437,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
 }
 
 export function SessionsPage() {
+  const kit = useGlass();
   const [initialFilters] = useState(() => parseSessionFilters(window.location.search));
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -756,7 +759,7 @@ export function SessionsPage() {
               <h1 className="mb-3 text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">{copy("nav.sessions")}</h1>
               <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400 sm:text-base">{copy("sessions.page.summary")}</p>
             </div>
-            <button
+            <Control
               type="button"
               onClick={() => void load(true)}
               disabled={refreshing || isLoading}
@@ -765,7 +768,7 @@ export function SessionsPage() {
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-oai-gray-200 text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:opacity-50 dark:border-oai-gray-800 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-white"
             >
               <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} aria-hidden />
-            </button>
+            </Control>
           </div>
 
           <div className="mb-6 space-y-3">
@@ -775,7 +778,8 @@ export function SessionsPage() {
               <Input
                 type="search"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                onValueChange={setSearchQuery}
+                clearLabel={copy("sessions.action.search_clear")}
                 onKeyDown={(event) => {
                   if (event.key === "Escape" && searchQuery) { event.preventDefault(); setSearchQuery(""); }
                 }}
@@ -783,7 +787,7 @@ export function SessionsPage() {
                 placeholder={copy("sessions.search.placeholder")}
                 className="h-11 pl-10 pr-12 text-sm !bg-white dark:!bg-oai-gray-900 !border-oai-gray-200 placeholder:!text-oai-gray-500 dark:!border-oai-gray-800 dark:placeholder:!text-oai-gray-400 sm:h-9 [&::-webkit-search-cancel-button]:appearance-none"
               />
-              {searchQuery ? (
+              {!kit && searchQuery ? (
                 <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setSearchQuery("")} aria-label={copy("sessions.action.search_clear")} className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center rounded-md text-oai-gray-600 hover:bg-oai-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 sm:h-9 sm:w-9">
                   <XIcon className="h-4 w-4" aria-hidden />
                 </button>
@@ -838,11 +842,11 @@ export function SessionsPage() {
                 <span>
                   {grouped.foldedCount > 0 ? copy("sessions.thread.result_count", { roots: grouped.roots.length, subagents: grouped.foldedCount }) : copy("sessions.filter.result_count", { filtered: filtered.length, total: lifetimeSessionCount })}
                 </span>
-                {anyFilter ? <button type="button" onClick={clearFilters} className="inline-flex min-h-10 items-center rounded text-oai-gray-700 underline decoration-oai-gray-300 underline-offset-4 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:decoration-oai-gray-600 dark:hover:text-white sm:min-h-0">{copy("sessions.filter.clear")}</button> : null}
+                {anyFilter ? <Control type="button" onClick={clearFilters} className="inline-flex min-h-10 items-center rounded text-oai-gray-700 underline decoration-oai-gray-300 underline-offset-4 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:decoration-oai-gray-600 dark:hover:text-white sm:min-h-0">{copy("sessions.filter.clear")}</Control> : null}
               </div>
               <div className="flex min-w-0 items-center gap-2">
-                <Select ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
-                <Select ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
+                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
+                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
               </div>
             </div>
           ) : null}
@@ -858,13 +862,13 @@ export function SessionsPage() {
             <div className="rounded-xl border border-dashed border-red-300 py-16 text-center dark:border-red-500/40">
               <p className="text-sm font-medium text-oai-black dark:text-white">{copy("sessions.error.title")}</p>
               <p className="mt-1 text-sm text-oai-gray-500 dark:text-oai-gray-400">{error}</p>
-              <button
+              <Control
                 type="button"
                 onClick={() => void load(false)}
                 className="mt-4 inline-flex h-11 items-center rounded-md border border-oai-gray-200 px-3 text-xs font-medium text-oai-gray-700 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 dark:text-oai-gray-200 dark:hover:bg-oai-gray-800 dark:hover:text-white"
               >
                 {copy("sessions.error.retry")}
-              </button>
+              </Control>
             </div>
           ) : isLoading ? (
             <SessionsSkeleton />
@@ -946,13 +950,13 @@ export function SessionsPage() {
               </ul>
               {hasMore ? (
                 <div ref={sentinelRef} className="flex justify-center pt-6">
-                  <button
+                  <Control
                     type="button"
                     onClick={showMore}
                     className="inline-flex h-11 items-center rounded-md border border-oai-gray-200 px-3 text-xs font-medium text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 dark:hover:text-white"
                   >
                     {copy("sessions.action.load_more")}
-                  </button>
+                  </Control>
                 </div>
               ) : null}
             </>

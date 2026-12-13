@@ -25,6 +25,8 @@ import { cn } from "../lib/cn";
 import { copy } from "../lib/copy";
 import { isNativeWindowsApp } from "../lib/native-bridge.js";
 import { Button } from "../ui/components/Button.jsx";
+import { NavigationTab, NavigationTabs } from "../ui/components/GlassControls.jsx";
+import { GlassScope } from "../ui/foundation/AppearanceProvider.jsx";
 
 const SETTINGS_SECTION_IDS = {
   APPEARANCE: "appearance",
@@ -46,6 +48,7 @@ const SETTINGS_GROUP_IDS = {
 function LimitsDisplayModeControl({ prefs }) {
   return (
     <SegmentedControl
+      ariaLabel={copy("limits.settings.display_mode_label")}
       options={[
         { value: LIMIT_DISPLAY_MODES.USED, label: copy("limits.settings.display_mode_used") },
         { value: LIMIT_DISPLAY_MODES.REMAINING, label: copy("limits.settings.display_mode_remaining") },
@@ -269,43 +272,46 @@ export function SettingsPage() {
                 aria-label={copy("settings.page.title")}
                 className="flex gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:sticky md:top-6 md:flex-col md:gap-4 md:overflow-visible"
               >
-                {sectionGroups.map(({ id: groupId, label: groupLabel, sections: groupSections }) => (
-                  <div key={groupId} className="flex shrink-0 gap-1 md:block">
-                    <div className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-oai-gray-400 dark:text-oai-gray-500 md:block">
-                      {groupLabel}
-                    </div>
-                    <div className="flex gap-1 md:flex-col">
-                      {groupSections.map(({ id, label, Icon }) => {
-                        const active = activeSection === id;
-                        return (
-                          <button
-                            key={id}
-                            id={`settings-nav-${id}`}
-                            type="button"
-                            aria-current={active ? "page" : undefined}
-                            aria-controls={`settings-panel-${id}`}
-                            onClick={() => selectSection(id)}
-                            className={cn(
-                              "inline-flex min-h-10 min-w-max shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-oai-brand-500 md:w-full md:min-w-0 md:gap-2 md:px-3",
-                              active
-                                ? "bg-oai-gray-100 text-oai-black dark:bg-oai-gray-800 dark:text-white"
-                                : "text-oai-gray-500 hover:bg-oai-gray-50 hover:text-oai-gray-900 dark:text-oai-gray-400 dark:hover:bg-oai-gray-900 dark:hover:text-oai-gray-200",
-                            )}
-                          >
-                            <Icon
+                <NavigationTabs value={activeSection} label={copy("settings.page.title")} responsive>
+                  {sectionGroups.map(({ id: groupId, label: groupLabel, sections: groupSections }) => (
+                    <div key={groupId} className="flex shrink-0 gap-1 md:block">
+                      <div className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-oai-gray-400 dark:text-oai-gray-500 md:block">
+                        {groupLabel}
+                      </div>
+                      <div className="flex gap-1 md:flex-col">
+                        {groupSections.map(({ id, label, Icon }) => {
+                          const active = activeSection === id;
+                          return (
+                            <NavigationTab
+                              active={active}
+                              key={id}
+                              id={`settings-nav-${id}`}
+                              type="button"
+                              aria-current={active ? "page" : undefined}
+                              aria-controls={`settings-panel-${id}`}
+                              onClick={() => selectSection(id)}
                               className={cn(
-                                "h-4 w-4 shrink-0",
-                                active ? "text-oai-black dark:text-white" : "text-oai-gray-400 dark:text-oai-gray-500",
+                                "inline-flex min-h-10 min-w-max shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-oai-brand-500 md:w-full md:min-w-0 md:gap-2 md:px-3",
+                                active
+                                  ? "bg-oai-gray-100 text-oai-black dark:bg-oai-gray-800 dark:text-white"
+                                  : "text-oai-gray-500 hover:bg-oai-gray-50 hover:text-oai-gray-900 dark:text-oai-gray-400 dark:hover:bg-oai-gray-900 dark:hover:text-oai-gray-200",
                               )}
-                              aria-hidden
-                            />
-                            <span className="truncate">{label}</span>
-                          </button>
-                        );
-                      })}
+                            >
+                              <Icon
+                                className={cn(
+                                  "h-4 w-4 shrink-0",
+                                  active ? "text-oai-black dark:text-white" : "text-oai-gray-400 dark:text-oai-gray-500",
+                                )}
+                                aria-hidden
+                              />
+                              <span className="truncate">{label}</span>
+                            </NavigationTab>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </NavigationTabs>
               </nav>
             </aside>
 
@@ -319,7 +325,7 @@ export function SettingsPage() {
                   data-settings-panel={id}
                   hidden={activeSection !== id}
                 >
-                  {content}
+                  <GlassScope active={activeSection === id}>{content}</GlassScope>
                 </section>
               ))}
 

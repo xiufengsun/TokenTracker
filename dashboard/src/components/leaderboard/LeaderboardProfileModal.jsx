@@ -1,3 +1,4 @@
+import { Control } from "../../ui/components/GlassControls.jsx";
 import { Dialog } from "@base-ui/react/dialog";
 import { X, ArrowUpRight, Check, Link2, Code2 } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
@@ -421,7 +422,7 @@ function CopyAction({ icon: Icon, label, value }) {
     }
   };
   return (
-    <button
+    <Control
       type="button"
       onClick={onClick}
       className={cn(
@@ -433,7 +434,7 @@ function CopyAction({ icon: Icon, label, value }) {
     >
       {copied ? <Check size={13} strokeWidth={2} aria-hidden /> : <Icon size={13} strokeWidth={2} aria-hidden />}
       <span>{copied ? copy("leaderboard.profile_modal.badge.copied") : label}</span>
-    </button>
+    </Control>
   );
 }
 

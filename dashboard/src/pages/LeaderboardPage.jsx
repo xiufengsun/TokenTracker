@@ -1,3 +1,5 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { Select } from "../ui/components";
@@ -143,7 +145,7 @@ function CommunityStatsChip({ communityStats, onClick }) {
   if (communityStats.status !== "ready") return null;
 
   return (
-    <button 
+    <Control
       type="button"
       onClick={onClick}
       className="inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 whitespace-nowrap rounded-xl border border-oai-gray-200 bg-oai-gray-50/50 px-2.5 py-2 text-xs text-oai-gray-500 backdrop-blur-md transition-all duration-300 hover:border-oai-gray-400 hover:bg-oai-gray-100/40 active:scale-[0.97] dark:border-oai-gray-800 dark:bg-white/[0.02] dark:text-oai-gray-400 dark:hover:border-oai-gray-500/80 dark:hover:bg-oai-gray-900/20 sm:h-9 sm:flex-none sm:gap-2.5 sm:rounded-full sm:px-3.5 sm:py-0"
@@ -176,7 +178,7 @@ function CommunityStatsChip({ communityStats, onClick }) {
           {copy("leaderboard.community.devs_chip")}
         </span>
       </span>
-    </button>
+    </Control>
   );
 }
 
@@ -777,6 +779,7 @@ export function LeaderboardPage({
   }, [listData?.entries, mockEnabled, demoJoined]);
   const meLabel = copy("leaderboard.me_label");
   const anonLabel = copy("leaderboard.anon_label");
+  const kit = useGlass();
   const weekLabel = copy("leaderboard.period.week");
   const monthLabel = copy("leaderboard.period.month");
   const totalLabel = copy("leaderboard.period.total");
@@ -845,13 +848,13 @@ export function LeaderboardPage({
                     thClassName={cn("hidden sm:table-cell font-medium text-oai-gray-600 dark:text-oai-gray-300 whitespace-nowrap align-middle",
                       compactColumns ? "min-w-14 px-1 py-2 text-[11px]" : "px-3 py-4 text-xs")}
                   >
-                    <button type="button" className="inline-flex min-h-10 items-center justify-center hover:text-oai-black dark:hover:text-oai-white"
+                    <Control onIntent type="button" className="inline-flex min-h-10 items-center justify-center hover:text-oai-black dark:hover:text-oai-white"
                       aria-label={copy("leaderboard.tools.filter", { tool: col.label })}
                       title={copy("leaderboard.tools.filter", { tool: col.label })}
                       disabled={legacy}
                       onClick={() => handleAgentChange(col.source)}>
                       <LeaderboardProviderColumnHeader compact={compactColumns} iconSrc={col.icon} source={col.source} label={col.label} />
-                    </button>
+                    </Control>
                   </SortableColumnHeader>
                 ))}
               </SortableContext>
@@ -1057,7 +1060,7 @@ export function LeaderboardPage({
         );
       }
       return (
-        <button
+        <Control onIntent
           key={`page-${p}`}
           className={cn(
             "flex h-8 w-8 items-center justify-center rounded-md text-sm font-medium transition-colors",
@@ -1069,7 +1072,7 @@ export function LeaderboardPage({
           disabled={currentListState.loading}
         >
           {String(p)}
-        </button>
+        </Control>
       );
     });
   } else {
@@ -1120,36 +1123,57 @@ export function LeaderboardPage({
             </div>
           </div>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-oai-gray-200 p-1 dark:border-oai-gray-800 sm:h-9">
-              {["week", "month", "total"].map((p) => {
-                const isActive = period === p;
-                return (
-                  <button
-                    key={p}
-                    aria-pressed={isActive}
-                    onClick={() => handlePeriodChange(p)}
-                    disabled={currentListState.loading}
-                    className={cn(
-                      "px-3 sm:px-4 h-8 sm:h-7 text-sm font-medium rounded-full flex items-center justify-center transition-colors relative",
-                      isActive
-                        ? "text-oai-black dark:text-white"
-                        : "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-800 dark:hover:text-oai-gray-200"
-                    )}
-                  >
-                    <span className="relative z-10">
-                      {p === "week" ? weekLabel : p === "month" ? monthLabel : totalLabel}
-                    </span>
-                    {isActive && (
-                      <motion.div
-                        layoutId="leaderboard-period-active-bg"
-                        className="absolute inset-0 bg-oai-gray-200 dark:bg-oai-gray-800 rounded-full z-0"
-                        transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            {kit ? (
+              <div
+                className="flex items-center"
+                aria-busy={currentListState.loading}
+              >
+                <kit.GlassTabs
+                  aria-label={copy("usage.overview.tablist_aria")}
+                  size="sm"
+                  className="tt-glass-segments"
+                  highlightClassName="tt-glass-highlight"
+                  value={period}
+                  onValueChange={(next) => { if (!currentListState.loading) handlePeriodChange(next); }}
+                  options={[
+                    { value: "week", label: weekLabel },
+                    { value: "month", label: monthLabel },
+                    { value: "total", label: totalLabel },
+                  ]}
+                />
+              </div>
+            ) : (
+              <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-oai-gray-200 p-1 dark:border-oai-gray-800 sm:h-9">
+                {["week", "month", "total"].map((p) => {
+                  const isActive = period === p;
+                  return (
+                    <button
+                      key={p}
+                      aria-pressed={isActive}
+                      onClick={() => handlePeriodChange(p)}
+                      disabled={currentListState.loading}
+                      className={cn(
+                        "px-3 sm:px-4 h-8 sm:h-7 text-sm font-medium rounded-full flex items-center justify-center transition-colors relative",
+                        isActive
+                          ? "text-oai-black dark:text-white"
+                          : "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-800 dark:hover:text-oai-gray-200"
+                      )}
+                    >
+                      <span className="relative z-10">
+                        {p === "week" ? weekLabel : p === "month" ? monthLabel : totalLabel}
+                      </span>
+                      {isActive && (
+                        <motion.div
+                          layoutId="leaderboard-period-active-bg"
+                          className="absolute inset-0 bg-oai-gray-200 dark:bg-oai-gray-800 rounded-full z-0"
+                          transition={{ type: "spring", stiffness: 380, damping: 30 }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <CommunityStatsChip
@@ -1198,7 +1222,7 @@ export function LeaderboardPage({
               </div>
               <div className="hidden h-5 w-px bg-oai-gray-200 dark:bg-oai-gray-800 sm:block" aria-hidden="true" />
               <div className="flex w-full items-center justify-between sm:w-auto sm:justify-end gap-1.5">
-                <button
+                <Control
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canPrev && !currentListState.loading
@@ -1209,7 +1233,7 @@ export function LeaderboardPage({
                   disabled={!canPrev || currentListState.loading}
                 >
                   {copy("leaderboard.pagination.prev")}
-                </button>
+                </Control>
                 
                 <span className="text-xs font-semibold tabular-nums text-oai-gray-500 dark:text-oai-gray-455 px-2 sm:hidden">
                   {currentPage} / {totalPages == null ? "?" : Math.max(1, totalPages)}
@@ -1217,7 +1241,7 @@ export function LeaderboardPage({
 
                 <div className="hidden sm:flex items-center gap-1">{pageButtons}</div>
                 
-                <button
+                <Control
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canNext && !currentListState.loading
@@ -1228,7 +1252,7 @@ export function LeaderboardPage({
                   disabled={!canNext || currentListState.loading}
                 >
                   {copy("leaderboard.pagination.next")}
-                </button>
+                </Control>
               </div>
             </div>
           </div>

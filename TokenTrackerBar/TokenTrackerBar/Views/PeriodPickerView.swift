@@ -1,12 +1,13 @@
 import SwiftUI
 
 struct PeriodPickerView: View {
+    @AppStorage("appearance") private var appearance = "glass"
     @Binding var selection: DateHelpers.Period
     let onChange: (DateHelpers.Period) -> Void
     @State private var cursorPushedFor: DateHelpers.Period?
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: appearance == "glass" ? 2 : 10) {
             ForEach(DateHelpers.Period.allCases) { period in
                 Button {
                     onChange(period)
@@ -19,6 +20,7 @@ struct PeriodPickerView: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 4)
                         .contentShape(Rectangle())
+                        .modifier(CompactGlassControl(selected: selection == period))
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in

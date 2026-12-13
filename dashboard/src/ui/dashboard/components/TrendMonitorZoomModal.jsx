@@ -1,3 +1,4 @@
+import { Control, TabList, Tab } from "../../components/GlassControls.jsx";
 import React from "react";
 import { Popover } from "@base-ui/react/popover";
 import { X, ChevronLeft, ChevronRight, Terminal } from "lucide-react";
@@ -257,13 +258,13 @@ export function TrendMonitorZoomModal({
           type="button"
           onClick={handleClose}
           aria-label={copy("trend.zoom.close_aria")}
-          className="absolute top-4 right-4 z-50 p-2 rounded-full border border-oai-gray-200/60 dark:border-oai-gray-800/60 bg-white/50 dark:bg-oai-gray-900/50 text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-900 dark:hover:text-white hover:rotate-90 hover:scale-105 active:scale-95 transition-all duration-300"
+          className="tt-trend-close absolute top-5 right-5 md:top-6 md:right-6 z-50 inline-flex h-8 w-8 items-center justify-center rounded-full border border-oai-gray-200/60 dark:border-oai-gray-800/60 bg-white/50 dark:bg-oai-gray-900/50 text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-900 dark:hover:text-white hover:rotate-90 hover:scale-105 active:scale-95 transition-all duration-300"
         >
           <X size={16} />
         </button>
 
         {/* Left: aggregate stats — shares ActivityHeatmap's terminal-native panel language */}
-        <div className="w-full md:w-[320px] shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/50 dark:border-zinc-800/40 p-5 md:p-6 flex flex-col gap-6 overflow-y-auto backdrop-blur-md bg-zinc-50/50 dark:bg-zinc-950/50">
+        <div className="tt-trend-summary w-full md:w-[320px] shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/50 dark:border-zinc-800/40 p-5 md:p-6 flex flex-col gap-6 overflow-y-auto backdrop-blur-md bg-zinc-50/50 dark:bg-zinc-950/50">
           <div>
             <div className="flex items-center gap-1.5 select-none">
               <span className="relative flex h-1.5 w-1.5">
@@ -329,15 +330,15 @@ export function TrendMonitorZoomModal({
 
         {/* Right: controls + enlarged chart */}
         <div className="flex-1 min-w-0 flex flex-col p-5 md:p-6 overflow-y-auto">
-          <div className="flex items-center justify-between gap-3 mb-6 pr-10">
+          <div className="tt-trend-toolbar mb-6 flex shrink-0 flex-wrap items-center justify-between gap-3 md:pr-11">
             {/* Granularity tabs */}
-            <div
+            <TabList value={zoomPeriod}
               role="tablist"
               aria-label={copy("trend.zoom.gran.aria")}
-              className="flex rounded-md border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 text-[11px]"
+              className="flex shrink-0 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 text-[11px]"
             >
               {GRANULARITIES.map((g) => (
-                <button
+                <Tab
                   key={g.period}
                   type="button"
                   role="tab"
@@ -351,26 +352,26 @@ export function TrendMonitorZoomModal({
                   )}
                 >
                   {copy(g.labelKey)}
-                </button>
+                </Tab>
               ))}
-            </div>
+            </TabList>
 
             {/* Day navigation (30-min view only) */}
             {zoomPeriod === "day" ? (
-              <div className="flex items-center gap-1.5">
-                <button
+              <div className="flex shrink-0 items-center gap-2">
+                <Control
                   type="button"
                   onClick={() => canPrevDay && setSelectedDay((d) => shiftDay(d, -1))}
                   disabled={!canPrevDay}
                   aria-label={copy("trend.zoom.prev_day")}
-                  className="p-1 rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                 >
                   <ChevronLeft size={16} />
-                </button>
+                </Control>
                 <Popover.Root open={dayPickerOpen} onOpenChange={setDayPickerOpen}>
-                  <Popover.Trigger
+                  <Popover.Trigger render={<Control />}
                     aria-label={copy("trend.zoom.pick_day")}
-                    className="text-[12px] font-medium text-oai-gray-700 dark:text-oai-gray-200 tabular-nums min-w-[100px] text-center px-2 py-0.5 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
+                    className="inline-flex h-8 items-center justify-center whitespace-nowrap text-[12px] font-medium text-oai-gray-700 dark:text-oai-gray-200 tabular-nums min-w-[100px] text-center px-2 py-0.5 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
                   >
                     {selectedDay || "—"}
                   </Popover.Trigger>
@@ -390,21 +391,21 @@ export function TrendMonitorZoomModal({
                     </Popover.Positioner>
                   </Popover.Portal>
                 </Popover.Root>
-                <button
+                <Control
                   type="button"
                   onClick={() => canNextDay && setSelectedDay((d) => shiftDay(d, 1))}
                   disabled={!canNextDay}
                   aria-label={copy("trend.zoom.next_day")}
-                  className="p-1 rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                 >
                   <ChevronRight size={16} />
-                </button>
+                </Control>
               </div>
             ) : (
               <Popover.Root open={rangePickerOpen} onOpenChange={setRangePickerOpen}>
-                <Popover.Trigger
+                <Popover.Trigger render={<Control />}
                   aria-label={copy("trend.zoom.pick_range")}
-                  className="text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 tabular-nums px-2.5 py-1 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors select-none"
+                  className="inline-flex h-8 items-center justify-center whitespace-nowrap text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 tabular-nums px-2.5 py-1 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors select-none"
                 >
                   {rangeSel.from && rangeSel.to
                     ? rangeSel.from === rangeSel.to
@@ -431,7 +432,7 @@ export function TrendMonitorZoomModal({
             )}
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col">
+          <div className="tt-trend-chart flex-1 min-h-0 flex flex-col">
             {loading && (!rows || rows.length === 0) ? (
               <div className="flex-1 flex items-center justify-center">
                 <p className="text-sm text-oai-gray-400 dark:text-oai-gray-400">

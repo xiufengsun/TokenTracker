@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
@@ -242,7 +243,7 @@ export function LimitsPage() {
             </h1>
             <div className="flex items-center gap-1 sm:gap-2">
               {alerts.enabled && alerts.permissionBlocked ? <NotificationBlockedBubble /> : null}
-              <button
+              <Control
                 type="button"
                 onClick={() => void handleManualRefresh()}
                 disabled={isRefreshing}
@@ -251,9 +252,9 @@ export function LimitsPage() {
                 className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} aria-hidden />
-              </button>
+              </Control>
               <Popover.Root open={subscriptionsOpen} onOpenChange={setSubscriptionsOpen}>
-                <Popover.Trigger
+                <Popover.Trigger render={<Control />}
                   aria-label={copy("limits.page.openSubscriptions")}
                   title={copy("limits.page.openSubscriptions")}
                   className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
@@ -271,7 +272,7 @@ export function LimitsPage() {
                   </Popover.Positioner>
                 </Popover.Portal>
               </Popover.Root>
-              <button
+              <Control
                 type="button"
                 onClick={() => void alerts.setEnabled(!alerts.enabled)}
                 aria-label={alerts.enabled ? copy("limits.alert.disable") : copy("limits.alert.enable")}
@@ -283,15 +284,15 @@ export function LimitsPage() {
                 }`}
               >
                 {alerts.enabled ? <Bell className="h-4 w-4" aria-hidden /> : <BellOff className="h-4 w-4" aria-hidden />}
-              </button>
-              <Link
+              </Control>
+              <Control as={Link}
                 to="/settings?section=limits"
                 aria-label={copy("limits.page.openSettings")}
                 title={copy("limits.page.openSettings")}
                 className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
               >
                 <SettingsIcon className="h-4 w-4" aria-hidden />
-              </Link>
+              </Control>
             </div>
             <p className="col-span-2 hidden sm:block sm:text-base text-oai-gray-500 dark:text-oai-gray-400">
               {copy("limits.page.subtitle")}

@@ -1,3 +1,5 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { FileArchive, Link2, Loader2, MonitorUp, Trash2, Upload, X, Zap } from "lucide-react";
@@ -75,7 +77,7 @@ function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled
   const name = character.nameKey ? copy(character.nameKey) : character.displayName;
   return (
     <div className="group relative">
-      <button
+      <Control tile onIntent={!selected}
         type="button"
         onClick={onSelect}
         aria-pressed={selected}
@@ -99,9 +101,9 @@ function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled
             {selected ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-oai-brand-500" aria-hidden /> : null}
           </div>
         </div>
-      </button>
+      </Control>
       {onRemove ? (
-        <button
+        <Control
           type="button"
           disabled={removeDisabled}
           onClick={onRemove}
@@ -112,7 +114,7 @@ function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled
           )}
         >
           <Trash2 className="h-3 w-3" aria-hidden />
-        </button>
+        </Control>
       ) : null}
     </div>
   );
@@ -242,7 +244,7 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
       <div className="relative border-t border-oai-gray-200/70 bg-white/85 px-3 py-2 dark:border-oai-gray-800 dark:bg-oai-gray-950/85">
         <div className="grid grid-cols-3 gap-1" aria-label={copy("pet.preview.states")}>
           {PREVIEW_STATES.map((previewState) => (
-            <button
+            <Control tile onIntent={state !== previewState.id}
               key={previewState.id}
               type="button"
               onClick={() => onStateChange(previewState.id)}
@@ -262,7 +264,7 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
                 )}
                 aria-hidden
               />
-            </button>
+            </Control>
           ))}
         </div>
       </div>
@@ -337,7 +339,7 @@ function CodexImportModal({ pets: importable, busy, error, onImport, onClose }) 
           >
             {copy("pet.codex.select_all")}
           </button>
-          <button
+          <Control material="tinted"
             type="button"
             disabled={busy || picked.size === 0}
             onClick={() => onImport([...picked])}
@@ -345,7 +347,7 @@ function CodexImportModal({ pets: importable, busy, error, onImport, onClose }) 
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
             {picked.size > 0 ? `${copy("pet.codex.import")} · ${picked.size}` : copy("pet.codex.import")}
-          </button>
+          </Control>
         </div>
           </Dialog.Popup>
         </Dialog.Viewport>
@@ -355,6 +357,7 @@ function CodexImportModal({ pets: importable, busy, error, onImport, onClose }) 
 }
 
 export function PetPage() {
+  const kit = useGlass();
   const { available, settings, setSetting } = usePetSettings();
   const { pets, loading: catalogLoading, available: catalogAvailable, refresh } = usePetCatalog();
   const [importUrl, setImportUrl] = useState("");
@@ -539,27 +542,28 @@ export function PetPage() {
                       }}
                     >
                       <label className="relative flex min-w-0 flex-1 items-center">
-                        <Link2 className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-oai-gray-400" aria-hidden />
-                        <input
+                        {!kit && <Link2 className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-oai-gray-400" aria-hidden />}
+                        <GlassTextField
                           value={importUrl}
-                          onChange={(event) => setImportUrl(event.target.value)}
+                          start={<Link2 aria-hidden />}
+                          onValueChange={(value) => setImportUrl(value)}
                           aria-label={copy("pet.import.url_label")}
                           placeholder="codex-pets.net/#/pets/…"
                           className="h-9 w-full rounded-lg border border-oai-gray-200 bg-white pl-9 pr-3 text-xs outline-none focus:border-oai-brand-500 dark:border-oai-gray-700 dark:bg-oai-gray-950"
                         />
                       </label>
-                      <button
+                      <Control material="tinted"
                         type="submit"
                         disabled={importBusy || !importUrl.trim()}
                         className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-oai-black px-3.5 text-xs font-semibold text-white transition-colors disabled:bg-oai-gray-200 disabled:text-oai-gray-400 dark:bg-white dark:text-black dark:disabled:bg-oai-gray-800 dark:disabled:text-oai-gray-500"
                       >
                         {importBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
                         {copy("pet.import.add")}
-                      </button>
+                      </Control>
                     </form>
                     <div className={cn("mt-2 grid gap-2", hasCodexImportable ? "grid-cols-2" : "grid-cols-1")}>
                       {hasCodexImportable ? (
-                        <button
+                        <Control
                           type="button"
                           disabled={importBusy || codexBusy}
                           onClick={() => { setCodexError(""); setCodexModalOpen(true); }}
@@ -570,7 +574,7 @@ export function PetPage() {
                         >
                           <ProviderIcon provider="codex" size={14} className="fill-current" />
                           {copy("pet.codex.browse")}
-                        </button>
+                        </Control>
                       ) : null}
                       <label
                         onDragOver={(event) => event.preventDefault()}

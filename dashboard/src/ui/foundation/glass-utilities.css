@@ -1,0 +1,8 @@
+/* Only the kit needs Tailwind 4. Omit preflight. The app's own utilities
+   and typography retain their original precedence in both appearances. */
+@import "tailwindcss/theme.css" layer(tt-kit-theme);
+@source "../../../vendor/components/liquid-glass";
+@custom-variant dark (&:where(.dark, .dark *));
+@layer tt-kit {
+  @tailwind utilities source(none);
+}

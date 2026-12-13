@@ -1327,6 +1327,12 @@ export default defineConfig(({ mode, command }) => {
   }
 
   return {
+    resolve: {
+      alias: {
+        "@/components/liquid-glass": path.join(ROOT_DIR, "vendor/components/liquid-glass"),
+        "@": path.join(ROOT_DIR, "src"),
+      },
+    },
     plugins: [
       copyRegistryPlugin(),
       {

@@ -1,3 +1,6 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Select as FilterSelect } from "../ui/components/Select.jsx";
+import { CheckOption, Control } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Select } from "@base-ui/react/select";
@@ -149,7 +152,7 @@ function AgentDot({ target, state, busy, disabled, disabledLabel, onToggle }) {
       : copy("skills.dot.off_aria", { agent: target.label });
   const label = disabled && disabledLabel ? `${stateLabel} — ${disabledLabel}` : stateLabel;
   return (
-    <button
+    <Control onIntent
       type="button"
       title={label}
       aria-label={label}
@@ -182,7 +185,7 @@ function AgentDot({ target, state, busy, disabled, disabledLabel, onToggle }) {
           aria-hidden
         />
       ) : null}
-    </button>
+    </Control>
   );
 }
 
@@ -254,15 +257,14 @@ function SkillRow({ skill, targets, selected, onSelect, selectable, checked, onT
           title+description block. Description sits below, indented under the name. */}
       <div className="flex items-center gap-3">
         {selectable ? (
-          <label className="flex shrink-0 items-center" onClick={(event) => event.stopPropagation()}>
-            <input
-              type="checkbox"
+          <CheckOption
+              label={copy("skills.select.row_aria", { name: skill.name || skill.directory })}
               checked={checked}
-              onChange={(event) => onToggleSelect?.(skill, event.target.checked)}
-              aria-label={copy("skills.select.row_aria", { name: skill.name || skill.directory })}
-              className="h-4 w-4 rounded border-oai-gray-300 text-oai-black focus:ring-oai-gray-400 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-white"
+              onChange={(next) => onToggleSelect?.(skill, next)}
+              onClick={(event) => event.stopPropagation()}
+              className="flex shrink-0 items-center"
+              inputClassName="h-4 w-4 rounded border-oai-gray-300 text-oai-black focus:ring-oai-gray-400 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-white"
             />
-          </label>
         ) : null}
         <h2
           className="min-w-0 flex-1 truncate text-sm font-semibold text-oai-black dark:text-white"
@@ -337,65 +339,80 @@ function FilterToolbar({
   onSearchQuery,
   searchPlaceholder,
 }) {
+  const kit = useGlass();
   return (
     <div className="mb-2 flex flex-wrap items-center gap-2 pt-1 text-xs text-oai-gray-600 dark:text-oai-gray-300">
-      <Select.Root value={agentFilter} onValueChange={onAgentFilter}>
-        <Select.Trigger
-          aria-label={copy("skills.filter.agent_label")}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-oai-gray-200 bg-oai-white px-2.5 text-xs font-medium text-oai-gray-700 transition hover:border-oai-gray-300 focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 data-[popup-open]:border-oai-gray-300 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:text-oai-gray-200 dark:hover:border-oai-gray-700"
-        >
-          <span className="text-oai-gray-500 dark:text-oai-gray-400">
-            {copy("skills.filter.agent_label")}:
-          </span>
-          <Select.Value>
-            {(value) =>
-              value === "all"
-                ? copy("skills.filter.agent_all")
-                : agentOptions.find((t) => t.id === value)?.label || value
-            }
-          </Select.Value>
-          <Select.Icon className="text-oai-gray-400">
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-          </Select.Icon>
-        </Select.Trigger>
-        <Select.Portal>
-          <Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[60]">
-            <Select.Popup className="min-w-[var(--anchor-width)] overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] outline-none dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]">
-              <Select.Item
-                value="all"
-                className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
-              >
-                <Select.ItemText>{copy("skills.filter.agent_all")}</Select.ItemText>
-                <Select.ItemIndicator>
-                  <Check className="h-3.5 w-3.5" aria-hidden />
-                </Select.ItemIndicator>
-              </Select.Item>
-              {agentOptions.map((target) => (
+      {kit ? (
+        <FilterSelect
+          ariaLabel={copy("skills.filter.agent_label")}
+          value={agentFilter}
+          onValueChange={onAgentFilter}
+          compactWidth="!w-40"
+          options={[
+            { value: "all", label: copy("skills.filter.agent_all") },
+            ...agentOptions.map(({ id, label }) => ({ value: id, label })),
+          ]}
+        />
+      ) : (
+        <Select.Root value={agentFilter} onValueChange={onAgentFilter}>
+          <Select.Trigger
+            aria-label={copy("skills.filter.agent_label")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-oai-gray-200 bg-oai-white px-2.5 text-xs font-medium text-oai-gray-700 transition hover:border-oai-gray-300 focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 data-[popup-open]:border-oai-gray-300 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:text-oai-gray-200 dark:hover:border-oai-gray-700"
+          >
+            <span className="text-oai-gray-500 dark:text-oai-gray-400">
+              {copy("skills.filter.agent_label")}:
+            </span>
+            <Select.Value>
+              {(value) =>
+                value === "all"
+                  ? copy("skills.filter.agent_all")
+                  : agentOptions.find((t) => t.id === value)?.label || value
+              }
+            </Select.Value>
+            <Select.Icon className="text-oai-gray-400">
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+            </Select.Icon>
+          </Select.Trigger>
+          <Select.Portal>
+            <Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[60]">
+              <Select.Popup className="min-w-[var(--anchor-width)] overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] outline-none dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]">
                 <Select.Item
-                  key={target.id}
-                  value={target.id}
+                  value="all"
                   className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
                 >
-                  <div className="flex items-center gap-2">
-                    <ProviderIcon provider={target.id} size={14} />
-                    <Select.ItemText>{target.label}</Select.ItemText>
-                  </div>
+                  <Select.ItemText>{copy("skills.filter.agent_all")}</Select.ItemText>
                   <Select.ItemIndicator>
                     <Check className="h-3.5 w-3.5" aria-hidden />
                   </Select.ItemIndicator>
                 </Select.Item>
-              ))}
-            </Select.Popup>
-          </Select.Positioner>
-        </Select.Portal>
-      </Select.Root>
+                {agentOptions.map((target) => (
+                  <Select.Item
+                    key={target.id}
+                    value={target.id}
+                    className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ProviderIcon provider={target.id} size={14} />
+                      <Select.ItemText>{target.label}</Select.ItemText>
+                    </div>
+                    <Select.ItemIndicator>
+                      <Check className="h-3.5 w-3.5" aria-hidden />
+                    </Select.ItemIndicator>
+                  </Select.Item>
+                ))}
+              </Select.Popup>
+            </Select.Positioner>
+          </Select.Portal>
+        </Select.Root>
+      )}
 
       <div className="relative w-56 max-w-full">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />
+        {!kit && <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />}
         <Input
           type="search"
           value={searchQuery}
-          onChange={(event) => onSearchQuery(event.target.value)}
+          onValueChange={onSearchQuery}
+          clearLabel={copy("skills.action.search_clear")}
           onKeyDown={(event) => {
             if (event.key === "Escape" && searchQuery) {
               event.preventDefault();
@@ -406,20 +423,22 @@ function FilterToolbar({
           placeholder={searchPlaceholder}
           className="h-8 pl-9 pr-8 !border-oai-gray-200 dark:!border-oai-gray-800 focus:!border-oai-gray-400 focus:!ring-oai-gray-400/20 dark:focus:!border-oai-gray-500 dark:focus:!ring-oai-gray-500/20 [&::-webkit-search-cancel-button]:appearance-none"
         />
-        <button
-          type="button"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onSearchQuery("")}
-          aria-label={copy("skills.action.search_clear")}
-          aria-hidden={!searchQuery}
-          tabIndex={searchQuery ? 0 : -1}
-          className={cn(
-            "absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-oai-gray-400 transition duration-150 ease-out before:absolute before:-inset-1.5 before:content-[''] hover:bg-oai-gray-100 hover:text-oai-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-gray-400/40 motion-reduce:transition-none dark:hover:bg-oai-gray-800 dark:hover:text-oai-gray-200",
-            searchQuery ? "scale-100 opacity-100" : "pointer-events-none scale-90 opacity-0",
-          )}
-        >
-          <XIcon className="h-3.5 w-3.5" aria-hidden />
-        </button>
+        {!kit && (
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSearchQuery("")}
+            aria-label={copy("skills.action.search_clear")}
+            aria-hidden={!searchQuery}
+            tabIndex={searchQuery ? 0 : -1}
+            className={cn(
+              "absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-oai-gray-400 transition duration-150 ease-out before:absolute before:-inset-1.5 before:content-[''] hover:bg-oai-gray-100 hover:text-oai-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-gray-400/40 motion-reduce:transition-none dark:hover:bg-oai-gray-800 dark:hover:text-oai-gray-200",
+              searchQuery ? "scale-100 opacity-100" : "pointer-events-none scale-90 opacity-0",
+            )}
+          >
+            <XIcon className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        )}
       </div>
 
       <span
@@ -431,14 +450,14 @@ function FilterToolbar({
       </span>
 
       {anyFilter ? (
-        <button
+        <Control
           type="button"
           onClick={onClearFilters}
           className="shrink-0 inline-flex h-7 items-center gap-1 rounded-full bg-oai-gray-100 px-2.5 text-[11px] font-medium text-oai-gray-700 transition hover:bg-oai-gray-200 focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 dark:bg-oai-gray-800/70 dark:text-oai-gray-200 dark:hover:bg-oai-gray-700"
         >
           <XIcon className="h-3 w-3" aria-hidden />
           {copy("skills.filter.clear")}
-        </button>
+        </Control>
       ) : null}
     </div>
   );
@@ -459,7 +478,7 @@ function BatchToolbar({ count, targets, busy, onBulkSync, onBulkRemove, onClear 
       </span>
       <div className="ml-auto flex items-center gap-2">
         <Popover.Root>
-          <Popover.Trigger
+          <Popover.Trigger render={<Control />}
             disabled={busy}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-oai-gray-200 bg-oai-white px-2.5 text-xs font-medium text-oai-gray-700 transition hover:border-oai-gray-300 focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 disabled:opacity-60 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:text-oai-gray-200"
           >
@@ -492,14 +511,14 @@ function BatchToolbar({ count, targets, busy, onBulkSync, onBulkRemove, onClear 
           <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden />
           {copy("skills.select.bulk_remove")}
         </Button>
-        <button
+        <Control
           type="button"
           onClick={onClear}
           className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-oai-gray-500 transition hover:text-oai-black focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 dark:text-oai-gray-400 dark:hover:text-white"
         >
           <XIcon className="h-3 w-3" aria-hidden />
           {copy("skills.select.clear")}
-        </button>
+        </Control>
       </div>
     </div>
   );
@@ -721,19 +740,17 @@ const BrowseCard = React.memo(function BrowseCard({ skill, installed, installing
                       {allTargets.map((target) => {
                         const checked = selectedTargets.includes(target.id);
                         return (
-                          <label
-                            key={target.id}
-                            className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-oai-black hover:bg-oai-gray-100 dark:text-white dark:hover:bg-oai-gray-800"
-                          >
-                            <input
-                              type="checkbox"
-                              className="h-4 w-4 shrink-0 rounded border-oai-gray-300 text-oai-black focus:ring-oai-gray-400 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-white"
+                          <CheckOption
+                              key={target.id}
+                              label={target.label}
+                              className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-oai-black hover:bg-oai-gray-100 dark:text-white dark:hover:bg-oai-gray-800"
+                              inputClassName="h-4 w-4 shrink-0 rounded border-oai-gray-300 text-oai-black focus:ring-oai-gray-400 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-white"
                               checked={checked}
                               onChange={() => toggleTarget(target.id)}
-                            />
+                            >
                             <ProviderIcon provider={target.id} size={16} />
                             <span className="flex-1 text-left">{target.label}</span>
-                          </label>
+                          </CheckOption>
                         );
                       })}
                     </Popover.Popup>
@@ -768,7 +785,7 @@ function RepoManager({ repos, repoInput, onRepoInput, busyKey, onAdd, onRemove }
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Input
           value={repoInput}
-          onChange={(event) => onRepoInput(event.target.value)}
+          onValueChange={onRepoInput}
           placeholder={copy("skills.repo.placeholder")}
           className="min-w-0 flex-1"
         />
@@ -831,6 +848,7 @@ function readTabFromUrl() {
 }
 
 export function SkillsPage() {
+  const kit = useGlass();
   const auth = useInsforgeAuth() || {};
   const signedIn = Boolean(auth.signedIn);
   const getAccessToken = auth.getAccessToken;
@@ -1588,14 +1606,14 @@ export function SkillsPage() {
             {copy("skills.filter.result_count_browse", { count: browseItems.length })}
           </span>
           {browseAnyFilter ? (
-            <button
+            <Control
               type="button"
               onClick={handleClearBrowseFilters}
               className="ml-auto inline-flex h-7 items-center gap-1 rounded-full bg-oai-gray-100 px-2.5 text-[11px] font-medium text-oai-gray-700 transition hover:bg-oai-gray-200 focus:outline-none focus:ring-2 focus:ring-oai-gray-400/30 dark:bg-oai-gray-800/70 dark:text-oai-gray-200 dark:hover:bg-oai-gray-700"
             >
               <XIcon className="h-3 w-3" aria-hidden />
               {copy("skills.filter.clear")}
-            </button>
+            </Control>
           ) : null}
         </div>
       ) : null;
@@ -1709,27 +1727,42 @@ export function SkillsPage() {
             </Button>
           </div>
 
-          <div className="mb-5 flex gap-6 border-b border-oai-gray-200 dark:border-oai-gray-800">
-            {[
-              ["my", copy("skills.tab.my")],
-              ["browse", copy("skills.tab.browse")],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={tab === value}
-                onClick={() => setTab(value)}
-                className={cn(
-                  "-mb-px border-b-2 pb-2 text-sm font-medium transition-colors",
-                  tab === value
-                    ? "border-oai-black text-oai-black dark:border-white dark:text-white"
-                    : "border-transparent text-oai-gray-500 hover:text-oai-black dark:text-oai-gray-400 dark:hover:text-white",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {kit ? (
+            <kit.GlassTabs
+              size="sm"
+              aria-label={copy("nav.skills")}
+              value={tab}
+              onValueChange={setTab}
+              className="tt-glass-segments mb-5"
+              highlightClassName="tt-glass-highlight"
+              options={[
+                { value: "my", label: copy("skills.tab.my") },
+                { value: "browse", label: copy("skills.tab.browse") },
+              ]}
+            />
+          ) : (
+            <div className="mb-5 flex gap-6 border-b border-oai-gray-200 dark:border-oai-gray-800">
+              {[
+                ["my", copy("skills.tab.my")],
+                ["browse", copy("skills.tab.browse")],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={tab === value}
+                  onClick={() => setTab(value)}
+                  className={cn(
+                    "-mb-px border-b-2 pb-2 text-sm font-medium transition-colors",
+                    tab === value
+                      ? "border-oai-black text-oai-black dark:border-white dark:text-white"
+                      : "border-transparent text-oai-gray-500 hover:text-oai-black dark:text-oai-gray-400 dark:hover:text-white",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {error ? (
             <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
@@ -1755,56 +1788,70 @@ export function SkillsPage() {
                 }}
               />
               {source !== SOURCE_SKILLSSH && source !== SOURCE_POPULAR ? (
-                <Select.Root value={source} onValueChange={setSource}>
-                  <Select.Trigger
-                    aria-label={copy("skills.source.label")}
-                    className="inline-flex h-8 w-44 shrink-0 items-center justify-between gap-2 rounded-md border border-oai-gray-200 bg-oai-white px-2.5 text-xs text-oai-black focus:outline-none data-[popup-open]:border-oai-gray-300 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:text-white dark:data-[popup-open]:border-oai-gray-700"
-                  >
-                    <Select.Value>
-                      {(value) => (value === SOURCE_ALL ? copy("skills.source.all") : value)}
-                    </Select.Value>
-                    <Select.Icon className="text-oai-gray-400">
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-                    </Select.Icon>
-                  </Select.Trigger>
-                  <Select.Portal>
-                    <Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[60]">
-                      <Select.Popup className="min-w-[var(--anchor-width)] overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] outline-none transition-[opacity,transform] duration-150 ease-out data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]">
-                        <Select.Item
-                          value={SOURCE_ALL}
-                          className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
-                        >
-                          <Select.ItemText>{copy("skills.source.all")}</Select.ItemText>
-                          <Select.ItemIndicator>
-                            <Check className="h-3.5 w-3.5" aria-hidden />
-                          </Select.ItemIndicator>
-                        </Select.Item>
-                        {repos.map((repo) => {
-                          const value = `${repo.owner}/${repo.name}`;
-                          return (
-                            <Select.Item
-                              key={value}
-                              value={value}
-                              className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
-                            >
-                              <Select.ItemText>{value}</Select.ItemText>
-                              <Select.ItemIndicator>
-                                <Check className="h-3.5 w-3.5" aria-hidden />
-                              </Select.ItemIndicator>
-                            </Select.Item>
-                          );
-                        })}
-                      </Select.Popup>
-                    </Select.Positioner>
-                  </Select.Portal>
-                </Select.Root>
+                kit ? (
+                  <FilterSelect
+                    value={source}
+                    onValueChange={setSource}
+                    ariaLabel={copy("skills.source.label")}
+                    compactWidth="!w-44"
+                    options={[
+                      { value: SOURCE_ALL, label: copy("skills.source.all") },
+                      ...repos.map(({ owner, name }) => ({ value: owner + "/" + name, label: owner + "/" + name })),
+                    ]}
+                  />
+                ) : (
+                  <Select.Root value={source} onValueChange={setSource}>
+                    <Select.Trigger
+                      aria-label={copy("skills.source.label")}
+                      className="inline-flex h-8 w-44 shrink-0 items-center justify-between gap-2 rounded-md border border-oai-gray-200 bg-oai-white px-2.5 text-xs text-oai-black focus:outline-none data-[popup-open]:border-oai-gray-300 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:text-white dark:data-[popup-open]:border-oai-gray-700"
+                    >
+                      <Select.Value>
+                        {(value) => (value === SOURCE_ALL ? copy("skills.source.all") : value)}
+                      </Select.Value>
+                      <Select.Icon className="text-oai-gray-400">
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                      </Select.Icon>
+                    </Select.Trigger>
+                    <Select.Portal>
+                      <Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[60]">
+                        <Select.Popup className="min-w-[var(--anchor-width)] overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] outline-none transition-[opacity,transform] duration-150 ease-out data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]">
+                          <Select.Item
+                            value={SOURCE_ALL}
+                            className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
+                          >
+                            <Select.ItemText>{copy("skills.source.all")}</Select.ItemText>
+                            <Select.ItemIndicator>
+                              <Check className="h-3.5 w-3.5" aria-hidden />
+                            </Select.ItemIndicator>
+                          </Select.Item>
+                          {repos.map((repo) => {
+                            const value = `${repo.owner}/${repo.name}`;
+                            return (
+                              <Select.Item
+                                key={value}
+                                value={value}
+                                className="flex cursor-default select-none items-center justify-between gap-2 rounded px-3 py-1.5 text-sm text-oai-black outline-none data-[highlighted]:bg-oai-gray-100 dark:text-white dark:data-[highlighted]:bg-oai-gray-800"
+                              >
+                                <Select.ItemText>{value}</Select.ItemText>
+                                <Select.ItemIndicator>
+                                  <Check className="h-3.5 w-3.5" aria-hidden />
+                                </Select.ItemIndicator>
+                              </Select.Item>
+                            );
+                          })}
+                        </Select.Popup>
+                      </Select.Positioner>
+                    </Select.Portal>
+                  </Select.Root>
+                )
               ) : null}
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />
+              <div className="tt-skills-search relative min-w-0 flex-1">
+                {!kit && <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />}
                 <Input
                   type="search"
                   value={query}
-                  onChange={(event) => setQuery(event.target.value)}
+                  onValueChange={setQuery}
+                  clearLabel={copy("skills.action.search_clear")}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && source === SOURCE_SKILLSSH) handleSearch();
                   }}

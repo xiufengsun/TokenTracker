@@ -281,7 +281,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
               value={form.plan}
               maxLength={120}
               placeholder={copy("subscriptions.form.plan_placeholder")}
-              onChange={(event) => setForm({ ...form, plan: event.target.value })}
+              onValueChange={(value) => setForm({ ...form, plan: value })}
             />
           </div>
           <div className="flex flex-col sm:col-span-1">

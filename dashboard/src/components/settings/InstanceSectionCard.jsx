@@ -1,3 +1,4 @@
+import { GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { BookOpen, Loader2, Server } from "lucide-react";
 import { copy, getCopyLocale } from "../../lib/copy";
@@ -236,15 +237,15 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
             <span className="text-sm text-oai-gray-900 dark:text-oai-gray-200">
               {copy("settings.instance.field.url")}
             </span>
-            <input
+            <GlassTextField
               type="url"
               value={baseUrl}
-              onChange={(event) => {
-                setBaseUrl(event.target.value);
+              onValueChange={(value) => {
+                setBaseUrl(value);
                 // An edited address invalidates any earlier probe result, and
                 // in-flight completions compare against this ref, not the
                 // stale closure value.
-                currentTargetRef.current = normalizeBaseUrlInput(event.target.value) || config.officialUrl;
+                currentTargetRef.current = normalizeBaseUrlInput(value) || config.officialUrl;
                 setTestResult(null);
               }}
               placeholder={config.officialUrl}
@@ -257,10 +258,10 @@ export function InstanceSectionCard({ signedIn = false } = {}) {
             <span className="text-sm text-oai-gray-900 dark:text-oai-gray-200">
               {copy("settings.instance.field.anonKey")}
             </span>
-            <input
+            <GlassTextField
               type="text"
               value={anonKey}
-              onChange={(event) => setAnonKey(event.target.value)}
+              onValueChange={(value) => setAnonKey(value)}
               placeholder={copy("settings.instance.field.anonKeyPlaceholder")}
               spellCheck={false}
               autoComplete="off"

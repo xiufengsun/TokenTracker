@@ -1,3 +1,4 @@
+import { useCanvasControls } from "../ui/components/GlassControls.jsx";
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { CloudElectricLogo } from "../components/cloud/CloudElectricLogo.jsx";
 import { ArrowRight, Check, ChevronDown, Cloud, Monitor, Server, ShieldCheck } from "lucide-react";
@@ -56,6 +57,7 @@ export function CloudPage() {
 }
 
 export function CloudPlanView({ catalogState, accountState, initialSelection, selection, restoreFocus = false }) {
+  const controls = useCanvasControls();
   const pageRef = useRef(null);
   const proActionsRef = useRef(null);
   const restoredFocus = useRef(false);
@@ -175,7 +177,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
               <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h2 className="flex items-center gap-2.5 text-lg font-semibold"><Cloud size={19} className="text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />{copy("cloud.plan.title")}</h2>
                 <div role="group" aria-label={copy("cloud.selector.term")} className="tt-pro-period-control shrink-0">
-                  <SegmentedControl options={[
+                  <SegmentedControl ariaLabel={copy("cloud.selector.term")} options={[
                     { value: 1, label: copy("cloud.term.monthly") }, { value: 12, label: copy("cloud.term.yearly") },
                   ]} value={term} onChange={setTerm} />
                 </div>
@@ -227,14 +229,31 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
                 </p>
               ) : null}
               {!offersTrial && !extendsCurrentTerm && !managesCurrentPlan ? <div className="flex items-center justify-between gap-3">
-                <label htmlFor="pro-renewal-toggle" className="cursor-pointer text-sm font-medium">{copy("cloud.billing_mode.recurring")}<span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span></label>
-                <button id="pro-renewal-toggle" type="button" role="switch" aria-checked={billingMode === "recurring"} aria-label={copy("cloud.billing_mode.recurring")}
-                  onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md">
-                  <span aria-hidden className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${billingMode === "recurring" ? "bg-oai-gray-900 dark:bg-oai-gray-100" : "bg-oai-gray-300 dark:bg-oai-gray-700"}`}>
-                    <span className={`h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${billingMode === "recurring" ? "translate-x-[19px] bg-white dark:bg-oai-gray-900" : "translate-x-[3px] bg-white"}`} />
-                  </span>
-                </button>
+                {controls ? (
+                  <>
+                    <button type="button" className="text-left text-sm font-medium"
+                      onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}>
+                      {copy("cloud.billing_mode.recurring")}
+                      <span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span>
+                    </button>
+                    <span className="tt-glass-switch inline-flex min-h-11 items-center">
+                      <controls.Switch size="sm" label={copy("cloud.billing_mode.recurring")}
+                        checked={billingMode === "recurring"}
+                        onChange={(next) => setBillingMode(next ? "recurring" : "fixed")} />
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor="pro-renewal-toggle" className="cursor-pointer text-sm font-medium">{copy("cloud.billing_mode.recurring")}<span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span></label>
+                    <button id="pro-renewal-toggle" type="button" role="switch" aria-checked={billingMode === "recurring"} aria-label={copy("cloud.billing_mode.recurring")}
+                      onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md">
+                      <span aria-hidden className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${billingMode === "recurring" ? "bg-oai-gray-900 dark:bg-oai-gray-100" : "bg-oai-gray-300 dark:bg-oai-gray-700"}`}>
+                        <span className={`h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${billingMode === "recurring" ? "translate-x-[19px] bg-white dark:bg-oai-gray-900" : "translate-x-[3px] bg-white"}`} />
+                      </span>
+                    </button>
+                  </>
+                )}
               </div> : null}
             </div>
             <div ref={proActionsRef}>

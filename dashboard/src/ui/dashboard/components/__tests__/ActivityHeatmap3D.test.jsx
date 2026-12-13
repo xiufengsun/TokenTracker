@@ -8,8 +8,8 @@
  *     near cubes overlap distant cubes correctly
  *   - dark vs light palette swap honors the isDark prop
  */
-import { describe, test, expect } from "vitest";
-import { render } from "@testing-library/react";
+import { describe, test, expect, vi } from "vitest";
+import { fireEvent, render } from "@testing-library/react";
 import { ActivityHeatmap3D } from "../ActivityHeatmap3D";
 
 const sampleWeeks = [
@@ -68,5 +68,47 @@ describe("ActivityHeatmap3D", () => {
     const lightTop = lightSvg.querySelectorAll("svg path")[2].getAttribute("fill");
     const darkTop = darkSvg.querySelectorAll("svg path")[2].getAttribute("fill");
     expect(lightTop).not.toBe(darkTop);
+  });
+});
+
+describe("interactive heatmap", () => {
+  test("uses the existing SVG when canvas paths are unavailable", () => {
+    vi.stubGlobal("Path2D", undefined);
+    try {
+      const { container } = render(<ActivityHeatmap3D weeks={sampleWeeks} interactive />);
+      expect(container.querySelector('svg[role="img"]')).not.toBeNull();
+      expect(container.querySelector("canvas")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("draws on one canvas and keeps the frontmost cell's tooltip", () => {
+    const ctx = {
+      clearRect: vi.fn(), resetTransform: vi.fn(), setTransform: vi.fn(),
+      setLineDash: vi.fn(), fill: vi.fn(), stroke: vi.fn(), isPointInPath: () => true,
+    };
+    vi.stubGlobal("Path2D", class {});
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    const cells = [[{ day: "2026-01-01", level: 4, value: 100 }]];
+    try {
+      const { container, unmount } = render(<ActivityHeatmap3D weeks={cells} interactive />);
+      const canvas = container.querySelector('canvas[role="img"]');
+      expect(canvas).not.toBeNull();
+      expect(container.querySelectorAll("svg path")).toHaveLength(0);
+      expect(ctx.fill).toHaveBeenCalled();
+      fireEvent.mouseMove(canvas, { clientX: 250, clientY: 150 });
+      expect(container.textContent).toContain(cells[0][0].day);
+      fireEvent.mouseDown(canvas, { clientX: 250, clientY: 150 });
+      expect(container.textContent).not.toContain(cells[0][0].day);
+      unmount();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
   });
 });

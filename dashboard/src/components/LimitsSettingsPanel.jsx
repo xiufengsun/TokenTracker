@@ -114,6 +114,7 @@ export function LimitsSettingsPanel({ prefs }) {
       hint={copy("limits.settings.enabled_count", { enabled: enabledCount, total: order.length })}
       control={
         <SegmentedControl
+          ariaLabel={copy("limits.settings.bulk_visibility")}
           options={[
             { value: "enabled", label: copy("limits.settings.enable_all") },
             { value: "disabled", label: copy("limits.settings.disable_all") },

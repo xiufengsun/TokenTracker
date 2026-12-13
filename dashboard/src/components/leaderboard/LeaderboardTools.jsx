@@ -1,3 +1,5 @@
+import { useGlass } from "../../ui/foundation/AppearanceProvider.jsx";
+import { CheckOption, Control, GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { ChevronDown, Columns3, Search, X } from "lucide-react";
@@ -15,6 +17,23 @@ const iconAction = cn(hover, "grid size-10 place-items-center rounded-lg sm:size
 const checkbox = "size-4 shrink-0 accent-oai-black dark:accent-oai-white";
 
 function ToolMetric({ metric, onMetric }) {
+  const kit = useGlass();
+  if (kit) {
+    return (
+      <kit.GlassTabs
+        size="sm"
+        aria-label={copy("leaderboard.tools.title")}
+        value={metric}
+        onValueChange={onMetric}
+        className="tt-glass-segments"
+        highlightClassName="tt-glass-highlight"
+        options={[
+          { value: "tokens", label: copy("leaderboard.tools.tokens") },
+          { value: "users", label: copy("leaderboard.tools.users") },
+        ]}
+      />
+    );
+  }
   return (
     <div className="inline-flex rounded-lg bg-oai-gray-100 p-0.5 dark:bg-oai-gray-900">
       {["tokens", "users"].map(value => (
@@ -36,7 +55,7 @@ function RankedTool({ tool, active, metric, best, onSelect }) {
   const byTokens = metric === "tokens";
   const description = copy("leaderboard.tools.stats", { users, tokens: formatTokensTooltip(tool.tokens) });
   return (
-    <button type="button" aria-pressed={active}
+    <Control tile onIntent={!active} type="button" aria-pressed={active}
       aria-label={copy("leaderboard.tools.filter", { tool: tool.label })}
       aria-description={description} title={tool.label + " · " + description}
       onClick={() => onSelect(tool.source)}
@@ -62,11 +81,19 @@ function RankedTool({ tool, active, metric, best, onSelect }) {
               : `var(--community-${tool.source}, var(--community-muted))`,
           }} />
       </span>
-    </button>
+    </Control>
   );
 }
 
 function ToolSearch({ search, setSearch }) {
+  const kit = useGlass();
+  if (kit) {
+    return (
+      <GlassTextField type="search" start={<Search aria-hidden />} clearable
+        aria-label={copy("leaderboard.tools.search")} placeholder={copy("leaderboard.tools.search")}
+        value={search} onValueChange={setSearch} />
+    );
+  }
   return (
     <label className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-oai-gray-200 px-2.5 focus-within:ring-2 focus-within:ring-oai-gray-500/50 dark:border-oai-gray-800 sm:min-h-9">
       <Search size={15} className={cn(muted, "shrink-0")} />
@@ -95,11 +122,11 @@ function ToolRanking({ tools, agent, onAgent, metric, onMetric }) {
         <div className="flex items-center gap-1 sm:gap-3">
           <ToolMetric metric={metric} onMetric={onMetric} />
           {hasMore && (
-            <button type="button" className={cn(action, hover, muted, "gap-1 px-1")} aria-expanded={showAll}
+            <Control type="button" className={cn(action, hover, muted, "gap-1 px-2.5")} aria-expanded={showAll}
               onClick={() => { setExpanded(!expanded); setSearch(""); }}>
               {showAll ? copy("leaderboard.tools.collapse") : copy("leaderboard.tools.browse", { count: tools.length })}
               <ChevronDown size={14} className={cn(showAll && "rotate-180")} />
-            </button>
+            </Control>
           )}
         </div>
       </div>
@@ -133,12 +160,12 @@ function ColumnGroup({ label, options, chosen, onToggle }) {
       </label>
       <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
         {options.map(tool => (
-          <label key={tool.source} className={cn("flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-sm sm:min-h-10", hover)}>
-            <input type="checkbox" checked={chosen.has(tool.source)} className={checkbox}
-              onChange={event => onToggle([tool], event.target.checked)} />
+          <CheckOption key={tool.source} className={cn("flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-sm sm:min-h-10", hover)}
+            label={tool.label} checked={chosen.has(tool.source)} inputClassName={checkbox}
+            onChange={(next) => onToggle([tool], next)}>
             <ProviderIcon provider={tool.source} size={17} className="shrink-0" />
             <span className="truncate" title={tool.label}>{tool.label}</span>
-          </label>
+          </CheckOption>
         ))}
       </div>
     </div>
@@ -187,13 +214,13 @@ function ColumnDialog({ columns, onClose, onApply }) {
               <ColumnGroup label={copy("leaderboard.tools.inactive")} options={inactive} chosen={chosen} onToggle={toggle} />
             </div>
             <div className="flex items-center justify-between gap-2 border-t border-oai-gray-200 p-4 dark:border-oai-gray-800">
-              <button type="button" className={cn(action, hover, muted)} onClick={reset}>
+              <Control type="button" className={cn(action, hover, muted)} onClick={reset}>
                 {copy("leaderboard.tools.reset", { count: DEFAULT_TOOL_COLUMN_COUNT })}
-              </button>
-              <button type="button" className={cn(action, "bg-oai-black px-4 text-white dark:bg-oai-white dark:text-oai-black")}
+              </Control>
+              <Control material="tinted" type="button" className={cn(action, "bg-oai-black px-4 text-white dark:bg-oai-white dark:text-oai-black")}
                 onClick={() => onApply(draft)}>
                 {copy("leaderboard.tools.apply", { count: chosen.size })}
-              </button>
+              </Control>
             </div>
           </Dialog.Popup>
         </Dialog.Viewport>
@@ -218,17 +245,17 @@ export function LeaderboardTools({ tools, columns, agent, onAgent, metric, onMet
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <h2 className="shrink-0 text-sm font-semibold sm:text-base">{copy("leaderboard.tools.members")}</h2>
             {selected && (
-              <button type="button" onClick={() => onAgent(null)} aria-label={copy("leaderboard.tools.clear")}
+              <Control type="button" onClick={() => onAgent(null)} aria-label={copy("leaderboard.tools.clear")}
                 className={cn(action, "min-w-0 bg-oai-gray-100 text-oai-gray-800 dark:bg-oai-gray-800 dark:text-oai-gray-100")}>
                 <ProviderIcon provider={agent} size={15} className="shrink-0" />
                 <span className="truncate">{selected.label}</span><X size={14} className="shrink-0" />
-              </button>
+              </Control>
             )}
           </div>
-          <button type="button" className={cn(action, hover, muted, "shrink-0 border border-oai-gray-200 dark:border-oai-gray-800")}
+          <Control type="button" className={cn(action, hover, muted, "shrink-0 border border-oai-gray-200 dark:border-oai-gray-800")}
             aria-haspopup="dialog" onClick={() => onEdit(true)} disabled={loading}>
             <Columns3 size={14} />{copy("leaderboard.tools.columns")}
-          </button>
+          </Control>
         </div>
       )}
       {editing && <ColumnDialog columns={columns} onClose={() => onEdit(false)} onApply={apply} />}

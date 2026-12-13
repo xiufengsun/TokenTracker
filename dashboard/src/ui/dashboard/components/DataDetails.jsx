@@ -1,3 +1,4 @@
+import { Control, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState } from "react";
 import { Card, Select } from "../../components";
 import { toFiniteNumber } from "../../../lib/format";
@@ -125,8 +126,8 @@ export function DataDetails({
     <Card>
       {/* Tab Switcher + Controls */}
       <div className={`flex items-center justify-between gap-3 ${activeTab === "projects" ? "mb-4" : "mb-0"}`}>
-        <div role="tablist" aria-label="Data view" className="flex gap-1">
-          <button
+        <TabList value={activeTab} role="tablist" aria-label="Data view" className="flex gap-1">
+          <Tab
             role="tab"
             aria-selected={activeTab === "daily"}
             type="button"
@@ -138,8 +139,8 @@ export function DataDetails({
             }`}
           >
             {copy("dashboard.daily.title")}
-          </button>
-          <button
+          </Tab>
+          <Tab
             role="tab"
             aria-selected={activeTab === "projects"}
             type="button"
@@ -151,8 +152,8 @@ export function DataDetails({
             }`}
           >
             {copy("dashboard.projects.title")}
-          </button>
-        </div>
+          </Tab>
+        </TabList>
         {activeTab === "projects" && (
           <Select
             ariaLabel={copy("dashboard.projects.limit_aria")}
@@ -287,25 +288,25 @@ export function DataDetails({
           {/* Pagination - 使用 design system typography，Daily Breakdown 不需要分页 */}
           {activeTab !== "daily" && DETAILS_PAGED_PERIODS.has(period) && detailsPageCount > 1 ? (
             <div className="mt-3 flex items-center justify-between oai-text-caption">
-              <button
+              <Control
                 type="button"
                 onClick={() => setDetailsPage((prev) => Math.max(0, prev - 1))}
                 disabled={detailsPage === 0}
                 className="px-3 py-1.5 text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {copy("details.pagination.prev")}
-              </button>
+              </Control>
               <span className="oai-text-muted">
                 {detailsPage + 1} / {detailsPageCount}
               </span>
-              <button
+              <Control
                 type="button"
                 onClick={() => setDetailsPage((prev) => Math.min(detailsPageCount - 1, prev + 1))}
                 disabled={detailsPage + 1 >= detailsPageCount}
                 className="px-3 py-1.5 text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {copy("details.pagination.next")}
-              </button>
+              </Control>
             </div>
           ) : null}
         </div>
