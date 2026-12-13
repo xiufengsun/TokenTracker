@@ -288,6 +288,28 @@ enum Strings {
             "\(name), \(source), \(tokens) tokens, \(percent)"
         , "\(name), \(source), \(tokens) tokens, \(percent) pour cent")
     }
+    static var qoderUnreadable: String {
+        t("Some Qoder files couldn’t be read. Previous totals were kept. Check file permissions and sync again.",
+          "部分 Qoder 文件无法读取，已保留原有用量。请检查文件权限后重新同步。",
+          "部分 Qoder 檔案無法讀取，已保留原有用量。請檢查檔案權限後重新同步。",
+          "一部の Qoder ファイルを読み取れません。以前の使用量は保持されました。アクセス権を確認して再同期してください。",
+          "일부 Qoder 파일을 읽지 못했습니다. 이전 사용량은 보존되었습니다. 파일 권한을 확인한 후 다시 동기화하세요.",
+          "Certains fichiers Qoder sont illisibles. Les totaux précédents sont conservés. Vérifiez les autorisations et resynchronisez.")
+    }
+    static var cursorExportFailed: String {
+        t("Cursor usage export failed. Plan limits and Grok Bot usage are updated separately.",
+          "Cursor 用量导出失败。套餐额度和 Grok Bot 用量是分别更新的。",
+          "Cursor 用量匯出失敗。方案額度與 Grok Bot 用量會分別更新。",
+          "Cursor の使用量をエクスポートできません。プラン上限と Grok Bot の使用量は別々に更新されます。",
+          "Cursor 사용량 내보내기에 실패했습니다. 요금제 한도와 Grok Bot 사용량은 별도로 업데이트됩니다.",
+          "Échec de l’export Cursor. Les limites du forfait et l’usage de Grok Bot sont actualisés séparément.")
+    }
+    static func cloudUploadPaused(_ time: String) -> String {
+        t("Cloud upload paused. Retry after \(time).", "云端上传已暂停，\(time) 后可重试。",
+          "雲端上傳已暫停，\(time) 後可重試。", "クラウドへのアップロードは一時停止中です。\(time) 以降に再試行してください。",
+          "클라우드 업로드가 일시 중지되었습니다. \(time) 이후 다시 시도하세요.",
+          "Envoi dans le cloud suspendu. Réessayez après \(time).")
+    }
     static var syncingUsageData: String { t("Syncing usage data…", "正在同步使用数据…", "正在同步使用資料…", "使用データを同期中…", "사용 데이터 동기화 중…", "Synchronisation des données…") }
     static var syncingFirstLaunchHint: String { t("First launch may take a moment", "首次启动可能需要一点时间", "首次啟動可能需要一點時間", "初回起動は少し時間がかかる場合があります", "첫 실행은 잠시 시간이 걸릴 수 있습니다", "Le premier lancement peut prendre un moment") }
     /// Shown in the Activity header while the cross-device read is failing and

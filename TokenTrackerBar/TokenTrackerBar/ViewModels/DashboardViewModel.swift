@@ -55,6 +55,8 @@ class DashboardViewModel: ObservableObject {
 
     @Published var isLoading = false
     @Published var isSyncing = false
+    @Published private(set) var syncWarnings: Set<String> = []
+    @Published private(set) var cloudUploadPausedUntil: Date?
     /// Claude Code sessions mid-turn (agent-activity.json), drives the pet's working state.
     @Published private(set) var activeAgentSessions = 0
     /// Tool the most recent active agent session is using (nil while it thinks).
@@ -771,8 +773,10 @@ class DashboardViewModel: ObservableObject {
         if !silent { isSyncing = true }
         var didSync = false
         do {
-            _ = try await APIClient.shared.triggerSync(auto: true)
+            acceptSync(try await APIClient.shared.triggerSync(auto: true))
             didSync = true
+        } catch let pause as CloudUploadPause {
+            cloudUploadPausedUntil = pause.until
         } catch {
             // Sync failure is non-fatal — proceed with whatever data exists
         }
@@ -802,8 +806,10 @@ class DashboardViewModel: ObservableObject {
         isSyncing = true
         var didSync = false
         do {
-            _ = try await APIClient.shared.triggerSync(auto: true)
+            acceptSync(try await APIClient.shared.triggerSync(auto: true))
             didSync = true
+        } catch let pause as CloudUploadPause {
+            cloudUploadPausedUntil = pause.until
         } catch {
             // Sync failure is non-fatal; visible cached data can still refresh.
         }
@@ -948,12 +954,20 @@ class DashboardViewModel: ObservableObject {
         }
     }
 
+    private func acceptSync(_ result: SyncResponse) {
+        syncWarnings = Set(result.warnings)
+        cloudUploadPausedUntil = nil
+    }
+
     private func performManualSync() async {
         syncInFlight = true
         isSyncing = true
         do {
-            _ = try await APIClient.shared.triggerSync(drain: true)
+            acceptSync(try await APIClient.shared.triggerSync(drain: true))
             lastBackgroundSyncAt = Date()
+            await loadAll()
+        } catch let pause as CloudUploadPause {
+            cloudUploadPausedUntil = pause.until
             await loadAll()
         } catch {
             self.error = error.localizedDescription
