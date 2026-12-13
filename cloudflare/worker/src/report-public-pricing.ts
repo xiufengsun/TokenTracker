@@ -24,6 +24,7 @@ for (const model of [
   "gpt-5.3-codex-spark",
   "gpt-6.1-terra",
   "gpt-6.2-astra-healthcare",
+  "gpt-6.3-astra-healthcare",
   "gpt-6.2-sol-healthcare",
   "grok-4.7-latest",
   "qwen4-max-preview",
@@ -81,6 +82,14 @@ function getModelPricing(model: string, source = "") {
     /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())
   )
     return PUBLIC_MODEL_PRICING["antigravity-gpt-oss-120b"];
+  const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
+  if (gpt63) {
+    const known =
+      /^astra(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(
+        gpt63[1] || "",
+      );
+    return known ? PUBLIC_MODEL_PRICING["gpt-6.3-astra"] : ZERO_PRICING;
+  }
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
   if (gpt62) {
     const known =
