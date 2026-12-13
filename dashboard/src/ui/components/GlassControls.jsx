@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
 import { useGlassRenderer } from "../foundation/glass-health.js";
 import { cn } from "../../lib/cn";
@@ -213,15 +213,31 @@ export function NavigationTab({ as: Host = "button", active, children, ...props 
   );
 }
 
+// A native control may already have keyboard focus when the canvas renderer
+// finishes starting. React detaches the old ref before removing the host.
+export function useChoiceFocus() {
+  const restore = useRef(false);
+  return useCallback(host => {
+    if (!host) return;
+    if (restore.current) {
+      const control = host.matches("input, button") ? host : host.querySelector('[role="switch"], [role="checkbox"]');
+      control?.focus({ preventScroll: true });
+      restore.current = false;
+    }
+    return () => { restore.current = host.contains(document.activeElement); };
+  }, []);
+}
+
 // The kit can run standalone and updates its internal canvas optimistically.
 // For saved settings the parent's value is authoritative. If the next commit
 // did not accept the change, reset just that canvas before it can show a
 // rejected value. Accepted changes keep the original instance and animation.
-export function ControlledChoice({ component: Choice, className, checked, onChange, ...props }) {
+export function ControlledChoice({ component: Choice, className, checked, onChange, focusRef, ...props }) {
   const container = useRef(null);
   const refocus = useRef(false);
   const [requested, setRequested] = useState(null);
   const [revision, setRevision] = useState(0);
+  useLayoutEffect(() => focusRef?.(container.current), [focusRef]);
   useLayoutEffect(() => {
     if (requested === null) return;
     if (requested !== Boolean(checked)) {
@@ -249,10 +265,11 @@ export function ControlledChoice({ component: Choice, className, checked, onChan
 // the keyboard target. Mixed selections retain the native indeterminate state.
 export function CheckOption({ label, checked, onChange, className, inputClassName, children, onClick }) {
   const controls = useCanvasControls();
+  const focusRef = useChoiceFocus();
   if (!controls) {
     return (
       <label className={className} onClick={onClick}>
-        <input type="checkbox" className={inputClassName} checked={checked}
+        <input ref={focusRef} type="checkbox" className={inputClassName} checked={checked}
           aria-label={label} onChange={(event) => onChange(event.target.checked)} />
         {children}
       </label>
@@ -263,7 +280,7 @@ export function CheckOption({ label, checked, onChange, className, inputClassNam
       onClick?.(event);
       if (!event.target.closest(".tt-glass-checkbox")) onChange(!checked);
     }}>
-      <ControlledChoice component={controls.Checkbox} className="tt-glass-checkbox inline-flex shrink-0"
+      <ControlledChoice focusRef={focusRef} component={controls.Checkbox} className="tt-glass-checkbox inline-flex shrink-0"
         size="sm" label={label} checked={checked} onChange={onChange} />
       {children}
     </div>

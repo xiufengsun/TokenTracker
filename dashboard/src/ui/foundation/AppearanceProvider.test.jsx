@@ -1,6 +1,7 @@
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeGlassCanvas } from "./glass-health.js";
 import { AppearanceProvider, APPEARANCE_KEY, GlassScope, useAppearance, useGlass } from "./AppearanceProvider.jsx";
 
 vi.mock("./glass-kit.js", () => ({ GlassButton: () => null, warmGlassShaders: async () => {} }));
@@ -85,6 +86,24 @@ describe("appearance preference", () => {
     await expectAppearance("classic");
     act(() => window.dispatchEvent(new StorageEvent("storage", { key: null })));
     await expectAppearance("glass");
+  });
+
+  it("retries a discarded surface engine only when glass is explicitly re-enabled", async () => {
+    mount();
+    await expectAppearance("glass");
+    const canvas = document.createElement("canvas");
+    observeGlassCanvas(canvas, "surface");
+    try {
+      act(() => canvas.dispatchEvent(new Event("webglcontextlost")));
+      await expectAppearance("classic");
+      expect(localStorage.getItem(APPEARANCE_KEY)).toBeNull();
+      fireEvent.click(button());
+      await expectAppearance("classic");
+      fireEvent.click(button());
+      await expectAppearance("glass");
+    } finally {
+      act(() => canvas.dispatchEvent(new Event("webglcontextrestored")));
+    }
   });
 
   it("works in memory if access to persistent storage is blocked", async () => {

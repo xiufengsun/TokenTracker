@@ -2,14 +2,16 @@ import React from "react";
 import { cn } from "../../lib/cn";
 import { Card } from "../../ui/components";
 import { useGlass } from "../../ui/foundation/AppearanceProvider.jsx";
-import { ControlledChoice, useCanvasControls } from "../../ui/components/GlassControls.jsx";
+import { ControlledChoice, useCanvasControls, useChoiceFocus } from "../../ui/components/GlassControls.jsx";
 
 export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescribedBy, id }) {
   const controls = useCanvasControls();
+  const focusRef = useChoiceFocus();
   if (controls && !id && !ariaDescribedBy && ariaLabel) {
     return (
       <ControlledChoice
         component={controls.Switch}
+        focusRef={focusRef}
         className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center"
         size="sm"
         label={ariaLabel}
@@ -22,6 +24,7 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescr
   }
   return (
     <button
+      ref={focusRef}
       type="button"
       id={id}
       role="switch"

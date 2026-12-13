@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeGlassCanvas, useGlassRenderer } from "../foundation/glass-health.js";
-import { ControlledChoice } from "./GlassControls.jsx";
+import { ControlledChoice, useChoiceFocus } from "./GlassControls.jsx";
 
 afterEach(cleanup);
 
@@ -39,6 +39,24 @@ describe("controlled glass choices", () => {
     fireEvent.click(original);
     expect(screen.getByRole("switch")).toBe(original);
     expect(original).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("hands focus between the native and canvas versions without taking it from another field", () => {
+    function LateSwitch({ glass }) {
+      const focusRef = useChoiceFocus();
+      return glass
+        ? <ControlledChoice component={OptimisticSwitch} focusRef={focusRef} checked onChange={vi.fn()} />
+        : <button ref={focusRef} role="switch" aria-checked="true" />;
+    }
+    const view = render(<LateSwitch glass={false} />);
+    screen.getByRole("switch").focus();
+    view.rerender(<LateSwitch glass />);
+    expect(screen.getByRole("switch")).toHaveFocus();
+    view.rerender(<LateSwitch glass={false} />);
+    expect(screen.getByRole("switch")).toHaveFocus();
+    screen.getByRole("switch").blur();
+    view.rerender(<LateSwitch glass />);
+    expect(screen.getByRole("switch")).not.toHaveFocus();
   });
 
   it.each(["controls", "surface"])("falls back when the detached %s context is lost", renderer => {

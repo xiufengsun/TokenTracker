@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { isNativeEmbed, isNativeWindowsApp, onNativeSettings, requestNativeSettings, setNativeSetting } from "../../lib/native-bridge.js";
-import { useGlassRenderer } from "./glass-health.js";
+import { retryGlassSurface, useGlassRenderer } from "./glass-health.js";
 
 export const APPEARANCE_KEY = "tokentracker-appearance";
 const AppearanceContext = createContext(null);
@@ -73,6 +73,7 @@ export function AppearanceProvider({ children }) {
 
   const setAppearance = useCallback((value) => {
     const next = preference(value);
+    if (next === "glass") retryGlassSurface();
     setWaitingForHost(false);
     apply(next);
     storeAppearance(next);
