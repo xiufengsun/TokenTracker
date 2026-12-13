@@ -1,3 +1,4 @@
+const { baseSource } = require("./profile-source");
 const { COST_TOKEN_FIELDS, mergeCostCoverage, eventCostCoverage } = require("./cost-provenance");
 const { preserveLegacyClaudeGroups, preserveLegacyClaudePrefix, createBackendResolver, mergeBackendUsage, claudeLines } = require("./claude-backend");
 const { claudeUserIdentity, collectClaudeForkAliases } = require("./claude-user-identity");
@@ -1113,7 +1114,7 @@ async function parseClaudeIncremental({
     : null;
   let sdkRecoveryDeferred = 0;
   preserveLegacyClaudeGroups(files.filter((entry) =>
-    (typeof entry === "string" ? defaultSource : normalizeSourceInput(entry?.source) || defaultSource) === "claude"
+    baseSource(typeof entry === "string" ? defaultSource : normalizeSourceInput(entry?.source) || defaultSource) === "claude"
   ).map((entry) => typeof entry === "string" ? entry : entry?.path), path.dirname(queuePath));
   // Resolve all changed-file lineage before counting: fork files may sort first.
   const forkTimes = new Map();
@@ -1186,7 +1187,7 @@ async function parseClaudeIncremental({
     const recoverSdkPrefix = occupiedSdkWindows && startOffset > 0 &&
       fileSource === "claude" && !prev.duplicateOf && prev.claudeSdkRecoveryDone !== true;
 
-    if (fileSource === "claude") preserveLegacyClaudePrefix(filePath, path.dirname(queuePath), startOffset);
+    if (baseSource(fileSource) === "claude") preserveLegacyClaudePrefix(filePath, path.dirname(queuePath), startOffset);
     let fileId = null;
     if (seenFileIds) {
       const cachedFileId =
@@ -1327,7 +1328,7 @@ async function parseClaudeIncremental({
       projectKey,
       seenMessageHashes,
       forkAliases,
-      backendResolver: fileSource === "claude" ? createBackendResolver(filePath, path.dirname(queuePath)) : null,
+      backendResolver: baseSource(fileSource) === "claude" ? createBackendResolver(filePath, path.dirname(queuePath)) : null,
       omoResponseIds,
       occupiedSdkWindows: recoverSdkPrefix ? occupiedSdkWindows : null,
     });
