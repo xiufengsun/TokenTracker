@@ -417,21 +417,25 @@ export async function getLeaderboard({
   userId,
   period,
   metric,
+  includeTools,
+  agent,
   limit,
   offset,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
-    return getMockLeaderboard({ seed: accessToken || userId, period, metric, limit, offset });
+    return getMockLeaderboard({ seed: accessToken || userId, period, metric, agent, limit, offset });
   }
-  // Deliberately NOT passing accessToken. Leaderboard is a public read and
-  // InsForge's gateway returns opaque 500 (JWSError) for any JWT issue
-  // (bad signature, expired, rotated secret). Passing user_id as a query
-  // param lets the server compute `is_me` without ever touching the
-  // Authorization header.
-  return fetchInsforgeFunction("tokentracker-leaderboard", {
+  // Public Worker read. user_id is for highlighting named participants only.
+  const data = await fetchInsforgeFunction("tokentracker-leaderboard", {
     cache: "no-store",
-    params: { period, limit, offset, user_id: userId },
+    params: { period, limit, offset, user_id: userId, tools: includeTools || agent ? 1 : undefined, agent },
   });
+  // Old deployments can ignore the agent filter. Never cache their overall
+  // rankings under a tool key, including during background preload.
+  if (agent && data?.agent !== agent) {
+    throw Object.assign(new Error("leaderboard_agent_unavailable"), { code: "leaderboard_agent_unavailable" });
+  }
+  return data;
 }
 
 /**

@@ -14,6 +14,7 @@ import hourly from "../../migrations/0002_hourly.sql?raw";
 import devices from "../../migrations/0010_devices.sql?raw";
 import auth from "../../migrations/0003_account_auth.sql?raw";
 import publics from "../../migrations/0030_public_reports.sql?raw";
+import tools from "../../migrations/0061_leaderboard_tools.sql?raw";
 import { accountReport } from "../src/report-account";
 import { accountUsage, reportClock } from "../src/report-usage";
 import { dispatchReports } from "../src/reports";
@@ -40,6 +41,7 @@ beforeAll(async () => {
     devices,
     auth,
     publics,
+    tools,
     social,
     catalog,
   ]) {
@@ -522,6 +524,17 @@ it("materializes D1-backed ranking, community and achievements with complete UTC
   const rank = (await res!.json()) as any;
   expect(rank.entries.map((r: any) => r.total_tokens)).toEqual([99, 40]);
   expect(rank.me.total_tokens).toBe(40);
+  const detailed = await dispatchReports(
+    new Request("https://x/tokentracker-leaderboard?period=total&tools=1&user_id=" + user), settings,
+  );
+  expect(await detailed!.json()).toMatchObject({
+    tools: [
+      { source: "codex", tokens: 125, users: 2 },
+      { source: "cursor", tokens: 11, users: 1 },
+      { source: "trae-cn", tokens: 3, users: 1 },
+    ],
+    me: { other_tokens: 3, tool_tokens: { codex: 26, cursor: 11, "trae-cn": 3 } },
+  });
   await refreshAchievements(db);
   const profile = await profileReport(
     new Request("https://x/?view=badges&user_id=" + user),
@@ -579,6 +592,38 @@ it("runs bounded moderation, preserves reviewed flags and rejects stale reconcil
       .bind(user,key,stamp).run();
   }
   expect((await pruneSnapshots(db)).meta.changes).toBe(1);
+});
+
+it("merges split profiles before publishing new tools and retains compatibility totals", async () => {
+  const who = crypto.randomUUID();
+  await account(who);
+  await publish(who, true);
+  await db.prepare("INSERT INTO tokentracker_devices(id,user_id,device_name,created_at) VALUES(?,?,?,?)")
+    .bind(who, who, "test", t).run();
+  for (const source of ["antigravity", "antigravity@secret-team", "pi-anthropic", "claude", "new-tool", "pi-dots", "kilo-code", "kilocode"]) {
+    await db.prepare(`INSERT INTO tokentracker_hourly
+      (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at)
+      VALUES(?,?,?,'gpt-5',?,10,10,?,?)`).bind(who, who, source, t, t, t).run();
+  }
+  await refreshRanking(publicEnv, "total", true);
+  const response = await dispatchReports(
+    new Request("https://x/tokentracker-leaderboard?period=total&tools=1&agent=antigravity&user_id=" + who),
+    publicEnv,
+  );
+  const result = await response!.json();
+  expect(result).toMatchObject({
+    me: { total_tokens: 20, all_tokens: 80, claude_tokens: 20, other_tokens: 60,
+      tool_tokens: { antigravity: 20, claude: 10, "pi-anthropic": 10, "new-tool": 10, "pi-dots": 10, "kilo-code": 20 } },
+    tools: expect.arrayContaining([{ source: "antigravity", users: 1, tokens: 20 }]),
+  });
+  expect(JSON.stringify(result)).not.toContain("secret-team");
+  for (const [query, expected] of [["agent=claude", 20], ["tools=1&agent=claude", 10],
+    ["tools=1&agent=pi-anthropic", 10], ["tools=1&agent=pi-dots", 10], ["tools=1&agent=kilo-code", 20]] as const) {
+    const page = await dispatchReports(new Request(
+      `https://x/tokentracker-leaderboard?period=total&${query}&user_id=${who}`,
+    ), publicEnv);
+    expect(await page!.json()).toMatchObject({ me: { total_tokens: expected } });
+  }
 });
 
 it("matches recorded, partial, explicit zero, allocated and legacy costs across all five consumers",async()=>{

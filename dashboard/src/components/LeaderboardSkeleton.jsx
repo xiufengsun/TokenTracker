@@ -4,7 +4,7 @@ import { cn } from "../lib/cn";
 import {
   LB_STICKY_TH_RANK,
   LB_STICKY_TH_USER,
-  LEADERBOARD_TOKEN_COLUMNS,
+  DEFAULT_TOOL_COLUMN_COUNT,
   lbStickyTdRank,
   lbStickyTdUser,
 } from "../lib/leaderboard-columns.js";
@@ -20,7 +20,7 @@ function Bone({ className }) {
   );
 }
 
-function SkeletonRow({ index }) {
+function SkeletonRow({ index, columns }) {
   // First 3 rows slightly wider to mimic top-ranked users with longer names/numbers
   const nameW = index < 3 ? "w-24" : index < 8 ? "w-20" : "w-16";
   const totalW = index < 3 ? "w-16" : "w-12";
@@ -58,8 +58,8 @@ function SkeletonRow({ index }) {
         <Bone className="h-4 w-12" />
       </td>
       {/* Provider columns */}
-      {LEADERBOARD_TOKEN_COLUMNS.map((col) => (
-        <td key={col.key} className="px-4 py-4 bg-white dark:bg-oai-gray-950">
+      {Array.from({ length: columns }, (_, col) => (
+        <td key={col} className="px-4 py-4 bg-white dark:bg-oai-gray-950">
           <Bone className={cn("h-4", cellW)} />
         </td>
       ))}
@@ -97,7 +97,7 @@ function MobileSkeletonRow({ index }) {
  * Skeleton loader that mirrors the leaderboard table structure.
  * Renders `rows` shimmer rows with the same sticky columns and cell layout.
  */
-export function LeaderboardSkeleton({ rows = 10 }) {
+export function LeaderboardSkeleton({ rows = 10, columns = DEFAULT_TOOL_COLUMN_COUNT }) {
   return (
     <>
     <LeaderboardTableScroll>
@@ -126,8 +126,8 @@ export function LeaderboardSkeleton({ rows = 10 }) {
             <th className="px-4 py-4">
               <Bone className="h-3.5 w-14" />
             </th>
-            {LEADERBOARD_TOKEN_COLUMNS.map((col) => (
-              <th key={col.key} className="px-4 py-4">
+            {Array.from({ length: columns }, (_, col) => (
+              <th key={col} className="px-4 py-4">
                 <Bone className="h-3.5 w-12" />
               </th>
             ))}
@@ -135,7 +135,7 @@ export function LeaderboardSkeleton({ rows = 10 }) {
         </thead>
         <tbody className="divide-y divide-oai-gray-100 dark:divide-oai-gray-800/50">
           {Array.from({ length: rows }, (_, i) => (
-            <SkeletonRow key={i} index={i} />
+            <SkeletonRow key={i} index={i} columns={columns} />
           ))}
         </tbody>
       </table>

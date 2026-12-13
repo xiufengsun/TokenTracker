@@ -51,9 +51,20 @@ describe("api device filter", () => {
   });
 
   it("forces leaderboard reads to bypass browser and CDN caches", async () => {
-    await getLeaderboard({ period: "week", limit: 20, offset: 0, userId: "user-1" });
+    await getLeaderboard({ includeTools: true, period: "week", limit: 20, offset: 0, userId: "user-1" });
     const init = (globalThis.fetch as any).mock.calls.at(-1)?.[1];
     expect(init?.cache).toBe("no-store");
+    expect(lastFetchUrl().searchParams.get("tools")).toBe("1");
+    expect(lastFetchUrl().searchParams.has("agent")).toBe(false);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ agent: "antigravity", entries: [] }));
+    await getLeaderboard({ agent: "antigravity", period: "week", offset: 20 });
+    expect(lastFetchUrl().searchParams.get("agent")).toBe("antigravity");
+    expect(lastFetchUrl().searchParams.get("tools")).toBe("1");
+  });
+
+  it("rejects unfiltered data from an older leaderboard before it can be cached as a tool ranking", async () => {
+    await expect(getLeaderboard({ agent: "antigravity", period: "week" }))
+      .rejects.toMatchObject({ code: "leaderboard_agent_unavailable" });
   });
 
   it("reuses a fresh account response and supports explicit invalidation", async () => {

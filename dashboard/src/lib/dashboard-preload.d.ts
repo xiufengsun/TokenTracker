@@ -64,6 +64,7 @@ export interface DashboardPreloadStateOptions {
 }
 
 export interface LeaderboardPreloadOptions {
+  agent?: string | null;
   accessMode?: string;
   authLoading?: boolean;
   baseUrl?: string;

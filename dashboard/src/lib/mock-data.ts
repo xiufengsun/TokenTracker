@@ -684,6 +684,7 @@ export function getMockLeaderboard({
   seed,
   period: rawPeriod,
   metric,
+  agent,
   limit = 20,
   offset = 0,
 }: AnyRecord = {}) {
@@ -702,7 +703,6 @@ export function getMockLeaderboard({
     safePeriod === "month" || safePeriod === "total" || safePeriod === "week" ? safePeriod : "week";
   const { from, to } = computeLeaderboardWindow(period);
   const totalEntries = 250;
-  const totalPages = totalEntries > 0 ? Math.ceil(totalEntries / safeLimit) : 0;
   const page = Math.floor(safeOffset / safeLimit) + 1;
 
   const raw = Array.from({ length: totalEntries }, (_, index) => {
@@ -711,138 +711,71 @@ export function getMockLeaderboard({
     const name = MOCK_LEADERBOARD_NAMES[id % MOCK_LEADERBOARD_NAMES.length];
     const hash = hashString(`${seedValue}:${name}:${id}`);
     const base = 180000 + (hash % 900000);
-    const total = Math.max(0, base + id * 1200);
-    const gpt = Math.floor(total * 0.28);
-    const claude = Math.floor(total * 0.18);
-    const gemini = Math.floor(total * 0.1);
-    const cursor = Math.floor(total * 0.1);
-    const opencode = Math.floor(total * 0.08);
-    const hermes = Math.floor(total * 0.03);
-    const kiro = Math.floor(total * 0.02);
-    const copilot = Math.floor(total * 0.04);
-    const kimi = Math.floor(total * 0.03);
-    const openclaw = Math.max(0, total - gpt - claude - gemini - cursor - opencode - hermes - kiro - copilot - kimi);
+    const total = Math.floor((base + id * 1200) * (period === "week" ? 1 : period === "month" ? 4 : 24) * (1 + 100 / id));
+    const weighted = [
+      ["codex", 24 + (hash % 23)], ["claude", 10 + (id % 31)],
+      ["antigravity", id % 3 ? (hash % 42) + (period === "week" ? 30 : 0) : 0],
+      ["cursor", id % 4 ? 11 : 0], ["opencode", id % 2 ? 14 : 0],
+      ["openclaw", id % 5 ? 0 : 13], ["hermes", id % 6 ? 0 : 7],
+      ["kiro", id % 4 ? 0 : 8], ["copilot", id % 7 ? 0 : 11],
+      ["kimi", id % 5 ? 0 : 6], ["gemini", period === "total" && id % 8 === 0 ? 3 : 0],
+      ["devin", id % 7 ? 0 : 8],
+    ] as const;
+    const weight = weighted.reduce((sum, [, value]) => sum + value, 0);
+    const tool_tokens: Record<string, number> = {};
+    for (const [source, value] of weighted) {
+      if (value > 0) tool_tokens[source] = Math.floor(total * value / weight);
+    }
+    tool_tokens.codex += total - Object.values(tool_tokens).reduce((sum, n) => sum + n, 0);
     const isPublic = id % 7 !== 0;
-    return {
-      id,
-      user_id: userId,
-      is_public: isPublic,
-      is_me: false,
-      display_name: isPublic ? name : "Anonymous",
-      avatar_url: null,
-      gpt_tokens: gpt,
-      claude_tokens: claude,
-      gemini_tokens: gemini,
-      cursor_tokens: cursor,
-      opencode_tokens: opencode,
-      openclaw_tokens: openclaw,
-      hermes_tokens: hermes,
-      kiro_tokens: kiro,
-      copilot_tokens: copilot,
-      kimi_tokens: kimi,
-      other_tokens: 0,
-      total_tokens: total,
-    };
+    return { id, user_id: isPublic ? userId : null, is_public: isPublic, is_me: false,
+      display_name: isPublic ? name : "Anonymous", avatar_url: null, tool_tokens, total_tokens: total };
   });
 
-  const meIndex = Math.max(0, Math.min(totalEntries - 1, Math.floor(totalEntries * 0.8)));
-  if (raw[meIndex]) raw[meIndex].is_me = true;
-
-  const metricKey =
-    safeMetric === "gpt" || safeMetric === "codex"
-      ? "gpt_tokens"
-      : safeMetric === "claude"
-        ? "claude_tokens"
-        : safeMetric === "gemini"
-          ? "gemini_tokens"
-          : safeMetric === "cursor"
-            ? "cursor_tokens"
-            : safeMetric === "opencode"
-              ? "opencode_tokens"
-              : safeMetric === "openclaw"
-                ? "openclaw_tokens"
-                : safeMetric === "hermes"
-                  ? "hermes_tokens"
-                  : safeMetric === "kiro"
-                    ? "kiro_tokens"
-                    : safeMetric === "copilot"
-                      ? "copilot_tokens"
-                      : safeMetric === "kimi"
-                        ? "kimi_tokens"
-                        : "total_tokens";
-
-  const sorted = raw
-    .slice()
-    .sort((a: any, b: any) => Number(b[metricKey]) - Number(a[metricKey]) || a.id - b.id)
-    .map((entry: any, index: number) => ({
-      user_id: entry.is_public ? entry.user_id : null,
-      rank: index + 1,
-      is_me: Boolean(entry.is_me),
-      display_name: entry.display_name,
-      avatar_url: entry.avatar_url,
-      gpt_tokens: String(entry.gpt_tokens),
-      claude_tokens: String(entry.claude_tokens),
-      gemini_tokens: String(entry.gemini_tokens),
-      cursor_tokens: String(entry.cursor_tokens),
-      opencode_tokens: String(entry.opencode_tokens),
-      openclaw_tokens: String(entry.openclaw_tokens),
-      hermes_tokens: String(entry.hermes_tokens ?? 0),
-      kiro_tokens: String(entry.kiro_tokens ?? 0),
-      copilot_tokens: String(entry.copilot_tokens ?? 0),
-      kimi_tokens: String(entry.kimi_tokens ?? 0),
-      other_tokens: String(entry.other_tokens ?? 0),
-      total_tokens: String(entry.total_tokens),
-      is_public: Boolean(entry.is_public),
-      github_url: entry.id % 3 === 0 ? "https://github.com/xiufengsun/TokenTracker" : null,
-      badges: mockCompactBadges(entry.id),
-      badge_count: mockCompactBadges(entry.id).length,
+  raw[Math.floor(totalEntries * 0.8) + 1].is_me = true;
+  const stats = new Map<string, { source: string; tokens: number; users: number }>();
+  for (const row of raw) {
+    for (const [source, tokens] of Object.entries(row.tool_tokens)) {
+      const stat = stats.get(source) ?? { source, tokens: 0, users: 0 };
+      stat.users++;
+      stat.tokens += tokens;
+      stats.set(source, stat);
+    }
+  }
+  const tools = [...stats.values()].sort((a, b) => b.tokens - a.tokens || a.source.localeCompare(b.source));
+  const source = agent || (safeMetric === "gpt" ? "codex" : safeMetric);
+  const score = (row: typeof raw[number]) =>
+    agent || stats.has(source) ? row.tool_tokens[source] || 0 : row.total_tokens;
+  const sorted = raw.filter(row => score(row) > 0)
+    .sort((a, b) => score(b) - score(a) || b.total_tokens - a.total_tokens || a.id - b.id)
+    .map(({ id, tool_tokens, ...entry }, index) => ({
+      ...entry, rank: index + 1, tool_tokens,
+      ...Object.fromEntries(["codex", "claude", "gemini", "cursor", "opencode", "openclaw", "hermes", "kiro", "copilot", "kimi"]
+        .map(key => [(key === "codex" ? "gpt" : key) + "_tokens", String(tool_tokens[key] || 0)])),
+      other_tokens: String((tool_tokens.antigravity || 0) + (tool_tokens.devin || 0)),
+      total_tokens: String(agent ? tool_tokens[agent] : entry.total_tokens),
+      all_tokens: entry.total_tokens,
+      estimated_cost_usd: agent ? null : entry.total_tokens * 0.000012,
+      github_url: entry.is_public && id % 3 === 0 ? "https://github.com/xiufengsun/TokenTracker" : null,
+      badges: mockCompactBadges(id),
+      badge_count: mockCompactBadges(id).length,
     }));
-
-  const meRow = sorted.find((entry: any) => entry?.is_me) || null;
-  const me = meRow
-    ? {
-        rank: meRow.rank,
-        gpt_tokens: meRow.gpt_tokens,
-        claude_tokens: meRow.claude_tokens,
-        gemini_tokens: meRow.gemini_tokens,
-        cursor_tokens: meRow.cursor_tokens,
-        opencode_tokens: meRow.opencode_tokens,
-        openclaw_tokens: meRow.openclaw_tokens,
-        hermes_tokens: meRow.hermes_tokens,
-        kiro_tokens: meRow.kiro_tokens,
-        copilot_tokens: meRow.copilot_tokens,
-        kimi_tokens: meRow.kimi_tokens,
-        other_tokens: meRow.other_tokens,
-        total_tokens: meRow.total_tokens,
-      }
-    : {
-        rank: null,
-        gpt_tokens: "0",
-        claude_tokens: "0",
-        gemini_tokens: "0",
-        cursor_tokens: "0",
-        opencode_tokens: "0",
-        openclaw_tokens: "0",
-        hermes_tokens: "0",
-        kiro_tokens: "0",
-        copilot_tokens: "0",
-        kimi_tokens: "0",
-        other_tokens: "0",
-        total_tokens: "0",
-      };
-
+  const me = sorted.find(entry => entry.is_me) ?? null;
+  const totalPages = Math.ceil(sorted.length / safeLimit);
   const entries = sorted.slice(safeOffset, safeOffset + safeLimit);
 
   return {
     period,
     metric: safeMetric,
+    agent,
+    tools,
     from,
     to,
     generated_at: new Date().toISOString(),
     page,
     limit: safeLimit,
     offset: safeOffset,
-    total_entries: totalEntries,
+    total_entries: sorted.length,
     total_pages: totalPages,
     entries,
     me,
