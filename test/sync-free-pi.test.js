@@ -264,13 +264,15 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
   const filePath = path.join(dir, "session.jsonl");
   const oldProject = project("before");
   const newProject = project("after");
-  let originalInode;
-  let inodeReused = false;
+  // Force the same large, reused file ID on every platform so both the
+  // numeric and exact stat reads exercise the fallback timestamp path.
+  const reusedInode = (1n << 60n) + 41n;
 
   function fallbackBirthtime(stat) {
-    stat.ctimeMs = stat.size * 1000;
+    const bigint = typeof stat.size === "bigint";
+    stat.ctimeMs = bigint ? stat.size * 1000n : stat.size * 1000;
     stat.birthtimeMs = stat.ctimeMs;
-    if (inodeReused) stat.ino = originalInode;
+    stat.ino = bigint ? reusedInode : Number(reusedInode);
     return stat;
   }
 
@@ -279,7 +281,7 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
     const handle = await open(file, ...args);
     if (file === filePath) {
       const stat = handle.stat.bind(handle);
-      handle.stat = async () => fallbackBirthtime(await stat());
+      handle.stat = async (...args) => fallbackBirthtime(await stat(...args));
     }
     return handle;
   });
@@ -298,7 +300,6 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
   const session = fs.openSync(filePath, "ax");
   try {
     fs.writeFileSync(session, sessionHeader(oldProject) + assistantMessage("a", 5));
-    originalInode = fs.fstatSync(session).ino;
     await parsePiIncremental(scan);
     fs.appendFileSync(session, assistantMessage("b", 7));
   } finally {
@@ -311,7 +312,6 @@ test("Pi and Free Pi share progress when birthtime follows ctime, until the sess
   const replacement = path.join(dir, "replacement.jsonl");
   fs.writeFileSync(replacement, sessionHeader(newProject) + assistantMessage("c", 11), { flag: "wx" });
   fs.renameSync(replacement, filePath);
-  inodeReused = true;
   await parsePiIncremental(scan);
 
   assert.deepEqual(rows(options.queuePath).map(row => [row.source, row.total_tokens]),
