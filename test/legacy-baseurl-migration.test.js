@@ -12,10 +12,10 @@ const {
   resolveRuntimeConfig,
   isLegacyInsforgeBaseUrl,
   DEFAULT_BASE_URL,
-  DEFAULT_ANON_KEY,
 } = require("../src/lib/runtime-config");
 
 const LEGACY_BASE_URL = "https://b46ug8xu.us-east.insforge.app";
+const OFFICIAL_INGEST_URL = "https://api.tokentracker.cc/functions/tokentracker-ingest";
 
 async function withTempHome(fn) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-legacy-baseurl-"));
@@ -231,8 +231,8 @@ test("sync preserves the legacy device token and replays the queue to the curren
     assert.equal(queueState.note, "reset_after_legacy_baseurl_migration_2026_07");
 
     assert.equal(ingestCalls.length, 1);
-    assert.equal(ingestCalls[0].url, functionUrlFor(DEFAULT_BASE_URL, "tokentracker-ingest"));
-    assert.equal(ingestCalls[0].options.headers.apikey, DEFAULT_ANON_KEY);
+    assert.equal(ingestCalls[0].url, OFFICIAL_INGEST_URL);
+    assert.equal(ingestCalls[0].options.headers.apikey, undefined);
     assert.equal(ingestCalls[0].options.headers.Authorization, "Bearer legacy-token");
     assert.deepEqual(JSON.parse(ingestCalls[0].options.body).hourly, [JSON.parse(queue)]);
 
@@ -241,7 +241,7 @@ test("sync preserves the legacy device token and replays the queue to the curren
     assert.equal(uploadThrottle.lastError, null);
 
     // Second run must not reset again, and a newly pending row must upload
-    // with the current runtime key after the legacy config key was removed.
+    // without an InsForge key after the legacy config key was removed.
     const pendingRow = {
       ...JSON.parse(queue),
       hour_start: "2026-04-20T00:30:00.000Z",
@@ -272,7 +272,8 @@ test("sync preserves the legacy device token and replays the queue to the curren
     assert.equal(after.offset, Buffer.byteLength(queue) + Buffer.byteLength(pendingLine));
     assert.equal(after.note, "manual");
     assert.equal(ingestCalls.length, 2);
-    assert.equal(ingestCalls[1].options.headers.apikey, DEFAULT_ANON_KEY);
+    assert.equal(ingestCalls[1].url, OFFICIAL_INGEST_URL);
+    assert.equal(ingestCalls[1].options.headers.apikey, undefined);
     assert.equal(ingestCalls[1].options.headers.Authorization, "Bearer legacy-token");
     assert.deepEqual(JSON.parse(ingestCalls[1].options.body).hourly, [pendingRow]);
   });
@@ -400,15 +401,9 @@ test("sync removes an unchanged legacy anon key after a concurrent login updates
     await fs.appendFile(path.join(trackerDir, "queue.jsonl"), pendingLine, "utf8");
     await cmdSync(["--auto", "--publish-account"]);
 
-    assert.equal(ingestCalls.length, 1, "new pending rows stay queued through the automatic cooldown");
-    const throttlePath = path.join(trackerDir, "upload.throttle.json");
-    const deadline = await readJsonFile(throttlePath);
-    deadline.lastSuccessMs = Date.now() - 17 * 60_000;
-    deadline.nextAllowedAtMs = deadline.lastSuccessMs + 15 * 60_000;
-    await fs.writeFile(throttlePath, JSON.stringify(deadline), "utf8");
-    await cmdSync(["--auto", "--publish-account"]);
-    assert.equal(ingestCalls.length, 2);
-    assert.equal(ingestCalls[1].headers.apikey, DEFAULT_ANON_KEY);
+    assert.equal(ingestCalls.length, 2, "a different login replays immediately on its own window");
+    assert.deepEqual(JSON.parse(ingestCalls[1].body).hourly, [JSON.parse(queue), pendingRow]);
+    assert.equal(ingestCalls[1].headers.apikey, undefined);
     assert.equal(ingestCalls[1].headers.Authorization, "Bearer current-login-token");
   });
 });
@@ -424,6 +419,7 @@ test("sync adopts a current-backend device token supplied by the signed-in local
         baseUrl: LEGACY_BASE_URL,
         deviceToken: "legacy-token",
         deviceId: "legacy-device",
+        user_id: "legacy-user",
         machineId: "machine-1",
       },
       queue,
@@ -438,6 +434,7 @@ test("sync adopts a current-backend device token supplied by the signed-in local
     const config = await readJsonFile(path.join(trackerDir, "config.json"));
     assert.equal(config.baseUrl, undefined);
     assert.equal(config.deviceToken, "current-session-token");
+    assert.equal(config.user_id, undefined, "the old token's owner cannot be attributed to the replacement");
     assert.equal(config.deviceId, "legacy-device");
     assert.equal(config.machineId, "machine-1");
     assert.equal(ingestCalls.length, 1);
@@ -595,7 +592,7 @@ test("tokenless migration preparation is stable across repeated hooks", async ()
   });
 });
 
-test("a partial non-auth upload failure resumes after the committed offset", async () => {
+test("a partial non-auth upload failure resumes after the committed offset with the accepted fallback token", async () => {
   await withTempHome(async (home) => {
     const trackerDir = await writeTrackerState(home, {});
     await cmdSync(["--auto"]);
@@ -605,15 +602,18 @@ test("a partial non-auth upload failure resumes after the committed offset", asy
       config: {
         baseUrl: LEGACY_BASE_URL,
         deviceToken: "legacy-token",
+        user_id: "legacy-user",
         machineId: "machine-1",
       },
       queue,
       queueState: { offset: Buffer.byteLength(queue) },
     });
 
+    process.env.TOKENTRACKER_DEVICE_TOKEN = "rejected-replacement";
     let firstRunIngestCalls = 0;
-    global.fetch = async (url) => {
+    global.fetch = async (url, options) => {
       if (String(url).endsWith("/tokentracker-ingest")) {
+        if (options.headers.Authorization === "Bearer rejected-replacement") return new Response("Unauthorized", { status: 401 });
         firstRunIngestCalls += 1;
         if (firstRunIngestCalls === 1) {
           return {
@@ -659,6 +659,7 @@ test("a partial non-auth upload failure resumes after the committed offset", asy
 
     const retryBatchSizes = [];
     global.fetch = successfulFetch((_url, options) => {
+      assert.equal(options.headers.Authorization, "Bearer legacy-token");
       retryBatchSizes.push(JSON.parse(options.body).hourly.length);
     });
     await cmdSync(["--auto"]);
@@ -847,9 +848,12 @@ test("sync leaves a current base URL config untouched", async () => {
         installedAt: "2026-05-01T00:00:00.000Z",
         baseUrl: DEFAULT_BASE_URL,
         deviceToken: "current-token",
+        user_id: "current-user",
       },
       queueState: { offset: 500, updatedAt: "2026-07-27T00:00:00.000Z" },
     });
+    await fs.writeFile(path.join(trackerDir, "cloud-upload-owner.json"),
+      JSON.stringify({ ownerId: "current-user", baseUrl: DEFAULT_BASE_URL }));
 
     await cmdSync(["--auto"]);
 
@@ -899,6 +903,6 @@ test("init leaves the migration marker for sync, which preserves credentials and
     assert.equal(afterSync.deviceId, "legacy-device");
     assert.equal(afterSync.machineId, "machine-1");
     assert.equal(ingestCalls.length, 1);
-    assert.equal(ingestCalls[0].url, functionUrlFor(DEFAULT_BASE_URL, "tokentracker-ingest"));
+    assert.equal(ingestCalls[0].url, OFFICIAL_INGEST_URL);
   });
 });

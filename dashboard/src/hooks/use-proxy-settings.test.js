@@ -89,6 +89,26 @@ describe("useProxySettings", () => {
     expect(result.current.available).toBe(true);
   });
 
+  it("probes and becomes available on RFC 6761 *.localhost (tokentracker.localhost)", async () => {
+    setHostname("tokentracker.localhost");
+    const fetchSpy = vi.fn(async () =>
+      jsonResponse(200, {
+        mode: "system",
+        protocol: "http",
+        host: "",
+        port: 0,
+        effective: "none",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { result } = renderHook(() => useProxySettings());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.available).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("save() resolves and updates config on a normal 200 ok:true response", async () => {
     setHostname("localhost");
     const fetchSpy = vi

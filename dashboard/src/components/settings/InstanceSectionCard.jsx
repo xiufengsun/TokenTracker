@@ -246,10 +246,10 @@ export function InstanceSectionCard() {
           className={`pb-3 text-xs ${testResult.reachable ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}
         >
           {testResult.reachable
-            ? copy("settings.instance.test.ok", { status: testResult.status ?? "—" })
-            : testResult.error === "certificate"
-              ? copy("settings.instance.test.certificate")
-              : copy("settings.instance.test.unreachable")}
+            ? testResult.status == null
+              ? copy("settings.instance.test.replied")
+              : copy("settings.instance.test.ok", { status: testResult.status })
+            : copy("settings.instance.test.unreachable")}
         </p>
       ) : null}
       {applied ? (

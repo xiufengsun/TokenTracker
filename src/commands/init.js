@@ -74,6 +74,7 @@ const {
   resolvePiAgentDir,
   piAgentDirCollidesWithOmp,
   resolvePrimeAgentDir,
+  resolveDeepaiCodeSessionsDir,
   resolveMinimaxCodeSessionsDir,
   resolveCommandCodeHome,
   resolveLmstudioLogFiles,
@@ -167,6 +168,7 @@ const SUPPORTED_PROVIDERS = [
   "Cline",
   "MiniMax Code",
   "Command Code",
+  "DeepAI Code",
 ];
 
 async function cmdInit(argv, options = {}) {
@@ -382,7 +384,8 @@ async function runSetup({
       ? existingConfig
       : {};
   const previousRuntime = resolveRuntimeConfig({ config: existingPlainConfig, env: {} });
-  const changedInstance = normalizeInstanceBaseUrl(previousRuntime.baseUrl) !== runtime.baseUrl ||
+  const configuredBase = runtime.sessionMigrationFrom || runtime.baseUrl;
+  const changedInstance = normalizeInstanceBaseUrl(previousRuntime.baseUrl) !== configuredBase ||
     previousRuntime.anonKey !== runtime.anonKey;
   if (changedInstance) {
     resetInstanceState(trackerDir);
@@ -400,8 +403,8 @@ async function runSetup({
     config.dashboardUrl = runtime.dashboardUrl;
   }
   if (changedInstance || opts.anonKey || runtime.sources.anonKey === "env") config.anonKey = runtime.anonKey;
-  if (runtime.baseUrl !== DEFAULT_BASE_URL) {
-    config.baseUrl = runtime.baseUrl;
+  if (configuredBase !== DEFAULT_BASE_URL) {
+    config.baseUrl = configuredBase;
     config.dashboardUrl = runtime.dashboardUrl;
   }
 
@@ -869,6 +872,15 @@ async function applyIntegrationSetup({
     }
   }
 
+  // DeepAI Code: passive reader of ~/.deepai-code/userdata/deepai/pi/*/sessions —
+  // no hook installation needed.
+  {
+    const deepaiCodeSessionsDir = resolveDeepaiCodeSessionsDir(process.env);
+    if (deepaiCodeSessionsDir && fssync.existsSync(deepaiCodeSessionsDir)) {
+      summary.push({ label: "DeepAI Code", status: "detected", detail: "Passive session reader (no hook needed)" });
+    }
+  }
+
   // Craft Agents: passive reader — no hook installation needed.
   // TokenTracker reads ~/.craft-agent/workspaces/<id>/sessions/**/session.jsonl
   // (and any user-relocated workspace listed in ~/.craft-agent/config.json).
@@ -976,6 +988,38 @@ async function applyIntegrationSetup({
         status: "detected",
         detail: "Passive reader (no hook needed)",
       });
+    }
+  }
+
+  // MLX-LM keeps no history: a Python import hook in each environment that
+  // ships mlx_lm records token counts (src/lib/mlx-hook.js). One env failing
+  // (read-only site-packages) must not stop the others.
+  {
+    const { findMlxSitePackages, installMlxHook, isMlxHookCurrent, recordMlxHookInstalls } = require("../lib/mlx-hook");
+    const envs = findMlxSitePackages({ home });
+    if (envs.length > 0) {
+      const stale = envs.filter((env) => !isMlxHookCurrent(env));
+      const failed = [];
+      if (!dryRun) {
+        for (const env of stale) {
+          try {
+            installMlxHook(env);
+          } catch (e) {
+            failed.push(`${env}: ${e?.message || e}`);
+          }
+        }
+        try {
+          recordMlxHookInstalls(trackerDir, envs.filter((env) => isMlxHookCurrent(env)));
+        } catch (_e) {}
+      }
+      const installed = envs.length - failed.length;
+      summary.push(failed.length > 0
+        ? { label: "MLX-LM", status: "error", detail: `Usage hook in ${installed}/${envs.length} env(s); failed: ${failed.join("; ")}` }
+        : {
+          label: "MLX-LM",
+          status: stale.length === 0 ? "installed" : dryRun ? "detected" : "installed",
+          detail: `${dryRun && stale.length ? "Will install" : "Usage hook"} · ${envs.length} Python env${envs.length !== 1 ? "s" : ""}`,
+        });
     }
   }
 
@@ -1530,15 +1574,70 @@ if (debugEnabled) {
 }
 
 // Capture before the throttle and before spawning sync. Never persist stdin.
+let hookEvent = null;
 if (source === 'claude') {
-  try { captureClaudeBackend(trackerDir, JSON.parse(fs.readFileSync(0, 'utf8'))); } catch (_) {}
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch (_) {}
+  if (payload) {
+    hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
+    try { captureClaudeBackend(trackerDir, payload); } catch (_) {}
+    try { recordAgentActivity(payload.session_id, hookEvent, payload); } catch (_) {}
+  }
+}
+
+// Live "agent is working" state for the desktop pet: session id -> active flag,
+// current tool name and timestamp only (no prompt, no tool input, no cwd).
+// Atomic replace so watchers never see a half-written file.
+function recordAgentActivity(sessionId, event, payload) {
+  const toolName = payload && payload.tool_name;
+  if (!event) return;
+  const activityPath = path.join(trackerDir, 'agent-activity.json');
+  let sessions = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(activityPath, 'utf8'));
+    if (parsed && parsed.sessions && typeof parsed.sessions === 'object') sessions = parsed.sessions;
+  } catch (_) {}
+  const now = Date.now();
+  for (const key of Object.keys(sessions)) {
+    const at = Date.parse(sessions[key] && sessions[key].at);
+    if (!(now - at < 3_600_000)) delete sessions[key];
+  }
+  const previous = sessions[String(sessionId || 'default')] || {};
+  // Claude is waiting on the user: a permission prompt, or a tool that asks a
+  // question / a plan approval. The idle reminder after a finished turn is not.
+  const notificationType = payload && typeof payload.notification_type === 'string' ? payload.notification_type : '';
+  const asksUser = event === 'PreToolUse' && (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode');
+  const waiting = asksUser
+    || (event === 'Notification' && notificationType !== 'idle_prompt' && notificationType !== 'auth_success');
+  const working = event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'PostToolUse'
+    || (event === 'Notification' && previous.active === true);
+  const entry = {
+    source,
+    active: working || waiting,
+    at: new Date(now).toISOString()
+  };
+  if (waiting) entry.waiting = true;
+  // A notification or a finished tool keeps naming the tool that was in use.
+  if ((event === 'Notification' || event === 'PostToolUse') && typeof previous.tool === 'string' && entry.active) {
+    entry.tool = previous.tool;
+  }
+  if (event === 'PreToolUse' && typeof toolName === 'string') {
+    // MCP tool names embed server names; keep only the generic kind.
+    const tool = toolName.startsWith('mcp__') ? 'mcp' : toolName;
+    if (/^[A-Za-z0-9_.:-]{1,64}$/.test(tool)) entry.tool = tool;
+  }
+  sessions[String(sessionId || 'default')] = entry;
+  const tmpPath = activityPath + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, sessions }), 'utf8');
+  fs.renameSync(tmpPath, activityPath);
 }
 ${backendFromUrl.toString()}
 ${hashClaudeRange.toString()}
 ${captureClaudeBackend.toString()}
 
-// Throttle spawn: at most once per 20 seconds.
-try {
+// Throttle spawn: at most once per 20 seconds. Prompt submits, tool events and
+// notifications carry no new usage; only turn/session ends trigger a sync.
+if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification'].includes(hookEvent)) try {
     const throttlePath = path.join(trackerDir, 'sync.throttle');
     const now = Date.now();
     let last = 0;
@@ -2284,7 +2383,23 @@ async function isDir(p) {
   }
 }
 
+const runtimeInstallInFlight = new Map();
+
 async function installLocalTrackerApp({ appDir }) {
+  const key = path.resolve(appDir);
+  const current = runtimeInstallInFlight.get(key);
+  if (current) return current;
+
+  const install = copyLocalTrackerApp({ appDir });
+  runtimeInstallInFlight.set(key, install);
+  try {
+    return await install;
+  } finally {
+    runtimeInstallInFlight.delete(key);
+  }
+}
+
+async function copyLocalTrackerApp({ appDir }) {
   // Test-only escape hatch: skip the ~10 MB runtime copy (src + dashboard/dist +
   // node_modules) when a test only exercises hook/config/notify wiring. Copying
   // the bundle per test case dominates the init test suite's wall time. Tests
@@ -2387,7 +2502,7 @@ async function runFirstSyncAndRead({ trackerBinPath, trackerDir, packageName }) 
         // detached so we can let it keep running past our timeout — the user
         // still gets data later via dashboard auto-refresh.
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "inherit"],
         env: process.env,
       });
     } catch (err) {

@@ -130,24 +130,29 @@ describe("useInstanceSettings", () => {
     expect(result.current.config.configurationError).toBe("invalid_insforge_base_url");
   });
 
-  it("probes a candidate address through the server-side test endpoint", async () => {
+  it("checks reachability without sharing cookies, local auth, or redirects", async () => {
     setHostname("localhost");
-    const fetchMock = vi.fn(async (url, init) => {
-      if (init?.method === "POST" && String(url).includes("instance-test")) {
-        return jsonResponse(200, { ok: true, reachable: true, status: 404, error: null });
-      }
+    const fetchMock = vi.fn(async (_url, init) => {
+      if (init?.method === "HEAD") return { type: "opaque", status: 0 };
       return jsonResponse(200, GET_BODY);
     });
     vi.stubGlobal("fetch", fetchMock);
-
     const { result } = renderHook(() => useInstanceSettings());
     await waitFor(() => expect(result.current.available).toBe(true));
-
-    let outcome;
-    await act(async () => {
-      outcome = await result.current.test(SELF_HOSTED);
+    expect(await result.current.test(SELF_HOSTED)).toEqual({ reachable: true, status: null, error: null });
+    const [target, init] = fetchMock.mock.calls.at(-1);
+    expect(target).toBe(SELF_HOSTED + "/");
+    expect(init).toMatchObject({
+      method: "HEAD", mode: "no-cors", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
     });
-    expect(outcome).toEqual({ reachable: true, status: 404, error: null });
+    expect(init.headers).toBeUndefined();
+    expect(init.body).toBeUndefined();
+    const calls = fetchMock.mock.calls.length;
+    await expect(result.current.test("invalid")).rejects.toThrow("invalid_instance_url");
+    await expect(result.current.test("http://example.test")).rejects.toThrow("invalid_instance_url");
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
+    fetchMock.mockRejectedValueOnce(new TypeError("unavailable"));
+    expect(await result.current.test("http://localhost:8787")).toEqual({ reachable: false, status: null, error: "unreachable" });
   });
 
   it("surfaces server rejections after the retry", async () => {

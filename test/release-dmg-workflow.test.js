@@ -27,10 +27,8 @@ test("workflow triggers on workflow_dispatch with version input", () => {
 
 test("workflow uses macOS runner", () => {
   const content = loadWorkflow();
-  assert.ok(
-    /runs-on:\s*macos-/.test(content),
-    "should use macOS runner for xcodebuild"
-  );
+  assert.match(content, /macos_runner:[\s\S]*?type: choice\s+default: macos-26\s+options:\s+- macos-26\s+- macos-26-intel/);
+  assert.match(content, /\n  build:\n[\s\S]*?\n    runs-on: \$\{\{ inputs\.macos_runner \}\}/);
 });
 
 test("workflow verifies version matches package.json", () => {
@@ -292,4 +290,12 @@ test("create-dmg.sh supports CI headless mode", () => {
     dmgScript.includes('CI:-}'),
     "create-dmg.sh should check CI env var for headless mode"
   );
+});
+
+test("the exact release commit must pass main CI before the draft is published", () => {
+  const content = loadWorkflow();
+  const check = content.indexOf("- name: Require successful CI for the release commit");
+  const publish = content.indexOf("- name: Flip the draft live");
+  assert.ok(check >= 0 && publish > check);
+  assert.match(content, /actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&head_sha=\$GITHUB_SHA/);
 });

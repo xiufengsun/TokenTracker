@@ -151,22 +151,69 @@ fn set_ui_zoom(window: WebviewWindow, value: f64) -> f64 {
     applied
 }
 
-/// WebKitGTK renders through DMA-BUF by default. On a number of otherwise
-/// supported Wayland setups — most reliably NVIDIA's proprietary driver — that
-/// path either paints a permanently blank webview or loses the Wayland
-/// connection outright, aborting with `Error 71 (Protocol error)` before the
-/// dashboard is ever shown. The abort skips `stop_server`, so the bundled Node
-/// server is orphaned on port 17680 and later launches lose OAuth sign-in.
+/// Whether the compositor draws through the NVIDIA proprietary driver.
 ///
-/// Defaults to the compatibility renderer while treating an explicit user value
-/// as authoritative, so `WEBKIT_DISABLE_DMABUF_RENDERER=0` can still opt back
-/// into the accelerated path. Called as the first statement in `main` because
-/// the variable is only read when GTK/WebKit initializes, and `set_var` is
-/// sound only while the process is still single-threaded.
+/// Loading that module is not enough to tell: a hybrid laptop in Prime mode has
+/// it loaded while rendering on another card, and the accelerated renderer is
+/// fine there. The deciding signal is which card owns a connected output.
+fn nvidia_drives_the_display() -> bool {
+    // Fail closed when the DRM class cannot be enumerated: on Wayland that is
+    // the failure mode this guard exists for (blank webview / Error 71). Prefer
+    // the compatibility renderer unless the user set WEBKIT_DISABLE_DMABUF_RENDERER.
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // Connectors are named `<card>-<connector>`; cards and render nodes have
+        // no dash and are skipped.
+        let Some((card, _)) = name.split_once('-') else {
+            return false;
+        };
+        let connected = std::fs::read_to_string(entry.path().join("status"))
+            .map(|status| status.trim() == "connected")
+            .unwrap_or(false);
+        connected
+            && std::fs::read_to_string(format!("/sys/class/drm/{card}/device/vendor"))
+                .map(|vendor| vendor.trim() == "0x10de")
+                .unwrap_or(false)
+    })
+}
+
+/// WebKitGTK renders through DMA-BUF by default. When the compositor itself
+/// draws through NVIDIA's proprietary driver on Wayland, that path either
+/// paints a permanently blank webview or loses the Wayland connection outright,
+/// aborting with `Error 71 (Protocol error)` before the dashboard is ever shown.
+/// The abort skips `stop_server`, so the bundled Node server is orphaned on
+/// port 17680 and later launches lose OAuth sign-in.
+///
+/// The compatibility renderer is therefore selected only for that combination,
+/// not for every machine: it costs the accelerated path, which is worth about
+/// 2x the frame rate while scrolling (28 vs 61 fps on a tested hybrid laptop).
+/// If `/sys/class/drm` cannot be read on a Wayland session, detection fails
+/// closed and the compatibility renderer stays on — blank webview / Error 71
+/// orphans the Node server on 17680, which is worse than losing acceleration.
+/// An explicit user value stays authoritative either way, so
+/// `WEBKIT_DISABLE_DMABUF_RENDERER=1` can force the fallback and `=0` can force
+/// the accelerated path. Called as
+/// the first statement in `main` because the variable is only read when
+/// GTK/WebKit initializes, and `set_var` is sound only while the process is
+/// still single-threaded.
 fn configure_webkit_runtime() {
-    if std::env::var_os(WEBKIT_DMABUF_ENV).is_none() {
+    if std::env::var_os(WEBKIT_DMABUF_ENV).is_none()
+        && wayland_session()
+        && nvidia_drives_the_display()
+    {
         std::env::set_var(WEBKIT_DMABUF_ENV, "1");
     }
+}
+
+/// Wayland sessions are the ones where the DMA-BUF renderer can take the
+/// connection down; X11 keeps the accelerated path unconditionally.
+fn wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 fn stop_server() {
@@ -192,6 +239,9 @@ where
 
 /// Surface a startup failure in the loading page instead of leaving the user
 /// with a window stuck on "Starting TokenTracker…".
+///
+/// Known boundary (spec §7): under Silent Start the window is hidden, so this
+/// failure surface is invisible too — accepted; the tray stays functional.
 fn report_startup_failure(app: &AppHandle, window: &WebviewWindow, error: &str) {
     eprintln!("[TokenTracker] {error}");
     // Serialize through serde_json so the message is a JS string literal and
@@ -439,7 +489,10 @@ fn main() {
 
             // Create the window up front so it paints `src/index.html` as a
             // loading screen and the tray menu has a "main" window to raise
-            // while the server is still coming up.
+            // while the server is still coming up. Under Silent Start the
+            // window is created hidden — it still loads and navigates in the
+            // background, so the first `show()` finds a warm dashboard.
+            let silent_start = tokentracker_linux::settings::silent_start();
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -471,6 +524,7 @@ fn main() {
             // the loopback dashboard through the ACL, and they would not persist
             // the level even if they could. See `ui_zoom`.
             .zoom_hotkeys_enabled(false)
+            .visible(!silent_start)
             .build()?;
 
             apply_ui_zoom(&window, zoom);
