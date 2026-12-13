@@ -172,4 +172,14 @@ test("D1 migration 0060 repairs only the observed zero-rate GPT-6.3 Astra cache 
   }
   for (const [s, m] of others) assert.deepEqual(get(s, m), zeros, `${s}/${m}`);
   assert.deepEqual(get("omp", "gpt-6.3-astra", "off_peak"), { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
+  const cols = ["input", "output", "cached", "creation", "reasoning"];
+  for (const col of cols) {
+    db.prepare(`INSERT INTO report_model_rates VALUES ('hermes', 'gpt-6.3-astra', ?, 0, 0, 0, 0, 0)`).run(`partial_${col}`);
+    db.prepare(`UPDATE report_model_rates SET ${col} = 1 WHERE pricing_tier = ?`).run(`partial_${col}`);
+  }
+  db.exec(fs.readFileSync(path.join(__dirname, "../cloudflare/migrations/0060_gpt_6_3_astra_report_rates.sql"), "utf8"));
+  for (const col of cols) {
+    const row = get("hermes", "gpt-6.3-astra", `partial_${col}`);
+    assert.deepEqual(row, Object.fromEntries(cols.map((c) => [c, c === col ? 1 : 0])), `partial ${col} untouched`);
+  }
 });

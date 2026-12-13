@@ -12,7 +12,7 @@ Official evidence retrieved 2026-12-13 (Asia/Singapore):
 | gpt-6.3-astra-healthcare | 8 | 0.40 | 40 | 10 | 20 |
 
 Above 272,000 request input tokens, long-context rates apply to the whole
-request: 16 / 0.80 / 20 / 60. Fast is 2x Standard for the same context length
+request: input 16 / cached input 0.80 / 30m cache write 20 / output 60. Fast is 2x Standard for the same context length
 (Healthcare Fast table is also exactly 2x). GPT-6.3 Astra does not support
 Ultrafast, so no Ultrafast multiplier is stored. Batch is 50% of Standard.
 Batch/Flex delivery SKUs stay unpriced as before, except the pre-existing
