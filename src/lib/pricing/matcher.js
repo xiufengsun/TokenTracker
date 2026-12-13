@@ -364,6 +364,17 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  // Cline free/pass gateway ids for the GPT-6.1 Terra / GPT-6 Luna Healthcare
+  // configurations bill nothing. Source normalizers (antigravity, claude) drop
+  // the "/", and claude drops the gateway prefix entirely, so check the raw id
+  // before the curated exact lookup can price the bare Healthcare key.
+  if (
+    /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(String(model).toLowerCase()) &&
+    /gpt-6(?:[.-]1-terra|-luna)-healthcare/.test(String(model).toLowerCase()) &&
+    curated.exact?.["cline-gateway-models"]
+  ) {
+    return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+  }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
   if (curated.exact && curated.exact[lookupModel]) {
@@ -433,6 +444,41 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     return { hit: false, source: "unverified-preview-snapshot", value: null };
   }
 
+  // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna
+  // (OpenAI changelog Dec 11, 2026) have confirmed rates including cache write.
+  // Same strict alias set as GPT-6.2/6.3 Healthcare: provider prefixes plus
+  // published reasoning-effort / -fast decorations. Unknown SKUs (-pro,
+  // -preview, -latest, dated snapshots) must not inherit a rate. Runs before
+  // LiteLLM exact so a provider-qualified LiteLLM entry cannot drop the curated
+  // Fast multiplier. Curated exact hits above remain authoritative; Batch/Flex
+  // delivery SKUs and Unsloth local routes are excluded here.
+  const terraLunaHealthcare = (dotForm || lower)
+    .trim()
+    .match(/(?:^|[^a-z0-9])(gpt-6\.1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
+  const healthcareUnpricedRoute =
+    lookupModel === "__tokentracker_unpriced_unsloth_model__" ||
+    (sourceKey === "unsloth" && /^(?:local|unpriced)\//.test(String(model).toLowerCase()));
+  if (
+    terraLunaHealthcare &&
+    !healthcareUnpricedRoute &&
+    !rawHasDelivery &&
+    !/(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(lower)
+  ) {
+    // Check the raw id too: source normalizers (antigravity, claude) drop the
+    // "/" so cline-free/gpt-6-luna-healthcare would otherwise become chargeable.
+    const rawLowerHealthcare = String(model).toLowerCase();
+    if (
+      lower.includes("cline-free/") || lower.includes("cline-pass/") ||
+      /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawLowerHealthcare)
+    ) {
+      return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+    }
+    const suffix = terraLunaHealthcare[2];
+    const known = suffix === "" || /^-?(?:low|medium|high|xhigh|max)(?:-fast)?$|^-fast$/.test(suffix);
+    const value = known && curated.exact?.[terraLunaHealthcare[1]];
+    return value ? { hit: true, source: "curated:healthcare", value }
+      : { hit: false, source: "miss", value: null };
+  }
   // 2. LiteLLM exact (preserve a fully-qualified exact rate before normalization).
   if (litellm && litellm[model]) return { hit: true, source: "litellm:exact", value: litellm[model] };
   if (litellm && litellm[lookupModel]) {
@@ -579,25 +625,6 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     const known = /^(astra-law|astra-healthcare|sol-healthcare|astra|sol)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt62[1] || "");
     const value = known && curated.exact?.[`gpt-6.2-${known[1]}`];
     return value ? { hit: true, source: "curated:gpt-6.2", value }
-      : { hit: false, source: "miss", value: null };
-  }
-  // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna
-  // (OpenAI changelog Dec 11, 2026) have confirmed rates including cache write.
-  // Same strict alias set as GPT-6.2/6.3 Healthcare: provider prefixes plus
-  // published reasoning-effort / -fast decorations. Unknown SKUs (-pro,
-  // -preview, -latest, dated snapshots) must not inherit a rate. Exact curated
-  // hits above remain authoritative; Batch/Flex delivery SKUs already returned.
-  const terraLunaHealthcare = (dotForm || lower)
-    .trim()
-    .match(/(?:^|[^a-z0-9])(gpt-6\.1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
-  if (terraLunaHealthcare) {
-    if (lower.includes("cline-free/") || lower.includes("cline-pass/")) {
-      return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
-    }
-    const suffix = terraLunaHealthcare[2];
-    const known = suffix === "" || /^-?(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
-    const value = known && curated.exact?.[terraLunaHealthcare[1]];
-    return value ? { hit: true, source: "curated:healthcare", value }
       : { hit: false, source: "miss", value: null };
   }
   const curatedDotContainedExact = lookupContainedExactCaseInsensitive(curated.exact, dotForm);

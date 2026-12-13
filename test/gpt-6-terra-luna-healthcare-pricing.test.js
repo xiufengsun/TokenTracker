@@ -27,6 +27,7 @@ const unknown = [
   "gpt-6.1-terra-healthcare-2026-12-11", "gpt-6.1-terra-healthcare:free", "gpt-6-1-terra-healthcare-pro",
   "gpt-6-luna-healthcare-pro", "gpt-6-luna-healthcare-preview", "gpt-6-luna-healthcare-latest",
   "gpt-6-luna-healthcare:free", "openai/gpt-6-luna-healthcare-preview",
+  "gpt-6-luna-healthcarefast", "gpt-6.1-terra-healthcarefast", "gpt-6-1-terra-healthcarefast",
 ];
 const delivery = ["gpt-6.1-terra-healthcare-batch", "batch/gpt-6.1-terra-healthcare", "gpt-6-luna-healthcare-flex", "batch/gpt-6-luna-healthcare"];
 
@@ -39,10 +40,10 @@ function edgeLookup(slug) {
 }
 
 test("Terra/Luna Healthcare: local curated official rates, strict aliases, cache and Fast", async () => {
+  // Pin the bundled seed catalog so results do not depend on the machine cache or live LiteLLM data.
   pricing.resetPricingForTests();
-  await pricing.ensurePricingLoaded();
   for (const [model, rates] of Object.entries(models)) {
-    for (const source of ["codex", "cursor", "claude", "zed", "zcode"]) for (const name of variants(model)) {
+    for (const source of ["codex", "cursor", "claude", "antigravity", "zed", "zcode"]) for (const name of variants(model)) {
       const actual = pricing.getModelPricing(name, { source });
       for (const [k, v] of Object.entries(rates)) assert.equal(actual[k], v, `${source}/${name}/${k}`);
       assert.equal(actual.priority_multiplier, 2, `${source}/${name}/priority`);
@@ -56,7 +57,23 @@ test("Terra/Luna Healthcare: local curated official rates, strict aliases, cache
   }
   for (const model of delivery) assert.equal(pricing.getModelPricing(model, { source: "codex" }).input, 0, model);
   for (const prefix of ["cline-free/", "cline-pass/"]) for (const model of Object.keys(models)) {
-    assert.equal(pricing.getModelPricing(prefix + model, { source: "cline" }).input, 0, prefix + model);
+    for (const source of ["cline", "codex", "antigravity", "claude"]) {
+      assert.equal(pricing.getModelPricing(prefix + model, { source }).input, 0, `${source} ${prefix}${model}`);
+    }
+  }
+  const state = pricing.__getStateForTests();
+  const saved = state.litellmPerMillionMap;
+  try {
+    // A LiteLLM entry for the Healthcare id must not override the curated Fast multiplier or rates.
+    state.litellmPerMillionMap = { ...saved, "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 }, "openai/gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 } };
+    state.negativeCache.clear();
+    for (const name of ["gpt-6-luna-healthcare", "openai/gpt-6-luna-healthcare"]) {
+      assert.equal(pricing.getModelPricing(name, { source: "codex" }).priority_multiplier, 2, name);
+      assert.equal(pricing.getModelPricing(name, { source: "codex" }).cache_write, 0.125, name);
+    }
+  } finally {
+    state.litellmPerMillionMap = saved;
+    state.negativeCache.clear();
   }
   // Base Terra/Luna and older unpriced Healthcare configs are unchanged.
   assert.equal(pricing.getModelPricing("gpt-6.1-terra").input, 1);

@@ -546,7 +546,7 @@ function getModelPricing(model: string, source = "") {
     .match(/(?:^|[^a-z0-9])(gpt-6[.-]1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
   if (terraLunaHealthcare) {
     const suffix = terraLunaHealthcare[2];
-    const known = suffix === "" || /^-?(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
+    const known = suffix === "" || /^-?(?:low|medium|high|xhigh|max)(?:-fast)?$|^-fast$/.test(suffix);
     if (!known) return ZERO_PRICING;
     return MODEL_PRICING[terraLunaHealthcare[1].includes("luna") ? "gpt-6-luna-healthcare" : "gpt-6.1-terra-healthcare"];
   }
