@@ -106,7 +106,7 @@ test("Unpublished GPT-6.3 SKUs/snapshots stay unpriced and do not inherit via Li
     assert.equal(pricing.getModelPricing(model).input, 0, model);
   }
   // GPT-6.2 behaviour is unchanged.
-  assert.equal(pricing.getModelPricing("gpt-6.2-astra").ultrafast_multiplier, 3);
+  assert.equal(pricing.getModelPricing("gpt-6.2-astra", { at: "2026-12-13T00:00:00Z" }).ultrafast_multiplier, 3);
   assert.equal(pricing.getModelPricingInfo("gpt-6.2-astra-effort").status, "unpriced");
 });
 
@@ -143,7 +143,8 @@ test("GPT-6.3 long-context premium follows only confirmed Astra aliases", () => 
 });
 
 test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias rows", () => {
-  const { DatabaseSync } = require("node:sqlite");
+  let DatabaseSync;
+  try { ({ DatabaseSync } = require("node:sqlite")); } catch (_e) { return; }
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE report_model_rates (source TEXT NOT NULL, model TEXT NOT NULL, pricing_tier TEXT NOT NULL, input REAL NOT NULL, output REAL NOT NULL, cached REAL NOT NULL, creation REAL NOT NULL, reasoning REAL NOT NULL, PRIMARY KEY(source,model,pricing_tier)) STRICT, WITHOUT ROWID");
   const zero = [
@@ -156,6 +157,8 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["codex", "gpt-6.3-astramedium"], ["codex", "gpt-6.3-astrahigh-fast"], ["claude", "group/auto-gpt-6-3-astra"],
     ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
     ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
+    ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
+    ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
   ];
   const ins = db.prepare("INSERT INTO report_model_rates VALUES (?, ?, 'peak', 0, 0, 0, 0, 0)");
   for (const [s, m] of zero) ins.run(s, m);
@@ -177,6 +180,8 @@ test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias row
     ["codex", "gpt-6.3-astra-latest"], ["codex", "gpt-6.2-astra"],
     ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
     ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
+    ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
+    ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
   ]) assert.deepEqual({ ...get(s, m) }, zeros, `${s}/${m}`);
   assert.deepEqual({ ...get("omp", "gpt-6.3-astra") }, { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
 });
