@@ -54,6 +54,9 @@ it("waits for the user's sync action and keeps the existing free-sync operation 
   expect(within(screen.getByTestId("cloud")).getByTestId("cloud-membership")).toBeInTheDocument();
   const switchControl = screen.getByRole("switch", { name: copy("settings.account.cloudSync") });
   expect(switchControl.closest(".tt-cloud-sync-control")).toHaveClass("tt-cloud-theme");
+  expect(switchControl).toHaveAccessibleDescription(/quota.*provider.*window.*percent.*reset.*capture/i);
+  expect(switchControl).toHaveAccessibleDescription(/open Limits.*refresh/i);
+  expect(switchControl).toHaveAccessibleDescription(/credentials.*prompts.*code/i);
   expect(screen.getByRole("switch", { name: copy("settings.account.publicProfile") }).closest(".tt-cloud-sync-control")).toBeNull();
   expect(screen.queryByRole("region", { name: "Cloud options" })).not.toBeInTheDocument();
   await act(async () => { await userEvent.click(screen.getByRole("switch", { name: copy("settings.account.cloudSync") })); });
@@ -74,3 +77,21 @@ it("does not sell a trial after sync when the account only has one registered de
   expect(screen.getByRole("link", { name: "Learn about Cloud" })).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Try Cloud free" })).not.toBeInTheDocument();
 });
+
+it.each(["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr"])(
+  "shows the quota disclosure for an existing Cloud opt-in in %s without re-enabling sync",
+  (locale) => {
+    const english = copy("settings.account.cloudSyncHint");
+    setCopyLocale(locale);
+    const settings = { showLocalCloudSync: true, cloudSyncOn: true, userId: values.userId, handleCloudSyncToggle: values.toggle };
+    render(<MemoryRouter><CloudSection settings={settings} /></MemoryRouter>);
+    const toggle = screen.getByRole("switch", { name: copy("settings.account.cloudSync") });
+    const hint = copy("settings.account.cloudSyncHint");
+    if (locale !== "en") expect(hint).not.toBe(english);
+    expect(hint).toContain(copy("nav.limits"));
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(toggle).toHaveAccessibleDescription(/24/);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(values.toggle).not.toHaveBeenCalled();
+  },
+);

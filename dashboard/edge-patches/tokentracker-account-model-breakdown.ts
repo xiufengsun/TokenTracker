@@ -259,6 +259,11 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // https://developers.openai.com/api/docs/models/gpt-6-astra
   // Cloud buckets do not retain per-request context/service tier. Use the
   // standard short-context estimate; never infer long context from totals.
+  // Official GPT-6.3 Astra Standard short-context USD/MTok, verified 2026-12-13:
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra and
+  // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
+  "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   // Official GPT-6.2 Standard short-context USD/MTok, verified 2026-11-18:
   // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
   "gpt-6.2-astra-law": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
@@ -573,8 +578,14 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("cline-free/") || lower.includes("cline-pass/")) return ZERO_PRICING;
   // Antigravity bridge alias is strictly source-scoped so openrouter/other
   // gpt-oss-120b rows stay unpriced unless an explicit key matches.
-  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b/.test(lower.trim())) {
+  if (source.toLowerCase() === "antigravity" && /^(?:gemini-)?gpt-oss-120b(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))?|-(?:thinking|minimal|low|medium|high|xhigh|fast)(?:-(?:control|tiered))?)?$/.test(lower.trim())) {
     return MODEL_PRICING["antigravity-gpt-oss-120b"];
+  }
+  // Do not guess prices for unannounced GPT-6.3 SKUs or dated snapshots.
+  const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
+  if (gpt63) {
+    const known = /^(astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
+    return known ? MODEL_PRICING[`gpt-6.3-${known[1]}`] : ZERO_PRICING;
   }
   // Do not guess prices for unannounced GPT-6.2 SKUs or dated snapshots.
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);

@@ -10,7 +10,8 @@ const { afterEach, describe, it } = require("node:test");
 const {
   ACP_BRAIN_REL,
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  dedupeOrcaAntigravityConversations,
+  discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
   hostDiscoveryIncomplete,
   mergeAntigravityInventories,
@@ -21,6 +22,7 @@ const {
   listAntigravityTranscriptsWithStatus,
   parseAntigravityIncremental,
 } = require("../src/lib/rollout");
+const { cmdSync } = require("../src/commands/sync");
 
 const sandboxes = [];
 
@@ -83,6 +85,145 @@ async function writeBrain(t3Home, profileId, sessionId, contents = "") {
   return { brainDir, transcript };
 }
 
+it("syncs Orca-only Antigravity conversations and counts a copied conversation once", async () => {
+  const home = await makeSandbox();
+  const trackerDataDir = path.join(home, "tracker-state");
+  const appData = {
+    darwin: path.join(home, "Library", "Application Support"),
+    linux: path.join(home, "config"),
+    win32: path.join(home, "AppData", "Roaming"),
+  }[process.platform];
+  const geminiHome = path.join(home, ".gemini");
+  const transcript = (...parts) =>
+    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
+  const native = transcript(geminiHome, "antigravity-cli", "brain", "copied-conversation");
+  const orca = path.join(appData, "orca", "agy-sessions", "orca-slot", "brain");
+  const copy = transcript(orca, "copied-conversation");
+  const unique = transcript(orca, "orca-only-conversation");
+  const event = (step_index, minute) => JSON.stringify({
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    step_index,
+    created_at: `2026-11-14T12:${minute}:00.000Z`,
+    model: "gemini-3-pro-preview",
+    content: "Synthetic response.",
+    input_tokens: 20,
+    cache_read_tokens: 5,
+    output_tokens: 10,
+  }) + "\n";
+  const args = ["--auto", "--from-notify", "--source=antigravity"];
+  const sync = () => cmdSync(args, { home, trackerDataDir });
+  const readQueue = async () =>
+    (await fs.readFile(path.join(trackerDataDir, "queue.jsonl"), "utf8"))
+      .trim().split("\n").map(JSON.parse);
+  const readCursors = async () =>
+    JSON.parse(await fs.readFile(path.join(trackerDataDir, "cursors.json"), "utf8")).files;
+  const oldEnv = process.env;
+  process.env = {
+    ...oldEnv,
+    GEMINI_HOME: geminiHome,
+    APPDATA: appData,
+    XDG_CONFIG_HOME: appData,
+    TOKENTRACKER_WSL_MODE: "native-only",
+  };
+  try {
+    for (const [file, line] of [[native, event(1, "01")], [copy, event(1, "01")], [unique, event(1, "31")]]) {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, line);
+    }
+    await sync();
+    assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
+    const queue = await readQueue();
+    assert.deepEqual(queue.map((row) => row.total_tokens), [35, 35]);
+
+    // The tracked path keeps the conversation; the other copy is never read,
+    // so it cannot replay usage the tracked ledger already counted.
+    await fs.appendFile(copy, event(2, "02"));
+    await sync();
+    assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
+    assert.deepEqual(await readQueue(), queue);
+
+    // The ledger does not move to the surviving copy.
+    await fs.unlink(native);
+    await sync();
+    assert.deepEqual(Object.keys(await readCursors()).sort(), [native, unique].sort());
+    assert.deepEqual(await readQueue(), queue);
+  } finally {
+    process.env = oldEnv;
+  }
+});
+
+describe("dedupeOrcaAntigravityConversations", () => {
+  const transcript = (...parts) =>
+    path.join(...parts, ".system_generated", "logs", "transcript.jsonl");
+
+  async function layout() {
+    const home = await makeSandbox();
+    const nativeRoot = path.join(home, ".gemini", "antigravity-cli");
+    const native = transcript(nativeRoot, "brain", "conv");
+    const copy = transcript(home, "orca", "agy-sessions", "slot", "brain", "conv");
+    await fs.mkdir(path.dirname(native), { recursive: true });
+    await fs.mkdir(path.dirname(copy), { recursive: true });
+    return { nativeRoot, native, copy };
+  }
+
+  it("reads a new conversation from its longer copy", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set()), [copy]);
+  });
+
+  it("prefers a copy with its conversation database for a new conversation", async () => {
+    const { nativeRoot, native, copy } = await layout();
+    await fs.mkdir(path.join(nativeRoot, "conversations"), { recursive: true });
+    await fs.writeFile(path.join(nativeRoot, "conversations", "conv.db"), "");
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set()), [native]);
+  });
+
+  it("keeps a tracked path even when another copy is longer", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(native, "a\n");
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native, copy], new Set([native])), [native]);
+  });
+
+  it("does not start a second ledger when the tracked path is gone", async () => {
+    const { native, copy } = await layout();
+    await fs.writeFile(copy, "a\nb\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([copy], new Set([native])), []);
+  });
+
+  it("leaves conversations without an Orca copy untouched", async () => {
+    const { native } = await layout();
+    await fs.writeFile(native, "a\n");
+    assert.deepEqual(dedupeOrcaAntigravityConversations([native], new Set()), [native]);
+  });
+});
+
+it("discovers Orca session brains under Windows AppData and Linux config directories", async () => {
+  const home = await makeSandbox();
+  const windowsAppData = path.join(home, "roaming");
+  const linuxAppData = path.join(home, "xdg-config");
+  const cases = [
+    ["win32", { APPDATA: windowsAppData }, windowsAppData],
+    ["win32", {}, path.join(home, "AppData", "Roaming")],
+    ["linux", { XDG_CONFIG_HOME: linuxAppData }, linuxAppData],
+    ["linux", {}, path.join(home, ".config")],
+  ];
+  for (const [platform, env, appData] of cases) {
+    const parent = path.join(appData, "orca", "agy-sessions");
+    const brainDir = path.join(parent, "orca-slot", "brain");
+    await fs.mkdir(brainDir, { recursive: true });
+    const result = await discoverAntigravityHostBrainDirs({ home, env, platform });
+    assert.deepEqual(result.brainDirs, [brainDir]);
+    assert.deepEqual(formatAntigravityHostStatus(result.reports), [`Orca: ${path.dirname(brainDir)}`]);
+    assert.equal(hostDiscoveryIncomplete(result.reports), false);
+  }
+});
+
 describe("resolveT3Home", () => {
   it("defaults to ~/.t3 under the given home", () => {
     assert.equal(resolveT3Home({ home: "/Users/demo", env: {} }), path.join("/Users/demo", ".t3"));
@@ -141,7 +282,7 @@ describe("resolveT3Home", () => {
   });
 });
 
-describe("discoverT3AntigravityBrainDirs", () => {
+describe("discoverAntigravityHostBrainDirs", () => {
   it("finds every default T3 antigravity-acp profile without configuration", async () => {
     const home = await makeSandbox();
     const t3Home = t3HomeOf(home);
@@ -152,9 +293,9 @@ describe("discoverT3AntigravityBrainDirs", () => {
     // Non-directory junk in the parent is ignored.
     await fs.writeFile(path.join(t3Home, T3_ANTIGRAVITY_REL, "readme.txt"), "no");
 
-    const result = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(result.brainDirs, [first.brainDir, second.brainDir].sort());
-    assert.equal(result.reports.length, 1);
+    assert.equal(result.reports.filter((report) => !report.host).length, 1);
     assert.equal(result.reports[0].state, "ok");
     assert.equal(hostDiscoveryIncomplete(result.reports), false);
   });
@@ -162,17 +303,17 @@ describe("discoverT3AntigravityBrainDirs", () => {
   it("picks up a newly created profile on a later refresh", async () => {
     const home = await makeSandbox();
     const first = await writeBrain(t3HomeOf(home), "profile-aaa", "conv-1");
-    const firstScan = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const firstScan = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(firstScan.brainDirs, [first.brainDir]);
 
     const second = await writeBrain(t3HomeOf(home), "profile-ccc", "conv-3");
-    const secondScan = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const secondScan = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(secondScan.brainDirs, [first.brainDir, second.brainDir].sort());
   });
 
   it("reports an absent default parent without treating it as an error", async () => {
     const home = await makeSandbox();
-    const result = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(result.brainDirs, []);
     assert.equal(result.reports[0].state, "absent");
     assert.equal(hostDiscoveryIncomplete(result.reports), false);
@@ -185,9 +326,9 @@ describe("discoverT3AntigravityBrainDirs", () => {
     const elsewhere = await makeSandbox();
     const found = await writeBrain(elsewhere, "profile-moved", "conv-1");
 
-    const result = await discoverT3AntigravityBrainDirs({ home, env: { T3CODE_HOME: elsewhere } });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: { T3CODE_HOME: elsewhere } });
     assert.deepEqual(result.brainDirs, [found.brainDir]);
-    assert.equal(result.reports.length, 1);
+    assert.equal(result.reports.filter((report) => !report.host).length, 1);
     assert.equal(result.reports[0].state, "ok");
     assert.equal(result.reports[0].explicit, undefined);
     assert.deepEqual(formatAntigravityHostStatus(result.reports), [`T3: ${path.dirname(found.brainDir)}`]);
@@ -197,7 +338,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
     const home = await makeSandbox();
     const missing = path.join(home, "not-here");
     for (const env of [{ T3CODE_HOME: missing }, { TOKENTRACKER_T3_HOME: missing }]) {
-      const result = await discoverT3AntigravityBrainDirs({ home, env });
+      const result = await discoverAntigravityHostBrainDirs({ home, env });
       assert.deepEqual(result.brainDirs, []);
       assert.equal(result.reports[0].state, "absent");
       // An empty status here would send the user looking where nothing is read.
@@ -207,7 +348,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
     }
     // An extra search parent is not the T3 home, set or not.
     const extra = path.join(home, "extra-parent");
-    const result = await discoverT3AntigravityBrainDirs({ home, env: { T3CODE_HOME: missing }, parents: [extra] });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: { T3CODE_HOME: missing }, parents: [extra] });
     assert.deepEqual(
       formatAntigravityHostStatus(result.reports),
       [`T3 parent absent (${path.join(missing, T3_ANTIGRAVITY_REL)})`],
@@ -218,7 +359,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
     const home = await makeSandbox();
     const parent = path.join(t3HomeOf(home), T3_ANTIGRAVITY_REL);
     await fs.mkdir(parent, { recursive: true });
-    const result = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(result.brainDirs, []);
     assert.equal(result.reports[0].state, "empty");
     assert.deepEqual(formatAntigravityHostStatus(result.reports), [`T3 parent empty (${parent})`]);
@@ -229,7 +370,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
     const override = await makeSandbox();
     const found = await writeBrain(override, "profile-custom", "conv-1");
     // A default ~/.t3 tree in `home` must not be required or mixed in.
-    const result = await discoverT3AntigravityBrainDirs({
+    const result = await discoverAntigravityHostBrainDirs({
       home,
       env: { TOKENTRACKER_T3_HOME: override },
     });
@@ -248,7 +389,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
       process.platform === "win32" ? "junction" : "dir",
     );
 
-    const result = await discoverT3AntigravityBrainDirs({
+    const result = await discoverAntigravityHostBrainDirs({
       home,
       env: {},
       parents: [path.join(extraRoot, T3_ANTIGRAVITY_REL), aliasParent],
@@ -270,7 +411,7 @@ describe("discoverT3AntigravityBrainDirs", () => {
       return readdir.call(fs, target, ...args);
     });
 
-    const result = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const result = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(result.brainDirs, []);
     assert.equal(result.reports[0].state, "unreadable");
     assert.equal(hostDiscoveryIncomplete(result.reports), true);
@@ -306,7 +447,7 @@ describe("listAntigravityTranscriptsWithStatus extra roots", () => {
     await fs.writeFile(geminiTranscript, "");
     const t3 = await writeBrain(t3HomeOf(t3Home), "profile-aaa", "conv-1");
 
-    const host = await discoverT3AntigravityBrainDirs({ home: t3Home, env: {} });
+    const host = await discoverAntigravityHostBrainDirs({ home: t3Home, env: {} });
     const inventory = await listAntigravityTranscriptsWithStatus(
       geminiHome,
       null,
@@ -337,7 +478,7 @@ describe("listAntigravityTranscriptsWithStatus extra roots", () => {
       "conv-1",
       `${JSON.stringify(line)}\n`,
     );
-    const host = await discoverT3AntigravityBrainDirs({ home: root, env: {} });
+    const host = await discoverAntigravityHostBrainDirs({ home: root, env: {} });
     const inventory = await listAntigravityTranscriptsWithStatus(null, null, host.brainDirs);
     assert.deepEqual(inventory.files, [t3.transcript]);
 
@@ -372,12 +513,12 @@ describe("T3 discovery safety regressions", () => {
       }
       return stat.call(fs, target, ...args);
     });
-    const denied = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const denied = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.deepEqual(denied.brainDirs, [visible.brainDir]);
     assert.equal(hostDiscoveryIncomplete(denied.reports, [missing.transcript]), true);
     mock.mock.restore();
     await fs.rm(path.dirname(missing.brainDir), { recursive: true });
-    const disappeared = await discoverT3AntigravityBrainDirs({ home, env: {} });
+    const disappeared = await discoverAntigravityHostBrainDirs({ home, env: {} });
     assert.equal(hostDiscoveryIncomplete(disappeared.reports, [missing.transcript]), true);
   });
 
@@ -396,11 +537,11 @@ describe("T3 discovery safety regressions", () => {
     await writeBrain(t3HomeOf(home), "native", "native");
     const wslHome = await makeSandbox();
     const wsl = await writeBrain(wslHome, "linux", "linux");
-    const result = await discoverT3AntigravityBrainDirs({ home, platform: "win32",
+    const result = await discoverAntigravityHostBrainDirs({ home, platform: "win32",
       env: { TOKENTRACKER_WSL_MODE: "wsl-only" }, parents: [path.join(wslHome, T3_ANTIGRAVITY_REL)] });
     assert.deepEqual(result.brainDirs, [wsl.brainDir]);
     assert.equal(result.reports.length, 1);
-    const none = await discoverT3AntigravityBrainDirs({ home, platform: "win32", env: { TOKENTRACKER_WSL_MODE: "wsl-only" } });
+    const none = await discoverAntigravityHostBrainDirs({ home, platform: "win32", env: { TOKENTRACKER_WSL_MODE: "wsl-only" } });
     assert.deepEqual(none.brainDirs, []);
   });
 });
@@ -408,7 +549,7 @@ describe("T3 discovery safety regressions", () => {
 it("keeps a failed WSL T3 home probe incomplete when native profiles remain visible", async () => {
   const home = await makeSandbox();
   await writeBrain(t3HomeOf(home), "native", "visible");
-  const native = await discoverT3AntigravityBrainDirs({ home, env: {} });
+  const native = await discoverAntigravityHostBrainDirs({ home, env: {} });
   const lostWsl = String.raw`\\wsl$\Ubuntu\home\user\.t3\userdata\providers\antigravity\profile\antigravity-acp\brain\old\.system_generated\logs\transcript.jsonl`;
   assert.equal(hostDiscoveryIncomplete(native.reports, [lostWsl]), true);
   assert.equal(hostDiscoveryIncomplete([], [lostWsl]), true);

@@ -2,7 +2,7 @@ import XCTest
 
 final class MenuBarIconStyleTests: XCTestCase {
     private var defaults: UserDefaults!
-    private let suiteName = "MenuBarIconStyleTests"
+    private let suiteName = "MenuBarIconStyleTests.\(UUID().uuidString)"
 
     override func setUp() {
         super.setUp()

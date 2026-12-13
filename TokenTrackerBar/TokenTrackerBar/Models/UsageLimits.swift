@@ -3,7 +3,7 @@ import Foundation
 struct UsageLimitsResponse: Codable, Equatable {
     let fetchedAt: String
     let claude: ClaudeLimits
-    let codex: CodexLimits
+    var codex: CodexLimits
     let cursor: CursorLimits
     let gemini: GeminiLimits
     let kimi: KimiLimits?
@@ -277,6 +277,7 @@ struct ClaudeExtraUsage: Codable, Equatable {
 }
 
 struct CodexLimits: Codable, Equatable {
+    let accountKey: String?
     let configured: Bool
     let error: String?
     let planLabel: String?
@@ -293,6 +294,7 @@ struct CodexLimits: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case configured, error, stale
+        case accountKey = "account_key"
         case planLabel = "plan_label"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
@@ -1003,6 +1005,9 @@ extension UsageLimitsResponse {
         incoming: UsageLimitsResponse
     ) -> UsageLimitsResponse {
         guard var current, !incoming.hasAnyProviderWithoutError else { return incoming }
+        if current.codex.accountKey != incoming.codex.accountKey {
+            current.codex = incoming.codex
+        }
         // The gateway key or account may have changed since the cached reading.
         if let gateway = incoming.customCredits {
             current.customCredits = gateway

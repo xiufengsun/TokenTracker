@@ -11,6 +11,7 @@ const { publicAnonFor, bindPublicInstance } = require("./helpers/public-instance
 
 async function fixture(t, fixtureOptions={}) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-device-cache-http-"));
+  if (fixtureOptions.limits) t.mock.method(os, "homedir", () => home);
   const tracker = path.join(home, "tracker");
   await fs.mkdir(tracker, { recursive: true });
   const saved = Object.fromEntries(["TOKENTRACKER_DEVICE_TOKEN", "TOKENTRACKER_INSFORGE_BASE_URL", "TOKENTRACKER_INSFORGE_ANON_KEY", "TOKENTRACKER_CLOUD_RECHECK"].map((key) => [key, process.env[key]]));
@@ -63,6 +64,9 @@ async function fixture(t, fixtureOptions={}) {
         responseStatus=result.ok?200:result.status;
         payload=result.ok?{...result,token}:result;
       }
+    } else if (req.url === "/functions/tokentracker-device-limits" && fixtureOptions.limits) {
+      await fixtureOptions.limits(req, res, body);
+      return;
     } else if (req.url.startsWith("/functions/tokentracker-account-summary")) {
       if (holdAccount) await holdAccount();
       payload = { totals: { total_tokens: 900 } };
@@ -169,6 +173,9 @@ async function fixture(t, fixtureOptions={}) {
     await fs.rm(home, { recursive: true, force: true });
   });
   return { post, native, independentCli, issued, ingested, queue, tracker, row, publicAnon, get root() { return root; }, restartProxy,
+    readLimits: (authorized = true) => fetch(root + "/functions/tokentracker-usage-limits", {
+      headers: authorized ? { "x-tokentracker-local-auth": auth } : {},
+    }).then(response => response.json()),
     bridge: (userId = "user-a", expectedOwnerId = userId) => post("/functions/tokentracker-cloud-session", { expectedOwnerId }, { Authorization: `Bearer e30.${Buffer.from(JSON.stringify({ sub: userId, exp: Date.now()/1000+3600 })).toString("base64url")}.sig` }),
     setIngestStatus: (status) => { ingestStatus = status; },
     setIssueDenial: (data) => { issueDenial = data; },
@@ -182,6 +189,105 @@ async function fixture(t, fixtureOptions={}) {
     counts: () => ({ mintCount, issueCount, spawned }),
   };
 }
+
+function limitsPoll(percent) {
+  return { fetched_at: new Date().toISOString(), codex: { configured: true, primary_window: { used_percent: percent } } };
+}
+
+test("a local limits read waits for its first verified session and never blocks or follows a redirect", { timeout: 10_000 }, async t => {
+  const sent = [];
+  let received, cancelled, redirected;
+  const request = new Promise(resolve => { received = resolve; });
+  const aborted = new Promise(resolve => { cancelled = resolve; });
+  const redirect = new Promise(resolve => { redirected = resolve; });
+  const x = await fixture(t, { limits(req, res, body) {
+    sent.push({ token: req.headers.authorization, body });
+    if (sent.length === 1) {
+      res.on("close", cancelled);
+      received();
+    } else {
+      res.writeHead(307, { Location: "/functions/tokentracker-ingest" });
+      res.end();
+      redirected();
+    }
+  } });
+  const usage = require("../src/lib/usage-limits");
+  const sample = limitsPoll(21);
+  sample.codex.login = "local-only";
+  t.mock.method(usage, "getUsageLimits", async () => sample);
+  assert.deepEqual(await x.readLimits(), sample);
+  assert.deepEqual(x.counts(), { mintCount: 0, issueCount: 0, spawned: 0 });
+  assert.equal((await x.bridge()).status, 200);
+  await request;
+  assert.deepEqual(sent, [{ token: "Bearer " + x.issued[0], body: {
+    captured_at: sample.fetched_at, windows: [
+      { provider: "codex", window: "primary_window", used_percent: 21, reset_at: null, window_seconds: null },
+    ],
+  } }]);
+  assert.deepEqual(await x.readLimits(), sample, "a hanging Cloud POST never blocks local reads");
+  assert.equal((await x.post("/functions/tokentracker-cloud-sync-pref", { enabled: false })).status, 200);
+  await aborted;
+  await x.readLimits();
+  await x.post("/functions/tokentracker-cloud-sync-pref", { enabled: true, changedAtMs: Date.now() + 1 });
+  assert.equal((await x.bridge("user-b")).status, 200);
+  await x.readLimits(); // The previous account's cached read.
+  Object.assign(sample, limitsPoll(37));
+  await x.readLimits(false);
+  assert.equal(sent.length, 1);
+  Object.assign(sample, limitsPoll(45));
+  await x.readLimits();
+  await redirect;
+  assert.equal(sent[1].token, "Bearer " + x.issued[1]);
+  assert.equal(sent[1].body.windows[0].used_percent, 45);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(x.ingested.length, 0, "do not replay a bearer or limits body to a redirect target");
+});
+
+test("an account change fences a running limit read, and expired Cloud auth stops subsequent uploads", { timeout: 10_000 }, async t => {
+  const sent = [];
+  const x = await fixture(t, { limits(req, res) {
+    sent.push(req.headers.authorization);
+    res.end("{}");
+  } });
+  let startRead, finishRead;
+  const reading = new Promise(resolve => { startRead = resolve; });
+  const release = new Promise(resolve => { finishRead = resolve; });
+  t.mock.method(require("../src/lib/usage-limits"), "getUsageLimits", async () => {
+    startRead();
+    await release;
+    return limitsPoll(70);
+  });
+  assert.equal((await x.bridge()).status, 200);
+  const previous = x.readLimits();
+  await reading;
+  assert.equal((await x.bridge("user-b")).status, 200);
+  finishRead();
+  await previous;
+  x.setRefreshStatus(401);
+  assert.equal((await x.post("/api/auth/refresh")).status, 401);
+  await x.readLimits();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(sent, []);
+});
+
+test("native sync publishes limits after verifying the disk token owner and leaves ordinary ingest independent", { timeout: 15_000 }, async t => {
+  const sent = [];
+  const x = await fixture(t, { limits(req, res) {
+    sent.push(req.headers.authorization);
+    res.writeHead(503);
+    res.end();
+  } });
+  assert.equal((await x.native({ drain: true })).status, 200);
+  await x.restartProxy();
+  t.mock.method(require("../src/lib/usage-limits"), "getUsageLimits", async () => limitsPoll(19));
+  await x.readLimits();
+  assert.deepEqual(sent, [], "no direct use of a persisted device token");
+  await fs.appendFile(x.queue, JSON.stringify({ ...x.row, hour_start: "2026-10-01T01:00:00Z" }) + "\n");
+  assert.equal((await x.post("/functions/tokentracker-local-sync", { drain: true })).status, 200);
+  assert.equal(x.ingested.length, 2);
+  assert.deepEqual(sent, ["Bearer " + x.issued[0]]);
+  assert.deepEqual(x.counts(), { issueCount: 1, mintCount: 2, spawned: 2 });
+});
 
 test("real local API and CLI reuse an issued token through refresh rotation and isolate a new owner", { timeout: 15_000 }, async (t) => {
   const x = await fixture(t);

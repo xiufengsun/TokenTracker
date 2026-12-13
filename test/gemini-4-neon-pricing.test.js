@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { transformSync } = require("esbuild");
+const { buildSync, transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing, normalizeCursorModel } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
@@ -287,3 +287,96 @@ for (const slug of EDGE_SLUGS) {
     }
   });
 }
+
+test("Cloudflare Worker account and public pricing cover Gemini 4 -control and -tiered variants", () => {
+  const loadWorkerModule = (fileName) => {
+    const out = buildSync({
+      entryPoints: [path.join(__dirname, "../cloudflare/worker/src", fileName)],
+      bundle: true,
+      write: false,
+      format: "cjs",
+      platform: "node",
+    });
+    const sandbox = { module: { exports: {} }, exports: {}, console };
+    vm.runInNewContext(out.outputFiles[0].text, sandbox);
+    return sandbox.module.exports;
+  };
+  const account = loadWorkerModule("report-pricing.ts");
+  const pub = loadWorkerModule("report-public-pricing.ts");
+  const row = (model, source = "antigravity") => ({
+    bucket: "",
+    source,
+    model,
+    pricing_tier: "peak",
+    conversations: 1,
+    total_tokens: 3_000_000,
+    input_tokens: 1_000_000,
+    output_tokens: 1_000_000,
+    cached_input_tokens: 1_000_000,
+    cache_creation_input_tokens: 0,
+    reasoning_output_tokens: 0,
+  });
+
+  for (const [model, expected] of [
+    ["gemini-4-neon", neon],
+    ["gemini-4-neon-control", neon],
+    ["gemini-4-neon-tiered", neon],
+    ["gemini-4-neon-control-xhigh", neon],
+    ["gemini-4-neon-xhigh-control", neon],
+    ["gemini-4-neon-tiered-high", neon],
+    ["gemini-4-neon-minimal", neon],
+    ["gemini-4.neon-control", neon],
+    ["google/gemini-4-neon-control", neon],
+    ["google/gemini-4-neon-tiered", neon],
+    ["gemini-4-carbon-control", carbon],
+    ["gemini-4-carbon-tiered", carbon],
+    ["gemini-4-carbon-control-low", carbon],
+    ["gemini-4-carbon-minimal", carbon],
+    ["gemini-4-hydrogen-control", hydrogen],
+    ["gemini-4-hydrogen-tiered", hydrogen],
+    ["gemini-4-hydrogen-tiered-high", hydrogen],
+    ["gemini-4-hydrogen-minimal", hydrogen],
+  ]) {
+    const expectedCost = expected.input + expected.output + expected.cache_read;
+    const info = account.getUsageModelPricing(model, "antigravity");
+    assert.equal(info.status, "priced", `account status ${model}`);
+    assert.deepEqual(rates(info), expected, `account rates ${model}`);
+    assert.ok(
+      Math.abs(account.computeRowCost(row(model)) - expectedCost) < 1e-9,
+      `account computeRowCost ${model}`,
+    );
+    assert.ok(
+      Math.abs(pub.publicRowCost(row(model)) - expectedCost) < 1e-9,
+      `public publicRowCost ${model}`,
+    );
+  }
+
+  for (const name of [
+    "gemini-4-neon-lite",
+    "gemini-4-neon-cyber",
+    "gemini-4-neon-for-cyber",
+    "gemini-4-neon-batch",
+    "gemini-4-neon-flex",
+    "gemini-4-neon-priority",
+    "gemini-4-neon-control-lite",
+    "gemini-4-neon-control-cyber",
+    "gemini-4-neon-control-priority",
+    "gemini-4-neon-control-control",
+    "gemini-4-neon-tiered-tiered",
+    "gemini-4-neon-control-tiered",
+    "gemini-4-neon-tiered-control",
+    "gemini-4-neon-control-high-control",
+    "gemini-4-hydrogen-tiered-lite",
+    "gemini-4-hydrogen-tiered-high-tiered",
+    "gemini-4-carbon-control-cyber",
+    "gemini-4-carbon-control-low-tiered",
+    "gemini-4-neon-free",
+    "gemini-4-neon-control-free",
+    "cline-free/gemini-4-neon-control",
+    "cline-pass/gemini-4-neon-tiered",
+  ]) {
+    const src = name.startsWith("cline-") ? "cline" : "antigravity";
+    assert.equal(account.computeRowCost(row(name, src)), 0, `account guard ${name}`);
+    assert.equal(pub.publicRowCost(row(name, src)), 0, `public guard ${name}`);
+  }
+});

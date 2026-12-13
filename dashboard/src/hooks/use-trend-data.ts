@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 import { touchLocalStorageCacheKey } from "../lib/local-storage-lru";
+import { isLocalDashboardHost } from "../lib/host-mode";
 
 const DEFAULT_MONTHS = 24;
 type AnyRecord = Record<string, any>;
@@ -124,8 +125,7 @@ export function useTrendData({
     }
   }, [storageKey]);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,

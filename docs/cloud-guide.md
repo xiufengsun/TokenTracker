@@ -18,7 +18,9 @@ One account covers the CLI, macOS, Windows, Linux, and the web dashboard. Cloud 
 
 Free community uploads use one registered device per account with a bounded daily batch. Local installations remain unlimited. If Cloud expires with several active devices, pause the others and keep one for free community uploads. This retains existing history. The ranking formula is the same for both plans.
 
-Cloud contains usage metrics only. Prompts, responses, code, project and session records, and AI provider credentials stay on your machine. See the [Privacy Policy](PRIVACY.md).
+**Quota sync.** The Cloud sync switch in Settings → Personal → Cloud also covers quotas, including on devices where sync was already on. Quota updates follow regular desktop reads of visible providers. To request current readings after enabling sync, open Limits on this computer and refresh. Supported readings include the provider, window and duration, percentage used, reset time if known, and capture time. Personal Cloud keeps one latest reading per device and hides it after 24 hours. Quotas are private and never affect leaderboard scores. Turning off sync stops new uploads from this computer.
+
+Prompts, responses, code, project and session records, AI provider account IDs and credentials stay on your machine. See the [Privacy Policy](PRIVACY.md).
 
 Cross-device monthly reports and budget views are future work, not delivered paid entitlements. Local analysis and exports remain free. Formal purchase is open at the confirmed base prices; actual payment, refund and settlement verification remain separate acceptance work.
 

@@ -6,7 +6,7 @@ import {
 } from "./report-cost-provenance";
 import { publicRowCost as computeRowCost } from "./report-public-pricing";
 import { shiftDay } from "./report-usage";
-import { snapshotBounds, publicBlocklist } from "./report-public";
+import { snapshotBounds, publicBlocklist, publicMembers } from "./report-public";
 import type { PublicEnv } from "./report-public";
 import type { UsageRow } from "./report-usage";
 
@@ -265,13 +265,9 @@ export async function refreshRanking(
           AND NOT EXISTS(SELECT 1 FROM tokentracker_leaderboard_anomaly_flags f WHERE f.user_id=r.user_id AND f.status='auto_excluded')
         GROUP BY user_id
       ) SELECT ?1,?2,?3,?4,r.user_id,row_number() OVER(ORDER BY total_tokens DESC,r.user_id),
-        ${columns.join(",")},other_tokens,total_tokens,cost,coalesce(s.leaderboard_public,0),
-        CASE WHEN s.leaderboard_anonymous THEN 'Anonymous' ELSE coalesce(p.display_name,
-          (SELECT display_name FROM tokentracker_leaderboard_snapshots old WHERE old.user_id=r.user_id ORDER BY generated_at DESC LIMIT 1),'Anonymous') END,
-        CASE WHEN s.leaderboard_anonymous THEN NULL WHEN p.user_id IS NOT NULL THEN p.avatar_url
-          ELSE (SELECT avatar_url FROM tokentracker_leaderboard_snapshots old WHERE old.user_id=r.user_id ORDER BY generated_at DESC LIMIT 1) END,
-        CASE WHEN s.show_github_url AND NOT s.leaderboard_anonymous THEN s.github_url END
-        FROM ranked r LEFT JOIN tokentracker_user_settings s ON s.user_id=r.user_id LEFT JOIN tokentracker_user_profiles p ON p.user_id=r.user_id WHERE true
+        ${columns.join(",")},other_tokens,total_tokens,cost,p.user_id IS NOT NULL,
+        p.display_name,p.avatar_url,p.github_url
+        FROM ranked r LEFT JOIN (${publicMembers}) p ON p.user_id=r.user_id WHERE true
         ON CONFLICT(period,from_day,to_day,user_id) DO UPDATE SET
           ${["rank", ...columns, "other_tokens", "total_tokens", "estimated_cost_usd", "is_public", "display_name", "avatar_url", "github_url", "generated_at"].map((c) => c + "=excluded." + c).join(",")}`,
       )

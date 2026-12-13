@@ -1,4 +1,4 @@
-import { snapshotBounds, snapshotRow } from "./report-public";
+import { snapshotBounds, snapshotRow, type Snapshot } from "./report-public";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -12,13 +12,13 @@ const LABEL_BG = "#555";
 // leaderboard list/profile endpoints — stale snapshot rows would otherwise
 // keep serving their badge after a ban.
 
-function svgResponse(svg: string, status = 200, cacheSeconds = 60): Response {
+function svgResponse(svg: string, status = 200): Response {
   return new Response(svg, {
     status,
     headers: {
       ...corsHeaders,
       "Content-Type": "image/svg+xml; charset=utf-8",
-      "Cache-Control": `public, max-age=${cacheSeconds}, s-maxage=${cacheSeconds}`,
+      "Cache-Control": "private, no-store",
     },
   });
 }
@@ -61,18 +61,6 @@ function textWidth(s: string): number {
   // 6.2px per ASCII char is a tested approximation that lines up with
   // shields.io rendering for most strings.
   return Math.max(s.length * 6.2, 0);
-}
-
-interface SnapshotRow {
-  user_id: string;
-  display_name: string | null;
-  rank: number | null;
-  total_tokens: number | null;
-  estimated_cost_usd: number | null;
-  is_public: boolean | null;
-  from_day: string;
-  to_day: string;
-  generated_at: string;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -138,7 +126,7 @@ export default async function (
     return new Response(null, { status: 204, headers: corsHeaders });
   }
   if (req.method !== "GET") {
-    return svgResponse(renderErrorBadge("tokentracker", "method"), 405, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "method"), 405);
   }
 
   const url = new URL(req.url);
@@ -154,17 +142,17 @@ export default async function (
   const customColor = url.searchParams.get("color");
 
   if (!userId || !isUuid(userId)) {
-    return svgResponse(renderErrorBadge("tokentracker", "bad user_id"), 400, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "bad user_id"), 400);
   }
   if (blocked.has(userId)) {
-    return svgResponse(renderErrorBadge("tokentracker", "not found"), 404, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "not found"), 404);
   }
 
   if (!["tokens", "cost", "rank"].includes(metric)) {
-    return svgResponse(renderErrorBadge("tokentracker", "bad metric"), 400, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "bad metric"), 400);
   }
   if (!["week", "month", "total"].includes(period)) {
-    return svgResponse(renderErrorBadge("tokentracker", "bad period"), 400, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "bad period"), 400);
   }
 
   // Public endpoint: use service role key so a caller's stale Authorization
@@ -180,29 +168,22 @@ export default async function (
     return svgResponse(
       renderErrorBadge("tokentracker", "lookup failed"),
       502,
-      0,
     );
   }
 
-  let row: SnapshotRow | null;
+  let row: Snapshot | null;
   try {
-    row = (await snapshotRow(
-      db,
-      userId,
-      period,
-      from_day,
-      to_day,
-    )) as SnapshotRow | null;
+    row = await snapshotRow(db, userId, period, from_day, to_day, blocked);
   } catch {
-    return svgResponse(renderErrorBadge("tokentracker", "db error"), 502, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "db error"), 502);
   }
 
   if (!row) {
-    return svgResponse(renderErrorBadge("tokentracker", "not found"), 404, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "not found"), 404);
   }
-  if (row.is_public === false) {
+  if (row.is_public !== true) {
     // Privacy gate: anonymous badge for non-public profiles.
-    return svgResponse(renderErrorBadge("tokentracker", "private"), 403, 0);
+    return svgResponse(renderErrorBadge("tokentracker", "private"), 403);
   }
 
   let value: string;
@@ -234,5 +215,5 @@ export default async function (
       : BRAND_GREEN;
 
   const svg = renderBadgeSvg({ label, value, style, color });
-  return svgResponse(svg, 200, 60);
+  return svgResponse(svg);
 }

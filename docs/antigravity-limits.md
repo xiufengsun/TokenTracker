@@ -6,6 +6,24 @@ in, and supports `agy usage --json`. If the command is unavailable, update the
 official CLI. Users who only have the desktop app can check quota in
 Antigravity's model settings.
 
+## Local transcript discovery
+
+TokenTracker reads Antigravity transcripts from the standard Gemini directories,
+T3 Code profiles, and Orca's per-session directories. For each Orca session,
+it looks for `<session-hash>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
+under the following directory.
+
+| Platform | Orca session directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/orca/agy-sessions` |
+| Windows | `%APPDATA%\orca\agy-sessions` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/orca/agy-sessions` |
+
+If the same conversation appears in Orca and another discovered Antigravity
+location, TokenTracker counts it once. It keeps reading the copy it already
+tracks; for a new conversation it reads the copy with the conversation
+database, or else the longer transcript.
+
 ## Status line snapshots for older CLI versions
 
 Users who already configured the official CLI's [status line](https://antigravity.google/docs/cli/statusline/)

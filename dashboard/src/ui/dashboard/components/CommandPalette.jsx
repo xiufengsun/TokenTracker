@@ -7,10 +7,7 @@ import { ProviderIcon } from "./ProviderIcon.jsx";
 import { getInstalledSkills } from "../../../lib/skills-api";
 import { copy } from "../../../lib/copy";
 import { cn } from "../../../lib/cn";
-
-const IS_LOCAL_HOST =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+import { isLocalDashboardHost } from "../../../lib/host-mode";
 
 // A token tracker's command palette indexes things a skill manager has no concept
 // of: the usage/cost views (Usage, Limits, Leaderboard) alongside installed
@@ -39,18 +36,21 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Load installed skills once per open (local CLI only — no cloud source).
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActive(0);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
-    if (IS_LOCAL_HOST && !skills.length) {
+    return () => cancelAnimationFrame(id);
+  }, [open]);
+
+  // A late response must not reset the query the user is already typing.
+  useEffect(() => {
+    if (open && isLocalDashboardHost() && !skills.length) {
       getInstalledSkills()
         .then((data) => setSkills(data?.skills || []))
         .catch(() => setSkills([]));
     }
-    return () => cancelAnimationFrame(id);
   }, [open, skills.length]);
 
   const items = useMemo(() => {

@@ -404,7 +404,7 @@ test("computeCodexContextBreakdown filters by requested local day", async () => 
       from: "2026-05-09",
       to: "2026-05-09",
       codexDir: dir,
-      timeZoneContext: { timeZone: "Asia/Shanghai", offsetMinutes: -480 },
+      timeZoneContext: { timeZone: "Asia/Shanghai", offsetMinutes: 480 },
     });
 
     assert.equal(result.totals.input_tokens, 80);

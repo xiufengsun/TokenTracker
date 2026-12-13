@@ -633,6 +633,7 @@
   "cloud.plan.renewal_off": "· 일회성 결제",
   "cloud.feature.analysis_detail": "기기별 사용량을 집계하고 브라우저에서 비용 추정, 추세, 제공업체 및 모델별 내역을 확인하세요.",
   "cloud.faq.platform_body": "하나의 멤버십으로 동일 계정의 CLI, macOS, Windows, Linux 및 웹을 이용할 수 있습니다. 플랫폼별 결제는 필요하지 않습니다.",
+  "cloud.self_host.sync_hint": "이 자체 호스팅 인스턴스로 데이터를 보냅니다. 동기화, 저장 및 보관 기간은 운영자가 관리하며 공식 클라우드 구독은 필요하지 않습니다.",
   "cloud.prompt.sync": "Cloud는 각 기기의 변경된 사용량을 15분마다 동기화합니다. 무료 커뮤니티 업로드는 선택한 1개 기기에서 매일 계속됩니다.",
   "cloud.prompt.devices": "무료 커뮤니티 업로드는 선택한 1개 기기를 사용합니다. Cloud는 여러 기기 동기화를 지원하며 기기를 일시 중지해 무료 업로드를 계속할 수도 있습니다.",
   "cloud.plan.skip_trial": "Cloud 구매",

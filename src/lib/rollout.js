@@ -1297,9 +1297,15 @@ async function parseClaudeIncremental({
           publicRepoResolver,
           projectState,
         });
-        projectRef = projectContext?.projectRef || null;
-        projectKey = projectContext?.projectKey || null;
-        nextProjectFileContext = buildProjectFileContext(projectContext);
+        if (projectContext?.configError) {
+          // Inconclusive lookup: keep the last verified attribution and mark
+          // the cached context retryable (#1242).
+          nextProjectFileContext = buildProjectFileContext(projectContext);
+        } else {
+          projectRef = projectContext?.projectRef || null;
+          projectKey = projectContext?.projectKey || null;
+          nextProjectFileContext = buildProjectFileContext(projectContext);
+        }
       } else {
         projectRef = null;
         projectKey = null;
@@ -4987,6 +4993,11 @@ async function resolveProjectMetaForPath(startDir, cache) {
   const visited = [];
   let current = startDir;
   const root = path.parse(startDir).root;
+  let configError = null;
+  const onConfigError = (error) => {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") configError = error;
+    return null;
+  };
   while (current) {
     if (cache && cache.has(current)) {
       const cached = cache.get(current);
@@ -4995,13 +5006,14 @@ async function resolveProjectMetaForPath(startDir, cache) {
     }
     visited.push(current);
 
-    const configPath = await resolveGitConfigPath(current);
-    if (configPath) {
-      const configStat = await fs.stat(configPath).catch(() => null);
-      const remoteUrl = await readGitRemoteUrl(configPath);
+    const configPath = await resolveGitConfigPath(current, onConfigError);
+    if (configPath || configError) {
+      const configStat = configPath && await fs.stat(configPath).catch(onConfigError);
+      const remoteUrl = configPath && await readGitRemoteUrl(configPath, onConfigError);
       const projectRef = canonicalizeProjectRef(remoteUrl);
       const meta = {
         projectRef: projectRef || null,
+        configError,
         repoRoot: current,
         configPath,
         configMtimeMs:
@@ -5028,6 +5040,10 @@ async function resolveProjectMetaForPath(startDir, cache) {
 
 function addProjectFileContext(contexts, projectContext) {
   if (!Array.isArray(contexts) || !projectContext || typeof projectContext !== "object") return;
+  if (projectContext.configError) {
+    contexts.push(projectContext);
+    return;
+  }
   const configPath =
     typeof projectContext.configPath === "string" && projectContext.configPath
       ? projectContext.configPath
@@ -5055,6 +5071,10 @@ function buildProjectFileContext(projectContexts, checkedAtMs = Date.now()) {
       configSize: Number.isFinite(context.configSize) ? context.configSize : null,
     });
   }
+  if (contexts.some((context) => context?.configError)) {
+    // Inconclusive lookup: never fresh, so the next sync retries.
+    return { retry: true };
+  }
   if (configs.length === 0) return { absent: true, checkedAtMs };
   if (configs.length > 1) return { configs };
   const [config] = configs;
@@ -5074,6 +5094,7 @@ async function isProjectFileContextFresh(projectFileContext, options = {}) {
     options.freshnessCache && typeof options.freshnessCache === "object"
       ? options.freshnessCache
       : null;
+  if (projectFileContext.retry === true) return false;
   if (projectFileContext.absent === true) {
     const checkedAtMs = Number(projectFileContext.checkedAtMs);
     return Number.isFinite(checkedAtMs) && checkedAtMs > 0 && nowMs - checkedAtMs < absentTtlMs;
@@ -5241,13 +5262,26 @@ async function resolveProjectContextForPath({
   if (!startDir) return null;
   const projectMeta = await resolveProjectMetaForPath(startDir, projectMetaCache);
   if (!projectMeta) return null;
+  // A worktree can still supply a remote through its common config. Without
+  // a readable remote, an access failure is insufficient evidence for a purge.
   const resolver =
     typeof publicRepoResolver === "function" ? publicRepoResolver : defaultPublicRepoResolver;
-  const meta = await resolver({
+  const canResolve = !projectMeta.configError || projectMeta.projectRef;
+  const meta = canResolve && await resolver({
     projectRef: projectMeta.projectRef,
     repoRoot: projectMeta.repoRoot,
     cache: publicRepoCache,
   });
+  if (projectMeta.configError && meta?.status !== "public_verified") {
+    // Keep the config fingerprint so cached contexts stay retryable instead
+    // of being stored as "confirmed absent" (#1242).
+    return {
+      configError: projectMeta.configError,
+      configPath: projectMeta.configPath || null,
+      configMtimeMs: projectMeta.configMtimeMs ?? null,
+      configSize: projectMeta.configSize ?? null,
+    };
+  }
   const repoRootHash = projectMeta.repoRoot ? hashRepoRoot(projectMeta.repoRoot) : null;
   const normalized = {
     ...(meta || {}),
@@ -5316,18 +5350,32 @@ async function resolveClaudeFileCwd(filePath) {
   return null;
 }
 
-async function resolveGitConfigPath(rootDir) {
+async function readGitPointerFile(gitPath) {
+  const handle = await fs.open(gitPath, "r");
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function resolveGitConfigPath(rootDir, onError = () => null) {
   const gitPath = path.join(rootDir, ".git");
-  const st = await fs.stat(gitPath).catch(() => null);
+  const st = await fs.stat(gitPath).catch(onError);
   if (!st) return null;
   if (st.isDirectory()) {
     const configPath = path.join(gitPath, "config");
-    const cfg = await fs.stat(configPath).catch(() => null);
+    const cfg = await fs.stat(configPath).catch(onError);
     return cfg && cfg.isFile() ? configPath : null;
   }
   if (st.isFile()) {
-    const content = await fs.readFile(gitPath, "utf8").catch(() => "");
-    const match = content.match(/gitdir:\s*(.+)/i);
+    // Read through the opened handle and re-check the type on that handle, so
+    // the content comes from the same file that was checked (CodeQL
+    // js/file-system-race).
+    const content = await readGitPointerFile(gitPath).catch(onError);
+    const match = content?.match(/gitdir:\s*(.+)/i);
     if (!match) return null;
     let gitDir = match[1].trim();
     if (!gitDir) return null;
@@ -5335,26 +5383,26 @@ async function resolveGitConfigPath(rootDir) {
       gitDir = path.resolve(rootDir, gitDir);
     }
     const configPath = path.join(gitDir, "config");
-    const cfg = await fs.stat(configPath).catch(() => null);
+    const cfg = await fs.stat(configPath).catch(onError);
     if (cfg && cfg.isFile()) return configPath;
 
-    const commonDirRaw = await fs.readFile(path.join(gitDir, "commondir"), "utf8").catch(() => "");
-    const commonDirRel = commonDirRaw.trim();
+    const commonDirRaw = await fs.readFile(path.join(gitDir, "commondir"), "utf8").catch(onError);
+    const commonDirRel = commonDirRaw?.trim();
     if (!commonDirRel) return null;
     let commonDir = commonDirRel;
     if (!path.isAbsolute(commonDir)) {
       commonDir = path.resolve(gitDir, commonDir);
     }
     const commonConfigPath = path.join(commonDir, "config");
-    const commonCfg = await fs.stat(commonConfigPath).catch(() => null);
+    const commonCfg = await fs.stat(commonConfigPath).catch(onError);
     return commonCfg && commonCfg.isFile() ? commonConfigPath : null;
   }
   return null;
 }
 
-async function readGitRemoteUrl(configPath) {
-  const raw = await fs.readFile(configPath, "utf8").catch(() => "");
-  if (!raw.trim()) return null;
+async function readGitRemoteUrl(configPath, onError = () => null) {
+  const raw = await fs.readFile(configPath, "utf8").catch(onError);
+  if (!raw?.trim()) return null;
 
   const remotes = new Map();
   let current = null;
@@ -5795,11 +5843,20 @@ function opencodeDbIncrementalPredicate(alias, watermark) {
   return clauses.length > 0 ? ` AND (${clauses.join(" OR ")})` : "";
 }
 
-function buildV1Sql(watermark = null) {
+// The usage sync needs identity, billing and project metadata only. Project
+// inside SQLite so tool payloads never fill the CLI buffer or the JS heap.
+// OpenCode forks have their own discriminators and still request full rows.
+function opencodeUsageData(column) {
+  const fields = ["id", "sessionID", "tokens", "time", "model", "modelID", "modelId", "providerID", "providerId", "provider"];
+  const pairs = fields.map((key) => `'${key}', json_extract(${column}, '$.${key}')`);
+  return `json_object(${pairs.join(", ")}, 'path', json_object('cwd', json_extract(${column}, '$.path.cwd')))`;
+}
+
+function buildV1Sql(watermark = null, usageOnly = false) {
   return (
-    `SELECT rowid AS row_id, id, session_id, time_updated, data FROM message ` +
-    `WHERE json_extract(data, '$.role') = 'assistant'` +
-    `${opencodeDbIncrementalPredicate("", watermark)} ORDER BY time_created ASC`
+    `SELECT rowid AS row_id, id, session_id, time_updated, ${usageOnly ? opencodeUsageData("data") : "data"} AS data FROM message ` +
+    `WHERE 1${opencodeDbIncrementalPredicate("", watermark)} ` +
+    `AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END = 'assistant' ORDER BY time_created ASC`
   );
 }
 
@@ -5807,7 +5864,7 @@ function buildV1Sql(watermark = null) {
 // project directory for downstream attribution; when it does not (type B
 // without session_v2, or an exotic fork) the join and directory column are
 // omitted and tokens are counted as-is.
-function buildV2Sql(sessionTable, watermark = null) {
+function buildV2Sql(sessionTable, watermark = null, usageOnly = false) {
   const joinClause = sessionTable
     ? `LEFT JOIN ${sessionTable} s ON s.id = sm.session_id `
     : "";
@@ -5816,7 +5873,7 @@ function buildV2Sql(sessionTable, watermark = null) {
     : "";
   return (
     `SELECT sm.rowid AS row_id, sm.id AS id, sm.session_id AS session_id, sm.time_updated AS time_updated, ` +
-    `${directorySelect}sm.data AS data ` +
+    `${directorySelect}${usageOnly ? `CASE WHEN json_valid(sm.data) THEN ${opencodeUsageData("sm.data")} END` : "sm.data"} AS data ` +
     `FROM session_message sm ${joinClause}` +
     `WHERE sm.type = 'assistant'` +
     `${opencodeDbIncrementalPredicate("sm.", watermark)} ORDER BY sm.time_created ASC`
@@ -5875,7 +5932,7 @@ function isMissingSqliteTableError(error) {
   return messages.some((m) => typeof m === "string" && m.includes("no such table"));
 }
 
-function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage } = {}) {
+function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage, usageOnly = false } = {}) {
   if (!dbPath || !fssync.existsSync(dbPath)) return { messages: [], cursor: null };
 
   const identity = opencodeDbIdentity(dbPath);
@@ -5901,8 +5958,11 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
   // by the existing cursor-key + #426 fingerprint dedup in
   // parseOpencodeDbIncremental, so unioning here is safe — the downstream
   // parser collapses identical sessionID|messageID pairs before bucketing.
-  const appendRows = (rows, isV2, out) => {
+  const parseRows = (rows, isV2) => {
+    const out = [];
+    let maxUpdatedAt = 0;
     for (const row of rows) {
+      maxUpdatedAt = Math.max(maxUpdatedAt, Math.floor(Number(row?.time_updated) || 0));
       if (!row || typeof row.data !== "string") continue;
       let data;
       try {
@@ -5933,18 +5993,19 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       }
       out.push(message);
     }
+    return { messages: out, maxUpdatedAt };
   };
 
-  const readGeneration = (sql) => {
+  const readGeneration = (sql, consumeRows) => {
     try {
-      const rows = readSqliteJsonRows(effectiveDbPath, sql, {
+      return readSqliteJsonRows(effectiveDbPath, sql, {
         label: "OpenCode",
         maxBuffer: 50 * 1024 * 1024,
         timeout: 30_000,
         ...sqliteOptions,
+        consumeRows,
         throwOnReadFailure: true,
       });
-      return Array.isArray(rows) ? rows : [];
     } catch (error) {
       // A missing table is the normal "other generation's layout" miss; an
       // unreadable database is not — with propagateReadFailure the session
@@ -5973,7 +6034,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       ? normalizeOpencodeDbWatermark(previousCursor?.[isV2 ? "v2" : "v1"])
       : null;
     let forceReplay = false;
-    let lastRows = [];
+    let lastMessages = [];
 
     // Each query uses a separate SQLite reader. Verify the same immutable head
     // row before and after the data query so an in-place database replacement
@@ -5992,21 +6053,18 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
         previousAnchor === previous.anchor
           ? previous
           : null;
-      const rows = readGeneration(sql(watermark));
-      if (!rows) return null;
-      lastRows = rows;
+      const result = readGeneration(sql(watermark), (rows) => parseRows(rows, isV2));
+      if (!result) return null;
+      lastMessages = result.messages;
 
       if (readRowAnchor(table, currentMaxRowId) !== currentAnchor) {
         forceReplay = true;
         continue;
       }
 
-      let maxUpdatedAt = watermark?.maxUpdatedAt || 0;
-      for (const row of rows) {
-        maxUpdatedAt = Math.max(maxUpdatedAt, Math.floor(Number(row?.time_updated) || 0));
-      }
+      const maxUpdatedAt = Math.max(watermark?.maxUpdatedAt || 0, result.maxUpdatedAt);
       return {
-        rows,
+        messages: lastMessages,
         // Advance only to the head whose anchor bracketed this query. Rows
         // appended concurrently may be returned now and harmlessly reread on
         // the next sync; advancing to them would require an unverified anchor.
@@ -6019,7 +6077,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
     }
 
     // Keep parsed usage but refuse to advance while the database is unstable.
-    return { rows: lastRows, cursor: null };
+    return { messages: lastMessages, cursor: null };
   };
 
   try {
@@ -6039,10 +6097,10 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
     const v1 = readCursorGeneration({
       table: "message",
       isV2: false,
-      sql: buildV1Sql,
+      sql: (watermark) => buildV1Sql(watermark, usageOnly),
     });
     if (v1) {
-      appendRows(v1.rows, false, out);
+      for (const message of v1.messages) out.push(message);
       nextCursor.v1 = v1.cursor;
     }
 
@@ -6050,10 +6108,10 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       const v2 = readCursorGeneration({
         table: "session_message",
         isV2: true,
-        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark),
+        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark, usageOnly),
       });
       if (v2) {
-        appendRows(v2.rows, true, out);
+        for (const message of v2.messages) out.push(message);
         nextCursor.v2 = v2.cursor;
       }
     }
@@ -6991,8 +7049,15 @@ async function parseQoderDbIncremental({
           publicRepoResolver,
           projectState,
         });
-        projectKey = context?.projectKey || null;
-        projectRef = context?.projectRef || null;
+        if (context?.configError && previous) {
+          // Inconclusive lookup: keep the row's previous project attribution
+          // instead of retracting its project contribution (#1242).
+          projectKey = previous.projectKey || null;
+          projectRef = previous.projectRef || null;
+        } else {
+          projectKey = context?.projectKey || null;
+          projectRef = context?.projectRef || null;
+        }
       }
     }
 
@@ -7129,7 +7194,85 @@ async function parseQoderDbIncremental({
 // cursor namespaces (qoder vs qoderNew) via disjoint messageKey prefixes
 // (row: vs jsonl:) but upload under the same source="qoder".
 
-function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {} } = {}) {
+// existsSync() cannot tell a missing path from one that exists but cannot be
+// accessed. Callers that must not silently drop a WSL root use this instead.
+function probePathAccess(p, statSync = fssync.statSync) {
+  try {
+    statSync(p);
+    return { exists: true, unreadable: false, code: null };
+  } catch (e) {
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return { exists: false, unreadable: false, code: e.code };
+    return { exists: true, unreadable: true, code: e?.code || null };
+  }
+}
+
+// Returns { projects, incomplete, code }:
+// - projects: the WSL projects dir to use, or null to fall back to native.
+// - incomplete: WSL discovery failed or the WSL install could not be read, so
+//   the caller must treat the scan as partial instead of a native snapshot.
+function resolveQoderWslProjectsDir(providerDir, env, deps, nativeProjects) {
+  if (!wsl.shouldProbeWsl(env)) return { projects: null };
+  const discoverWslHome = deps.discoverWslHome || wsl.discoverWslHome;
+  const unreadableHomes = [];
+  let wslRoot = null;
+  let discoveryError = null;
+  try {
+    // strict: a failed distro enumeration or whoami (e.g. EACCES) throws
+    // instead of looking like "no WSL install" (#1242).
+    wslRoot = discoverWslHome(providerDir, {
+      ...deps, env, strict: true,
+      existsSync(candidate) {
+        const probe = probePathAccess(candidate, deps.statSync);
+        // An unreadable alias (\\wsl$) must not hide the readable alternate
+        // spelling (\\wsl.localhost) of the same distro home.
+        if (probe.unreadable) {
+          unreadableHomes.push({ candidate, code: probe.code });
+          return false;
+        }
+        return probe.exists;
+      },
+    });
+  } catch (e) {
+    discoveryError = e;
+  }
+  const mode = wsl.getWslMode(env);
+  const nativeAllowed = wsl.shouldProbeNative(env);
+  const nativeProbe = nativeAllowed ? probePathAccess(nativeProjects, deps.statSync) : { exists: false };
+  const preferNative = mode === "native-first" && nativeProbe.exists;
+
+  if (discoveryError) {
+    if (preferNative) return { projects: null };
+    return { projects: null, incomplete: true, code: discoveryError?.code || null };
+  }
+  if (wslRoot) {
+    if (preferNative) return { projects: null };
+    // A second UNC alias covers the same home. Another distro does not.
+    const homeKey = (p) => p.toLowerCase().replace(/^\\\\wsl(?:\$|\.localhost)\\/, "");
+    const missed = unreadableHomes.find(({ candidate }) => homeKey(candidate) !== homeKey(wslRoot));
+    if (missed) return { projects: path.join(missed.candidate, "projects"), incomplete: true, code: missed.code };
+    const projects = path.join(wslRoot, "projects");
+    const probe = probePathAccess(projects, deps.statSync);
+    if (!probe.exists) return { projects: null };
+    return probe.unreadable ? { projects, incomplete: true, code: probe.code } : { projects };
+  }
+  if (unreadableHomes.length > 0) {
+    if (preferNative) return { projects: null };
+    const { candidate, code } = unreadableHomes[0];
+    return { projects: path.join(candidate, "projects"), incomplete: true, code };
+  }
+  return { projects: null };
+}
+
+function applyQoderWslResolution(providerDir, { home, env, deps, unreadable }) {
+  const nativeProjects = path.join(home, providerDir, "projects");
+  const resolved = resolveQoderWslProjectsDir(providerDir, env, deps, nativeProjects);
+  if (resolved.incomplete && Array.isArray(unreadable)) {
+    unreadable.push({ path: resolved.projects || nativeProjects, code: resolved.code || null });
+  }
+  return resolved.projects || nativeProjects;
+}
+
+function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {}, unreadable = null } = {}) {
   const override = typeof env.QODER_PROJECTS_DIR === "string" && env.QODER_PROJECTS_DIR.trim()
     ? path.resolve(env.QODER_PROJECTS_DIR.trim())
     : null;
@@ -7138,17 +7281,12 @@ function resolveQoderProjectsDir({ home = os.homedir(), env = process.env, platf
   // projects dir is always ~/.qoder regardless of QODER_HOME.
   // On Windows also probe WSL distro home (same pattern as other providers).
   if (platform === "win32" && !env.QODER_PROJECTS_DIR) {
-    const discoverWslHome = deps.discoverWslHome || wsl.discoverWslHome;
-    const wslRoot = wsl.shouldProbeWsl(env) ? discoverWslHome(".qoder", { ...deps, env }) : null;
-    if (wslRoot) {
-      const wslProjects = path.join(wslRoot, "projects");
-      if ((deps.existsSync || fssync.existsSync)(wslProjects)) return wslProjects;
-    }
+    return applyQoderWslResolution(".qoder", { home, env, deps, unreadable });
   }
   return path.join(home, ".qoder", "projects");
 }
 
-function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {} } = {}) {
+function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, platform = process.platform, deps = {}, unreadable = null } = {}) {
   const override = typeof env.QODER_CN_PROJECTS_DIR === "string" && env.QODER_CN_PROJECTS_DIR.trim()
     ? path.resolve(env.QODER_CN_PROJECTS_DIR.trim())
     : null;
@@ -7160,21 +7298,40 @@ function resolveQoderCnProjectsDir({ home = os.homedir(), env = process.env, pla
   // so new-version CN JSONL usage was silently never parsed (and on
   // international-only installs would have double-counted under qoder-cn).
   if (platform === "win32" && !env.QODER_CN_PROJECTS_DIR) {
-    const discoverWslHome = deps.discoverWslHome || wsl.discoverWslHome;
-    const wslRoot = wsl.shouldProbeWsl(env) ? discoverWslHome(".qoder-cn", { ...deps, env }) : null;
-    if (wslRoot) {
-      const wslProjects = path.join(wslRoot, "projects");
-      if ((deps.existsSync || fssync.existsSync)(wslProjects)) return wslProjects;
-    }
+    return applyQoderWslResolution(".qoder-cn", { home, env, deps, unreadable });
   }
   return path.join(home, ".qoder-cn", "projects");
 }
 
-async function listQoderNewSessionFiles(projectsDir) {
+async function listQoderNewSessionFiles(projectsDir, { unreadable = null } = {}) {
   const out = [];
-  if (!projectsDir || !fssync.existsSync(projectsDir)) return out;
+  // existsSync() is also false when the directory exists but cannot be
+  // accessed, so probe with stat to tell "absent" from "unreadable" (#1242).
+  if (!projectsDir) return out;
+  try {
+    await fs.stat(projectsDir);
+  } catch (e) {
+    if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR" && Array.isArray(unreadable)) {
+      unreadable.push({ path: projectsDir, code: e?.code || null });
+    }
+    return out;
+  }
   async function walk(dir) {
-    const entries = await safeReadDir(dir);
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      // A directory that vanished between checks is simply gone; any other
+      // failure (EPERM/EACCES from macOS privacy controls, EIO) means the
+      // listing is partial, so callers must not treat it as a full snapshot.
+      // readdir({ withFileTypes: true }) can also reject with ENOENT when a
+      // single entry disappears while Node lstats it, so only an ENOENT whose
+      // path is this directory itself counts as "directory deleted".
+      const dirGone = (e?.code === "ENOENT" || e?.code === "ENOTDIR")
+        && (typeof e?.path !== "string" || path.resolve(e.path) === path.resolve(dir));
+      if (!dirGone && Array.isArray(unreadable)) unreadable.push({ path: dir, code: e?.code || null });
+      return;
+    }
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
@@ -7227,13 +7384,14 @@ function qoderRuntimeSessionId(record) {
 // Assistant rows that only say "auto" inherit the latest config at or before
 // their timestamp (#1092). A later config in the same session must not rewrite
 // earlier turns, and a session that really selected Auto stays "auto".
-function collectQoderRuntimeModels(files) {
+function collectQoderRuntimeModels(files, unreadable = null) {
   const bySession = new Map();
   for (const filePath of files) {
     let raw;
     try {
       raw = fssync.readFileSync(filePath, "utf8");
-    } catch (_e) {
+    } catch (e) {
+      if (e?.code !== "ENOENT" && Array.isArray(unreadable)) unreadable.push({ path: filePath, code: e?.code || null });
       continue;
     }
     const lines = raw.split("\n");
@@ -7399,6 +7557,45 @@ function qoderRowCountsAsUsage(totals) {
   return (totals?.total_tokens || 0) > 0 || (totals?.conversation_count || 0) > 0;
 }
 
+// Legacy JSONL keys can sit either at the top level of the legacy cursor or,
+// on multi-install Windows setups, inside its `native` / `wsl` install
+// namespaces. Collect every container that may hold them (#1242).
+function legacyQoderCursorContainers(legacyCursor) {
+  if (!legacyCursor || typeof legacyCursor !== "object") return [];
+  const out = [[legacyCursor, null]];
+  for (const key of ["native", "wsl"]) {
+    const ns = legacyCursor[key];
+    if (ns && typeof ns === "object") out.push([ns, key]);
+  }
+  return out;
+}
+
+function migrateLegacyQoderJsonlKeys(cursors, legacyName, newName) {
+  if (!cursors?.[legacyName]) return false;
+  // Merge legacy JSONL keys the new namespace does not have yet; on a
+  // collision the new namespace's entry wins.
+  const existing = cursors?.[newName] && typeof cursors[newName] === "object"
+    ? normalizeQoderState(cursors[newName])
+    : null;
+  const migrated = {};
+  for (const [container, install] of legacyQoderCursorContainers(cursors[legacyName])) {
+    const state = normalizeQoderState(container);
+    for (const [k, v] of Object.entries(state.messages)) {
+      if (!k.startsWith("jsonl:")) continue;
+      if (!(k in migrated)) migrated[k] = install ? { ...v, install } : v;
+      delete state.messages[k];
+    }
+  }
+  if (Object.keys(migrated).length > 0) {
+    cursors[newName] = {
+      messages: { ...migrated, ...(existing ? existing.messages : {}) },
+      updatedAt: (existing && existing.updatedAt) || new Date().toISOString(),
+    };
+    return true;
+  }
+  return false;
+}
+
 async function parseQoderNewIncremental({
   sessionFiles,
   cursors,
@@ -7408,36 +7605,18 @@ async function parseQoderNewIncremental({
   sourceKey = "qoder",
   cursorKey = "qoderNew",
   publicRepoResolver,
+  listingUnreadable = null,
 } = {}) {
   await ensureDir(path.dirname(queuePath));
   const files = Array.isArray(sessionFiles) ? sessionFiles : [];
   // One-time migration: pre-#549 stored JSONL keys under the legacy "qoder"
   // cursor (same namespace as SQLite). Move them to the new isolated namespace
   // so history is not double-counted and legacy multi-install state is preserved.
-  if (cursorKey === "qoderNew" && cursors?.qoder && !cursors?.qoderNew) {
-    const legacy = normalizeQoderState(cursors.qoder);
-    const jsonlEntries = Object.entries(legacy.messages).filter(([k]) => k.startsWith("jsonl:"));
-    if (jsonlEntries.length > 0) {
-      const migrated = {};
-      for (const [k, v] of jsonlEntries) {
-        migrated[k] = v;
-        delete legacy.messages[k];
-      }
-      cursors.qoderNew = { messages: migrated, updatedAt: legacy.updatedAt || new Date().toISOString() };
-    }
-  }
-  if (cursorKey === "qoderCnNew" && cursors?.["qoder-cn"] && !cursors?.["qoderCnNew"]) {
-    const legacy = normalizeQoderState(cursors["qoder-cn"]);
-    const jsonlEntries = Object.entries(legacy.messages).filter(([k]) => k.startsWith("jsonl:"));
-    if (jsonlEntries.length > 0) {
-      const migrated = {};
-      for (const [k, v] of jsonlEntries) {
-        migrated[k] = v;
-        delete legacy.messages[k];
-      }
-      cursors["qoderCnNew"] = { messages: migrated, updatedAt: legacy.updatedAt || new Date().toISOString() };
-    }
-  }
+  if (cursorKey === "qoderNew") migrateLegacyQoderJsonlKeys(cursors, "qoder", "qoderNew");
+  if (cursorKey === "qoderCnNew") migrateLegacyQoderJsonlKeys(cursors, "qoder-cn", "qoderCnNew");
+  const hadCursorNamespace = Boolean(
+    cursors?.[cursorKey] && typeof cursors[cursorKey] === "object",
+  );
   const hourlyState = normalizeHourlyState(cursors?.hourly);
   const qoderState = normalizeQoderState(cursors?.[cursorKey]);
   const projectEnabled = typeof projectQueuePath === "string" && projectQueuePath.length > 0;
@@ -7447,7 +7626,12 @@ async function parseQoderNewIncremental({
   const publicRepoCache = projectEnabled ? new Map() : null;
   const touchedBuckets = new Set();
   const cb = typeof onProgress === "function" ? onProgress : null;
-  const runtimeModels = collectQoderRuntimeModels(files);
+  // Files/directories that exist but could not be read (e.g. EPERM from the
+  // macOS provenance sandbox on the embedded Node, #1242). When non-empty the
+  // scan below is partial: previously recorded messages missing from it were
+  // not deleted, they were unreadable, so they must be kept as-is.
+  const unreadableFiles = Array.isArray(listingUnreadable) ? [...listingUnreadable] : [];
+  const runtimeModels = collectQoderRuntimeModels(files, unreadableFiles);
 
   // Build current snapshot from all JSONL files
   const currentByKey = new Map();
@@ -7457,7 +7641,8 @@ async function parseQoderNewIncremental({
     let raw;
     try {
       raw = await fs.readFile(filePath, "utf8");
-    } catch (_e) {
+    } catch (e) {
+      if (e?.code !== "ENOENT") unreadableFiles.push({ path: filePath, code: e?.code || null });
       continue;
     }
     // Separator-agnostic: WSL installs are walked over \\wsl$ UNC paths where
@@ -7535,6 +7720,11 @@ async function parseQoderNewIncremental({
             publicRepoResolver,
             projectState,
           });
+          if (context?.configError) {
+            const { path: configPath, code } = context.configError;
+            unreadableFiles.push({ path: configPath || startDir, code });
+            break;
+          }
           projectKey = context?.projectKey || null;
           projectRef = context?.projectRef || null;
         }
@@ -7573,17 +7763,30 @@ async function parseQoderNewIncremental({
   let messagesProcessed = currentByKey.size;
   let eventsAggregated = 0;
 
+  // A partial scan cannot tell "deleted" from "unreadable", and a missing
+  // runtime-config in an unreadable file could re-attribute "auto" rows, so
+  // keep every previously recorded message untouched, and do not admit new
+  // keys either (see below) (#1242).
+  const snapshotIncomplete = unreadableFiles.length > 0;
+  const install = wsl.wslUncRoot(files[0]) ? "wsl" : "native";
+
   // Subtract contributions that disappeared or changed
   for (const [key, prev] of Object.entries(qoderState.messages)) {
     if (!key.startsWith("jsonl:")) continue;
+    if (snapshotIncomplete) continue;
     const cur = currentByKey.get(key);
+    // A complete snapshot covers only the selected installation.
+    if (!cur && prev.install && prev.install !== install) continue;
     const unchanged = cur
       && totalsKey(prev.totals) === totalsKey(cur.totals)
       && prev.bucketStart === cur.bucketStart
       && prev.model === cur.model
       && (prev.projectKey || null) === (cur.projectKey || null)
       && (prev.totals?.total_cost_usd || 0) === (cur.totals.total_cost_usd || 0);
-    if (unchanged) continue;
+    if (unchanged) {
+      if (prev.install || process.platform === "win32") prev.install = install;
+      continue;
+    }
     if (prev.totals && prev.bucketStart && prev.model && qoderRowCountsAsUsage(prev.totals)) {
       const oldBucket = getHourlyBucket(hourlyState, sourceKey, prev.model, prev.bucketStart);
       subtractTotals(oldBucket.totals, prev.totals);
@@ -7608,6 +7811,7 @@ async function parseQoderNewIncremental({
         }
       }
       qoderState.messages[key] = {
+        ...(process.platform === "win32" ? { install } : {}),
         totals: cur.totals,
         conversationCount: cur.totals.conversation_count,
         bucketStart: cur.bucketStart,
@@ -7623,9 +7827,13 @@ async function parseQoderNewIncremental({
     }
   }
 
-  // Add brand-new keys
+  // Add brand-new keys. Not during a partial scan: a record without ids is
+  // keyed by file path + line number, so inserting a line above it (or a
+  // legacy key stored without the line suffix) yields a new key for an
+  // already-counted row, and admitting it would double-count (#1242).
   for (const [key, cur] of currentByKey.entries()) {
     if (qoderState.messages[key]) continue;
+    if (snapshotIncomplete) break;
     if (qoderRowCountsAsUsage(cur.totals)) {
       const bucket = getHourlyBucket(hourlyState, sourceKey, cur.model, cur.bucketStart);
       addTotals(bucket.totals, cur.totals);
@@ -7639,6 +7847,7 @@ async function parseQoderNewIncremental({
       }
     }
     qoderState.messages[key] = {
+      ...(process.platform === "win32" ? { install } : {}),
       totals: cur.totals,
       conversationCount: cur.totals.conversation_count,
       bucketStart: cur.bucketStart,
@@ -7658,12 +7867,35 @@ async function parseQoderNewIncremental({
   hourlyState.updatedAt = updatedAt;
   qoderState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
-  cursors[cursorKey] = qoderState;
+  // A partial scan that recorded nothing must not create an empty cursor
+  // namespace: legacy JSONL keys parked under an install namespace
+  // (qoder.native / qoder.wsl) would then never migrate, and once flattened
+  // the same rows would be booked again (#1242).
+  const skipEmptyNamespace = snapshotIncomplete
+    && !hadCursorNamespace
+    && Object.keys(qoderState.messages).length === 0;
+  if (!skipEmptyNamespace) cursors[cursorKey] = qoderState;
+  // Same for project metadata: while reading rows, project resolution records
+  // each project's status, and an unreadable .git/config reads as "blocked",
+  // which schedules a purge of that project's rows. A partial scan keeps the
+  // previously recorded project attribution, so it must not publish that.
+  // Project status changes recorded during this scan are conclusive: an
+  // unreadable .git/config returns configError before recordProjectMeta, and
+  // marks the scan partial. So publish them even when transcripts were
+  // unreadable; otherwise a stale purge_pending from an earlier sync would
+  // still erase a project that this scan verified (#1242).
   if (projectState) {
     projectState.updatedAt = updatedAt;
     cursors.projectHourly = projectState;
   }
-  return { messagesProcessed, eventsAggregated, bucketsQueued, projectBucketsQueued };
+  return {
+    messagesProcessed,
+    eventsAggregated,
+    bucketsQueued,
+    projectBucketsQueued,
+    unreadableFiles: new Set(unreadableFiles.map((u) => u.path)).size,
+    unreadableCode: unreadableFiles[0]?.code || null,
+  };
 }
 
 // ── Claude Science (Anthropic's local research workbench, issue #246) ──
@@ -8075,6 +8307,14 @@ function mergeCursorGrokBotUsage(csv, events) {
     .concat([...replacements.values()].flat());
 }
 
+// First half-hour bucket that starts at or after `ms`: a bucket that began
+// before the fetched range was only partly fetched and must not be rebuilt.
+function cursorBillingWindowStart(ms) {
+  const floor = toUtcHalfHourStart(ms);
+  if (!floor) return null;
+  return Date.parse(floor) === ms ? floor : new Date(Date.parse(floor) + 30 * 60 * 1000).toISOString();
+}
+
 /**
  * Incremental parser for Cursor usage data fetched via API.
  *
@@ -8082,6 +8322,15 @@ function mergeCursorGrokBotUsage(csv, events) {
  * CSV records from cursor-config.js and aggregates them into 30-min buckets.
  *
  * Incremental state is tracked in `cursors.cursorApi.lastRecordTimestamp`.
+ *
+ * `grokBotBilling` ({ records, sinceMs, untilMs }) carries Grok Bot usage read
+ * from Cursor's billing items for that range. The first fetch that finds any
+ * Grok Bot item hands Grok Bot over to the billing items from the start of its
+ * range (`cursors.cursorApi.grokBotBillingFrom`): from then on, Grok Bot rows
+ * in the CSV export or the usage-event RPC at or after that point are ignored,
+ * and every fetched range rebuilds its Grok Bot buckets from the billing items
+ * alone. Retract older export-only buckets during hand-over, but do not
+ * retract established billing history on a later empty or sparse read.
  */
 async function parseCursorApiIncremental({
   records,
@@ -8090,6 +8339,7 @@ async function parseCursorApiIncremental({
   onProgress,
   source,
   grokBotRecords = [],
+  grokBotBilling = null,
 }) {
   await ensureDir(path.dirname(queuePath));
   const defaultSource = normalizeSourceInput(source) || "cursor";
@@ -8106,7 +8356,47 @@ async function parseCursorApiIncremental({
   const { normalizeCursorUsage, isCursorGrokBot } = require("./cursor-config");
   const previousBotTotals = new Map();
   const csvRecords = records;
-  records = mergeCursorGrokBotUsage(csvRecords, grokBotRecords);
+  const billing = grokBotBilling && Array.isArray(grokBotBilling.records) &&
+    Number.isFinite(grokBotBilling.sinceMs) && Number.isFinite(grokBotBilling.untilMs) &&
+    grokBotBilling.sinceMs < grokBotBilling.untilMs
+    ? grokBotBilling : null;
+  let billingFrom = cursors?.cursorApi?.grokBotBillingFrom || null;
+  if (billing && !billingFrom && billing.records.length > 0) {
+    billingFrom = cursorBillingWindowStart(billing.sinceMs);
+  }
+  const ownedByBilling = record => Boolean(billingFrom) && isCursorGrokBot(record?.model) &&
+    String(toUtcHalfHourStart(record.date) || "") >= billingFrom;
+  records = mergeCursorGrokBotUsage(
+    billingFrom ? csvRecords.filter(record => !ownedByBilling(record)) : csvRecords,
+    billingFrom ? grokBotRecords.filter(record => !ownedByBilling(record)) : grokBotRecords,
+  );
+
+  if (billing && billingFrom && billing.records.length) {
+    const fetchedStart = cursorBillingWindowStart(billing.sinceMs);
+    const windowStart = fetchedStart > billingFrom ? fetchedStart : billingFrom;
+    const windowStartMs = Date.parse(windowStart);
+    const billed = billing.records.filter(record => {
+      const ms = Date.parse(record?.date);
+      return Number.isFinite(ms) && ms >= windowStartMs && ms < billing.untilMs;
+    });
+    // A 90-day backfill spans several independent API windows. An empty
+    // older window is not proof that its historical CSV usage was zero.
+    const handover = !cursors?.cursorApi?.grokBotBillingFrom;
+    const coverage = hour => handover ? hour.slice(0, 10) : hour;
+    const replacements = new Set(billed.map(record => coverage(toUtcHalfHourStart(record.date))));
+    const windowEnd = new Date(billing.untilMs).toISOString();
+    for (const [key, bucket] of Object.entries(hourlyState.buckets || {})) {
+      const parsed = parseBucketKey(key);
+      if ((normalizeSourceInput(parsed.source) || DEFAULT_SOURCE) !== defaultSource) continue;
+      if (!isCursorGrokBot(parsed.model) || !bucket?.totals) continue;
+      if (!parsed.hourStart || parsed.hourStart < windowStart || parsed.hourStart >= windowEnd) continue;
+      if (!replacements.has(coverage(parsed.hourStart))) continue;
+      previousBotTotals.set(key, bucket.totals);
+      bucket.totals = initTotals();
+      touchedBuckets.add(key);
+    }
+    records = records.concat(billed);
+  }
   const total = records.length;
 
   if (csvRecords.length > 0) {
@@ -8204,6 +8494,7 @@ async function parseCursorApiIncremental({
   if (latestTs && latestTs !== lastTs) {
     cursors.cursorApi.lastRecordTimestamp = latestTs;
   }
+  if (billing && billingFrom) cursors.cursorApi.grokBotBillingFrom = billingFrom;
   cursors.cursorApi.updatedAt = new Date().toISOString();
 
   return { recordsProcessed: total, eventsAggregated, bucketsQueued };
@@ -16974,6 +17265,11 @@ async function parseDroidIncremental({
             projectState,
           })
         : null;
+      if (projectContext?.configError && projectSessionTotals[sessionId]) {
+        // Inconclusive lookup: keep the previous project baseline and retry
+        // later, otherwise recovery would re-add the whole cumulative (#1242).
+        continue;
+      }
       const projectRef = projectContext?.projectRef || null;
       const projectKey = projectContext?.projectKey || null;
       const projectFileContext = buildProjectFileContext(projectContext);
@@ -27616,6 +27912,7 @@ module.exports = {
   resolveQoderCnProjectsDir,
   listQoderNewSessionFiles,
   parseQoderNewIncremental,
+  migrateLegacyQoderJsonlKeys,
   resolveKiroBasePath,
   resolveKiroDbPath,
   resolveKiroJsonlPath,
