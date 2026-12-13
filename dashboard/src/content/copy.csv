@@ -1334,6 +1334,9 @@ skills.inventory.source,ui,SkillsPage,SkillDetailPanel,inventory_source,"Source:
 skills.inventory.devices_title,ui,SkillsPage,SkillDetailPanel,inventory_devices_title,"Installed on other devices",,active
 dashboard.device_filter.all,dashboard,DashboardPage,UsageOverview,option_all,"All devices",,active
 dashboard.device_filter.aria,dashboard,DashboardPage,UsageOverview,select_aria,"Filter by device",,active
+dashboard.profile_filter.all,dashboard,DashboardPage,UsageOverview,profile_option_all,"All profiles",,active
+dashboard.profile_filter.aria,dashboard,DashboardPage,UsageOverview,profile_select_aria,"Filter by profile",,active
+dashboard.profile_filter.default,dashboard,DashboardPage,UsageOverview,profile_option_default,"{{provider}} (default)",,active
 dashboard.device_card.title,dashboard,DashboardPage,DeviceUsageCard,title,"By device",,active
 dashboard.device_card.current,dashboard,DashboardPage,DeviceUsageCard,current,"This device",,active
 dashboard.device_card.unnamed,dashboard,DashboardPage,DeviceUsageCard,unnamed,"Unnamed device",,active
@@ -2279,6 +2282,14 @@ cloud.order_cancel.unverified,dashboard,Cloud,CancelPendingOrder,unverified,This
 cloud.order_cancel.pending_label,dashboard,Cloud,CancelPendingOrder,pending_label,Cancellation processing,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unverified_label,dashboard,Cloud,CancelPendingOrder,unverified_label,Verification required,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unknown,dashboard,Cloud,CancelPendingOrder,unknown,Cancellation status is unconfirmed. Do not pay through old links or create another order. Check cancellation status again; code redemption may remain unavailable until verified.,Unconfirmed request is not proof of accepted cancellation,active
+limits.provider.muse,ui,LimitsPage,UsageLimitsPanel,provider_muse,"Muse Code",,active
+limits.label.muse_5h,ui,LimitsPage,UsageLimitsPanel,muse_5h,"5h",,active
+limits.label.muse_weekly,ui,LimitsPage,UsageLimitsPanel,muse_weekly,"Weekly",,active
+limits.muse.setupHint.title,ui,LimitsPage,UsageLimitsPanel,muse_hint_title,"Connect Muse Code",,active
+limits.muse.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,muse_hint_subtitle,"Reads your Muse Code subscription quota from the official Muse CLI on this machine.",,active
+limits.muse.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,muse_hint_step1,"Install Muse Code and sign in with the command below — TokenTracker picks it up with no restart.",,active
+limits.muse.setupHint.note,ui,LimitsPage,UsageLimitsPanel,muse_hint_note,"Click ""Refresh limits"" above after signing in. TokenTracker reads quota windows locally via muse usage --json.",,active
+limits.muse.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,muse_hint_snippet_login,"muse login",,active
 usage.evidence.title,ui,UsageDataDetails,UsageEvidence,title,Data coverage and calculation details,Coverage and cost provenance disclosure,active
 usage.evidence.unknown,ui,UsageDataDetails,UsageEvidence,unknown,Unknown,Coverage and cost provenance disclosure,active
 usage.evidence.scope,ui,UsageDataDetails,UsageEvidence,scope,"This view contains local session logs supported by the session scanner, not all provider usage.",Coverage and cost provenance disclosure,active

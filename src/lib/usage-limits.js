@@ -44,6 +44,7 @@ const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
 const { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
+const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
 const { fetchAntigravityLimits } = require("./antigravity-cli-limits");
@@ -1090,7 +1091,7 @@ const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
   "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
-  "workbuddy", "workbuddyAi", "deepseek", "customCredits",
+  "workbuddy", "workbuddyAi", "deepseek", "muse", "customCredits",
 ]);
 
 // Normalize a caller-supplied hidden-provider list (array, Set, or
@@ -4319,6 +4320,11 @@ async function getUsageLimits(options = {}) {
   const codexAccountKey = codexAuth?.accountId
     ? crypto.createHash("sha256").update(codexAuth.accountId).digest("hex").slice(0, 24)
     : null;
+  // Muse disk reads are account-bound. Keep aggregate cache hits and
+  // in-flight joins just as narrow, without touching a hidden provider.
+  const museAccount = hiddenSet.has("muse") ? null : readMuseAuthMetadata({ home: options.home, env });
+  const museKey = museAccount?.present
+    ? `${museAccount.identity || "unidentified"}:${museAccount.subsActive}` : "";
   const requestInvalidated = cacheGeneration !== usageLimitsCacheGeneration;
   // When identity lookup times out, do not reuse another account's empty-key
   // aggregate, and do not hand the provider a null "already loaded" snapshot.
@@ -4326,6 +4332,7 @@ async function getUsageLimits(options = {}) {
   const selection = usageLimitsSelectionKey({ ...options, env }) + (customOrigin ? `-claude:${customOrigin}` : "")
     + (creditKey ? `-credits:${creditKey}` : "")
     + (codexAccountKey ? `-codex:${codexAccountKey}` : "")
+    + (museKey ? `-muse:${museKey}` : "")
     + (qoderIdentityUnresolved
       ? `-qoder:unresolved:${process.hrtime.bigint()}`
       : (qoderAccount.key ? `-qoder:${qoderAccount.key}` : ""));
@@ -4569,6 +4576,7 @@ async function getUsageLimits(options = {}) {
     claudeBackend,
     codexAuth,
     codexAccountKey,
+    museAccount,
     customCreditsConfig,
     selectionKey: selection,
     cacheGeneration,
@@ -4614,6 +4622,7 @@ async function fetchUsageLimitsUncached({
   claudeBackend = null,
   codexAuth,
   codexAccountKey,
+  museAccount,
   customCreditsConfig = null,
   // Generation captured by getUsageLimits before the fetch began. A provider
   // key save bumps it, and this fetch must then stop at returning its own
@@ -4727,7 +4736,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4960,6 +4969,25 @@ async function fetchUsageLimitsUncached({
         persistCache: cacheGeneration === usageLimitsCacheGeneration,
       }),
       "DeepSeek",
+      providerTimeoutMs,
+    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    // Muse Code (Meta AI): rolling 5h + weekly subscription quota via the
+    // user's own local `muse` binary (`muse usage --json`). Spawn-free when
+    // Muse Code is not installed; disk-cache fallback lives in muse-limits.js.
+    hiddenSet.has("muse") ? hiddenSentinel : withAbortableProviderTimeout(
+      (signal) => fetchMuseLimits({
+        expectedAccount: museAccount,
+        commandRunner,
+        home,
+        trackerDir,
+        env,
+        nowMs,
+        injectedNowMs,
+        platform,
+        signal,
+        providerTimeoutMs,
+      }),
+      "Muse Code",
       providerTimeoutMs,
     ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
@@ -5503,6 +5531,7 @@ async function fetchUsageLimitsUncached({
     // stamps cached_at/stale on both its live and last-good paths, so pass it
     // through verbatim like grok.
     deepseek,
+    muse: withPlanLabel(muse, muse?.plan_label, "Muse Code"),
     customCredits,
   };
 
@@ -5706,5 +5735,6 @@ module.exports = {
   fetchQoderCnLimits,
   fetchWorkbuddyLimits,
   fetchWorkbuddyAiLimits,
+  fetchMuseLimits,
   withWorkbuddyProviderTimeout,
 };

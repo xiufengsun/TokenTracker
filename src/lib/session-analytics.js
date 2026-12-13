@@ -36,6 +36,7 @@ const { computeRowCost, getModelPricingInfo, getPricingRevision } = require("./p
 const { normalizePerformance, mergePerformance, createClaudePerformanceCollector, createCodexPerformanceCollector, createZcodePerformanceCollector } = require("./session-performance");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const { resolveZcodeNativeDbPath, resolveInstallPaths } = require("./install-resolver");
+const { resolveOpencodeNativeRoots } = require("./opencode-discovery");
 const { readCursorStateSummary } = require("./cursor-store");
 const { USD_TICKS_PER_USD } = require("./grok-usage");
 const wsl = require("./wsl-probe");
@@ -2297,12 +2298,32 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     wslValue: zcodeWslDbPath,
   }, env, { platform: zcodePlatform, cursors });
   const zcode = [...new Set(Object.values(zcodePaths).filter(Boolean))];
-  const opencodeNativeDir = env.OPENCODE_HOME || path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode");
+  const opencodeNative = resolveOpencodeNativeRoots({
+    home,
+    env,
+    platform: zcodePlatform,
+    allowHomeFallback: false,
+  });
   const opencodeWslDir = zcodePlatform === "win32" && zcodeProbeWsl && wsl.shouldProbeWsl(env)
     ? (deps.discoverWslHome || wsl.discoverWslHome)(".local/share/opencode", { env }) : null;
-  const opencodePaths = resolveInstallPaths({ nativeValue: opencodeNativeDir, wslValue: opencodeWslDir }, env, { platform: zcodePlatform });
-  const opencode = [...new Set(Object.values(opencodePaths).filter(Boolean)
-    .map((dir) => path.join(dir, "opencode.db")).filter((dbPath) => fs.existsSync(dbPath)))];
+  const opencodePaths = resolveInstallPaths({ nativeValue: opencodeNative.primary, wslValue: opencodeWslDir }, env, { platform: zcodePlatform });
+  const probeNativeOpencode = zcodePlatform !== "win32" || wsl.shouldProbeNative(env);
+  const opencodeDirs = [
+    ...(opencodePaths.native ? [opencodePaths.native] : []),
+    ...(probeNativeOpencode ? opencodeNative.extra : []),
+    ...(opencodePaths.wsl ? [opencodePaths.wsl] : []),
+  ];
+  const seenOpencodeDbs = new Set();
+  const opencode = [];
+  for (const dir of opencodeDirs) {
+    const dbPath = path.join(dir, "opencode.db");
+    if (!fs.existsSync(dbPath)) continue;
+    let realKey;
+    try { realKey = fs.realpathSync(dbPath); } catch { realKey = path.resolve(dbPath); }
+    if (seenOpencodeDbs.has(realKey)) continue;
+    seenOpencodeDbs.add(realKey);
+    opencode.push(dbPath);
+  }
   // DeepSeek Harness keeps one directory per session under ~/.dsh/sessions.
   // Reuse the hourly reader's resolver so the Usage and Sessions views always
   // agree: an explicit TOKENTRACKER_DSH_HOME/$DSH_HOME replaces the home

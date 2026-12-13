@@ -27,6 +27,7 @@ test("only reviewed numeric limits leave the desktop, including Claude, Codex an
     qoder: { configured: true, organization_quota: true, primary_window: privateWindow },
     customCredits: { configured: true, primary_window: privateWindow },
     deepseek: { configured: true, primary_window: privateWindow },
+    muse: { configured: true, primary_window: privateWindow },
     rogue: { configured: true, primary_window: privateWindow },
   });
   const { body } = cloudLimitsSnapshot(data, start);
@@ -60,7 +61,7 @@ test("missing, stale, inferred, expired or failed reads never masquerade as an i
   assert.equal(cloudLimitsSnapshot(sample(start + 1), start), null);
   const providers = Object.fromEntries(USAGE_LIMITS_PROVIDER_IDS.map(id => [id, row]));
   assert.deepEqual(cloudLimitsSnapshot({ ...data, ...providers }, start).body.windows.map(w => w.provider),
-    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "customCredits"].includes(id)));
+    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "muse", "customCredits"].includes(id)));
 });
 
 test("capture time is the oldest included observation, never the age of a fresh poll over cached windows", () => {

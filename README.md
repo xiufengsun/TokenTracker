@@ -159,7 +159,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 - 🐾 **Desktop pet** — A pixel companion powered by real coding activity: it works when you work, celebrates streaks, and sleeps when you rest
 - 🎨 **4 desktop widgets** — Pin Usage / Activity Heatmap / Top Models / Usage Limits to your desktop
 - 🏆 **15 achievement tracks** — Turn daily usage, streaks, tools, models, and milestones into collectible badges worth sharing
-- 📈 **Real-time usage limits** — Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin quota windows, with last-good caching when a local provider app is temporarily closed
+- 📈 **Real-time usage limits** — Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / Muse Code quota windows, with last-good caching when a local provider app is temporarily closed
 - **Custom credit gateways** — In the local dashboard, open **Settings → Usage & Limits → Custom credit service** to connect a gateway that supports the by-model usage API. The dashboard and macOS Dynamic Island show daily, weekly and monthly credit usage. Expand the dashboard card to see up to 31 days of billed or estimated credits.
 - 🟢 **Service Status page** — live operational and incident status from 8 official provider status pages
 - 💰 **Cost engine** — 2,200+ models priced via [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (auto-refreshed daily) + curated overrides for niche tools (Kiro, Cursor Composer, Kimi, CodeBuddy hy3); 24h disk cache + bundled offline snapshot mean accurate USD without an internet connection. Models without published vendor pricing (e.g. Tencent hy3-preview) are tracked by tokens but show $0 cost until the vendor publishes a rate.
@@ -440,6 +440,26 @@ TokenTracker scans `~/.codex` and `~/.claude` (plus `CODEX_HOME` / `CLAUDE_CONFI
 ```
 
 Each Codex root is expected to hold `sessions/` (and optionally `archived_sessions/`), each Claude root a `projects/` directory. Roots are de-duplicated by resolved path, so a profile whose `projects/` is a symlink to another profile's is read once. `tokentracker status` and `tokentracker doctor` list the extra roots and flag any that are missing.
+
+#### Keeping profiles apart
+
+By default every root of a provider adds to one source, so two Claude profiles show up as a single "claude". To see them separately, turn on `splitScanRoots`:
+
+```json
+{
+  "scanRoots": { "claude": ["~/.claude-work", "~/.claude-personal"] },
+  "splitScanRoots": true
+}
+```
+
+Each extra Claude root is then filed under its own source — `claude@work`, `claude@personal` — named after its folder (`.claude-work` → `work`; two roots with the same name become `work` and `work-2`), and the dashboard's per-source breakdown shows one row for each. `~/.claude` itself stays plain `claude`. Use `{ "claude": true }` to name the providers explicitly.
+
+Once usage exists under two or more of these sources, the dashboard shows a **Profile** selector next to the Day / Week / Month tabs. Pick a profile and the total, the 7-day and 30-day cards, the Daily Breakdown, the trend and the heatmap show only that profile. "All profiles" shows everything and is what the dashboard opens on every visit. The model breakdown cards keep listing every profile so you can compare them. The selector is hidden if you did not turn the split on, and in the account (cloud) view.
+
+- It is off unless you set it, and only Claude supports it so far; Codex roots keep feeding `codex`.
+- It applies to usage recorded from now on. History already counted stays under `claude`.
+- Names come from the folder, capped at 64 characters. Roots that share a folder name are numbered in path order (`work`, `work-2`). The first time a root gets a name it is remembered in `~/.tokentracker/tracker/profile-sources.json` and never changes, whatever order or set of roots a later sync sees, and a name stays reserved even if its root is removed. Delete that file only if you want names assigned from scratch (usage already recorded keeps its old source).
+- Split profiles stay on your machine: their rows are **not uploaded** to TokenTracker Cloud, so a profile's folder name never leaves it. Usage in a split profile therefore does not count towards your Cloud totals or the leaderboard.
 
 ## 🛠️ Development
 
