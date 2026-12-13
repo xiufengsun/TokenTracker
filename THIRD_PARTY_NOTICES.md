@@ -142,7 +142,7 @@ License: Unlicense (public domain dedication), as declared in the OGL package me
 
 ## Liquid Glass UI
 
-[Liquid Glass UI](https://github.com/bilalgursen/liquid-glass/tree/ce60ac1563d41a28db965233eeb793e6608b7774/src/components/liquid-glass) by Bilal Abdullah Gürşen is distributed unmodified in `dashboard/vendor/components/liquid-glass/`.
+[Liquid Glass UI](https://github.com/bilalgursen/liquid-glass/tree/ce60ac1563d41a28db965233eeb793e6608b7774/src/components/liquid-glass) by Bilal Abdullah Gürşen is distributed unmodified in `dashboard/vendor/components/liquid-glass/`. The dashboard build exposes the existing shader sources for parallel compilation and adds context-loss observers to the two renderer canvases.
 
 MIT License
 

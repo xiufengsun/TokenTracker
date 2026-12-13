@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceProvider, APPEARANCE_KEY, GlassScope, useAppearance, useGlass } from "./AppearanceProvider.jsx";
 
-vi.mock("./glass-kit.js", () => ({ GlassButton: () => null }));
+vi.mock("./glass-kit.js", () => ({ GlassButton: () => null, warmGlassShaders: async () => {} }));
 
 function Probe() {
   const { appearance, setAppearance } = useAppearance();
@@ -55,6 +55,28 @@ describe("appearance preference", () => {
     await expectAppearance("glass");
   });
 
+  it("does not replace a focused field when the glass chunk arrives mid-edit", async () => {
+    render(
+      <AppearanceProvider>
+        <Probe />
+        <input autoFocus defaultValue="搜索" />
+        <input />
+      </AppearanceProvider>,
+    );
+    const [first, second] = screen.getAllByRole("textbox");
+    first.setSelectionRange(1, 2);
+    await act(async () => { await import("./glass-kit.js"); });
+    expect(first).toHaveFocus();
+    expect(first.selectionStart).toBe(1);
+    expect(button()).toHaveAttribute("data-kit", "false");
+    second.focus();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(second).toHaveFocus();
+    expect(button()).toHaveAttribute("data-kit", "false");
+    second.blur();
+    await expectAppearance("glass");
+  });
+
   it("handles changes from another window and resetting storage", async () => {
     localStorage.setItem(APPEARANCE_KEY, "unexpected");
     mount();
@@ -91,6 +113,29 @@ describe("appearance preference", () => {
     const [visible, hidden] = screen.getAllByRole("button");
     await waitFor(() => expect(visible).toHaveAttribute("data-kit", "true"));
     expect(hidden).toHaveAttribute("data-kit", "false");
+  });
+
+  it("keeps classic controls while a capable host is slow to reply on a new port", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("webkit", { messageHandlers: { nativeBridge: { postMessage: vi.fn() } } });
+    vi.stubGlobal("__TOKENTRACKER_NATIVE_APPEARANCE__", true);
+    try {
+      mount();
+      act(() => window.dispatchEvent(new CustomEvent("native:settings", { detail: { locale: "en" } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(button()).toHaveAttribute("data-kit", "false");
+      act(() => window.dispatchEvent(new CustomEvent("native:settings", { detail: { appearance: "classic" } })));
+      expect(localStorage.getItem(APPEARANCE_KEY)).toBe("classic");
+      expect(button()).toHaveAttribute("data-kit", "false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows an older desktop host without an appearance response to use glass", async () => {
+    vi.stubGlobal("webkit", { messageHandlers: { nativeBridge: { postMessage: vi.fn() } } });
+    mount();
+    await expectAppearance("glass");
   });
 
   it.each(["mac", "windows"])("restores the native %s preference on a new origin without echoing it", async (platform) => {

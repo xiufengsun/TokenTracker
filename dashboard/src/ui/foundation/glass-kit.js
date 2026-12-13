@@ -1,6 +1,7 @@
 // This module (including the WebGL engine) is loaded only in Liquid Glass mode.
 // The entry points below are verbatim upstream files, see THIRD_PARTY_NOTICES.md.
 import "./glass-utilities.css";
+export { warmGlassShaders } from "./warmGlassShaders.js";
 export { GlassButton } from "@/components/liquid-glass/glass-button";
 export { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 export { GlassLens } from "@/components/liquid-glass/glass-lens";

@@ -104,6 +104,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         (function(){
           window.__TOKENTRACKER_CLOUD_EXPORT__ = true;
           window.__TOKENTRACKER_LOCAL_EXPORT__ = true;
+          window.__TOKENTRACKER_NATIVE_APPEARANCE__ = true;
           document.documentElement.classList.add('native-app');
           var s=document.createElement('style');
           s.textContent='html,html.dark{background:transparent!important}body{background:transparent!important}';

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { useGlassRenderer } from "../foundation/glass-health.js";
 import { cn } from "../../lib/cn";
 import { copy } from "../../lib/copy";
 
@@ -64,6 +65,7 @@ export function Tab({ children, className, ...props }) {
 export function useCanvasControls() {
   const kit = useGlass();
   const [ready, setReady] = useState(false);
+  const available = useGlassRenderer("controls");
   useEffect(() => {
     if (!kit || ready || !window.WebGL2RenderingContext) return;
     let current = true;
@@ -73,7 +75,7 @@ export function useCanvasControls() {
       .catch(() => { /* The original switch/checkbox remains interactive. */ });
     return () => { current = false; };
   }, [kit, ready]);
-  return ready ? kit : null;
+  return ready && available ? kit : null;
 }
 
 const fieldOptics = { shadow: 0.85, shadowSoftness: 1.1, shadowOffset: 0.95 };
@@ -211,6 +213,38 @@ export function NavigationTab({ as: Host = "button", active, children, ...props 
   );
 }
 
+// The kit can run standalone and updates its internal canvas optimistically.
+// For saved settings the parent's value is authoritative. If the next commit
+// did not accept the change, reset just that canvas before it can show a
+// rejected value. Accepted changes keep the original instance and animation.
+export function ControlledChoice({ component: Choice, className, checked, onChange, ...props }) {
+  const container = useRef(null);
+  const refocus = useRef(false);
+  const [requested, setRequested] = useState(null);
+  const [revision, setRevision] = useState(0);
+  useLayoutEffect(() => {
+    if (requested === null) return;
+    if (requested !== Boolean(checked)) {
+      refocus.current = container.current.contains(document.activeElement);
+      setRevision(key => key + 1);
+    }
+    setRequested(null);
+  }, [checked, requested]);
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    container.current.querySelector('[role="switch"], [role="checkbox"]')?.focus({ preventScroll: true });
+  }, [revision]);
+  return (
+    <span className={className} ref={container}>
+      <Choice {...props} key={revision} checked={Boolean(checked)} onChange={next => {
+        setRequested(next);
+        if (next !== Boolean(checked)) onChange(next);
+      }} />
+    </span>
+  );
+}
+
 // Keep the full option clickable, with the kit's labelled checkbox providing
 // the keyboard target. Mixed selections retain the native indeterminate state.
 export function CheckOption({ label, checked, onChange, className, inputClassName, children, onClick }) {
@@ -229,9 +263,8 @@ export function CheckOption({ label, checked, onChange, className, inputClassNam
       onClick?.(event);
       if (!event.target.closest(".tt-glass-checkbox")) onChange(!checked);
     }}>
-      <span className="tt-glass-checkbox inline-flex shrink-0">
-        <controls.Checkbox size="sm" label={label} checked={checked} onChange={onChange} />
-      </span>
+      <ControlledChoice component={controls.Checkbox} className="tt-glass-checkbox inline-flex shrink-0"
+        size="sm" label={label} checked={checked} onChange={onChange} />
       {children}
     </div>
   );

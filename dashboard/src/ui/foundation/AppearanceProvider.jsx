@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { isNativeEmbed, isNativeWindowsApp, onNativeSettings, requestNativeSettings, setNativeSetting } from "../../lib/native-bridge.js";
+import { useGlassRenderer } from "./glass-health.js";
 
 export const APPEARANCE_KEY = "tokentracker-appearance";
 const AppearanceContext = createContext(null);
@@ -40,9 +41,33 @@ export function GlassScope({ active, children }) {
   return <KitContext.Provider value={active ? kit : null}>{children}</KitContext.Provider>;
 }
 
+// Replacing the classic input during a slow chunk load would discard focus,
+// selection and any in-progress IME composition. Let the current edit finish.
+// A tab to another field must not swap that field out either.
+function afterEditing(activate) {
+  let timer;
+  function schedule() {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(check, 0);
+  }
+  function check() {
+    if (document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) {
+      document.addEventListener("focusout", schedule, { once: true });
+      return;
+    }
+    activate();
+  }
+  check();
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener("focusout", schedule);
+  };
+}
+
 export function AppearanceProvider({ children }) {
   const [appearance, apply] = useState(readAppearance);
   const [kit, setKit] = useState(null);
+  const surfaceReady = useGlassRenderer("surface");
   const native = isNativeEmbed() || isNativeWindowsApp();
   const [waitingForHost, setWaitingForHost] = useState(native);
 
@@ -65,12 +90,16 @@ export function AppearanceProvider({ children }) {
   useEffect(() => {
     if (!native) return undefined;
     // A desktop server can reopen on another loopback port (a new storage origin).
-    // Wait briefly for a saved classic preference before requesting the GPU chunk.
-    // Older shells do not send appearance and should still get the web default.
-    const timeout = window.setTimeout(() => setWaitingForHost(false), 400);
+    // New hosts advertise the preference before navigation. Wait for their
+    // actual response even on a slow launch. Older hosts may never answer.
+    const supportsAppearance = window.__TOKENTRACKER_NATIVE_APPEARANCE__ === true;
+    const timeout = supportsAppearance ? undefined : window.setTimeout(() => setWaitingForHost(false), 400);
     const unsubscribe = onNativeSettings(({ appearance: next }) => {
+      if (next !== "classic" && next !== "glass") {
+        if (!supportsAppearance) setWaitingForHost(false);
+        return;
+      }
       setWaitingForHost(false);
-      if (next !== "classic" && next !== "glass") return;
       apply(next);
       storeAppearance(next);
     });
@@ -82,16 +111,22 @@ export function AppearanceProvider({ children }) {
     if (waitingForHost || appearance !== "glass" || kit || typeof ResizeObserver === "undefined" ||
       typeof IntersectionObserver === "undefined" || typeof window.matchMedia !== "function") return;
     let current = true;
+    let cancelActivation;
     // Without WebGL2 the kit itself provides its first-frame CSS controls.
     // A missing chunk (including an old deployment) must leave the app usable.
     import("./glass-kit.js").then(
-      (module) => { if (current) setKit(module); },
+      async (module) => {
+        if (!current) return;
+        // Warming the GPU cache is optional. The kit owns its CSS fallback.
+        await module.warmGlassShaders(() => current).catch(() => {});
+        if (current) cancelActivation = afterEditing(() => setKit(module));
+      },
       () => { /* keep the original controls */ },
     );
-    return () => { current = false; };
+    return () => { current = false; cancelActivation?.(); };
   }, [appearance, kit, waitingForHost]);
 
-  const activeKit = appearance === "glass" ? kit : null;
+  const activeKit = appearance === "glass" && surfaceReady ? kit : null;
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.appearance = activeKit ? "glass" : "classic";

@@ -2,22 +2,22 @@ import React from "react";
 import { cn } from "../../lib/cn";
 import { Card } from "../../ui/components";
 import { useGlass } from "../../ui/foundation/AppearanceProvider.jsx";
-import { useCanvasControls } from "../../ui/components/GlassControls.jsx";
+import { ControlledChoice, useCanvasControls } from "../../ui/components/GlassControls.jsx";
 
 export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescribedBy, id }) {
   const controls = useCanvasControls();
   if (controls && !id && !ariaDescribedBy && ariaLabel) {
     return (
-      <span className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center">
-        <controls.Switch
-          size="sm"
-          label={ariaLabel}
-          color={getComputedStyle(document.documentElement).getPropertyValue("--brand-500").trim()}
-          checked={checked}
-          onChange={(next) => { if (next !== checked) onChange(); }}
-          disabled={disabled}
-        />
-      </span>
+      <ControlledChoice
+        component={controls.Switch}
+        className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center"
+        size="sm"
+        label={ariaLabel}
+        color={getComputedStyle(document.documentElement).getPropertyValue("--brand-500").trim()}
+        checked={checked}
+        onChange={() => onChange()}
+        disabled={disabled}
+      />
     );
   }
   return (
