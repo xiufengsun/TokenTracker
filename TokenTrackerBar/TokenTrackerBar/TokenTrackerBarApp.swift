@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreGraphics
 import ServiceManagement
 
 @main
@@ -22,7 +23,9 @@ struct TokenTrackerBarApp: App {
                         NSApp.activate(ignoringOtherApps: true)
                         NSApp.orderFrontStandardAboutPanel(nil)
                     }
-                    #if !TOKENTRACKER_NATIVE_QA
+                    // "Check for Updates" is unavailable in Debug (Dev variant)
+                    // builds — it would install the official app over the dev one.
+                    #if !TOKENTRACKER_NATIVE_QA && !DEBUG
                     Button(Strings.menuCheckForUpdates) {
                         UpdateChecker.shared.check(silent: false)
                     }
@@ -74,11 +77,55 @@ private struct SettingsRedirector: NSViewRepresentable {
     }
 }
 
+/// Samples macOS GUI session and online-display sleep state using public
+/// CoreGraphics APIs (`CGSessionCopyCurrentDictionary`, `CGGetOnlineDisplayList`,
+/// `CGDisplayIsAsleep`) that work identically across macOS 12 through 15, 26, and 27.
+private enum SystemActivityProbe {
+    private static let screenIsLockedKey = "CGSSessionScreenIsLocked"
+
+    static func currentSnapshot() -> SystemActivitySnapshot {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        let isOnConsole = session?[kCGSessionOnConsoleKey as String] as? Bool
+        // WindowServer omits `CGSSessionScreenIsLocked` while unlocked and sets
+        // it to true (1) while locked; only treat absence as unlocked when the
+        // session dictionary itself was readable.
+        let isScreenLocked: Bool? = session.map { ($0[screenIsLockedKey] as? Bool) ?? false }
+
+        // Use online (not active) displays because sleeping displays can remain
+        // online while becoming non-drawable. Headless Macs report 0 displays
+        // and return `nil` (fail-open).
+        let areAllDisplaysAsleep = queryAllOnlineDisplaysAsleep()
+
+        return SystemActivitySnapshot(
+            isOnConsole: isOnConsole,
+            isScreenLocked: isScreenLocked,
+            areAllDisplaysAsleep: areAllDisplaysAsleep
+        )
+    }
+
+    private static func queryAllOnlineDisplaysAsleep() -> Bool? {
+        var displayCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &displayCount) == .success,
+              displayCount > 0 else {
+            return nil
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+        var actualCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(displayCount, &displays, &actualCount) == .success,
+              actualCount > 0 else {
+            return nil
+        }
+        return displays.prefix(Int(actualCount)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusBarController: StatusBarController?
     private var lastWakeCatchUpAttemptAt: Date?
+    private var wakeCatchUpTask: Task<Void, Never>?
+    private var backgroundRefreshSuspension = BackgroundRefreshSuspensionState()
     private lazy var viewModel = DashboardViewModel()
     private lazy var serverManager = ServerManager()
     private lazy var launchAtLoginManager = LaunchAtLoginManager()
@@ -86,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var dynamicIslandController = DynamicIslandController(viewModel: viewModel)
     private static var userInitiatedQuit = false
     private static let wakeCatchUpDebounceInterval: TimeInterval = 60
+    private static let screenIsLockedNotification = Notification.Name("com.apple.screenIsLocked")
+    private static let screenIsUnlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
 
     /// Real quit path: popover/Footer Quit buttons, NativeBridge "quit", UpdateChecker relaunch.
     /// Cmd+Q from the dashboard window goes through `applicationShouldTerminate` and is downgraded
@@ -121,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Finder/Dock reopen must explicitly restore the dashboard window.
         // Do not rely on `flag`: the desktop pet or Dynamic Island may count as
         // visible even while the dashboard itself is closed.
+        reconcileUserInteraction()
         DashboardPresentationCoordinator.shared.showDashboard()
         return false
     }
@@ -157,12 +207,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             desktopPetController: desktopPetController,
             dynamicIslandController: dynamicIslandController
         )
+        viewModel.onUserInteraction = { [weak self] in
+            self?.reconcileUserInteraction()
+        }
+        backgroundRefreshSuspension = BackgroundRefreshSuspensionState(
+            initialSnapshot: SystemActivityProbe.currentSnapshot()
+        )
+        if backgroundRefreshSuspension.isPaused {
+            viewModel.pauseBackgroundRefresh()
+            serverManager.pauseHealthCheckLoop()
+        }
         registerWakeCatchUpObservers()
 
         // A normal Finder/Dock launch should behave like opening an app, while
         // an SMAppService login launch should remain a quiet menu bar startup.
         // SMAppService spawns via launchd with no launch Apple Event at all, so
         // treating "currentAppleEvent == nil" as a normal open was the #989 bug.
+        // With Silent Start enabled, no launch shows the dashboard (spec §4).
         let launchEvent = NSAppleEventManager.shared().currentAppleEvent
         let launchedAsLoginItem = launchEvent?
             .attributeDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
@@ -175,8 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             loginItemRegistered = false
         }
+        let silentStart = UserDefaults.standard.bool(forKey: StatusBarController.launchSilentlyKey)
         let launchedWithStartupArgument = ProcessInfo.processInfo.arguments.contains("--startup")
-        if LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
+        if !silentStart && LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
             launchAppleEventPresent: launchEvent != nil,
             launchedAsLoginItem: launchedAsLoginItem,
             loginItemRegistered: loginItemRegistered,
@@ -188,14 +250,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await serverManager.ensureServerRunning()
             DashboardWindowController.shared.allowDashboardNavigation()
-            let serverHealthy = await APIClient.shared.checkServerHealth()
-            let isOnline = serverManager.isServerRunning || serverHealthy
-            if isOnline {
-                await viewModel.syncThenLoad()
+            if backgroundRefreshSuspension.isPaused {
+                // Launched while the screen is already locked/asleep (e.g.
+                // login item after reboot): keep the local HTTP server ready
+                // for hooks, but defer UI/provider polling until the user
+                // unlocks or wakes the display.
+                viewModel.pauseBackgroundRefresh()
+                serverManager.pauseHealthCheckLoop()
+                viewModel.startAutoRefresh()
+            } else {
+                let serverHealthy = await APIClient.shared.checkServerHealth()
+                let isOnline = serverManager.isServerRunning || serverHealthy
+                if isOnline, !backgroundRefreshSuspension.isPaused {
+                    dynamicIslandController.refreshLocalUsage()
+                    await viewModel.syncThenLoad()
+                }
+                viewModel.startAutoRefresh()
             }
-            viewModel.startAutoRefresh()
 
+            // Unavailable in Debug (Dev variant / QA) builds. UpdateChecker's own
+            // path guard only skips non-/Applications roots, so a Dev copy living
+            // in /Applications or ~/Applications would still silently install the
+            // official release; hard-off like the other three update entry points
+            // (dev spec §4-6).
+            #if !DEBUG
             UpdateChecker.shared.check(silent: true)
+            #endif
         }
     }
 
@@ -203,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DashboardPresentationCoordinator.shared.prepareForTermination()
         if NativeQAProfile.current != nil { return }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         serverManager.stopServer()
     }
 
@@ -210,21 +291,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let notificationCenter = NSWorkspace.shared.notificationCenter
         notificationCenter.addObserver(
             self,
-            selector: #selector(scheduleWakeCatchUp(_:)),
+            selector: #selector(handleWillSleep(_:)),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(handleScreensDidSleep(_:)),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSessionDidResignActive(_:)),
+            name: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil
+        )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(handleDidWake(_:)),
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
         notificationCenter.addObserver(
             self,
-            selector: #selector(scheduleWakeCatchUp(_:)),
+            selector: #selector(handleScreensDidWake(_:)),
             name: NSWorkspace.screensDidWakeNotification,
             object: nil
         )
         notificationCenter.addObserver(
             self,
-            selector: #selector(scheduleWakeCatchUp(_:)),
+            selector: #selector(handleSessionDidBecomeActive(_:)),
             name: NSWorkspace.sessionDidBecomeActiveNotification,
             object: nil
+        )
+
+        // Request `.deliverImmediately` so App Nap on macOS 15/26/27 never
+        // drops or defers lock/unlock transitions for an LSUIElement menu bar app.
+        let distributedCenter = DistributedNotificationCenter.default()
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(handleScreenDidLock(_:)),
+            name: Self.screenIsLockedNotification,
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(handleScreenDidUnlock(_:)),
+            name: Self.screenIsUnlockedNotification,
+            object: nil,
+            suspensionBehavior: .deliverImmediately
         )
     }
 
@@ -248,24 +365,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func scheduleWakeCatchUp(_ notification: Notification) {
+    @objc private func handleWillSleep(_ notification: Notification) {
+        handlePauseEvent(.willSleep)
+    }
+
+    @objc private func handleScreensDidSleep(_ notification: Notification) {
+        handlePauseEvent(.screensDidSleep)
+    }
+
+    @objc private func handleSessionDidResignActive(_ notification: Notification) {
+        handlePauseEvent(.sessionResignedActive)
+    }
+
+    @objc private func handleScreenDidLock(_ notification: Notification) {
+        handlePauseEvent(.screenLocked)
+    }
+
+    @objc private func handleDidWake(_ notification: Notification) {
+        handleResumeEvent(.didWake)
+    }
+
+    @objc private func handleScreensDidWake(_ notification: Notification) {
+        handleResumeEvent(.screensDidWake)
+    }
+
+    @objc private func handleSessionDidBecomeActive(_ notification: Notification) {
+        handleResumeEvent(.sessionBecameActive)
+    }
+
+    @objc private func handleScreenDidUnlock(_ notification: Notification) {
+        handleResumeEvent(.screenUnlocked)
+    }
+
+    private func handlePauseEvent(_ event: BackgroundRefreshSuspensionState.Event) {
         guard NativeQAProfile.current == nil else { return }
+        backgroundRefreshSuspension.apply(event)
+        if backgroundRefreshSuspension.isPaused {
+            wakeCatchUpTask?.cancel()
+            wakeCatchUpTask = nil
+            viewModel.pauseBackgroundRefresh()
+            serverManager.pauseHealthCheckLoop()
+        }
+    }
+
+    private func handleResumeEvent(_ event: BackgroundRefreshSuspensionState.Event) {
+        guard NativeQAProfile.current == nil else { return }
+        backgroundRefreshSuspension.apply(event, snapshot: SystemActivityProbe.currentSnapshot())
+        if backgroundRefreshSuspension.isPaused {
+            // Stay paused during Dark Wake (displays off) or waking onto the
+            // Lock Screen — do not consume the wake catch-up debounce window.
+            viewModel.pauseBackgroundRefresh()
+            serverManager.pauseHealthCheckLoop()
+            return
+        }
+        viewModel.resumeBackgroundRefresh()
+        serverManager.resumeHealthCheckLoop()
+        scheduleWakeCatchUp()
+    }
+
+    private func reconcileUserInteraction() {
+        guard NativeQAProfile.current == nil else { return }
+        backgroundRefreshSuspension.apply(.userInteraction, snapshot: SystemActivityProbe.currentSnapshot())
+        guard !backgroundRefreshSuspension.isPaused else { return }
+        viewModel.resumeBackgroundRefresh()
+        serverManager.resumeHealthCheckLoop()
+    }
+
+    private func scheduleWakeCatchUp() {
+        guard NativeQAProfile.current == nil else { return }
+        guard !backgroundRefreshSuspension.isPaused else { return }
         let now = Date()
         if let lastWakeCatchUpAttemptAt,
            now.timeIntervalSince(lastWakeCatchUpAttemptAt) < Self.wakeCatchUpDebounceInterval {
             return
         }
-        lastWakeCatchUpAttemptAt = now
-
-        Task { @MainActor in
-            await serverManager.ensureServerRunning()
-            await viewModel.catchUpAfterWakeOrSessionActive(now: now)
+        guard wakeCatchUpTask == nil else { return }
+        wakeCatchUpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.wakeCatchUpTask = nil } }
+            await self.serverManager.ensureServerRunning()
+            guard !Task.isCancelled, !self.backgroundRefreshSuspension.isPaused else { return }
+            self.dynamicIslandController.refreshLocalUsage()
+            await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
+            if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let profile = NativeQAProfile.current {
             for url in urls {
+                if profile.isOAuthRehearsal {
+                    guard let code = profile.oauthCallbackCode(url) else { continue }
+                    DashboardWindowController.shared.handleAuthCallback(code: code)
+                    continue
+                }
                 guard let order = try? profile.billingReturnOrder(url) else {
                     fatalError("Native QA billing return rejected")
                 }

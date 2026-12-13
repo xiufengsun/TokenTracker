@@ -8,6 +8,7 @@ const { cmdServe } = require("./commands/serve");
 const { cmdDeviceLogin } = require("./commands/device-login");
 const { cmdWrapped } = require("./commands/wrapped");
 const { cmdSessions } = require("./commands/sessions");
+const { cmdOllamaProxy } = require("./commands/ollama-proxy");
 
 async function run(argv) {
   // Best-effort Sentry init (no-op without DSN / when telemetry opted out).
@@ -70,6 +71,9 @@ async function run(argv) {
     case "sessions":
       await cmdSessions(rest);
       return;
+    case "ollama-proxy":
+      await cmdOllamaProxy(rest);
+      return;
     default:
       throw new Error(`Unknown command: ${command}`);
   }
@@ -84,7 +88,7 @@ function printHelp() {
       "Usage:",
       "  npx tokentracker                                         Open local dashboard",
       "  npx tokentracker -v, --version                           Show version info",
-      "  npx tokentracker [--debug] serve [--port 7680] [--no-open] [--no-sync]",
+      "  npx tokentracker [--debug] serve [--port 7680] [--no-open] [--no-sync] [--local-host <host>]",
       "  npx tokentracker [--debug] init [--yes] [--dry-run] [--no-open] [--link-code <code>]",
       "  npx tokentracker [--debug] sync [--auto] [--drain] [--from-openclaw]",
       "  npx tokentracker [--debug] status [--probe-keychain] [--probe-keychain-details]",
@@ -93,6 +97,7 @@ function printHelp() {
       "  npx tokentracker [--debug] uninstall [--purge]",
       "  npx tokentracker [--debug] device-login [--json] [--base-url <url>]",
       "  npx tokentracker [--debug] wrapped [--year 2026] [--json]",
+      "  npx tokentracker ollama-proxy [enable|disable|status]   Count Ollama tokens via a local proxy",
       "  npx tokentracker sessions [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--format json|csv] [--out file] [--refresh] [--no-git]",
       "",
       "Notes:",

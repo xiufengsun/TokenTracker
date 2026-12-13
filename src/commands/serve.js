@@ -5,7 +5,12 @@ const fssync = require("node:fs");
 const cp = require("node:child_process");
 
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
-const { createLocalApiHandler, resolveQueuePath } = require("../lib/local-api");
+const {
+  createLocalApiHandler,
+  normalizeLocalHostAlias,
+  parseLocalHosts,
+  resolveQueuePath,
+} = require("../lib/local-api");
 const { ensurePricingLoaded } = require("../lib/pricing");
 const { serveStaticFile } = require("../lib/static-server");
 const { openInBrowser } = require("../lib/browser-auth");
@@ -54,8 +59,12 @@ const STATIC_ASSET_EXTENSIONS = new Set([
   ".xml",
 ]);
 
-function buildPortInUseHint(port) {
-  return `Port ${port} is still in use after cleanup. Try: npx ${NPM_PACKAGE_NAME} serve --port ${port + 1}\n`;
+function buildPortInUseHint(port, { replace = true } = {}) {
+  const retryFlags = replace
+    ? `--port ${port + 1}`
+    : `--port ${port + 1} --no-replace`;
+  const suffix = replace ? "after cleanup" : "and --no-replace does not evict the listener";
+  return `Port ${port} is still in use ${suffix}. Try: npx ${NPM_PACKAGE_NAME} serve ${retryFlags}\n`;
 }
 
 function isPortUnavailableError(error) {
@@ -72,7 +81,7 @@ async function cmdServe(argv) {
   // An explicit port may already belong to this exact installation (for
   // example a duplicate CLI launch or a native wake/retry). Detect that before
   // init/sync/runtime repair so the duplicate is a true no-op.
-  if (opts.portExplicit && await isHealthySameInstallation(opts.port)) {
+  if (opts.portExplicit && opts.replace !== false && await isHealthySameInstallation(opts.port)) {
     writeHealthyDuplicateNotice(opts.port);
     return;
   }
@@ -125,10 +134,19 @@ async function cmdServe(argv) {
     // keeps reporting its old runtime version instead of reading the new
     // package.json from disk.
     serverVersion: CURRENT_PACKAGE_VERSION,
+    localHosts: opts.localHostsExplicit ? opts.localHosts : null,
   });
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (!handleApi.isAllowedRequestHost(req.headers)) {
+        res.writeHead(403, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify({ code: "untrusted_host", error: "Host not allowed." }));
+        return;
+      }
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
       // CORS preflight
@@ -182,14 +200,14 @@ async function cmdServe(argv) {
   try {
     port = await listenOnAvailablePort(server, opts.port, {
       allowFallback: !opts.portExplicit,
-      ensurePortFreeFn: opts.portExplicit ? ensurePortFree : null,
+      ensurePortFreeFn: opts.portExplicit && opts.replace !== false ? ensurePortFree : null,
       onRetry: (failedPort) => {
         process.stdout.write(`Port ${failedPort} unavailable, trying ${failedPort + 1}...\n`);
       },
     });
   } catch (e) {
     if (isPortUnavailableError(e)) {
-      process.stderr.write(buildPortInUseHint(opts.port));
+      process.stderr.write(buildPortInUseHint(opts.port, opts));
     } else {
       process.stderr.write(`Server error: ${e.message}\n`);
     }
@@ -258,6 +276,9 @@ async function cmdServe(argv) {
 
   await maybeShowStarCta({ trackerDir });
 
+  // Opt-in Ollama usage proxy (`tracker ollama-proxy enable`); idle until enabled.
+  const ollamaProxy = startConfiguredOllamaProxy(trackerDir);
+
   // The Windows desktop app keeps this server alive even when the dashboard
   // window is closed. Provider hooks are the fast path, but they can be removed
   // by a tool update or skipped by a provider. Scan every local source once a
@@ -294,6 +315,7 @@ async function cmdServe(argv) {
   const shutdown = () => {
     process.stdout.write("\nShutting down...\n");
     nativeBackgroundSync?.stop();
+    ollamaProxy?.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);
   };
@@ -330,7 +352,7 @@ function startNativeBackgroundSync({
     const child = cp.spawn(
       process.execPath,
       [path.join(__dirname, "..", "..", "bin", "tracker.js"), "sync", ...args],
-      { stdio: "ignore", windowsHide: true, env },
+      { stdio: ["ignore", "ignore", "inherit"], windowsHide: true, env },
     );
     child.unref();
     child.once("error", reject);
@@ -432,9 +454,28 @@ function parseServeScriptPath(command) {
   const value = String(command || "").replaceAll("\0", " ").trim();
   if (!value) return null;
 
-  const executable = /^\S+(?=\s)/.exec(value);
-  if (!executable || !NODE_EXECUTABLE_RE.test(executable[0])) return null;
-  const rest = value.slice(executable[0].length);
+  const firstToken = /^\S+(?=\s)/.exec(value)?.[0];
+  let executable = null;
+  // ps also removes quoting from the executable itself (TokenTracker Dev.app).
+  // Prefer the longest existing Node-file prefix: splitting at the first space
+  // loses the real executable, while blindly consuming through a later "node"
+  // argument could misidentify a non-Node process. Directories do not qualify.
+  const boundaries = [...value.matchAll(/\s+/g)];
+  for (let i = boundaries.length - 1; i >= 0; i--) {
+    const prefix = value.slice(0, boundaries[i].index);
+    const candidate = prefix.replace(/^(["'])(.*)\1$/, "$2");
+    if (!NODE_EXECUTABLE_RE.test(candidate)) continue;
+    try {
+      if (!fssync.statSync(candidate).isFile()) continue;
+      executable = prefix;
+      break;
+    } catch (_e) { /* Unreadable/missing prefixes are not an identity proof. */ }
+  }
+  // Retain bare `node` and the existing no-space command forms. Spaced paths
+  // have no such fallback: without a real file they remain unverified.
+  if (!executable && firstToken && NODE_EXECUTABLE_RE.test(firstToken)) executable = firstToken;
+  if (!executable) return null;
+  const rest = value.slice(executable.length);
 
   SERVE_BOUNDARY_RE.lastIndex = 0;
   for (let match = SERVE_BOUNDARY_RE.exec(rest); match; match = SERVE_BOUNDARY_RE.exec(rest)) {
@@ -630,6 +671,24 @@ async function ensurePortFree(
   await new Promise((r) => setTimeout(r, 500));
 }
 
+function startConfiguredOllamaProxy(trackerDir) {
+  const { readOllamaProxyConfig, startOllamaProxy } = require("../lib/ollama-proxy");
+  const config = readOllamaProxyConfig(trackerDir);
+  try {
+    // Binds nothing while disabled; the config is re-read so enable/disable
+    // apply to this running server without a restart.
+    return startOllamaProxy({
+      trackerDir,
+      upstream: config.upstream,
+      isEnabled: () => readOllamaProxyConfig(trackerDir).enabled,
+      log: (line) => process.stdout.write(`${line}\n`),
+    });
+  } catch (e) {
+    process.stdout.write(`Ollama proxy warning: ${e?.message || e}\n`);
+    return null;
+  }
+}
+
 function isApiPath(pathname) {
   return (
     pathname.startsWith("/api/")
@@ -756,15 +815,40 @@ function resolveDefaultPort(env = process.env, readFileFn) {
   return isRunningUnderWsl(env, readFileFn) ? WSL_DEFAULT_PORT : DEFAULT_PORT;
 }
 
+function addCliLocalHosts(target, rawValue) {
+  if (typeof rawValue !== "string" || !rawValue.trim()) {
+    throw new Error("--local-host requires a non-empty hostname");
+  }
+  const parts = rawValue.split(",");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      throw new Error(`Invalid --local-host value: "${rawValue}" contains an empty hostname`);
+    }
+    const normalized = normalizeLocalHostAlias(trimmed);
+    if (!normalized) {
+      throw new Error(`Invalid --local-host hostname: "${trimmed}"`);
+    }
+    if (!target.includes(normalized)) {
+      target.push(normalized);
+    }
+  }
+}
+
 function parseArgs(argv, env = process.env) {
   const envPort = parsePort(env.PORT);
   const defaultPort = resolveDefaultPort(env);
+  const cliLocalHosts = [];
+  let localHostsExplicit = false;
   const opts = {
     port: envPort || defaultPort,
     portExplicit: Boolean(envPort),
     wslDefaultPort: !envPort && defaultPort === WSL_DEFAULT_PORT,
     open: !["macos", "windows", "linux"].includes(env.TOKENTRACKER_APP_SHELL),
     sync: true,
+    replace: true,
+    localHosts: [],
+    localHostsExplicit: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -779,8 +863,23 @@ function parseArgs(argv, env = process.env) {
       opts.open = false;
     } else if (arg === "--no-sync") {
       opts.sync = false;
+    } else if (arg === "--no-replace") {
+      opts.replace = false;
+    } else if (arg === "--local-host") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--local-host requires a hostname");
+      }
+      localHostsExplicit = true;
+      addCliLocalHosts(cliLocalHosts, argv[++i]);
+    } else if (arg.startsWith("--local-host=")) {
+      localHostsExplicit = true;
+      addCliLocalHosts(cliLocalHosts, arg.slice("--local-host=".length));
     }
   }
+  opts.localHostsExplicit = localHostsExplicit;
+  opts.localHosts = localHostsExplicit
+    ? cliLocalHosts
+    : parseLocalHosts(env.TOKENTRACKER_LOCAL_HOSTS);
   return opts;
 }
 

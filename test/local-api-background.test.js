@@ -74,16 +74,21 @@ function loadLocalApiWithSpawn(fakeSpawn) {
   };
 }
 
-function createSuccessfulSpawn(calls) {
+function createSuccessfulSpawn(calls, run) {
   return (cmd, args, options) => {
     calls.push({ cmd, args: args[0] === "-e" ? [path.join(process.cwd(), "bin/tracker.js"), "sync", ...args.slice(3)] : args, options });
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = () => {};
-    process.nextTick(() => {
-      child.stdout.emit("data", "sync ok");
-      child.emit("close", 0);
+    process.nextTick(async () => {
+      try {
+        await run?.(options.env, args);
+        child.stdout.emit("data", "sync ok");
+        child.emit("close", 0);
+      } catch (error) {
+        child.emit("error", error);
+      }
     });
     return child;
   };
@@ -130,7 +135,7 @@ async function runLocalSync(body, options = {}) {
     assert.equal(handled, true);
     assert.equal(res.statusCode, 200);
     assert.equal(calls.length, 1);
-    return calls[0];
+    return { ...calls[0], response: JSON.parse(res.body) };
   } finally {
     restore();
     if (savedHome === undefined) delete process.env.HOME;
@@ -156,14 +161,14 @@ function createCloudSyncHome(prefix) {
   return { tmpHome, trackerDir };
 }
 
-function installDeviceTokenFetch(fetchCalls) {
+function installDeviceTokenFetch(fetchCalls, accessToken = "access-token") {
   global.fetch = async (urlStr, opts = {}) => {
     fetchCalls.push({ url: String(urlStr), opts });
     if (String(urlStr) === "https://cloud.example/api/auth/refresh?client_type=mobile") {
-      return { ok: true, status: 200, json: async () => ({ accessToken: "access-token" }) };
+      return { ok: true, status: 200, json: async () => ({ accessToken }) };
     }
     if (String(urlStr) === "https://cloud.example/functions/tokentracker-device-token-issue") {
-      assert.equal(opts.headers.Authorization, "Bearer access-token");
+      assert.equal(opts.headers.Authorization, "Bearer " + accessToken);
       const body = JSON.parse(String(opts.body || "{}"));
       assert.equal(body.machine_id, "machine-abcdef12");
       return {
@@ -217,6 +222,55 @@ test("local-api combines background scan with drain upload", async () => {
     "--all-local-sources",
     "--drain",
   ]);
+});
+
+test("local-sync reports pending at EOF until the final community repair is accepted", async t => {
+  const { cmdSync } = require("../src/commands/sync");
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tt-local-sync-repairs-"));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const trackerDir = path.join(tmpHome, ".tokentracker", "tracker");
+  fs.mkdirSync(trackerDir, { recursive: true });
+  const baseUrl = "https://fixture.test";
+  bindFixtureInstance(trackerDir, baseUrl, { deviceToken: "fixture", deviceTokenBaseUrl: baseUrl, user_id: "A" });
+  fs.writeFileSync(path.join(trackerDir, "cloud-sync-pref.json"), JSON.stringify({ enabled: true }));
+  fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId: "A", baseUrl }));
+  const queuePath = path.join(trackerDir, "queue.jsonl");
+  const queueStatePath = path.join(trackerDir, "queue.state.json");
+  const prefix = Array.from({ length: 2001 }, (_, model) => [50, 35].map((total_tokens, i) =>
+    JSON.stringify({ source: "claude", model: String(model), hour_start: "2026-11-30T10:00:00" + (i ? "" : "Z"), total_tokens }) + "\n"
+  ).join("")).join("");
+  fs.writeFileSync(queuePath, prefix);
+  const offset = Buffer.byteLength(prefix);
+  fs.writeFileSync(queueStatePath, JSON.stringify({ offset, cloudBaselineOffset: offset }));
+  const batches = [];
+  t.mock.method(global, "fetch", async (url, options) => {
+    assert.equal(url, baseUrl + "/functions/tokentracker-ingest");
+    batches.push(JSON.parse(options.body).hourly.length);
+    return Response.json({ upload_scope: "community" });
+  });
+  const sync = () => runLocalSync({ auto: true, background: true, publishAccount: true, drain: true }, {
+    tmpHome, queuePath,
+    spawnFactory: calls => createSuccessfulSpawn(calls, async (env, args) => {
+      const name = "TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID";
+      const previous = process.env[name];
+      process.env[name] = env[name];
+      try {
+        await cmdSync(args.slice(3), { home: tmpHome, trackerDataDir: trackerDir, scanSources: [] });
+      } finally {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      }
+    }),
+  });
+  const first = (await sync()).response;
+  assert.equal(first.uploaded, true);
+  assert.equal(first.pending, true);
+  assert.deepEqual(batches, Array(10).fill(200));
+  fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), "{}");
+  const last = (await sync()).response;
+  assert.equal(last.uploaded, true);
+  assert.equal(last.pending, false);
+  assert.deepEqual(batches, [...Array(10).fill(200), 1]);
 });
 
 test("local-api background and lightweight require boolean true", async () => {
@@ -422,7 +476,8 @@ test("local-api manual and drain sync still issue relayed cloud device tokens", 
     for (const testCase of cases) {
       const fixture = createCloudSyncHome(testCase.prefix);
       const fetchCalls = [];
-      installDeviceTokenFetch(fetchCalls);
+      const accessToken = `e30.${Buffer.from(JSON.stringify({ sub: "fixture-owner", exp: Date.now() / 1000 + 3600 })).toString("base64url")}.sig`;
+      installDeviceTokenFetch(fetchCalls, accessToken);
       try {
         const call = await runLocalSync(
           testCase.body,
@@ -434,6 +489,9 @@ test("local-api manual and drain sync still issue relayed cloud device tokens", 
         );
         assert.deepEqual(call.args.slice(-testCase.expectedArgs.length), testCase.expectedArgs);
         assert.equal(call.options.env.TOKENTRACKER_DEVICE_TOKEN, "issued-device-token");
+        assert.equal(call.options.env.TOKENTRACKER_CLOUD_OWNER_ID, "fixture-owner");
+        assert.equal(fs.existsSync(path.join(fixture.trackerDir, "cloud-upload-owner.json")), false,
+          "only the lock-holding child can bind the cursor");
         assert.equal(fetchCalls.filter((c) => c.url.endsWith("/api/auth/refresh?client_type=mobile")).length, 1);
         assert.equal(fetchCalls.filter((c) => c.url.endsWith("/functions/tokentracker-device-token-issue")).length, 1);
       } finally {

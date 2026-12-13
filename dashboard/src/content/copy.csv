@@ -1,4 +1,13 @@
 key,module,page,component,slot,text,notes,status
+cli_upgrade.summary,shared,*,CliUpgradeNotice,summary,"Using CLI v1.5.30 or earlier? Update for cloud sync",,active
+cli_upgrade.restart,shared,*,CliUpgradeNotice,restart,"Older versions send uploads through the retiring InsForge service. If your local dashboard is running, stop its CLI with Ctrl+C before restarting.",,active
+cli_upgrade.global,shared,*,CliUpgradeNotice,global,"Installed globally with npm? Update it, then run tokentracker again.",,active
+cli_upgrade.npx,shared,*,CliUpgradeNotice,npx,"Using npx? Start the latest CLI directly.",,active
+cli_upgrade.copy,shared,*,CliUpgradeNotice,copy,"Copy command",,active
+cli_upgrade.copied,shared,*,CliUpgradeNotice,copied,"Copied",,active
+cli_upgrade.manual_copy,shared,*,CliUpgradeNotice,manual_copy,"Select the command and copy it manually.",,active
+cli_upgrade.global_command,shared,*,CliUpgradeNotice,global_command,"npm install -g tokentracker-cli@latest",,active
+cli_upgrade.npx_command,shared,*,CliUpgradeNotice,npx_command,"npx --yes tokentracker-cli@latest",,active
 header.auth.sign_in_aria,shared,*,InsforgeUserHeaderControls,sign_in_aria,"Sign in",,active
 login.back_home,shared,LoginPage,LoginPage,back_home,"Back to home",,active
 login.cloud_only,shared,LoginPage,LoginPage,cloud_only,"Cloud sign-in is not configured. Use the local dashboard on localhost.",,active
@@ -81,7 +90,7 @@ landing.v2.install.os_macos,landing,LandingPage,MarketingLanding,os_macos,"macOS
 landing.v2.install.os_windows,landing,LandingPage,MarketingLanding,os_windows,"Windows",,active
 landing.v2.install.availability,landing,LandingPage,MarketingLanding,availability,"Available for macOS and Windows",,active
 landing.v2.models.title,landing,LandingPage,MarketingLanding,models_title,"SUPPORTED AI CLI TOOLS",,active
-landing.v2.distill.body,landing,LandingPage,MarketingLanding,distill_body,"100% local processing. No prompts or code are ever collected.",,active
+landing.v2.distill.body,landing,LandingPage,MarketingLanding,distill_body,"Token Tracker processes usage locally. Optional Cloud sync shares usage and quota readings across your devices.",,active
 landing.v2.footer.line,landing,LandingPage,MarketingLanding,footer_line,"Token Tracker — Made for everyone working with AI.",,active
 landing.v2.nav.status,landing,LandingPage,MarketingLanding,nav_status,"Status",,active
 landing.v2.nav.github,landing,LandingPage,MarketingLanding,nav_github,"GitHub",,active
@@ -104,7 +113,7 @@ landing.v3.how.step1.body,landing,LandingPage,HowItWorksSection,how_step1_body,"
 landing.v3.how.step2.title,landing,LandingPage,HowItWorksSection,how_step2_title,"A hook captures usage",,active
 landing.v3.how.step2.body,landing,LandingPage,HowItWorksSection,how_step2_body,"Every turn's token counts are parsed straight from the CLI's own local session logs.",,active
 landing.v3.how.step3.title,landing,LandingPage,HowItWorksSection,how_step3_title,"Queued on your machine",,active
-landing.v3.how.step3.body,landing,LandingPage,HowItWorksSection,how_step3_body,"Counts are normalized into an append-only queue under ~/.tokentracker. Nothing leaves your disk.",,active
+landing.v3.how.step3.body,landing,LandingPage,HowItWorksSection,how_step3_body,"Usage counts go into a local queue under ~/.tokentracker. Cloud sync is optional.",,active
 landing.v3.how.step4.title,landing,LandingPage,HowItWorksSection,how_step4_title,"Rendered live",,active
 landing.v3.how.step4.body,landing,LandingPage,HowItWorksSection,how_step4_body,"The local dashboard aggregates every agent, model and hour the moment it lands.",,active
 landing.v3.cap.kicker,landing,LandingPage,CapabilitiesSection,cap_kicker,"Everything in view",,active
@@ -118,7 +127,7 @@ landing.v3.cap.devices.title,landing,LandingPage,CapabilitiesSection,cap_devices
 landing.v3.cap.devices.body,landing,LandingPage,CapabilitiesSection,cap_devices_body,"Menu bar on macOS, tray on Windows, CLI everywhere — optionally synced into a single account view.",,active
 landing.v3.privacy.kicker,landing,LandingPage,PrivacySection,privacy_kicker,"Local-first",,active
 landing.v3.privacy.title,landing,LandingPage,PrivacySection,privacy_title,"Your prompts never leave your machine.",,active
-landing.v3.privacy.p1,landing,LandingPage,PrivacySection,privacy_p1,"Token counts only",,active
+landing.v3.privacy.p1,landing,LandingPage,PrivacySection,privacy_p1,"Optional Cloud sync",,active
 landing.v3.privacy.p2,landing,LandingPage,PrivacySection,privacy_p2,"No prompts. No code.",,active
 landing.v3.privacy.p3,landing,LandingPage,PrivacySection,privacy_p3,"Open source on GitHub",,active
 landing.v3.leaderboard.panel_title,landing,LandingPage,LeaderboardSection,leaderboard_panel_title,"Community rankings (global)",,active
@@ -343,7 +352,8 @@ dashboard.identity.title,dashboard,DashboardPage,IdentityCard,title,"Your Profil
 dashboard.identity.subtitle,dashboard,DashboardPage,IdentityCard,subtitle,"Track your coding journey",,active
 dashboard.identity.fallback,dashboard,DashboardPage,IdentityCard,handle_fallback,"Anonymous",,active
 dashboard.overview.layout.drag_handle,dashboard,DashboardPage,SortableCard,drag_handle_aria_label,"Drag to reorder",,active
-dashboard.screenshot.twitter_text,dashboard,DashboardPage,ScreenshotShare,share_text,"{{total_tokens}} tokens on the record.\n{{model_name}} led with {{model_percent}}%.\n\nMy AI usage, unaudited →",,active
+share.caption.total,share,DashboardPage,ShareModal,total,"{{period}} · {{total_tokens}} tokens",,active
+share.caption.model,share,DashboardPage,ShareModal,model,"{{model_name}} accounted for {{model_percent}}%.",,active
 nav.usage,shared,*,Sidebar,nav_usage,"Tokens",,active
 nav.limits,shared,*,Sidebar,nav_limits,"Limits",,active
 nav.widgets,shared,*,Sidebar,nav_widgets,"Menu Bar & Widgets",,active
@@ -531,7 +541,7 @@ settings.instance.action.test,ui,SettingsPage,InstanceSectionCard,inst_action_te
 settings.instance.testing,ui,SettingsPage,InstanceSectionCard,inst_testing,"Testing…",,active
 settings.instance.test.ok,ui,SettingsPage,InstanceSectionCard,inst_test_ok,"Server reachable (HTTP {{status}}).",,active
 settings.instance.test.unreachable,ui,SettingsPage,InstanceSectionCard,inst_test_unreachable,"Could not reach this server. Check the address and try again.",,active
-settings.instance.test.certificate,ui,SettingsPage,InstanceSectionCard,inst_test_certificate,"The server responded with an untrusted certificate — check the certificate, not the address.",,active
+settings.instance.test.replied,ui,SettingsPage,InstanceSectionCard,inst_test_replied,"Server responded. Sign-in and sync were not tested.",,active
 settings.instance.confirm.title,ui,SettingsPage,InstanceSectionCard,inst_confirm_title,"Switch server?",,active
 settings.instance.confirm.description,ui,SettingsPage,InstanceSectionCard,inst_confirm_description,"Switching servers signs you out: every server keeps its own accounts, so you'll sign in again on the new server.",,active
 settings.instance.confirm.confirm,ui,SettingsPage,InstanceSectionCard,inst_confirm_confirm,"Switch and reconnect",,active
@@ -590,7 +600,8 @@ settings.account.copyUserId,ui,SettingsPage,SettingsPage,copy_user_id,"Copy user
 settings.account.copy,ui,SettingsPage,SettingsPage,copy,"Copy",,active
 settings.account.copied,ui,SettingsPage,SettingsPage,copied,"Copied",,active
 settings.account.cloudSync,ui,SettingsPage,SettingsPage,cloud_sync,"Cloud sync",,active
-settings.account.cloudSyncHint,ui,SettingsPage,SettingsPage,cloud_sync_hint,"Sync usage metrics from this computer to view all your devices together. Prompts, code and provider credentials stay local.",,active
+settings.account.cloudSyncHint,ui,SettingsPage,CloudSyncRow,cloud_sync_hint,"This computer syncs usage and quota readings (provider, window, percent used, reset and capture times). Quotas sync when the desktop app reads them. To update now, open Limits on this computer and refresh. Provider account IDs, credentials, prompts and code stay local.",,active
+settings.account.cloudQuotaHint,ui,SettingsPage,CloudSyncRow,cloud_quota_hint,"Personal Cloud keeps the latest quota reading per device and hides it after 24 hours.",,active
 settings.account.cloudSyncPending,ui,SettingsPage,SettingsPage,cloud_sync_pending,"Trying to sync…",,active
 settings.account.cloudSyncError,ui,SettingsPage,SettingsPage,cloud_sync_error,"Sync could not complete. Check your connection, local service and sign-in, then retry. Local records are unaffected.",,active
 settings.account.publicProfile,ui,SettingsPage,SettingsPage,public_profile,"Public profile",,active
@@ -602,6 +613,8 @@ settings.account.githubUrlHint,ui,SettingsPage,SettingsPage,github_url_hint,"Sho
 settings.account.githubUrlPlaceholder,ui,SettingsPage,SettingsPage,github_url_placeholder,"username or https://github.com/username",,active
 settings.account.githubUrlInvalid,ui,SettingsPage,SettingsPage,github_url_invalid,"Use a GitHub username or https://github.com/username URL.",,active
 leaderboard.github.aria,ui,LeaderboardPage,LeaderboardPage,github_aria,"Open GitHub profile",,active
+auth.reconnect.pending,ui,*,InsforgeUserHeaderControls,connection_pending,"Reconnecting…",,active
+auth.reconnect.retry,ui,*,InsforgeUserHeaderControls,retry_connection,"Retry connection",,active
 auth.callback.processing,ui,*,NativeAuthCallbackPage,processing,"Processing…",,active
 auth.callback.success,ui,*,NativeAuthCallbackPage,success,"Signed in successfully",,active
 auth.callback.redirecting,ui,*,NativeAuthCallbackPage,redirecting,"Returning to TokenTracker…",,active
@@ -643,6 +656,7 @@ settings.menubar.iconStyle.clawd,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style
 settings.menubar.iconStyle.bot,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_bot,"Bot",,active
 settings.menubar.iconStyle.cat,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_cat,"Cat",,active
 settings.menubar.iconStyle.pet,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_pet,"My pet",,active
+settings.menubar.iconStyle.none,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_none,"No icon",,active
 settings.menubar.iconStyle.static,ui,WidgetsPage,MenuBarDisplayCard,mb_icon_style_static,"Static",,active
 settings.menubar.toastOnReset,ui,SettingsPage,SettingsPage,mb_reset_toast,"Toast on limits reset",,active
 settings.menubar.toastOnResetHint,ui,SettingsPage,SettingsPage,mb_reset_toast_hint,"Show a brief message when a usage limit resets.",,active
@@ -653,6 +667,8 @@ settings.menubar.appearanceHint,ui,SettingsPage,MenuBarSection,mb_appearance_hin
 settings.menubar.appearanceLink,ui,SettingsPage,MenuBarSection,mb_appearance_link,"Open",,active
 settings.menubar.launchAtLogin,ui,SettingsPage,SettingsPage,mb_login,"Launch at login",,active
 settings.menubar.launchAtLoginHint,ui,SettingsPage,SettingsPage,mb_login_hint,"Start TokenTrackerBar automatically when you sign in to macOS.",,active
+settings.menubar.silentStart,ui,SettingsPage,SettingsPage,mb_silent_start,"Silent Start",,active
+settings.menubar.silentStartHint,ui,SettingsPage,SettingsPage,mb_silent_start_hint,"Stay in the menu bar/tray on next launch — no dashboard or pet.",,active
 settings.menubar.syncNow,ui,SettingsPage,SettingsPage,mb_sync_now,"Sync now",,active
 settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Trigger an immediate parse and upload of local AI tool logs.",,active
 settings.menubar.syncing,ui,SettingsPage,SettingsPage,mb_syncing,"Syncing…",,active
@@ -677,17 +693,22 @@ menubar.metric.codex_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_7d,"Codex
 menubar.metric.codex_credits,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_credits,"Codex Credit Limit",,active
 menubar.metric.codex_spark_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_spark_5h,"Codex Spark 5h Limit",,active
 menubar.metric.codex_spark_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_codex_spark_7d,"Codex Spark 7d Limit",,active
+menubar.metric.antigravity_claude_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_claude_7d,"Antigravity Claude 7d Limit",,active
+menubar.metric.antigravity_claude_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_claude_5h,"Antigravity Claude 5h Limit",,active
+menubar.metric.antigravity_gemini_7d,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_7d,"Antigravity Gemini 7d Limit",,active
+menubar.metric.antigravity_gemini_5h,ui,WidgetsPage,MenuBarDisplayCard,metric_antigravity_gemini_5h,"Antigravity Gemini 5h Limit",,active
 share.modal.title,share,DashboardPage,ShareModal,title,"Share your stats",,active
-share.modal.subtitle,share,DashboardPage,ShareModal,subtitle,"Generate a poster-style card and share anywhere.",,active
+share.modal.subtitle,share,DashboardPage,ShareModal,subtitle,"PNG · {{width}} × {{height}}",,active
 share.modal.close,share,DashboardPage,ShareModal,close,"Close",,active
 share.modal.action.x,share,DashboardPage,ShareModal,action_x,"Share on X",,active
 share.modal.action.download,share,DashboardPage,ShareModal,action_download,"Download",,active
 share.modal.action.copy,share,DashboardPage,ShareModal,action_copy,"Copy image",,active
 share.modal.hint.x,share,DashboardPage,ShareModal,hint_x,"Paste image in tweet",,active
+share.modal.hint.attach,share,DashboardPage,ShareModal,hint_attach,"Attach the saved PNG",,active
 share.modal.hint.copy,share,DashboardPage,ShareModal,hint_copy,"to clipboard",,active
 share.modal.name_label,share,DashboardPage,ShareModal,name_label,"Display name",,active
 share.modal.name_placeholder,share,DashboardPage,ShareModal,name_placeholder,"Enter your name",,active
-share.modal.footer,share,DashboardPage,ShareModal,footer,"Your data stays local — images are generated in your browser and never uploaded.",,active
+share.modal.footer,share,DashboardPage,ShareModal,footer,"Clear your name to share anonymously. Your poster is generated on this device.",,active
 share.button.label,share,DashboardPage,DashboardHeader,share_button,"Share",,active
 share.button.aria,share,DashboardPage,DashboardHeader,share_button_aria,"Open share card",,active
 share.toast.copied,share,DashboardPage,ShareModal,toast_copied,"Image copied to clipboard",,active
@@ -696,7 +717,27 @@ share.toast.failed,share,DashboardPage,ShareModal,toast_failed,"Couldn't generat
 share.toast.working,share,DashboardPage,ShareModal,toast_working,"Generating…",,active
 share.modal.style_label,share,DashboardPage,ShareModal,style_label,"Style",,active
 share.variant.neon,share,DashboardPage,ShareModal,variant_neon,"Neon",,active
-share.variant.broadsheet,share,DashboardPage,ShareModal,variant_broadsheet,"Broadsheet",,active
+share.variant.stats,share,DashboardPage,ShareModal,variant_stats,"Stats",,active
+share.card.stats.sessions,share,DashboardPage,StatsCard,sessions,"Sessions",,active
+share.card.stats.models,share,DashboardPage,StatsCard,models,"Models used",,active
+share.card.stats.hourly,share,DashboardPage,StatsCard,hourly,"Hourly usage",,active
+share.card.stats.daily,share,DashboardPage,StatsCard,daily,"Daily usage",,active
+share.card.stats.monthly,share,DashboardPage,StatsCard,monthly,"Monthly usage",,active
+share.card.stats.recent,share,DashboardPage,StatsCard,recent,"Last 30 days",,active
+share.card.stats.peak,share,DashboardPage,StatsCard,peak,"Peak",,active
+share.card.stats.ranking,share,DashboardPage,StatsCard,ranking,"Top models",,active
+share.card.stats.share,share,DashboardPage,StatsCard,share,"Share",,active
+share.card.stats.others,share,DashboardPage,StatsCard,others,"Other models",,active
+share.card.stats.no_trend,share,DashboardPage,StatsCard,no_trend,"No trend data",,active
+share.card.stats.no_models,share,DashboardPage,StatsCard,no_models,"No model breakdown",,active
+share.card.stats.input,share,DashboardPage,StatsCard,input,"Input",,active
+share.card.stats.output,share,DashboardPage,StatsCard,output,"Output",,active
+share.card.stats.cache,share,DashboardPage,StatsCard,cache,"Cache reads",,active
+share.variant.orbit,share,DashboardPage,ShareModal,variant_orbit,"Orbit",,active
+share.card.orbit.model,share,DashboardPage,OrbitCard,model,"Top model",,active
+share.card.orbit.share,share,DashboardPage,OrbitCard,share,"Token share",,active
+share.card.orbit.cost,share,DashboardPage,OrbitCard,cost,"Est. cost",,active
+share.card.orbit.total,share,DashboardPage,OrbitCard,total,"Total tokens",,active
 share.date.month_year,share,DashboardPage,ShareCard,date_month_year,"{{month}} {{year}}",,active
 share.issue.all_time,share,DashboardPage,ShareCard,issue_all_time,"ALL TIME",,active
 share.month_short.jan,share,DashboardPage,ShareCard,month_short,"JAN",,active
@@ -717,21 +758,6 @@ share.hook.top_led,share,DashboardPage,ShareCard,hook_top_led,"Led by {{name}} (
 share.hook.multi_models,share,DashboardPage,ShareCard,hook_multi_models,"Across {{count}} models, {{days}} days.",,active
 share.hook.days_with_model,share,DashboardPage,ShareCard,hook_days_with_model,"{{days}} days with {{name}}.",,active
 share.hook.new_chapter,share,DashboardPage,ShareCard,hook_new_chapter,"The beginning of a new chapter.",,active
-share.card.broadsheet.issue,share,DashboardPage,BroadsheetCard,issue_label,"Issue",,active
-share.card.broadsheet.by,share,DashboardPage,BroadsheetCard,by_label,"By",,active
-share.card.broadsheet.tracked_since,share,DashboardPage,BroadsheetCard,tracked_since,"Tracked since",,active
-share.card.broadsheet.total_tokens,share,DashboardPage,BroadsheetCard,total_tokens,"Total tokens",,active
-share.card.broadsheet.estimated_spend,share,DashboardPage,BroadsheetCard,estimated_spend,"Estimated spend",,active
-share.card.broadsheet.billable_days,share,DashboardPage,BroadsheetCard,billable_days,"{{days}} billable days",,active
-share.card.broadsheet.heatmap_title,share,DashboardPage,BroadsheetCard,heatmap_title,"The Year in Print",,active
-share.card.broadsheet.heatmap_days_on_record,share,DashboardPage,BroadsheetCard,heatmap_days,"{{active}} / {{total}} days on record",,active
-share.card.broadsheet.roster_title,share,DashboardPage,BroadsheetCard,roster_title,"The Roster",,active
-share.card.broadsheet.roster_subtitle,share,DashboardPage,BroadsheetCard,roster_subtitle,"Models in regular rotation",,active
-share.card.broadsheet.empty,share,DashboardPage,BroadsheetCard,empty,"An empty week — the press was quiet.",,active
-share.card.broadsheet.global_rank,share,DashboardPage,BroadsheetCard,global_rank,"Global rank",,active
-share.card.broadsheet.active_days,share,DashboardPage,BroadsheetCard,active_days,"Active",,active
-share.card.broadsheet.days_count,share,DashboardPage,BroadsheetCard,days_count,"{{days}} days",,active
-share.card.broadsheet.track_yours,share,DashboardPage,BroadsheetCard,track_yours,"Track yours",,active
 share.card.annual.report_title,share,DashboardPage,AnnualReportCard,report_title,"Token Report",,active
 share.card.annual.less,share,DashboardPage,AnnualReportCard,legend_less,"Less",,active
 share.card.annual.more,share,DashboardPage,AnnualReportCard,legend_more,"More",,active
@@ -833,6 +859,7 @@ provider.display.pi,ui,*,ProviderDisplay,pi,"Pi",,active
 provider.display.omo,ui,*,ProviderDisplay,omo,"OmO",,active
 provider.display.minimax_code,ui,*,ProviderDisplay,minimax_code,"MiniMax Code",,active
 provider.display.command_code,ui,*,ProviderDisplay,command_code,"Command Code",,active
+provider.display.deepai,ui,*,ProviderDisplay,deepai,"DeepAI Code",,active
 provider.display.deepseek_harness,ui,*,ProviderDisplay,deepseek_harness,"DeepSeek Harness",,active
 provider.display.trae,ui,*,ProviderDisplay,trae,"TRAE",,active
 provider.display.trae_work_cn,ui,*,ProviderDisplay,trae_work_cn,"TRAE Work CN",,active
@@ -864,10 +891,17 @@ limits.label.antigravity_gemini_5h,ui,LimitsPage,UsageLimitsPanel,antigravity_ge
 limits.label.antigravity_live,ui,LimitsPage,UsageLimitsPanel,antigravity_live,"live",,active
 limits.label.antigravity_cached,ui,LimitsPage,UsageLimitsPanel,antigravity_cached,"cached",,active
 limits.tooltip.antigravity_live,ui,LimitsPage,UsageLimitsPanel,antigravity_live_tooltip,"Real-time limits retrieved from your Antigravity Google account.",,active
-limits.tooltip.antigravity_cached,ui,LimitsPage,UsageLimitsPanel,antigravity_cached_tooltip,"Cached limits. Refreshes from your Antigravity login; the app does not need to be open.",,active
+limits.tooltip.antigravity_cached,ui,LimitsPage,UsageLimitsPanel,antigravity_cached_tooltip,"Last quota snapshot from the official Antigravity CLI.",,active
 limits.tooltip.qoder_cached,ui,LimitsPage,UsageLimitsPanel,qoder_cached_tooltip,"Cached limits. Run Qoder to refresh.",,active
 limits.bar.sub_one_percent,ui,LimitsPage,UsageLimitsPanel,bar_sub_one_percent,"<1",,active
 limits.status.not_connected,ui,LimitsPage,UsageLimitsPanel,status_not_connected,"Not connected",,active
+limits.antigravity.status.disabled,ui,LimitsPage,UsageLimitsPanel,status,Automatic quota checks are off. Use /usage in the Antigravity CLI to view your limits.,,active
+limits.antigravity.status.not_installed,ui,LimitsPage,UsageLimitsPanel,status,Antigravity CLI is not installed.,,active
+limits.antigravity.status.powershell,ui,LimitsPage,UsageLimitsPanel,status,Run in PowerShell.,,active
+limits.antigravity.status.command_unix,ui,LimitsPage,UsageLimitsPanel,command,curl -fsSL https://antigravity.google/cli/install.sh | bash,,active
+limits.antigravity.status.command_windows,ui,LimitsPage,UsageLimitsPanel,command,irm https://antigravity.google/cli/install.ps1 | iex,,active
+limits.antigravity.status.unavailable,ui,LimitsPage,UsageLimitsPanel,status,Quota unavailable. Check your sign-in or update the Antigravity CLI.,,active
+limits.antigravity.status.setup,ui,LimitsPage,UsageLimitsPanel,setup,Show quotas from the official CLI,,active
 limits.status.no_data,ui,LimitsPage,UsageLimitsPanel,status_no_data,"No live limit data returned",,active
 limits.opencodeGo.status.inactive,ui,LimitsPage,UsageLimitsPanel,opencode_go_status_inactive,"OpenCode Go subscription is inactive",,active
 limits.status.all_hidden,ui,LimitsPage,UsageLimitsPanel,status_all_hidden,"All limit providers are hidden. Open display settings to show them.",,active
@@ -962,6 +996,7 @@ settings.appearance.language.traditional_chinese,ui,SettingsPage,SettingsPage,la
 settings.appearance.language.japanese,ui,SettingsPage,SettingsPage,language_japanese,Japanese,,active
 settings.appearance.language.korean,ui,SettingsPage,SettingsPage,language_korean,Korean,,active
 settings.appearance.language.german,ui,SettingsPage,SettingsPage,language_german,German,,active
+settings.appearance.language.french,ui,SettingsPage,SettingsPage,language_french,French,,active
 dashboard.context_breakdown.heading,dashboard,DashboardPage,UsageOverview,heading,"Context Breakdown",,active
 dashboard.context_breakdown.heading_claude,dashboard,DashboardPage,UsageOverview,heading_claude,"Claude Context Breakdown",,active
 dashboard.context_breakdown.heading_codex,dashboard,DashboardPage,UsageOverview,heading_codex,"Codex Context Breakdown",,active
@@ -1381,6 +1416,8 @@ pet.state.multitask,dashboard,PetPage,PetPage,state_multitask,"Multi-model",,act
 pet.state.streak,dashboard,PetPage,PetPage,state_streak,"Streak",,active
 pet.state.celebrate,dashboard,PetPage,PetPage,state_celebrate,"New usage",,active
 pet.state.rest,dashboard,PetPage,PetPage,state_rest,"Rest",,active
+pet.state.agent_working,dashboard,PetPage,PetPage,state_agent_working,"Agent at work",,active
+pet.state.agent_waiting,dashboard,PetPage,PetPage,state_agent_waiting,"Waiting for you",,active
 pet.size.small,dashboard,PetPage,PetPage,size_small,"Small",,active
 pet.size.medium,dashboard,PetPage,PetPage,size_medium,"Medium",,active
 pet.size.large,dashboard,PetPage,PetPage,size_large,"Large",,active
@@ -1714,6 +1751,7 @@ limits.devin.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,devin_hint_s
 quota.title,ui,QuotaWidget,QuotaWidget,title,"Limits",,active
 quota.remaining,ui,QuotaWidget,QuotaWidget,remaining,"Remaining",,active
 quota.stale,ui,QuotaWidget,QuotaWidget,stale,"Update delayed",,active
+quota.runout,ui,QuotaWidget,QuotaWidget,runout,"May run out before reset at this pace",,active
 quota.drag,ui,QuotaWidget,QuotaWidget,drag,"Drag to move",,active
 quota.choose,ui,QuotaWidget,QuotaWidget,choose,"Choose limits",,active
 quota.collapse,ui,QuotaWidget,QuotaWidget,collapse,"Collapse",,active
@@ -1733,6 +1771,8 @@ quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen fro
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
 trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click a bar to pin and scroll details",,active
+trend.monitor.sessions,dashboard,DashboardPage,TrendMonitor,link,View related sessions,,active
+trend.monitor.model_sessions,dashboard,DashboardPage,TrendMonitor,link,View sessions for {{model}},,active
 cloud.nav,cloud,*,Cloud,text,"Cloud",,active
 cloud.page.eyebrow,cloud,*,Cloud,text,"TokenTracker Cloud",,active
 cloud.page.title,cloud,CloudPage,CloudPage,text,"Choose your plan",,active
@@ -2236,3 +2276,51 @@ cloud.order_cancel.unverified,dashboard,Cloud,CancelPendingOrder,unverified,This
 cloud.order_cancel.pending_label,dashboard,Cloud,CancelPendingOrder,pending_label,Cancellation processing,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unverified_label,dashboard,Cloud,CancelPendingOrder,unverified_label,Verification required,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unknown,dashboard,Cloud,CancelPendingOrder,unknown,Cancellation status is unconfirmed. Do not pay through old links or create another order. Check cancellation status again; code redemption may remain unavailable until verified.,Unconfirmed request is not proof of accepted cancellation,active
+usage.evidence.title,ui,UsageDataDetails,UsageEvidence,title,Data coverage and calculation details,Coverage and cost provenance disclosure,active
+usage.evidence.unknown,ui,UsageDataDetails,UsageEvidence,unknown,Unknown,Coverage and cost provenance disclosure,active
+usage.evidence.scope,ui,UsageDataDetails,UsageEvidence,scope,"This view contains local session logs supported by the session scanner, not all provider usage.",Coverage and cost provenance disclosure,active
+usage.evidence.checked,ui,UsageDataDetails,UsageEvidence,checked,Last inventory check: {time},Coverage and cost provenance disclosure,active
+usage.evidence.latest,ui,UsageDataDetails,UsageEvidence,latest,Latest observed event: {time} (not a completeness cutoff),Coverage and cost provenance disclosure,active
+usage.evidence.complete,ui,UsageDataDetails,UsageEvidence,complete,Verified complete through: {time},Coverage and cost provenance disclosure,active
+usage.evidence.coverage,ui,UsageDataDetails,UsageEvidence,coverage,Skipped scan units: {{skipped}}. Malformed-record coverage is not measured.,Coverage and cost provenance disclosure,active
+usage.evidence.observed,ui,UsageDataDetails,UsageEvidence,observed,Observed; completeness not verified,Coverage and cost provenance disclosure,active
+usage.evidence.partial,ui,UsageDataDetails,UsageEvidence,partial,Partial scan,Coverage and cost provenance disclosure,active
+usage.evidence.not_observed,ui,UsageDataDetails,UsageEvidence,not_observed,No inventory observed; not proof of zero usage,Coverage and cost provenance disclosure,active
+usage.evidence.pricing,ui,UsageDataDetails,UsageEvidence,pricing,Price table: {status}; last successful fetch: {time},Coverage and cost provenance disclosure,active
+usage.evidence.comparison,ui,UsageDataDetails,UsageEvidence,comparison,"Local logs, deduplicated uploaded cloud-account usage, and eligible public leaderboard snapshots have different scopes. Cloud and leaderboard cutoffs are unknown here; this disclosure does not reconcile or repair their totals.",Coverage and cost provenance disclosure,active
+usage.evidence.reported,ui,UsageDataDetails,UsageEvidence,reported,"Recorded source amount (USD), including explicit zero. The source amount is not necessarily an out-of-pocket bill.",Coverage and cost provenance disclosure,active
+usage.evidence.allocated,ui,UsageDataDetails,UsageEvidence,allocated,"Some recorded turn cost is allocated across models by token share; per-model amounts are allocation estimates, not measured prices.",Coverage and cost provenance disclosure,active
+usage.evidence.mixed,ui,UsageDataDetails,UsageEvidence,mixed,Includes multiple calculation sources. Only uncovered tokens with known model rates are estimated; unavailable amounts stay unpriced.,Coverage and cost provenance disclosure,active
+usage.evidence.unpriced,ui,UsageDataDetails,UsageEvidence,unpriced,No verified rate or source amount is available; these tokens have no dollar value assigned.,Coverage and cost provenance disclosure,active
+usage.evidence.estimated,ui,UsageDataDetails,UsageEvidence,estimated,"API-equivalent estimate: uncached input, cache reads, cache writes and output use their model rates. Reasoning is not charged twice. This is not an actual bill.",Coverage and cost provenance disclosure,active
+usage.evidence.subscription,ui,UsageDataDetails,UsageEvidence,subscription,Grok Bot is subscription-product usage; no mapping to a public xAI model price is assumed.,Coverage and cost provenance disclosure,active
+usage.evidence.source,ui,UsageDataDetails,UsageEvidence,source,{source} — {status},Scan source and measured state,active
+usage.evidence.discovery,ui,UsageDataDetails,UsageEvidence,coverage,Directory discovery failures: {{failed}}. Paths and errors stay private.,Coverage and cost provenance disclosure,active
+sessions.coverage.partial,ui,SessionsPage,UsageDataDetails,summary,The session scan is incomplete,,active
+sessions.coverage.source,ui,SessionsPage,UsageDataDetails,source,{{source}} · {{failed}} scan units could not be read,,active
+limits.provider.customCredits,ui,*,CustomCredits,customCredits,Custom credit service,,active
+limits.customCredits.setup,ui,*,CustomCredits,setup,Connect a usage gateway that reports credits by model. Its API key stays on this device.,,active
+limits.customCredits.name,ui,*,CustomCredits,name,Service name (optional),,active
+limits.customCredits.gateway,ui,*,CustomCredits,gateway,Gateway URL,,active
+limits.customCredits.key,ui,*,CustomCredits,key,API key,,active
+limits.customCredits.keepKey,ui,*,CustomCredits,keepKey,Leave blank to keep the saved key,,active
+limits.customCredits.budgets,ui,*,CustomCredits,budgets,"Enter limits in credits. An empty weekly or monthly limit uses the daily budget × calendar days (UTC+8, Monday start).",,active
+limits.customCredits.budget,ui,*,CustomCredits,budget,{{period}} (budget),,active
+limits.customCredits.saved,ui,*,CustomCredits,saved,Settings saved,,active
+limits.customCredits.failed,ui,*,CustomCredits,failed,"Could not save the settings. Check the gateway URL, key and limits.",,active
+limits.customCredits.partial,ui,*,CustomCredits,partial,Some periods have no complete credit total.,,active
+limits.customCredits.history,ui,*,CustomCredits,history,Daily credit history,,active
+limits.customCredits.reported,ui,*,CustomCredits,reported,{{amount}} credits · billed by gateway,,active
+limits.customCredits.estimated,ui,*,CustomCredits,estimated,{{amount}} credits · estimated,,active
+limits.customCredits.legend,ui,*,CustomCredits,legend,Dark bars show credits billed by the gateway. Light bars allocate each model’s billed credits by daily token use. Gaps have no data.,,active
+limits.customCredits.reference,ui,*,CustomCredits,reference,Dashed line: current daily limit of {{amount}} credits.,,active
+limits.customCredits.partialDay,ui,*,CustomCredits,partialDay,{{amount}} credits · some models unpriced,,active
+limits.customCredits.positive,ui,*,CustomCredits,positive,Enter at least one credit limit. Each limit must be greater than zero.,,active
+nav.update_available,shared,*,SidebarUpdatePill,update_available,"Update to v{{version}}",,active
+nav.update_available_short,shared,*,SidebarUpdatePill,update_available_short,"Update",,active
+nav.update_available_title,shared,*,SidebarUpdatePill,update_available_title,"New version {{version}} available",,active
+nav.update_confirm_title,shared,*,SidebarUpdatePill,update_confirm_title,"Update Available",,active
+nav.update_confirm_description,shared,*,SidebarUpdatePill,update_confirm_description,"Version {{version}} is available (current {{current}}). Would you like to update now?",,active
+nav.update_confirm_yes,shared,*,SidebarUpdatePill,update_confirm_yes,"Update Now",,active
+nav.update_confirm_no,shared,*,SidebarUpdatePill,update_confirm_no,"Later",,active
+settings.menubar.autoUpdateHintWindows,ui,SettingsPage,MenuBarSection,mb_auto_update_hint_win,"Check for new versions in the background and notify you when an update is ready. Manual checks stay available when this is off.",,active

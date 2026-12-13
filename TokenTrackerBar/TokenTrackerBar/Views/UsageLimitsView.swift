@@ -237,6 +237,17 @@ struct UsageLimitsView: View {
             if let workbuddyAi = limits.workbuddyAi, workbuddyAi.configured, workbuddyAi.error == nil {
                 return toolSection(id: id, title: planTitle("WorkBuddy AI", workbuddyAi.planLabel), assetName: "CodeBuddyLogo", toolName: "WorkBuddy AI", specs: workbuddySpecs(workbuddyAi), updatedAtISO: workbuddyAi.cachedAt, isStale: workbuddyAi.stale ?? false)
             }
+        case "customCredits":
+            if let credits = limits.customCredits, credits.configured {
+                let title = credits.planLabel ?? Strings.customCreditsTitle
+                let specs = limits.customCreditWindows.map { row in
+                    let window = row.window
+                    var spec = makeSpec(row.label, window.usedPercent, windowSeconds: window.limitWindowSeconds, iso: window.resetAt)
+                    spec.creditsDetail = window.creditsDetail
+                    return spec
+                }
+                return toolSection(id: id, title: title, assetName: nil, toolName: title, specs: specs, quotaStatus: limits.customCreditStatus, updatedAtISO: credits.cachedAt, isStale: credits.stale ?? false)
+            }
         case "deepseek":
             // Pay-as-you-go balance card: no window bars exist for DeepSeek, so
             // the section renders balance rows via the dedicated extra (#960).
@@ -303,6 +314,7 @@ struct UsageLimitsView: View {
         /// "· Parallel: 20" concurrency cap). Renders caption2/tertiary so it
         /// reads as metadata, not part of the provider name.
         titleSuffix: String? = nil,
+        quotaStatus: String? = nil,
         // Provider's own last-fetch stamp (Claude/Codex); nil falls back to the
         // response-level `fetched_at`, which is when every live provider was read.
         updatedAtISO: String? = nil,
@@ -322,14 +334,14 @@ struct UsageLimitsView: View {
         // nothing meaningful under the heading — return nil rather than render
         // a bare provider title.
         guard !specs.isEmpty || subscription != nil || !resetRows.isEmpty
-            || resetStatus != nil || serviceStatus != nil
+            || resetStatus != nil || quotaStatus != nil || serviceStatus != nil
             || hasZcodeReset || hasZcodeStart || hasDeepseekBalance else {
             return nil
         }
         if subscription != nil && SubscriptionSectionPolicy.usesSubscriptionOnly(
             hasQuotaRows: !specs.isEmpty || hasDeepseekBalance,
             hasResetContent: !resetRows.isEmpty || resetStatus != nil || hasZcodeReset || hasZcodeStart,
-            hasServiceStatus: serviceStatus != nil
+            hasServiceStatus: serviceStatus != nil || quotaStatus != nil
         ) {
             return subscriptionOnlySection(id: id)
         }
@@ -339,7 +351,7 @@ struct UsageLimitsView: View {
         )
         let updatedAt = resetDate(iso: updatedAtISO ?? limits?.fetchedAt)
         let retryAt = resetDate(iso: retryAtISO)
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
+        let section = VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 if let assetName {
                     brandIcon(assetName)
@@ -376,6 +388,11 @@ struct UsageLimitsView: View {
                     subscriptionRow(for: sub)
                 }
             }
+            if let quotaStatus {
+                Text(quotaStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             if !resetRows.isEmpty || resetStatus != nil {
                 resetSection(rows: resetRows, status: resetStatus)
             }
@@ -392,13 +409,16 @@ struct UsageLimitsView: View {
                 serviceStatusRow(serviceStatus)
             }
         }
-        .modifier(ProviderClickableStyle(isActive: explainingProvider == id, isStale: isStale))
-        .onTapGesture { explainingProvider = (explainingProvider == id) ? nil : id }
-        .popover(isPresented: isOpen, arrowEdge: .trailing) {
-            // Keep on one line: codex-reset-bank guardrail tests assert this exact
-            // call shape to prove reset-bank rows never leak into the explanation.
-            LimitsExplainContent(providerName: title, specs: specs, remainingMode: settings.displayMode == .remaining, updatedAt: updatedAt, isStale: isStale, retryAt: retryAt)
-        })
+        if quotaStatus != nil && specs.isEmpty { return AnyView(section) }
+        return AnyView(
+            section
+                .modifier(ProviderClickableStyle(isActive: explainingProvider == id, isStale: isStale))
+                .onTapGesture { explainingProvider = (explainingProvider == id) ? nil : id }
+                .popover(isPresented: isOpen, arrowEdge: .trailing) {
+                    // The explanation uses quota windows, excluding Reset Bank rows.
+                    LimitsExplainContent(providerName: title, specs: specs, remainingMode: settings.displayMode == .remaining, updatedAt: updatedAt, isStale: isStale, retryAt: retryAt)
+                }
+        )
     }
 
     // MARK: - Service status (status-page incident row)
@@ -681,10 +701,13 @@ struct UsageLimitsView: View {
 
     private func antigravitySpecs(_ a: AntigravityLimits) -> [LimitWindowSpec] {
         var s: [LimitWindowSpec] = []
-        if let w = a.primaryWindow { s.append(makeSpec("Cl 7d", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.secondaryWindow { s.append(makeSpec("Cl 5h", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.tertiaryWindow { s.append(makeSpec("Gm 7d", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.quaternaryWindow { s.append(makeSpec("Gm 5h", w.usedPercent, iso: w.resetAt)) }
+        // 5h above 7d within each model group, matching Claude/Codex. Slot
+        // mapping is unchanged: primary = Cl 7d, secondary = Cl 5h,
+        // tertiary = Gm 7d, quaternary = Gm 5h.
+        if let w = a.secondaryWindow { s.append(makeSpec("Cl 5h", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.primaryWindow { s.append(makeSpec("Cl 7d", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.quaternaryWindow { s.append(makeSpec("Gm 5h", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.tertiaryWindow { s.append(makeSpec("Gm 7d", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
         return s
     }
 

@@ -3,10 +3,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Select } from "@base-ui/react/select";
 import { LocalOnlyNotice } from "../components/LocalOnlyNotice.jsx";
 import { isMockEnabled } from "../lib/mock-data";
-
-const IS_LOCAL_HOST =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+import { isLocalDashboardHost } from "../lib/host-mode";
 import {
   ArrowUpCircle,
   Check,
@@ -1084,7 +1081,7 @@ export function SkillsPage() {
   // CLI — there's no cloud source. On the deployed web app, surface the
   // local-only notice instead of an empty list. (Placed after all hooks so
   // hook order stays stable across renders.)
-  if (!IS_LOCAL_HOST && !isMockEnabled()) {
+  if (!isLocalDashboardHost() && !isMockEnabled()) {
     return (
       <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
         <LocalOnlyNotice />

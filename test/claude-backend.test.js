@@ -310,7 +310,7 @@ test("SessionStart joins existing usage hooks and uninstall preserves foreign co
   await upsertClaudeUsageHooks({ settingsPath, hookCommand });
   assert.equal(await areClaudeUsageHooksConfigured({ settingsPath, hookCommand }), true);
   const installed = JSON.parse(fs.readFileSync(settingsPath));
-  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"]) {
     assert.ok(JSON.stringify(installed.hooks[event]).includes("notify.cjs"));
   }
   await removeClaudeUsageHooks({ settingsPath, hookCommand });
@@ -484,4 +484,28 @@ test("truncated old session boundary does not exempt replacement usage", async (
   const row = await scanClaudeSession(f.file, { trackerDir: f.trackerDir });
   assert.equal(row.model_usage[0].backend_usage[0].backend, "unknown");
   assert.ok(row.cost_usd > 0);
+});
+
+test("mergeBackendUsage keeps router shares apart by source, and apart from Claude's own", () => {
+  const { mergeBackendUsage, routedBackendParts } = require("../src/lib/claude-backend");
+  const target = {};
+  const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+  mergeBackendUsage(target, { backend_usage: [
+    // A router's part names its backend by the source the hourly queue gives it.
+    { backend: "anthropic", source: "pi-anthropic", ...usage },
+    { backend: "anthropic", source: "pi-anthropic", input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+    { backend: "github-copilot", source: "pi-github-copilot", input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+    // A Claude part names the gateway by its origin, whatever the part claims.
+    { backend: "unknown", backend_origin: "https://gw.example", input_tokens: 7, output_tokens: 0, total_tokens: 7 },
+  ] });
+  assert.deepEqual(target.backend_usage, [
+    { backend: "anthropic", source: "pi-anthropic", input_tokens: 11, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 6, reasoning_output_tokens: 0, total_tokens: 17 },
+    { backend: "github-copilot", source: "pi-github-copilot", input_tokens: 20, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 30 },
+    { backend: "custom", backend_origin: "https://gw.example", input_tokens: 7, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 7 },
+  ]);
+  assert.deepEqual(routedBackendParts(target).map((part) => part.source), ["pi-anthropic", "pi-github-copilot"]);
+  // Only a router's parts carry a source.
+  const claude = { backend_usage: [{ backend: "custom", backend_origin: "https://gw.example", ...usage }] };
+  assert.deepEqual(routedBackendParts(claude), []);
+  assert.deepEqual(routedBackendParts({}), []);
 });
