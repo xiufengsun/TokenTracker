@@ -595,7 +595,7 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
       return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
     }
     const suffix = terraLunaHealthcare[2];
-    const known = suffix === "" || /^-(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
+    const known = suffix === "" || /^-?(?:(?:low|medium|high|xhigh|max)(?:-fast)?|fast)$/.test(suffix);
     const value = known && curated.exact?.[terraLunaHealthcare[1]];
     return value ? { hit: true, source: "curated:healthcare", value }
       : { hit: false, source: "miss", value: null };

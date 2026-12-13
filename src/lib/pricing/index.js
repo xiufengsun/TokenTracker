@@ -340,7 +340,14 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model) ||
     (/gpt-6[.-]3-(?:astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
       // Batch/Flex delivery SKUs are not Standard requests; never add the long premium.
-      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model));
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model)) ||
+    // GPT-6.1 Terra Healthcare long-context tier, including the dashed
+    // gpt-6-1-terra-healthcare form (base dashed gpt-6-1-terra is pre-existing
+    // and unchanged). Same confirmed alias set as the lookup matcher.
+    /(?:^|[^a-z0-9])gpt-6[.-]1-terra-healthcare(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) ||
+    // GPT-6 Luna Healthcare long-context tier. Base gpt-6-luna is pre-existing
+    // and unchanged (no long-context premium applied).
+    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model);
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns

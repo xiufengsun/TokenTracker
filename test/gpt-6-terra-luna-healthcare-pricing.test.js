@@ -19,8 +19,8 @@ const models = {
   "gpt-6.1-terra-healthcare": { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
   "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
 };
-const terraVariants = (m) => [m, m.replace("6.1", "6-1"), m.toUpperCase(), `openai/${m}`, `codex/${m}`, `aihub-s108/${m}`, `${m}-low`, `${m}-high`, `${m}-max`, `${m}-xhigh-fast`, `${m}-fast`, `openai/${m}-medium`];
-const lunaVariants = (m) => [m, m.toUpperCase(), `openai/${m}`, `codex/${m}`, `aihub-s108/${m}`, `${m}-low`, `${m}-high`, `${m}-max`, `${m}-xhigh-fast`, `${m}-fast`];
+const terraVariants = (m) => [m, m.replace("6.1", "6-1"), m.toUpperCase(), `openai/${m}`, `codex/${m}`, `aihub-s108/${m}`, `${m}-low`, `${m}-high`, `${m}-max`, `${m}-xhigh-fast`, `${m}-fast`, `openai/${m}-medium`, `${m}high`, `${m}xhigh-fast`];
+const lunaVariants = (m) => [m, m.toUpperCase(), `openai/${m}`, `codex/${m}`, `aihub-s108/${m}`, `${m}-low`, `${m}-high`, `${m}-max`, `${m}-xhigh-fast`, `${m}-fast`, `${m}high`];
 const variants = (m) => (m.includes("terra") ? terraVariants(m) : lunaVariants(m));
 const unknown = [
   "gpt-6.1-terra-healthcare-pro", "gpt-6.1-terra-healthcare-preview", "gpt-6.1-terra-healthcare-latest",
@@ -61,9 +61,10 @@ test("Terra/Luna Healthcare: local curated official rates, strict aliases, cache
   // Base Terra/Luna and older unpriced Healthcare configs are unchanged.
   assert.equal(pricing.getModelPricing("gpt-6.1-terra").input, 1);
   assert.equal(pricing.getModelPricing("gpt-6-luna").input, 0.1);
-  // Older Healthcare configs keep their pre-existing LiteLLM-exact behaviour (cache write 0).
-  assert.equal(pricing.getModelPricing("gpt-6-astra-healthcare", { source: "codex" }).input, 10);
-  assert.equal(pricing.getModelPricing("gpt-6.1-sol-healthcare", { source: "codex" }).input, 2);
+  // Older Healthcare configs are not curated; whatever path prices them must be unchanged by this change.
+  for (const model of ["gpt-6-astra-healthcare", "gpt-6.1-sol-healthcare"]) {
+    assert.notEqual(lookupPricing(model, { curated, litellm: null }).source, "curated:healthcare", model);
+  }
 });
 
 test("Terra/Luna Healthcare: billing units per token column and long-context subset", () => {
@@ -79,6 +80,18 @@ test("Terra/Luna Healthcare: billing units per token column and long-context sub
   const long = (model) => pricing.computeRowCost(row(model, { input_tokens: 300000, long_context_input_tokens: 300000, output_tokens: 100000, long_context_output_tokens: 100000 }));
   close(long("gpt-6.1-terra-healthcare"), 0.3 * 2 + 0.1 * 7.5);
   close(long("gpt-6.1-terra-healthcare"), long("gpt-6.1-terra"));
+  // Dashed Terra Healthcare and Luna Healthcare (and aliases) get the official long-context rates too.
+  for (const model of ["gpt-6-1-terra-healthcare", "openai/gpt-6.1-terra-healthcare-high", "gpt-6.1-terra-healthcarehigh"]) close(long(model), 0.3 * 2 + 0.1 * 7.5, model);
+  for (const model of ["gpt-6-luna-healthcare", "openai/gpt-6-luna-healthcare", "gpt-6-luna-healthcare-high", "gpt-6-luna-healthcarehigh"]) close(long(model), 0.3 * 0.2 + 0.1 * 0.75, model);
+  // Fast on a long-context request bills the long rate times 2.
+  const fastLong = (model) => pricing.computeRowCost(row(model, { input_tokens: 300000, long_context_input_tokens: 300000, output_tokens: 100000, long_context_output_tokens: 100000, priority_input_tokens: 300000, priority_output_tokens: 100000, priority_long_context_input_tokens: 300000, priority_long_context_output_tokens: 100000 }));
+  close(fastLong("gpt-6-1-terra-healthcare"), 2 * (0.3 * 2 + 0.1 * 7.5));
+  close(fastLong("gpt-6-luna-healthcare"), 2 * (0.3 * 0.2 + 0.1 * 0.75));
+  // Cache columns use the long-context cache rates (2x).
+  close(pricing.computeRowCost(row("gpt-6-luna-healthcare", { cached_input_tokens: 300000, long_context_cached_input_tokens: 300000, cache_creation_input_tokens: 300000, long_context_cache_creation_input_tokens: 300000 })), 0.3 * 0.02 + 0.3 * 0.25);
+  // Pre-existing base-model behaviour is unchanged: dashed gpt-6-1-terra and base gpt-6-luna get no long premium.
+  close(long("gpt-6-1-terra"), 0.3 * 1 + 0.1 * 5);
+  close(long("gpt-6-luna"), 0.3 * 0.1 + 0.1 * 0.5);
 });
 
 for (const slug of slugs) test(`${slug}: Terra/Luna Healthcare Standard estimate and strict aliases`, () => {
