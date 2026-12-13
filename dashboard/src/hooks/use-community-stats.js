@@ -3,9 +3,9 @@ import { getLeaderboard, getCommunityModels } from "../lib/api";
 
 const FETCH_TIMEOUT_MS = 6000;
 const MODEL_FETCH_TIMEOUT_MS = 2500;
-// One page of 100 gives a strong lower bound on the global total without a
-// dedicated stats endpoint (the leaderboard is heavily top-weighted).
-const SAMPLE_LIMIT = 100;
+// Totals come from the aggregate and the board metadata. Only the landing
+// page renders individual entries, and it needs just the first three.
+const PODIUM_SIZE = 3;
 
 function withTimeout(promise, ms) {
   let timeoutId;
@@ -17,9 +17,8 @@ function withTimeout(promise, ms) {
   });
 }
 
-// The stats are global and slow-moving, but the hook mounts on both the
-// landing page and the leaderboard — share one in-flight/recent fetch so an
-// SPA navigation between them doesn't refire the identical request pair.
+// Share aggregate data across routes. Only share a podium request while it
+// is running, since a user can choose to hide their identity at any time.
 const CACHE_TTL_MS = 5 * 60_000;
 const PERSISTED_MAX_AGE_MS = 24 * 60 * 60_000;
 export const COMMUNITY_STATS_STORAGE_KEY = "tokentracker:community-stats:v2";
@@ -40,6 +39,7 @@ const COMMUNITY_RESPONSE_FIELDS = [
   "platforms",
 ];
 let cachedFetch = null;
+let pendingPodium = null;
 
 function normalizeCachedData(value) {
   const tokenFloor = Number(value?.tokenFloor) || 0;
@@ -50,7 +50,7 @@ function normalizeCachedData(value) {
   return {
     tokenFloor,
     totalEntries,
-    top: Array.isArray(value?.top) ? value.top : [],
+    top: [],
     topModels: Array.isArray(value?.topModels) ? value.topModels : [],
     providers: Array.isArray(value?.providers) ? value.providers : [],
     dailyGrowth: Array.isArray(value?.dailyGrowth) ? value.dailyGrowth : [],
@@ -91,7 +91,7 @@ function writePersistentCache(data) {
   try {
     window.localStorage.setItem(COMMUNITY_STATS_STORAGE_KEY, JSON.stringify({
       cachedAt: Date.now(),
-      data,
+      data: { ...data, top: [] },
     }));
   } catch {
     // Storage can be unavailable in private mode or at quota; memory state is
@@ -99,38 +99,41 @@ function writePersistentCache(data) {
   }
 }
 
+function fetchPodium() {
+  if (pendingPodium) return pendingPodium;
+  const request = withTimeout(
+    getLeaderboard({ period: "total", limit: PODIUM_SIZE, offset: 0 }),
+    FETCH_TIMEOUT_MS,
+  ).finally(() => {
+    if (pendingPodium === request) pendingPodium = null;
+  });
+  pendingPodium = request;
+  return request;
+}
+
 function fetchCommunityData() {
-  if (cachedFetch && Date.now() - cachedFetch.at < CACHE_TTL_MS) {
-    return cachedFetch.promise;
-  }
-  const promise = Promise.all([
-    withTimeout(
-      getLeaderboard({ period: "total", limit: SAMPLE_LIMIT, offset: 0 }),
-      FETCH_TIMEOUT_MS,
-    ),
-    withTimeout(getCommunityModels(), MODEL_FETCH_TIMEOUT_MS).catch(() => null),
-  ]);
+  if (cachedFetch && Date.now() - cachedFetch.at < CACHE_TTL_MS) return cachedFetch.promise;
+  const promise = withTimeout(getCommunityModels(), MODEL_FETCH_TIMEOUT_MS).catch(() => null);
   cachedFetch = { at: Date.now(), promise };
-  // Never cache a failure: the next consumer should retry.
-  promise.catch(() => {
-    if (cachedFetch?.promise === promise) cachedFetch = null;
+  promise.then(data => {
+    if (!data && cachedFetch?.promise === promise) cachedFetch = null;
   });
   return promise;
 }
 
 export function resetCommunityStatsCacheForTests() {
   cachedFetch = null;
+  pendingPodium = null;
 }
 
 /**
- * Fetches the public leaderboard once (idle-time, anonymous) and derives the
- * community's live numbers: a floor for total tokens synced, the number of
- * syncing developers, and the top-3 podium slice. Also fetches real
- * model-level token breakdown from the community-models endpoint.
+ * Reuse the unfiltered lifetime board's count when available. Other
+ * contexts get it from the public podium. The community endpoint alone
+ * supplies the authoritative usage and model aggregates.
  * Never throws: cached data stays visible through transient failures; only an
  * uncached leaderboard failure becomes "error" and falls back to static copy.
  */
-export function useCommunityStats({ enabled = true } = {}) {
+export function useCommunityStats({ enabled = true, boardCount = null, includeTop = false } = {}) {
   const [persistentCache] = useState(() => readPersistentCache());
   const [state, setState] = useState(() => persistentCache
     ? { status: "ready", ...persistentCache.data }
@@ -143,29 +146,32 @@ export function useCommunityStats({ enabled = true } = {}) {
 
   useEffect(() => {
     if (!enabled) return undefined;
-    if (persistentCache?.isFresh) return undefined;
+    if (persistentCache?.isFresh && !includeTop) return undefined;
     let cancelled = false;
     let idleId = null;
     let timerId = null;
 
     const run = async () => {
       try {
-        // Fetch leaderboard + model breakdown in parallel.
-        // Model breakdown is best-effort: if it fails we still show
-        // provider-level data from the snapshot.
-        const [data, modelsData] = await fetchCommunityData();
+        const reuseBoard = !includeTop && Number.isSafeInteger(boardCount) && boardCount > 0;
+        const [data, modelsData] = await Promise.all([
+          reuseBoard ? null : fetchPodium(),
+          persistentCache?.isFresh ? null : fetchCommunityData(),
+        ]);
         if (cancelled) return;
         const entries = Array.isArray(data?.entries) ? data.entries : [];
+        const top = includeTop ? entries.slice(0, PODIUM_SIZE) : [];
+        const totalEntries = reuseBoard ? boardCount : Number(data?.total_entries) || entries.length;
         const communityTotalTokens = Number(modelsData?.total_tokens) || 0;
         const hasAggregateData = communityTotalTokens > 0
           && COMMUNITY_RESPONSE_FIELDS.every((key) => Array.isArray(modelsData?.[key]));
-        if (!entries.length || !hasAggregateData) {
-          cachedFetch = null;
+        if ((!reuseBoard && !entries.length) || !hasAggregateData) {
+          if (!persistentCache?.isFresh && !hasAggregateData) cachedFetch = null;
           setState((prev) => prev.status === "ready"
             ? {
                 ...prev,
-                totalEntries: Number(data?.total_entries) || prev.totalEntries,
-                top: entries.slice(0, 3),
+                totalEntries: totalEntries || prev.totalEntries,
+                top,
               }
             : { ...prev, status: "error" });
           return;
@@ -180,8 +186,8 @@ export function useCommunityStats({ enabled = true } = {}) {
 
         const readyData = {
           tokenFloor,
-          totalEntries: Number(data?.total_entries) || entries.length,
-          top: entries.slice(0, 3),
+          totalEntries,
+          top,
           topModels,
           providers: Array.isArray(modelsData?.providers) ? modelsData.providers : [],
           dailyGrowth: Array.isArray(modelsData?.daily_growth) ? modelsData.daily_growth : [],
@@ -233,7 +239,9 @@ export function useCommunityStats({ enabled = true } = {}) {
       }
       if (timerId != null) clearTimeout(timerId);
     };
-  }, [enabled, persistentCache]);
+  }, [enabled, persistentCache, boardCount, includeTop]);
 
-  return state;
+  return !includeTop && state.status === "ready" && Number.isSafeInteger(boardCount) && boardCount > 0
+    ? { ...state, totalEntries: boardCount }
+    : state;
 }

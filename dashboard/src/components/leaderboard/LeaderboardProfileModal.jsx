@@ -684,42 +684,49 @@ export function ProfileContent({ data, currency, rate, onClose, variant = "modal
  * data }; a 404 resolves to data:null (private / not-found, shown as empty).
  */
 export function useLeaderboardProfileData({ userId, period, accessToken, enabled = true }) {
-  const [state, setState] = useState({ loading: false, error: null, data: null });
+  const [settled, setSettled] = useState(null);
+  const { user: viewer } = useInsforgeAuth();
   const timeZone = useMemo(() => getBrowserTimeZone(), []);
   const tzOffsetMinutes = useMemo(() => getBrowserTimeZoneOffsetMinutes(), []);
+  // The dialog stays mounted for its exit animation. Match the result during
+  // render so a new open, viewer change or route change cannot briefly mount
+  // the previous profile, its private badges or its like button.
+  const request = useMemo(
+    () => enabled && userId ? { userId, period: period || "week", viewerId: viewer?.id } : null,
+    [enabled, userId, period, viewer?.id, accessToken],
+  );
 
   useEffect(() => {
-    if (!enabled || !userId) return undefined;
-    let active = true;
-    setState({ loading: true, error: null, data: null });
+    if (!request) {
+      setSettled(null);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
     (async () => {
       try {
         const token = accessToken ? await resolveAuthAccessTokenWithRetry(accessToken) : null;
-        if (!active) return;
+        if (signal.aborted) return;
         const data = await getLeaderboardProfile({
           accessToken: token,
-          userId,
-          period: period || "week",
+          userId: request.userId,
+          period: request.period,
           timeZone,
           tzOffsetMinutes,
+          signal,
         });
-        if (!active) return;
-        setState({ loading: false, error: null, data });
+        if (!signal.aborted) setSettled({ request, error: null, data });
       } catch (err) {
-        if (!active) return;
-        if (err?.status === 404) {
-          setState({ loading: false, error: null, data: null });
-        } else {
-          setState({ loading: false, error: err?.message || String(err), data: null });
-        }
+        if (signal.aborted) return;
+        setSettled({ request, error: err?.status === 404 ? null : err?.message || String(err), data: null });
       }
     })();
-    return () => {
-      active = false;
-    };
-  }, [enabled, userId, period, accessToken, timeZone, tzOffsetMinutes]);
+    return () => controller.abort();
+  }, [request, accessToken, timeZone, tzOffsetMinutes]);
 
-  return state;
+  if (!request || settled?.request !== request)
+    return { loading: Boolean(request), error: null, data: null };
+  return { loading: false, error: settled.error, data: settled.data };
 }
 
 export function LeaderboardProfileModal({ isOpen, onClose, userId, period, accessToken }) {

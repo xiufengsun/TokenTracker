@@ -51,7 +51,7 @@ export function MarketingLanding({
   const { signedIn, loading: authLoading } = useInsforgeAuth();
   const { openLoginModal } = useLoginModal();
 
-  const stats = useCommunityStats();
+  const stats = useCommunityStats({ includeTop: true });
   const tokenFallback = Number(copy("landing.v3.stats.fallback_tokens")) || 0;
   const devsFallback = Number(copy("landing.v3.stats.fallback_devs")) || 0;
   const githubLabel = copy("landing.cta.secondary");
