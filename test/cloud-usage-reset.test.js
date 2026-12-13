@@ -354,7 +354,7 @@ for (const forceV2 of [false, true]) {
       res.end('{"code":"cloud_sync_throttled"}');
     });
     const env = {
-      HOME: home, USERPROFILE: home, OPENCODE_HOME: opencode, TOKENTRACKER_NO_TELEMETRY: "1",
+      HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"), OPENCODE_HOME: opencode, TOKENTRACKER_NO_TELEMETRY: "1",
       XDG_DATA_HOME: path.dirname(opencode), XDG_CONFIG_HOME: path.join(home, ".config"),
       TOKENTRACKER_INSFORGE_BASE_URL: cloud, TOKENTRACKER_INSFORGE_ANON_KEY: require("./helpers/public-instance-fixture").publicAnonFor("replay"),
       TOKENTRACKER_LOCAL_SYNC_DEVICE_TOKEN: "test-device", TOKENTRACKER_CLOUD_OWNER_ID: ownerId,
@@ -377,10 +377,16 @@ for (const forceV2 of [false, true]) {
     const operation = readCloudUsageReset(trackerDir).operationId;
     const args = ["--auto", "--background", "--all-local-sources", "--publish-account", "--drain"];
     const context = { home, trackerDataDir: trackerDir, cursorStoreOptions: { forceV2 } };
-    const scanSources = ["opencode"];
+    if (forceV2) {
+      const previous = await openCursorStore({ trackerDir, forceV2 });
+      previous.cursors.codexColdScanAudit = { version: 1, lastFullScanAtMs: Date.now(), syncsSinceFullScan: 0 };
+      await previous.commit();
+      await previous.writeDeferredCodexAuditSyncs(3);
+    }
+    const scanSources = ["opencode", "codex"];
     scanSources.includes = source => {
       if (source === "qoder") throw new Error("provider interrupted after OpenCode");
-      return source === "opencode";
+      return source === "opencode" || source === "codex";
     };
     await assert.rejects(cmdSync(args, { ...context, scanSources }), /provider interrupted after OpenCode/);
     const readUsage = () => fs.readFileSync(queue, "utf8").trim().split("\n").map(row => JSON.parse(row))
@@ -389,6 +395,10 @@ for (const forceV2 of [false, true]) {
     const store = await openCursorStore({ trackerDir, forceV2 });
     assert.equal(store.mode, forceV2 ? "v2" : "legacy");
     assert.equal(store.cursors.opencode?.dbCursor?.v1?.maxRowId, 1);
+    if (forceV2) {
+      assert.equal(store.cursors.codexColdScanAudit.syncsSinceFullScan, 4);
+      assert.equal(await store.readDeferredCodexAuditSyncs(), 0);
+    }
 
     // A new row goes through both the early and final commits. The next
     // unchanged scan must neither duplicate that row nor checkpoint twice.

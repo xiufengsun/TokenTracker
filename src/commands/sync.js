@@ -770,17 +770,6 @@ async function cmdSync(argv, context = {}) {
         : {}),
     });
     const cursors = cursorStore.cursors;
-    async function checkpointCursors() {
-      cursors.updatedAt = new Date().toISOString();
-      await cursorStore.commit(cursors);
-      if (syncDiagnostics) {
-        const cursorStat = await fs.stat(cursorStore.currentCorePath);
-        syncDiagnostics.cursor_commits = Number(syncDiagnostics.cursor_commits || 0) + 1;
-        syncDiagnostics.cursor_bytes = Number(syncDiagnostics.cursor_bytes || 0) + cursorStat.size;
-        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
-      }
-    }
-
     let grokHookSignal = null;
     let grokHookSignalPath = null;
     for (const candidate of [grokSignalPath, legacyGrokSignalPath]) {
@@ -1215,13 +1204,30 @@ async function cmdSync(argv, context = {}) {
         warnProviderParseFailure("Codex", err, opts);
       }
     }
-    const codexAuditRecorded = codexColdSkipEnabled && codexParseSucceeded;
-    if (codexAuditRecorded) {
+    let codexAuditPending = codexColdSkipEnabled && codexParseSucceeded;
+    if (codexAuditPending) {
       recordCodexColdScanAudit(cursors, {
         fullAudit: codexColdAuditDue || codexFallbackRetryRan,
         skipped: codexColdFilter.skipped,
         deferredSyncs: deferredCodexAuditSyncs,
       });
+    }
+
+    async function checkpointCursors() {
+      cursors.updatedAt = new Date().toISOString();
+      await cursorStore.commit(cursors);
+      if (codexAuditPending) {
+        // This generation already includes the deferred scans. Acknowledge
+        // them now, even if a later provider prevents the final checkpoint.
+        await cursorStore.clearDeferredCodexAuditSyncs();
+        codexAuditPending = false;
+      }
+      if (syncDiagnostics) {
+        const cursorStat = await fs.stat(cursorStore.currentCorePath);
+        syncDiagnostics.cursor_commits = Number(syncDiagnostics.cursor_commits || 0) + 1;
+        syncDiagnostics.cursor_bytes = Number(syncDiagnostics.cursor_bytes || 0) + cursorStat.size;
+        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
+      }
     }
 
     let openclawResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
@@ -3992,10 +3998,7 @@ async function cmdSync(argv, context = {}) {
     }
     if (!skipNoOpCursorCommit) {
       await checkpointCursors();
-      if (codexAuditRecorded) {
-        await cursorStore.clearDeferredCodexAuditSyncs();
-      }
-    } else if (codexAuditRecorded) {
+    } else if (codexAuditPending) {
       await cursorStore.writeDeferredCodexAuditSyncs(
         deferredCodexAuditSyncs + 1,
       );
