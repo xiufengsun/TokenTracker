@@ -2537,7 +2537,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
     assert.equal(abortedPlanInfo, 1);
   });
 
-  it("shares the remaining Cursor deadline across legacy fallback refresh and billing", async () => {
+  it("shares the remaining Cursor deadline across legacy fallback refresh and billing", async (t) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-legacy-deadline-"));
     try {
       const grokHome = path.join(tmp, ".grok");
@@ -2565,7 +2565,17 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       // Case 1: Slow legacy OAuth refresh aborts within the remaining Cursor deadline
       // instead of resetting to 8s/15s, and attaches legacy B's cache_identity (never Cursor A).
       let refreshAborted = false;
-      const started1 = Date.now();
+      // Advance the fixture clock at each completed network hop instead of
+      // depending on 20 ms timers actually firing in 20 ms on busy runners.
+      // Keep real AbortSignals, and assert the exact shared budget for each.
+      let now = Date.now();
+      const timers = [];
+      const schedule = globalThis.setTimeout;
+      t.mock.method(Date, "now", () => now);
+      t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+        timers.push(delay);
+        return schedule(callback, delay, ...args);
+      });
       const res1 = await fetchGrokLimits({
         home: tmp,
         env: { GROK_HOME: grokHome },
@@ -2574,7 +2584,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
         fetchImpl: async (url, options) => {
           const href = String(url);
           if (href === CURSOR_XAI_EXCHANGE) {
-            await new Promise((r) => setTimeout(r, 20));
+            now += 20;
             return { ok: false, status: 401, body: { async cancel() {} } };
           }
           if (href === DEFAULT_TOKEN_ENDPOINT) {
@@ -2592,10 +2602,10 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
           throw new Error(`unexpected URL: ${href}`);
         },
       });
-      const elapsed1 = Date.now() - started1;
+
 
       assert.equal(refreshAborted, true);
-      assert.ok(elapsed1 < 500, `expected shared deadline abort well under 500ms, took ${elapsed1}ms`);
+      assert.equal(timers.at(-1), 50);
       assert.equal(res1.configured, true);
       assert.match(res1.error, /timed out/i);
       assert.equal(res1.cache_identity, "xai-user-legacy-B");
@@ -2604,7 +2614,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       // Case 2: Legacy refresh completes near the deadline and subsequent billing
       // inherits only the remaining budget instead of resetting to 15s.
       let billingAborted = false;
-      const started2 = Date.now();
+      timers.length = 0;
       const res2 = await fetchGrokLimits({
         home: tmp,
         env: { GROK_HOME: grokHome },
@@ -2613,11 +2623,11 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
         fetchImpl: async (url, options) => {
           const href = String(url);
           if (href === CURSOR_XAI_EXCHANGE) {
-            await new Promise((r) => setTimeout(r, 20));
+            now += 20;
             return { ok: false, status: 401, body: { async cancel() {} } };
           }
           if (href === DEFAULT_TOKEN_ENDPOINT) {
-            await new Promise((r) => setTimeout(r, 20));
+            now += 20;
             return {
               ok: true,
               status: 200,
@@ -2641,10 +2651,11 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
           throw new Error(`unexpected URL: ${href}`);
         },
       });
-      const elapsed2 = Date.now() - started2;
+
 
       assert.equal(billingAborted, true);
-      assert.ok(elapsed2 < 500, `expected shared billing abort well under 500ms, took ${elapsed2}ms`);
+      assert.equal(timers.at(-1), 40);
+      t.mock.restoreAll();
       assert.equal(res2.configured, true);
       assert.match(res2.error, /timed out/i);
       assert.equal(res2.cache_identity, "xai-user-legacy-B");
