@@ -25,7 +25,7 @@ antigravity `-effort`, dated snapshots, `-latest`) stay unpriced. The Cloudflare
 leaderboard/profile Worker keeps Healthcare configurations unpriced, as for
 GPT-6.2; the five InsForge functions price Healthcare, as they do for GPT-6.2.
 
-`cloudflare/migrations/0060_gpt_6_3_astra_report_rates.sql` repairs cached
-all-zero `report_model_rates` rows for confirmed GPT-6.3 Astra aliases after the
-pricing Worker is deployed. Apply it on its own; do not run unrelated pending
+`cloudflare/migrations/0060_gpt_6_3_astra_report_rates.sql` repairs exactly the observed all-zero
+`report_model_rates` (source, model) rows for GPT-6.3 Astra in production after
+the pricing Worker is deployed. Apply it on its own; do not run unrelated pending
 migrations as part of this pricing update.

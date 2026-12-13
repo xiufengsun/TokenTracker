@@ -142,48 +142,34 @@ test("GPT-6.3 long-context premium follows only confirmed Astra aliases", () => 
   }
 });
 
-test("D1 migration 0060 repairs only zero-rate confirmed GPT-6.3 Astra alias rows", () => {
+test("D1 migration 0060 repairs only the observed zero-rate GPT-6.3 Astra cache rows", () => {
   let DatabaseSync;
   try { ({ DatabaseSync } = require("node:sqlite")); } catch (_e) { return; }
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE report_model_rates (source TEXT NOT NULL, model TEXT NOT NULL, pricing_tier TEXT NOT NULL, input REAL NOT NULL, output REAL NOT NULL, cached REAL NOT NULL, creation REAL NOT NULL, reasoning REAL NOT NULL, PRIMARY KEY(source,model,pricing_tier)) STRICT, WITHOUT ROWID");
-  const zero = [
+  const observed = [
     ["antigravity", "gpt-6.3-astra"], ["antigravity", "gpt-6.3-astra-effort"], ["antigravity", "gpt-6.3-astra-effort-max"],
     ["capy", "openai/gpt-6.3-astra"], ["codex", "aihub-s108/gpt-6.3-astra"], ["codex", "gpt-6.3-astra"],
-    ["zcode", "codex/gpt-6.3-astra"], ["codex", "bitwiseplus/gpt-6.3-astra"], ["codex", "gpt-6-3-astra"],
-    ["codex", "gpt-6.3-astra-high"], ["codex", "gpt-6.3-astra-xhigh-fast"], ["codex", "gpt-6.3-astra-pro"],
-    ["codex", "gpt-6.3-astra-healthcare"], ["codex", "gpt-6.3-astra-2026-12-11"], ["codex", "gpt-6.3-astra-batch"],
-    ["codex", "gpt-6.3-astra-latest"], ["codex", "gpt-6.2-astra"],
-    ["codex", "gpt-6.3-astramedium"], ["codex", "gpt-6.3-astrahigh-fast"], ["claude", "group/auto-gpt-6-3-astra"],
-    ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
-    ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
-    ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
-    ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
-    ["codex", "batch-gpt-6.3-astra"], ["codex", "openai/flex-gpt-6.3-astra"], ["grok", "free-tier/gpt-6.3-astra"],
+    ["dsh", "gpt-6.3-astra"], ["hermes", "gpt-6.3-astra"], ["omp", "gpt-6.3-astra"],
+    ["workbuddy", "gpt-6.3-astra"], ["zcode", "codex/gpt-6.3-astra"],
+  ];
+  const others = [
+    ["codex", "bitwiseplus/gpt-6.3-astra"], ["codex", "gpt-6.3-astra-pro"], ["codex", "gpt-6.3-astra-healthcare"],
+    ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai_batch/gpt-6.3-astra"], ["cline", "cline-free/gpt-6.3-astra"],
+    ["lmstudio", "gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["cursor", "grok-bot-gpt-6.3-astra"],
+    ["codex", "gpt-6.2-astra"], ["claude", "gpt-6.3-astra"],
   ];
   const ins = db.prepare("INSERT INTO report_model_rates VALUES (?, ?, 'peak', 0, 0, 0, 0, 0)");
-  for (const [s, m] of zero) ins.run(s, m);
-  db.prepare("INSERT INTO report_model_rates VALUES ('omp', 'gpt-6.3-astra', 'peak', 9, 9, 9, 9, 9)").run();
+  for (const [s, m] of [...observed, ...others]) ins.run(s, m);
+  db.prepare("INSERT INTO report_model_rates VALUES ('omp', 'gpt-6.3-astra', 'off_peak', 9, 9, 9, 9, 9)").run();
   db.exec(fs.readFileSync(path.join(__dirname, "../cloudflare/migrations/0060_gpt_6_3_astra_report_rates.sql"), "utf8"));
-  const get = (s, m) => db.prepare("SELECT input, output, cached, creation, reasoning FROM report_model_rates WHERE source=? AND model=?").get(s, m);
+  const get = (s, m, tier = "peak") => ({ ...db.prepare("SELECT input, output, cached, creation, reasoning FROM report_model_rates WHERE source=? AND model=? AND pricing_tier=?").get(s, m, tier) });
   const priced = (reasoning) => ({ input: 8, output: 40, cached: 0.4, creation: 10, reasoning });
   const zeros = { input: 0, output: 0, cached: 0, creation: 0, reasoning: 0 };
-  for (const [s, m, reasoning] of [
-    ["antigravity", "gpt-6.3-astra", 40], ["capy", "openai/gpt-6.3-astra", 40], ["zcode", "codex/gpt-6.3-astra", 40],
-    ["codex", "aihub-s108/gpt-6.3-astra", 0], ["codex", "gpt-6.3-astra", 0], ["codex", "bitwiseplus/gpt-6.3-astra", 0],
-    ["codex", "gpt-6-3-astra", 0], ["codex", "gpt-6.3-astra-high", 0], ["codex", "gpt-6.3-astra-xhigh-fast", 0],
-    ["codex", "gpt-6.3-astramedium", 0], ["codex", "gpt-6.3-astrahigh-fast", 0], ["claude", "group/auto-gpt-6-3-astra", 40],
-  ])
- assert.deepEqual({ ...get(s, m) }, priced(reasoning), `${s}/${m}`);
-  for (const [s, m] of [
-    ["antigravity", "gpt-6.3-astra-effort"], ["antigravity", "gpt-6.3-astra-effort-max"], ["codex", "gpt-6.3-astra-pro"],
-    ["codex", "gpt-6.3-astra-healthcare"], ["codex", "gpt-6.3-astra-2026-12-11"], ["codex", "gpt-6.3-astra-batch"],
-    ["codex", "gpt-6.3-astra-latest"], ["codex", "gpt-6.2-astra"],
-    ["codex", "gpt-6.3-astra-ultrafast"], ["codex", "gpt-6.3-astra-pro-high"], ["cline", "cline-free/gpt-6.3-astra"],
-    ["lmstudio", "gpt-6.3-astra"], ["pi-github-copilot", "gpt-6.3-astra"], ["codex", "gpt-6.3-astra:free"],
-    ["codex", "batch/openai/gpt-6.3-astra"], ["codex", "openai/flex/gpt-6.3-astra-high"],
-    ["unsloth", "local/gpt-6.3-astra"], ["ollama", "gpt-6.3-astra"], ["mlx", "gpt-6.3-astra"],
-    ["codex", "batch-gpt-6.3-astra"], ["codex", "openai/flex-gpt-6.3-astra"], ["grok", "free-tier/gpt-6.3-astra"],
-  ]) assert.deepEqual({ ...get(s, m) }, zeros, `${s}/${m}`);
-  assert.deepEqual({ ...get("omp", "gpt-6.3-astra") }, { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
+  for (const [s, m] of observed) {
+    if (m.includes("effort")) assert.deepEqual(get(s, m), zeros, `${s}/${m}`);
+    else assert.deepEqual(get(s, m), priced(s === "codex" ? 0 : 40), `${s}/${m}`);
+  }
+  for (const [s, m] of others) assert.deepEqual(get(s, m), zeros, `${s}/${m}`);
+  assert.deepEqual(get("omp", "gpt-6.3-astra", "off_peak"), { input: 9, output: 9, cached: 9, creation: 9, reasoning: 9 }, "nonzero untouched");
 });
