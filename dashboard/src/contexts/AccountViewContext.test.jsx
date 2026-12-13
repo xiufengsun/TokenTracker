@@ -1,6 +1,7 @@
 import React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { syncCloudSyncPrefToLocalServer } from "../lib/cloud-sync-prefs";
 import { AccountViewProvider, useAccountView } from "./AccountViewContext.jsx";
 
 vi.mock("./InsforgeAuthContext.jsx", () => ({
@@ -25,6 +26,19 @@ describe("AccountViewProvider", () => {
     prefState.nativeMac = false;
     prefState.loading = false;
     localStorage.clear();
+  });
+
+  it("does not mirror the real sync preference from a mock preview", () => {
+    const previous = window.location.href;
+    try {
+      window.history.replaceState({}, "", "/leaderboard?mock=1");
+      syncCloudSyncPrefToLocalServer.mockClear();
+      const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
+      renderHook(() => useAccountView(), { wrapper });
+      expect(syncCloudSyncPrefToLocalServer).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, "", previous);
+    }
   });
 
   it("opens the Mac dashboard on local usage without waiting for sign-in or an upload", () => {

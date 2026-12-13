@@ -63,6 +63,9 @@ vi.mock("./pages/DashboardPage.jsx", () => ({
 vi.mock("./pages/LoginPage.jsx", () => ({
   LoginPage: () => <h1>{useLocation().pathname + useLocation().search}</h1>,
 }));
+vi.mock("./pages/LeaderboardPage.jsx", () => ({
+  LeaderboardPage: () => <h1>{useLocation().pathname + useLocation().search}</h1>,
+}));
 vi.mock("@vercel/analytics/react", () => ({ Analytics: () => null }));
 vi.mock("@vercel/speed-insights/react", () => ({ SpeedInsights: () => null }));
 
@@ -75,6 +78,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Cloud public routing", () => {
+  it("returns a signed-in visitor to the chosen leaderboard without enrolling them", async () => {
+    auth.signedIn = true;
+    auth.user = { id: "account-1" };
+    const path = "/leaderboard?period=week&agent=antigravity";
+    sessionStorage.setItem("tt.cloud.return", path);
+    render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: path })).toBeInTheDocument();
+    expect(sessionStorage.getItem("tt.cloud.return")).toBeNull();
+  });
   it("shows expired Cloud access on Dashboard without a prior manual action", async () => {
     auth.signedIn = true;
     auth.user = { id: "expired-account" };

@@ -300,7 +300,6 @@ limits.zcode.region.bigmodel,dashboard,LimitsPage,UsageLimitsPanel,label,"BigMod
 limits.zcode.other_region.title,dashboard,LimitsPage,UsageLimitsPanel,label,"{{region}} · {{plan}}",,active
 limits.zcode.other_region.snapshot,dashboard,LimitsPage,UsageLimitsPanel,detail,"Snapshot from the ZCode log, {{time}}",,active
 leaderboard.range,dashboard,LeaderboardPage,LeaderboardPage,range,"UTC {{period}} · {{from}} – {{to}}",,active
-leaderboard.range_loading,dashboard,LeaderboardPage,LeaderboardPage,range_loading,"UTC {{period}} · …",,active
 leaderboard.range.total,dashboard,LeaderboardPage,LeaderboardPage,range_total,"All time",,active
 leaderboard.generated_at,dashboard,LeaderboardPage,LeaderboardPage,generated_at,"Updated {{ts}}",,active
 leaderboard.period.week,dashboard,LeaderboardPage,LeaderboardPage,period_week,"Week",,active
@@ -311,12 +310,54 @@ leaderboard.anon_label,dashboard,LeaderboardPage,LeaderboardPage,anon_label,"Ano
 leaderboard.error.unknown,dashboard,LeaderboardPage,LeaderboardPage,error_unknown,"Unknown error",,active
 leaderboard.loading,dashboard,LeaderboardPage,LeaderboardPage,state_loading,"Loading…",,active
 leaderboard.empty,dashboard,LeaderboardPage,LeaderboardPage,state_empty,"No data",,active
+leaderboard.join.title,dashboard,LeaderboardPage,LeaderboardPage,join_title,"Join leaderboard",,active
+leaderboard.join.guest,dashboard,LeaderboardPage,LeaderboardJoin,join_guest,"Sign in to see how your tool usage compares with other developers.",,active
+leaderboard.join.sign_in,dashboard,LeaderboardPage,LeaderboardJoin,join_sign_in,"Sign in to continue",,active
+leaderboard.join.sync_info,dashboard,LeaderboardPage,LeaderboardPage,join_sync_info,"Sync this device’s usage and publicly display your name, avatar and tool usage. Chats stay on this device.",,active
+leaderboard.join.info,dashboard,LeaderboardPage,LeaderboardPage,join_info,"Your name, avatar and synced tool usage will be public.",,active
+leaderboard.join.web,dashboard,LeaderboardPage,LeaderboardPage,join_web,"Publish your name, avatar and synced usage. Start syncing in the app or local dashboard.",,active
+leaderboard.join.start,dashboard,LeaderboardPage,LeaderboardPage,join_start,"Start sync and join publicly",,active
+leaderboard.join.later,dashboard,LeaderboardPage,LeaderboardPage,join_later,"Maybe later",,active
+leaderboard.join.retry,dashboard,LeaderboardPage,LeaderboardPage,join_retry,"Try again",,active
+leaderboard.join.enabled,dashboard,LeaderboardPage,LeaderboardPage,join_enabled,"Leaderboard enabled",,active
+leaderboard.join.demo,dashboard,LeaderboardPage,LeaderboardPage,join_demo,"Preview only. No data will be uploaded.",,active
+leaderboard.join.error,dashboard,LeaderboardPage,LeaderboardPage,join_error,"Couldn’t access leaderboard settings. Try again.",,active
+leaderboard.join.upload_error,dashboard,LeaderboardPage,LeaderboardPage,join_upload_error,"Leaderboard enabled. Upload failed. Retry or manage sync in Settings.",,active
+leaderboard.display.close,dashboard,LeaderboardPage,LeaderboardPage,display_close,"Exit presentation",,active
+leaderboard.display.stale,dashboard,LeaderboardPage,LeaderboardPage,display_stale,"Refresh failed. Retrying automatically.",,active
+leaderboard.join.publish,dashboard,LeaderboardPage,LeaderboardPage,join_publish,"Join publicly",,active
+leaderboard.join.resume,dashboard,LeaderboardPage,LeaderboardPage,join_resume,"Start syncing",,active
+leaderboard.join.resume_info,dashboard,LeaderboardPage,LeaderboardPage,join_resume_info,"Sync usage from this device with your existing visibility settings. Chats stay on this device.",,active
+leaderboard.tools.title,dashboard,LeaderboardPage,LeaderboardTools,tools_title,"Tool rankings",,active
+leaderboard.tools.users,dashboard,LeaderboardPage,LeaderboardTools,tools_users,"Users",,active
+leaderboard.tools.tokens,dashboard,LeaderboardPage,LeaderboardTools,tools_tokens,"Tokens",,active
+leaderboard.tools.browse,dashboard,LeaderboardPage,LeaderboardTools,tools_browse,"All {{count}}",,active
+leaderboard.tools.members,dashboard,LeaderboardPage,LeaderboardTools,tools_members,"Developers",,active
+leaderboard.tools.columns,dashboard,LeaderboardPage,LeaderboardTools,tools_columns,"Columns",,active
+leaderboard.tools.reset,dashboard,LeaderboardPage,LeaderboardTools,tools_reset,"Restore top {{count}}",,active
+leaderboard.tools.columns_hint,dashboard,LeaderboardPage,LeaderboardTools,tools_columns_hint,"The top {{count}} tools update automatically. Choose your own columns to keep them across periods.",,active
+leaderboard.tools.inactive,dashboard,LeaderboardPage,LeaderboardTools,tools_inactive,"No usage this period",,active
+leaderboard.tools.active,dashboard,LeaderboardPage,LeaderboardTools,tools_active,"Used this period",,active
+leaderboard.tools.collapse,dashboard,LeaderboardPage,LeaderboardTools,tools_collapse,"Collapse",,active
+leaderboard.tools.count,dashboard,LeaderboardPage,LeaderboardTools,tools_count,"{{users}} users",,active
+leaderboard.tools.volume,dashboard,LeaderboardPage,LeaderboardTools,tools_volume,"{{tokens}} tokens",,active
+leaderboard.tools.stats,dashboard,LeaderboardPage,LeaderboardTools,tools_stats,"{{tokens}} tokens · {{users}} users",,active
+leaderboard.tools.filter,dashboard,LeaderboardPage,LeaderboardTools,tools_filter,"Rank developers by {{tool}} usage",,active
+leaderboard.tools.clear,dashboard,LeaderboardPage,LeaderboardTools,tools_clear,"Show all developers",,active
+leaderboard.tools.search,dashboard,LeaderboardPage,LeaderboardTools,tools_search,"Search tools",,active
+leaderboard.tools.no_results,dashboard,LeaderboardPage,LeaderboardTools,tools_no_results,"No matching tools",,active
+leaderboard.tools.apply,dashboard,LeaderboardPage,LeaderboardTools,tools_apply,"Apply ({{count}})",,active
+leaderboard.tools.drag,dashboard,LeaderboardPage,LeaderboardTools,tools_drag,"Reorder {{tool}} column",,active
+leaderboard.tools.overall,dashboard,LeaderboardPage,LeaderboardTools,tools_overall,"All tools",,active
+leaderboard.tools.estimate,dashboard,LeaderboardPage,LeaderboardTools,tools_estimate,"Estimated API cost, which may differ from actual charges",,active
+leaderboard.tools.unavailable,dashboard,LeaderboardPage,LeaderboardTools,tools_unavailable,"Tool rankings are unavailable on this server.",,active
+leaderboard.tools.empty,dashboard,LeaderboardPage,LeaderboardTools,tools_empty,"No ranked {{tool}} users in this period.",,active
 leaderboard.column.rank,dashboard,LeaderboardPage,LeaderboardPage,column_rank,"Rank",,active
 leaderboard.column.user,dashboard,LeaderboardPage,LeaderboardPage,column_user,"User",,active
 leaderboard.column.total,dashboard,LeaderboardPage,LeaderboardPage,column_total,"Total",,active
 leaderboard.column.codex,dashboard,LeaderboardPage,LeaderboardPage,column_codex,"Codex",,active
 leaderboard.column.claude,dashboard,LeaderboardPage,LeaderboardPage,column_claude,"Claude",,active
-leaderboard.column.gemini,dashboard,LeaderboardPage,LeaderboardPage,column_gemini,"Gemini",,active
+leaderboard.column.gemini,dashboard,LeaderboardPage,LeaderboardPage,column_gemini,"Gemini CLI",,active
 leaderboard.column.cursor,dashboard,LeaderboardPage,LeaderboardPage,column_cursor,"Cursor",,active
 leaderboard.column.opencode,dashboard,LeaderboardPage,LeaderboardPage,column_opencode,"OpenCode",,active
 leaderboard.column.openclaw,dashboard,LeaderboardPage,LeaderboardPage,column_openclaw,"OpenClaw",,active
@@ -330,7 +371,6 @@ limits.copilot.otelHint.title,dashboard,LimitsPage,LimitsPage,otel_hint_title,"T
 limits.copilot.otelHint.body,dashboard,LimitsPage,LimitsPage,otel_hint_body,"Limits load via your GitHub OAuth token. To also record per-token usage, enable Copilot's OpenTelemetry export and add these lines to your shell profile (~/.zshrc or ~/.bashrc):",,active
 limits.copilot.otelHint.copy,dashboard,LimitsPage,LimitsPage,otel_hint_copy,"Copy",,active
 limits.copilot.otelHint.copied,dashboard,LimitsPage,LimitsPage,otel_hint_copied,"Copied",,active
-leaderboard.column.supplemental,dashboard,LeaderboardPage,LeaderboardPage,column_supplemental,"Supplemental",,active
 leaderboard.pagination.prev,dashboard,LeaderboardPage,LeaderboardPage,pagination_prev,"Previous",,active
 leaderboard.pagination.next,dashboard,LeaderboardPage,LeaderboardPage,pagination_next,"Next",,active
 leaderboard.pagination.ellipsis,dashboard,LeaderboardPage,LeaderboardPage,pagination_ellipsis,"…",,active
@@ -628,11 +668,6 @@ stats.period.last_30d,ui,DashboardPage,StatsPanel,period_last_30d,"30d",,active
 stats.period.avg,ui,DashboardPage,StatsPanel,period_avg,"avg",,active
 stats.period.convs,ui,DashboardPage,StatsPanel,period_convs,"convs",,active
 leaderboard.column.est_cost,ui,LeaderboardPage,LeaderboardPage,column_est_cost,"Est. Cost",,active
-leaderboard.signin_prompt,ui,LeaderboardPage,LeaderboardPage,signin_prompt,"Sign in to join the leaderboard",,active
-leaderboard.signin_button,ui,LeaderboardPage,LeaderboardPage,signin_button,"Sign In",,active
-leaderboard.sync_prompt,ui,LeaderboardPage,LeaderboardPage,sync_prompt,"Enable free community sync to appear in rankings.",,active
-leaderboard.sync_button.idle,ui,LeaderboardPage,LeaderboardPage,sync_button_idle,"Enable free sync",,active
-leaderboard.sync_button.busy,ui,LeaderboardPage,LeaderboardPage,sync_button_busy,"Syncing...",,active
 leaderboard.pagination.page_size_label,ui,LeaderboardPage,LeaderboardPage,page_size_label,"Rows per page",,active
 leaderboard.github.tooltipAction,ui,LeaderboardPage,LeaderboardPage,github_tooltip_action,"Click to open GitHub profile",,active
 leaderboard.github.tooltipPrefix,ui,LeaderboardPage,LeaderboardPage,github_tooltip_prefix,"Set yours in",,active

@@ -12,6 +12,18 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe("Cloud automatic sync timer", () => {
+  it("skips real background uploads while previewing the mock leaderboard", async () => {
+    state.path = "/leaderboard";
+    const previous = window.location.href;
+    try {
+      window.history.replaceState(null, "", "/leaderboard?mock=1");
+      renderHook(useCloudUsageSync);
+      await act(() => vi.advanceTimersByTimeAsync(30 * 60_000));
+      expect(state.sync).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", previous);
+    }
+  });
   it("runs once on entry and every fifteen minutes, then clears its timers on unmount", async () => {
     const { unmount } = renderHook(useCloudUsageSync);
     await act(() => vi.advanceTimersByTimeAsync(2500)); expect(state.sync).toHaveBeenCalledTimes(1);

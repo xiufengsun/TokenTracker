@@ -1,8 +1,11 @@
 import { cn } from "./cn";
+import { copy } from "./copy";
+import { formatProviderDisplayName } from "./provider-display";
+import { AGENT_LOGOS } from "../ui/marketing/agent-logos";
 
 /**
- * Leaderboard token columns: one column per provider (no aggregated "Other").
- * `key` matches API / mock field names on each entry.
+ * Compatibility metadata for old snapshots and saved v1 column IDs.
+ * The active catalog and order come from the period-wide Worker response.
  */
 export const LEADERBOARD_TOKEN_COLUMNS = [
   { key: "gpt_tokens", copyKey: "leaderboard.column.codex", icon: "/brand-logos/codex.svg" },
@@ -15,8 +18,60 @@ export const LEADERBOARD_TOKEN_COLUMNS = [
   { key: "opencode_tokens", copyKey: "leaderboard.column.opencode", icon: "/brand-logos/opencode.svg" },
   { key: "openclaw_tokens", copyKey: "leaderboard.column.openclaw", icon: "/brand-logos/openclaw.svg" },
   { key: "hermes_tokens", copyKey: "leaderboard.column.hermes", icon: "/brand-logos/hermes.svg" },
-  { key: "other_tokens", copyKey: "leaderboard.column.supplemental", icon: null },
 ];
+
+// The dashboard's agent catalog is kept in parity with CLI onboarding. Some
+// logo IDs differ from the source IDs emitted by the parsers. Include the
+// additional account edition and local inference ledgers supported by sync.
+const toolCatalog = new Map(AGENT_LOGOS.map(agent => {
+  const source = agent.provider === "kilocode" ? "kilo-code"
+    : agent.provider === "dots" ? "pi-dots" : agent.provider;
+  return [source, agent];
+}));
+toolCatalog.set("qoder-cn", { nameKey: "limits.provider.qoder_cn" });
+toolCatalog.set("ollama", {});
+toolCatalog.set("mlx", {});
+
+export const SUPPORTED_TOOL_SOURCES = [...toolCatalog.keys()];
+export const TOOL_RANKING_PREVIEW_COUNT = 5;
+export const DEFAULT_TOOL_COLUMN_COUNT = 10;
+
+export function isToolSource(source) {
+  return typeof source === "string" && /^(?:pi-|prime-agent-)?[a-z0-9][a-z0-9_-]{0,63}$/.test(source)
+    && !["other", "unknown", "constructor", "prototype"].includes(source);
+}
+
+export function toolColumn(source) {
+  const key = source === "codex" ? "gpt_tokens" : source === "gpt" ? "tool:gpt" : `${source}_tokens`;
+  const legacy = LEADERBOARD_TOKEN_COLUMNS.find(c => c.key === key);
+  const agent = toolCatalog.get(source);
+  const copyKey = legacy?.copyKey ?? agent?.nameKey;
+  const label = copyKey ? copy(copyKey) : agent?.name || formatProviderDisplayName(source);
+  return { key, source, icon: legacy?.icon, label, name: agent?.name };
+}
+
+export function matchesTool(tool, query) {
+  const normalize = value => value.toLowerCase().replace(/[\s_·-]/g, "");
+  const search = normalize(query);
+  return [tool.label, tool.source, tool.name].some(name => name && normalize(name).includes(search));
+}
+
+export function toolValue(entry, column) {
+  // Only the compatibility mapping can read top-level fields (e.g. gpt_tokens).
+  if (entry?.tool_tokens) return Number(entry.tool_tokens[column.source]) || 0;
+  return column.icon ? Number(entry?.[column.key]) || 0 : 0;
+}
+
+export function rankTools(tools, metric) {
+  if (!Array.isArray(tools)) return [];
+  return tools.filter(t => isToolSource(t?.source) && t.tokens > 0 && t.users > 0)
+    .sort((a, b) => b[metric] - a[metric] || b.tokens - a.tokens || a.source.localeCompare(b.source))
+    .map((t, i) => ({ ...toolColumn(t.source), tokens: t.tokens, users: t.users, rank: i + 1 }));
+}
+
+export function legacySources() {
+  return LEADERBOARD_TOKEN_COLUMNS.map(c => c.key === "gpt_tokens" ? "codex" : c.key.slice(0, -7));
+}
 
 // Divider between the two sticky columns lives on the SECOND cell's left
 // edge (not the first cell's right edge), and that cell is shifted 1px

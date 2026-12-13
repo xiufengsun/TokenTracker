@@ -134,6 +134,7 @@ async function populateHistoricalCosts(
   }
 }
 export type RankPeriod = "week" | "month" | "total";
+// Preserve fixed columns for older clients. New tools only need a source slug.
 const groups: Record<string, string[]> = {
   gpt_tokens: ["codex"],
   claude_tokens: ["claude", "pi-anthropic"],
@@ -234,13 +235,13 @@ export async function refreshRanking(
   await populateHistoricalCosts(db, from, to);
   await updateReportRates(db, from, to);
   const columns = Object.keys(groups);
-  const counts = Object.entries(groups).map(
-    ([col, sources]) =>
-      "coalesce(sum(r.total_tokens) FILTER(WHERE r.source IN (" +
-      sqlList(sources) +
-      ")),0) AS " +
-      col,
-  );
+  // Keep the old grouped columns for legacy clients only. The dynamic map
+  // retains routed tools such as pi-anthropic separately from Claude Code.
+  const counts = Object.entries(groups).map(([col, sources]) =>
+    `coalesce(sum(tokens) FILTER(WHERE tool IN (${sqlList(sources)})),0) AS ${col}`);
+  // Fold split profiles into the tool before publishing. Never expose local
+  // profile labels (e.g. "claude@work") as keys on a public snapshot.
+  const baseSource = "lower(trim(substr(r.source,1,instr(r.source || '@','@')-1)))";
   const rateNames = ["input", "cached", "creation", "output", "reasoning"];
   const uncoveredCost = COST_TOKEN_FIELDS.map(
     (col, i) =>
@@ -256,20 +257,31 @@ export async function refreshRanking(
     db
       .prepare(
         `INSERT INTO tokentracker_leaderboard_snapshots(period,from_day,to_day,generated_at,user_id,rank,
-      ${columns.join(",")},other_tokens,total_tokens,estimated_cost_usd,is_public,display_name,avatar_url,github_url)
-      WITH ranked AS (
-        SELECT user_id,${counts.join(",")},coalesce(sum(r.total_tokens) FILTER(WHERE r.source NOT IN (${sqlList(allSources)})),0) AS other_tokens,
-          sum(r.total_tokens) AS total_tokens,round(sum(${costSql}),2) AS cost
+      ${columns.join(",")},other_tokens,tool_tokens,total_tokens,estimated_cost_usd,is_public,display_name,avatar_url,github_url)
+      WITH usage_by_tool AS (
+        SELECT user_id,CASE ${baseSource}
+          WHEN 'kilocode' THEN 'kilo-code' WHEN 'deepseek' THEN 'dsh'
+          WHEN 'kimi-code' THEN 'kimi' ELSE ${baseSource} END AS tool,
+          sum(r.total_tokens) AS tokens,sum(${costSql}) AS tool_cost
         FROM ${reportTable} r JOIN report_model_rates p USING(source,model,pricing_tier)
         WHERE day BETWEEN ?2 AND ?3 AND ${cas} AND r.user_id NOT IN(SELECT value FROM json_each(?5))
           AND NOT EXISTS(SELECT 1 FROM tokentracker_leaderboard_anomaly_flags f WHERE f.user_id=r.user_id AND f.status='auto_excluded')
+        GROUP BY user_id,tool
+      ), ranked AS (
+        SELECT user_id,${counts.join(",")},coalesce(sum(tokens) FILTER(WHERE tool NOT IN (${sqlList(allSources)})),0) AS other_tokens,
+          json_group_object(tool,tokens) FILTER(WHERE tokens>0
+            AND length(tool) <= CASE WHEN tool GLOB 'prime-agent-*' THEN 76 WHEN tool GLOB 'pi-*' THEN 67 ELSE 64 END
+            AND tool GLOB '[a-z0-9]*' AND tool NOT GLOB '*[^a-z0-9_-]*'
+            AND tool NOT IN ('other','unknown','constructor','prototype')) AS tool_tokens,
+          sum(tokens) AS total_tokens,round(sum(tool_cost),2) AS cost
+        FROM usage_by_tool
         GROUP BY user_id
       ) SELECT ?1,?2,?3,?4,r.user_id,row_number() OVER(ORDER BY total_tokens DESC,r.user_id),
-        ${columns.join(",")},other_tokens,total_tokens,cost,p.user_id IS NOT NULL,
+        ${columns.join(",")},other_tokens,tool_tokens,total_tokens,cost,p.user_id IS NOT NULL,
         p.display_name,p.avatar_url,p.github_url
         FROM ranked r LEFT JOIN (${publicMembers}) p ON p.user_id=r.user_id WHERE true
         ON CONFLICT(period,from_day,to_day,user_id) DO UPDATE SET
-          ${["rank", ...columns, "other_tokens", "total_tokens", "estimated_cost_usd", "is_public", "display_name", "avatar_url", "github_url", "generated_at"].map((c) => c + "=excluded." + c).join(",")}`,
+          ${["rank", ...columns, "other_tokens", "tool_tokens", "total_tokens", "estimated_cost_usd", "is_public", "display_name", "avatar_url", "github_url", "generated_at"].map((c) => c + "=excluded." + c).join(",")}`,
       )
       .bind(period, from, to, started, JSON.stringify([...blocked])),
     db

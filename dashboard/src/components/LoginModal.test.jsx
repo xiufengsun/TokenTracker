@@ -161,6 +161,7 @@ it.each([false, true])("shows a configuration explanation when auth is disabled,
 
 it.each([
   "/cloud?intent=trial&sku=cloud_usd_yearly",
+  "/leaderboard?period=month&agent=antigravity",
   "/billing/checkout?sku=cloud_usd_monthly_fixed",
 ])("saves an explicit OAuth return only on click and keeps the allowed root web callback for %s", async (target) => {
   render(<LoginCard oauthReturnPath={target} />);
