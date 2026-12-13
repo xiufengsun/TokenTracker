@@ -560,3 +560,40 @@ test("Pi reports a failed rollback together with the original partial append err
   });
   assert.deepEqual(options.cursors, {});
 });
+
+test("distinct 64-bit file IDs do not collide after conversion to Number", async (t) => {
+  const { dir, project, options, rows } = parserFixture(t);
+  const cwd = project("repo");
+  const first = path.join(dir, "a.jsonl");
+  const second = path.join(dir, "b.jsonl");
+  fs.writeFileSync(first, sessionHeader(cwd) + assistantMessage("first", 5));
+  fs.writeFileSync(second, sessionHeader(cwd) + assistantMessage("other", 7));
+  const ids = new Map([[first, 2n ** 54n], [second, 2n ** 54n + 1n]]);
+  const decorate = (file, stat) => {
+    if (!ids.has(file)) return stat;
+    if (typeof stat.ino === "bigint") stat.ino = ids.get(file);
+    else {
+      stat.ino = Number(ids.get(file));
+      stat.birthtimeMs = stat.ctimeMs;
+    }
+    return stat;
+  };
+  const open = fsp.open;
+  t.mock.method(fsp, "open", async (file, ...args) => {
+    const handle = await open(file, ...args);
+    const stat = handle.stat.bind(handle);
+    handle.stat = async (...opts) => decorate(file, await stat(...opts));
+    return handle;
+  });
+  const stat = fsp.stat;
+  t.mock.method(fsp, "stat", async (file, ...args) => decorate(file, await stat(file, ...args)));
+
+  await parsePiIncremental({ ...options, sessionFiles: [first, second] });
+  for (const queue of [options.queuePath, options.projectQueuePath]) {
+    assert.equal(rows(queue).at(-1).total_tokens, 12);
+  }
+  const before = fs.readFileSync(options.queuePath, "utf8");
+  await parsePiIncremental({ ...options, cursors: JSON.parse(JSON.stringify(options.cursors)),
+    sessionFiles: [second, first] });
+  assert.equal(fs.readFileSync(options.queuePath, "utf8"), before);
+});

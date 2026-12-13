@@ -18445,6 +18445,20 @@ function piCreationTime(stat) {
     : null;
 }
 
+// NTFS file indexes can exceed JS's safe integer range. Different files can
+// have the very same numeric stat.ino, mtime, birthtime and session header.
+// Keep the ordinary numeric fields for compatibility, plus an exact string
+// when needed. Never persist a BigInt in the JSON cursor.
+async function piSessionStat(target) {
+  const read = opts => typeof target === "string" ? fs.stat(target, opts) : target.stat(opts);
+  const stat = await read();
+  if (!Number.isSafeInteger(stat.ino)) {
+    const exact = await read({ bigint: true });
+    stat.inoExact = String(exact.ino);
+  }
+  return stat;
+}
+
 // Cursors written before device IDs can still identify a renamed file when
 // the old directory confirms the device and the inode predates the cursor.
 function legacyPiCursorDevice(file, entry, stat) {
@@ -18486,6 +18500,15 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
         } catch { continue; }
       }
       const entry = candidate.entry;
+      if (entry.inoExact && entry.inoExact !== stat.inoExact) continue;
+      if (stat.inoExact && !entry.inoExact && candidate.file !== file) {
+        // A legacy rounded ID cannot prove a cross-path handoff. Require the
+        // old path to identify the same physical file before sharing offsets.
+        try {
+          const prior = fssync.statSync(candidate.file, { bigint: true });
+          if (String(prior.ino) !== stat.inoExact) continue;
+        } catch { continue; }
+      }
       const device = entry.dev ?? legacyPiCursorDevice(candidate.file, entry, stat);
       if (device !== stat.dev) continue;
       const previousBirthtime = piCreationTime(entry);
@@ -18516,6 +18539,7 @@ function piPhysicalOffsets(offsets, peerOffsets, seenIds, peerSeen) {
   function save(file, stat, size, messageIds, prefixHash) {
     const entry = {
       size, mtimeMs: stat.mtimeMs, ino: stat.ino,
+      ...(stat.inoExact ? { inoExact: stat.inoExact } : {}),
       dev: stat.dev, birthtimeMs: stat.birthtimeMs, ctimeMs: stat.ctimeMs, prefixHash,
       sequence: ++sequence,
       messageIds,
@@ -18646,7 +18670,7 @@ async function scanPiSessionFile({
       return null;
     }
     try {
-      const stat = await handle.stat();
+      const stat = await piSessionStat(handle);
       if (!stat.isFile()) return null;
       const prefixHash = physicalOffsets ? await readPiSessionPrefixHash(handle, stat) : null;
       const previous = physicalOffsets?.get(filePath, stat, prefixHash);
@@ -18685,9 +18709,10 @@ async function scanPiSessionFile({
         }
       }
 
-      const opened = await handle.stat();
-      const current = await fs.stat(filePath);
+      const opened = await piSessionStat(handle);
+      const current = await piSessionStat(filePath);
       if (!current.isFile() || current.dev !== opened.dev || current.ino !== opened.ino ||
+          current.inoExact !== opened.inoExact ||
           (!current.ino && (current.ctimeMs !== opened.ctimeMs || current.size !== opened.size)) ||
           opened.size < stat.size || (opened.size === stat.size && opened.mtimeMs !== stat.mtimeMs)) {
         continue;
@@ -18751,10 +18776,11 @@ async function loadPiIdOrigins(state, key, roots, readEntry) {
       try {
         const flags = fssync.constants.O_RDONLY | fssync.constants.O_NONBLOCK | fssync.constants.O_NOFOLLOW;
         handle = await fs.open(file, flags);
-        const stat = await handle.stat();
+        const stat = await piSessionStat(handle);
         const birth = piCreationTime(stat);
         const savedBirth = piCreationTime(entry);
-        if (!stat.isFile() || stat.ino !== entry.ino || (entry.dev != null && entry.dev !== stat.dev) ||
+        if (!stat.isFile() || stat.ino !== entry.ino ||
+            (entry.inoExact && stat.inoExact !== entry.inoExact) || (entry.dev != null && entry.dev !== stat.dev) ||
             (birth !== null && savedBirth !== null && birth !== savedBirth) ||
             (entry.prefixHash && await readPiSessionPrefixHash(handle, stat) !== entry.prefixHash)) {
           root = null;
