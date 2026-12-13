@@ -48,14 +48,15 @@ describe("controlled glass choices", () => {
         ? <ControlledChoice component={OptimisticSwitch} focusRef={focusRef} checked onChange={vi.fn()} />
         : <button ref={focusRef} role="switch" aria-checked="true" />;
     }
-    const view = render(<LateSwitch glass={false} />);
+    const renderSwitch = glass => <LateSwitch glass={glass} />;
+    const view = render(renderSwitch(false));
     screen.getByRole("switch").focus();
-    view.rerender(<LateSwitch glass />);
+    view.rerender(renderSwitch(true));
     expect(screen.getByRole("switch")).toHaveFocus();
-    view.rerender(<LateSwitch glass={false} />);
+    view.rerender(renderSwitch(false));
     expect(screen.getByRole("switch")).toHaveFocus();
     screen.getByRole("switch").blur();
-    view.rerender(<LateSwitch glass />);
+    view.rerender(renderSwitch(true));
     expect(screen.getByRole("switch")).not.toHaveFocus();
   });
 
