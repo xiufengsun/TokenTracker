@@ -1,10 +1,10 @@
 # Privacy Policy
 
-_Last updated: 2026-12-12 · Applies to the `tokentracker-cli` npm package, the macOS app, the Windows app, the Linux app, and [www.tokentracker.cc](https://www.tokentracker.cc)._
+_Updated December 13, 2026 · Applies to the `tokentracker-cli` npm package, the macOS app, the Windows app, the Linux app, and [www.tokentracker.cc](https://www.tokentracker.cc)._
 
 TokenTracker reads the local logs that AI coding tools already write to your disk, and turns them into token counts and cost estimates. It is local-first: the dashboard, the parsers and the database all run on your machine.
 
-Cloud billing is being developed. The billing entries below describe the planned flow and do not mean paid checkout or Cloud history retention is already active in production. See the [Cloud guide](cloud-guide.md) for the proposed limits and transition rules.
+For the iPhone app and its Home Screen widgets, see the [iPhone privacy policy](https://www.tokentracker.cc/iphone-privacy.html) and [support and account deletion instructions](https://www.tokentracker.cc/iphone-support.html).
 
 This document lists **every** network request the software can make, what each one sends, and how to switch it off. If you find a request that is not listed here, that is a bug — please [open an issue](https://github.com/xiufengsun/TokenTracker/issues).
 
@@ -78,8 +78,8 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 |---|---|---|---|
 | **Devin quota read** | `server.codeium.com` (Devin's official `GetPlanStatus` RPC) | An empty JSON body, authenticated with the Devin CLI session token already stored on your machine. The token is never persisted or logged by TokenTracker. | Off by default — only while the Devin provider switch in Settings → Usage & Limits → Providers is on, and only on a locally authenticated request |
 | **Cloud sync / leaderboard** | `api.tokentracker.cc` or your configured instance | Usage buckets and separate private quota snapshots (see §4) | Cloud sync enabled on a signed-in, authorized device. Quota updates follow regular desktop reads. |
-| **Cloud billing (planned)** | TokenTracker backend | Signed-in account, plan, provider, order reference, and requests to read membership or payment history | Choosing trial, checkout, or account billing after launch |
-| **Payment checkout (planned)** | Waffo Pancake hosted checkout | Order and opaque account references, environment, plan and amount/currency to bind payment to membership. You enter your purchase email and payment/billing details in Waffo's interface. No usage buckets or AI provider credentials are sent | Explicitly choosing paid Cloud checkout after launch |
+| **Cloud billing** | TokenTracker backend | Signed-in account, plan, provider, order reference, and requests to read membership or payment history | Choosing trial, checkout, or account billing after launch |
+| **Payment checkout** | Waffo Pancake hosted checkout | Order and opaque account references, environment, plan and amount/currency to bind payment to membership. You enter your purchase email and payment/billing details in Waffo's interface. No usage buckets or AI provider credentials are sent | Explicitly choosing paid Cloud checkout after launch |
 | **Exchange rates** | `open.er-api.com` | Nothing but the request itself | Selecting a non-USD display currency |
 | **Desktop pet download** | `codex-pets.net` | The pet id you chose | Importing a pet from a link |
 | **IP check page** | `ip.net.coffee`, `claude.ai`, `1.1.1.1` | Your IP address is, by design, what these endpoints observe — that page exists to tell you how providers see your network | Opening the IP Check page |
@@ -96,7 +96,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 
 ## 4. Cloud account and leaderboard
 
-Signing in is **entirely optional**. TokenTracker is fully functional without an account; the leaderboard, cross-device aggregation, badges and public profiles are the only features that require one.
+Local tracking on a computer works without an account. The iPhone app requires an account to read synced information. One active computer can sync daily for free. Access to multiple computers depends on the account’s Cloud plan.
 
 **Sent when signed in:**
 
@@ -117,13 +117,13 @@ Personal Cloud keeps only the latest snapshot per device for your account. Quota
 
 **Public visibility:** your profile appears on the public leaderboard only while `Settings → Account → Public profile` is on. Turning it off removes you from the leaderboard and turns badges into a "private" placeholder.
 
-**Deleting cloud data:** contact us via [GitHub issues](https://github.com/xiufengsun/TokenTracker/issues) and we will remove the account and its usage rows. Deleting `~/.tokentracker/` removes the local copy immediately. Do not include receipts or other billing information in a public issue.
+To request account deletion on iPhone, open Settings, select your account and choose Delete account. For help contact [private support](mailto:rynnsun0509@gmail.com). Local computer data is managed separately.
 
-### 4.1 Cloud billing and retention (planned)
+### 4.1 Cloud billing and retention
 
-Billing will keep a minimal ledger linked to the TokenTracker account: plan/provider/environment, order and provider transaction/subscription references, amount/currency, payment and refund status, membership dates, linked original/retry order references, payment-conflict flags, and normalized event IDs/times used to prevent duplicate fulfillment. TokenTracker does not receive or store card numbers, security codes, payment passwords, or AI provider credentials. Contextual Cloud explanations reuse existing account responses. Their per-account/scenario dismissal dates implement a local seven-day cooldown and remain until browser storage is cleared or updated; this adds no analytics events or periodic network requests. Waffo processes checkout, payer, billing and fraud-prevention information under its [privacy policy](https://www.waffo.ai/privacy). Its consumer portal uses the email entered at purchase and requires separate sign-in; TokenTracker does not issue a portal login session. A verified callback and provider reconciliation update our ledger, not the checkout success page. Historical payment records retain their original provider and currency.
+Billing keeps a minimal ledger linked to the TokenTracker account: plan/provider/environment, order and provider transaction/subscription references, amount/currency, payment and refund status, membership dates, linked original/retry order references, payment-conflict flags, and normalized event IDs/times used to prevent duplicate fulfillment. TokenTracker does not receive or store card numbers, security codes, payment passwords, or AI provider credentials. Contextual Cloud explanations reuse existing account responses. Their per-account/scenario dismissal dates implement a local seven-day cooldown and remain until browser storage is cleared or updated; this adds no analytics events or periodic network requests. Waffo processes checkout, payer, billing and fraud-prevention information under its [privacy policy](https://www.waffo.ai/privacy). Its consumer portal uses the email entered at purchase and requires separate sign-in; TokenTracker does not issue a portal login session. A verified callback and provider reconciliation update our ledger, not the checkout success page. Historical payment records retain their original provider and currency.
 
-Planned personal Cloud access covers 90 days of hourly usage and 24 months of daily summaries. After a trial, transition or paid term expires, new personal Cloud uploads stop and existing history remains readable/exportable for 30 days. Compressed usage metrics can remain longer to preserve and correct public lifetime statistics. These limits do not imply deletion of the underlying metrics or local files. Final storage and deletion schedules will be disclosed before archival/deletion is activated.
+Personal Cloud access covers 90 days of hourly usage and 24 months of daily summaries. After a trial, transition or paid term expires, new personal Cloud uploads stop and existing history remains readable/exportable for 30 days. Compressed usage metrics can remain longer to preserve and correct public lifetime statistics. These limits do not imply deletion of the underlying metrics or local files. Final storage and deletion schedules will be disclosed before archival/deletion is activated.
 
 Usage deletion and billing-record retention are different requests. Any transaction records required for accounting, refunds or disputes will follow the applicable retention requirements disclosed at launch. Payment providers may retain records they are legally required to keep; deleting TokenTracker usage cannot promise deletion of those provider records. Deleting usage or signing out does not cancel a recurring Waffo subscription or any historical subscription with another provider. Cancel renewal separately through the billing flow. Final retention terms and a private billing support route must be available before paid checkout launches.
 
@@ -133,13 +133,13 @@ Usage deletion and billing-record retention are different requests. Any transact
 
 | Service | Role | Their policy |
 |---|---|---|
-| Cloudflare | Official Cloud API and storage for device quota snapshots | [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/) |
-| InsForge | Backend for accounts, cloud sync, leaderboard, heartbeat | [github.com/InsForge](https://github.com/InsForge) |
+| Cloudflare | Official Cloud API, accounts, usage, leaderboard and device quota snapshots | [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/) |
+| InsForge | Legacy account data, older clients and compatibility services during migration | [github.com/InsForge](https://github.com/InsForge) |
 | PostHog | Anonymous product analytics | [posthog.com/privacy](https://posthog.com/privacy) |
 | Vercel | Hosting for www.tokentracker.cc | [vercel.com/legal/privacy-policy](https://vercel.com/legal/privacy-policy) |
 | GitHub | Source hosting, releases, OAuth, star counts, upstream pricing data (`raw.githubusercontent.com`) | [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement) |
 | Google | OAuth sign-in, fonts on share cards | [policies.google.com/privacy](https://policies.google.com/privacy) |
-| Waffo Pancake (planned) | New Cloud checkout, recurring/fixed-term purchases, MoR, consumer bills, payment/refund callbacks | [Waffo Privacy Policy](https://www.waffo.ai/privacy) |
+| Waffo Pancake | New Cloud checkout, recurring/fixed-term purchases, MoR, consumer bills, payment/refund callbacks | [Waffo Privacy Policy](https://www.waffo.ai/privacy) |
 | Paddle (historical compatibility only) | Existing subscription, payment/refund records and notifications; no new purchase route | [Paddle Privacy Policy](https://www.paddle.com/legal/privacy) |
 | Direct WeChat Pay (historical compatibility only) | Existing Native payment/refund records and notifications | [WeChat Pay service agreement](https://posts.tenpay.com/posts/cbddf0af6088c4080432b952163ea238.html) |
 | Direct Alipay (historical compatibility only) | Existing web/WAP payment/refund records and notifications | [Alipay agreements and privacy policy](https://render.alipay.com/p/c/17qjvbnlkcw0) |
@@ -170,4 +170,4 @@ Material changes to this policy will be noted in the release notes and in the `L
 
 ## 9. Contact
 
-Questions, corrections, or deletion requests: [github.com/xiufengsun/TokenTracker/issues](https://github.com/xiufengsun/TokenTracker/issues)
+For corrections, deletion requests and privacy questions, [contact us privately](mailto:rynnsun0509@gmail.com). Do not post personal details in public issues.

@@ -116,8 +116,9 @@ export async function accountUsage(
   clock: Clock,
   accountOnly = false,
   withEvidence = true,
+  allowedDevices?: string[],
 ): Promise<UsageRow[]> {
-  if (to < from) return [];
+  if (to < from || allowedDevices?.length === 0) return [];
   const fromDay = shiftDay(from, -1);
   const untilDay = shiftDay(to, 2);
   const fromStamp = fromDay + "T00:00:00.000000Z",
@@ -137,15 +138,21 @@ export async function accountUsage(
           : "%Y-%m-%d";
   const fields = quantities.join(", ");
   const averages = quantities.map((c) => "SUM(" + c + ") AS " + c).join(", ");
+  // Cursor is deduplicated across the authorized uploaders only. TRAE CN
+  // session states have no device identity and cannot be assigned to a slot.
+  const sourceFilter = allowedDevices
+    ? "h.device_id IN selected AND h.source<>'trae-cn' AND (?5=0 OR h.source='cursor')"
+    : "h.source='cursor' OR (?5=0 AND h.source<>'trae-cn' AND h.device_id IN selected)";
   const query = `
-    WITH active AS (SELECT id FROM tokentracker_devices WHERE user_id=?1 AND revoked_at IS NULL),
-    selected AS (SELECT id FROM active WHERE id=?4 OR NOT EXISTS (SELECT 1 FROM active WHERE id=?4)),
+    WITH active AS (SELECT id FROM tokentracker_devices WHERE user_id=?1 AND revoked_at IS NULL
+      ${allowedDevices ? "AND id IN (SELECT value FROM json_each(?6))" : ""}),
+    selected AS (SELECT id FROM active WHERE id=?4 OR ${allowedDevices ? "?4 IS NULL" : "NOT EXISTS (SELECT 1 FROM active WHERE id=?4)"}),
     base AS NOT MATERIALIZED (
       SELECT h.*, CASE WHEN h.source='cursor' THEN '' ELSE COALESCE(dm.machine_cluster_id, h.device_id) END AS cluster
       FROM tokentracker_hourly h
       LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id
       WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3
-        AND (h.source='cursor' OR (?5=0 AND h.source<>'trae-cn' AND h.device_id IN selected))
+        AND (${sourceFilter})
     ), ${
       withEvidence
         ? rankedCostRows()
@@ -155,11 +162,11 @@ export async function accountUsage(
     },
     observed AS (
       SELECT hour_start,source,model,${fields}${withEvidence ? ",total_cost_usd,cost_coverage,cost_conflict" : ""} FROM picked
-      UNION ALL
+      ${allowedDevices ? "" : `UNION ALL
       SELECT bucket_start,source,model,total_tokens,input_tokens,output_tokens,cached_input_tokens,
              cache_creation_input_tokens,reasoning_output_tokens,1${withEvidence ? ",0,NULL,0" : ""}
       FROM tokentracker_account_session_states WHERE user_id=?1 AND source='trae-cn'
-        AND bucket_start>=?2 AND bucket_start<?3
+        AND bucket_start>=?2 AND bucket_start<?3`}
     ), located AS (
       SELECT *, datetime(hour_start, printf('%d minutes', ${offset.expression})) AS local_time,
         CASE WHEN (instr(lower(model),'deepseek-v4-flash')>0 OR instr(lower(model),'deepseek-v4-pro')>0)
@@ -179,6 +186,7 @@ export async function accountUsage(
         toStamp,
         deviceId,
         Number(accountOnly),
+        ...(allowedDevices ? [JSON.stringify(allowedDevices)] : []),
         ...offset.parameters,
         from,
         to,

@@ -17,6 +17,10 @@ export interface AuthEnv {
   GITHUB_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  APPLE_CLIENT_ID?: string;
+  APPLE_TEAM_ID?: string;
+  APPLE_KEY_ID?: string;
+  APPLE_PRIVATE_KEY?: string;
   AUTH_EMAIL_FROM?: string;
   /** Temporary bridge for sessions issued by the retired InsForge backend. */
   LEGACY_AUTH_ENABLED?: string;
@@ -213,13 +217,15 @@ export function cookie(req: Request, key: string) {
       ?.slice(key.length + 1) ?? ""
   );
 }
-export async function getAccountId(
+function bearerToken(req: Request) {
+  return req.headers.get("Authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
+}
+
+export async function verifiedSessionClaims(
   req: Request,
   env: AuthEnv,
-): Promise<string | null> {
-  const token = req.headers
-    .get("Authorization")
-    ?.match(/^Bearer ([^\s]+)$/i)?.[1];
+): Promise<{ sid: string; sub: string } | null> {
+  const token = bearerToken(req);
   if (!token) return null;
   let claims;
   if (env.AUTH_SECRET && env.AUTH_ORIGIN) {
@@ -236,16 +242,30 @@ export async function getAccountId(
       claims = null;
     }
   }
-  if (claims && typeof claims.sid === "string" && typeof claims.sub === "string") {
+  return claims && typeof claims.sid === "string" && typeof claims.sub === "string"
+    ? { sid: claims.sid, sub: claims.sub }
+    : null;
+}
+
+export async function getAccountId(
+  req: Request,
+  env: AuthEnv,
+): Promise<string | null> {
+  const claims = await verifiedSessionClaims(req, env);
+  if (claims) {
     return env.DB.prepare(
       "SELECT user_id FROM tt_auth_sessions WHERE id=? AND user_id=? AND expires_at>?",
     )
       .bind(claims.sid, claims.sub, seconds())
       .first<string>("user_id");
   }
+  const token = bearerToken(req);
+  if (!token) return null;
   const legacyId = await verifyLegacyAccessToken(token, env);
   if (!legacyId) return null;
-  return env.DB.prepare("SELECT id FROM tt_auth_accounts WHERE id=?")
+  return env.DB.prepare(
+    "SELECT id FROM tt_auth_accounts WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM tt_account_deletion_requests WHERE user_id=?1)",
+  )
     .bind(legacyId)
     .first<string>("id");
 }

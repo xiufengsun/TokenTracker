@@ -65,6 +65,7 @@ export default defineConfig(({ mode, isPreview }) => {
     throw new Error("Set TT_LEGACY_AUTH_EXPIRES_AT to a future Unix timestamp in seconds.");
   const qaProviders = new Set((process.env.TT_QA_OAUTH ?? "").split(",").filter(Boolean));
   const qaOrigin = process.env.TT_QA_AUTH_ORIGIN?.trim();
+  const appleClient = process.env.TT_APPLE_CLIENT_ID?.trim();
   if (!production && qaProviders.size > 0 && !qaOrigin)
     throw new Error("Set TT_QA_AUTH_ORIGIN to the QA OAuth origin.");
   if (production && !emailFrom)
@@ -110,6 +111,14 @@ export default defineConfig(({ mode, isPreview }) => {
         }),
         AUTH_SECRET: bindings.secret(),
         AUTH_MIGRATION_KEY: bindings.secret(),
+        ...(appleClient
+          ? {
+              APPLE_CLIENT_ID: bindings.text(appleClient),
+              APPLE_TEAM_ID: bindings.secret(),
+              APPLE_KEY_ID: bindings.secret(),
+              APPLE_PRIVATE_KEY: bindings.secret(),
+            }
+          : {}),
         ...(production || qaProviders.has("github")
           ? {
               GITHUB_CLIENT_ID: bindings.secret(),

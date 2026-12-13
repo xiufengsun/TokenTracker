@@ -56,25 +56,39 @@ assert.equal(visibility.anonymous,true);
 const refresh=process.env.TT_QA_REFRESH_SECRET;
 assert.ok(refresh);
 await call(route("leaderboard-refresh"),{secret:refresh,body:{period:"total",force_refresh:true}});
-const board=await call(route("leaderboard")+"?period=total&user_id="+user);
-assert.equal(board.me.display_name,"Anonymous");
-assert.equal(board.me.avatar_url,null);
-assert.equal(board.me.github_url,null);
-const profile=await call(route("leaderboard-profile")+"?period=total&user_id="+user);
-assert.equal(profile.user.display_name,"Anonymous");assert.equal(profile.user.github_url,null);
-assert.equal(profile.totals.total_tokens,board.me.total_tokens);
+const hidden=await call(route("leaderboard")+"?period=total&user_id="+user);
+assert.equal(hidden.me,null);
+assert.ok(!hidden.entries.some(row=>row.user_id===user||row.display_name==="QA private name"));
+await call(route("leaderboard-profile")+"?period=total&user_id="+user,{status:404});
+await call(route("profile-likes")+"?target_user_id="+user,{status:404});
+for(const slug of ["badge-svg","embed-svg"]) {
+ await call(route(slug)+"?period=total&user_id="+user,{form:"svg",status:403});
+}
 await call(route("leaderboard-profile")+"?view=badges&user_id="+user,{status:403});
 await call(route("user-badges-refresh"),{secret:refresh,body:{}});
 const owner=await call(route("leaderboard-profile")+"?view=badges&user_id="+user,{token});
 assert.ok(owner.badges.length>0 && owner.badges_include_unearned===true);
-for(const slug of ["badge-svg","embed-svg"]) {
- const s=await call(route(slug)+"?period=total&user_id="+user,{form:"svg"});assert.ok(s.includes("<svg"));
+try {
+  await call(route("public-visibility"),{token,body:{enabled:true,anonymous:false,display_name:"QA public name",show_github_url:false}});
+  const board=await call(route("leaderboard")+"?period=total&user_id="+user);
+  assert.equal(board.me.display_name,"QA public name");
+  const profile=await call(route("leaderboard-profile")+"?period=total&user_id="+user);
+  assert.equal(profile.user.display_name,"QA public name");assert.equal(profile.user.github_url,null);
+  assert.equal(profile.totals.total_tokens,board.me.total_tokens);
+  for(const slug of ["badge-svg","embed-svg"]) {
+   const s=await call(route(slug)+"?period=total&user_id="+user,{form:"svg"});assert.ok(s.includes("<svg"));
+  }
+  const anon=randomUUID();
+  const liked=await call(route("profile-likes"),{body:{target_user_id:user,anon_id:anon,action:"like"}});
+  assert.equal(liked.liked,true);
+  const unliked=await call(route("profile-likes"),{body:{target_user_id:user,anon_id:anon,action:"unlike"}});
+  assert.equal(unliked.liked,false);assert.equal(unliked.count,liked.count-1);
+} finally {
+  await call(route("public-visibility"),{token,body:{enabled:false,anonymous:true,github_url:null,show_github_url:false}});
 }
-const anon=randomUUID();
-const liked=await call(route("profile-likes"),{body:{target_user_id:user,anon_id:anon,action:"like"}});
-assert.equal(liked.liked,true);
-const unliked=await call(route("profile-likes"),{body:{target_user_id:user,anon_id:anon,action:"unlike"}});
-assert.equal(unliked.liked,false);assert.equal(unliked.count,liked.count-1);
+const withdrawn=await call(route("leaderboard")+"?period=total&user_id="+user);
+assert.equal(withdrawn.me,null);
+assert.ok(!withdrawn.entries.some(row=>row.user_id===user));
 await call(route("telemetry"),{body:{machine_hash:"ab".repeat(32),app_version:"1.5.26",platform:"darwin",shell:"macos"},status:204});
 console.log(JSON.stringify({checks:successes.length,uploaded_token_delta:n,anonymous_identity_hidden:true,owner_badges:owner.badges.length,
   public_endpoints:["leaderboard","leaderboard-profile","badge-svg","embed-svg","profile-likes","telemetry"],device_isolation:true}));

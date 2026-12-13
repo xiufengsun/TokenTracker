@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Privacy Policy | TokenTracker</title><link rel="stylesheet" href="/legal.css"></head><body><header><a href="/">TokenTracker</a></header><main><h1>Privacy Policy</h1>
-<p><em>Last updated: 2026-12-12 · Applies to the <code>tokentracker-cli</code> npm package, the macOS app, the Windows app, the Linux app, and <a href="https://www.tokentracker.cc">www.tokentracker.cc</a>.</em></p>
+<p><em>Updated December 13, 2026. This page covers the <code>tokentracker-cli</code> npm package, the desktop apps and <a href="https://www.tokentracker.cc">www.tokentracker.cc</a>.</em></p>
+<p id="iphone">For iPhone and its widgets, see the <a href="/iphone-privacy.html">iPhone privacy policy</a> and <a href="/iphone-support.html">support and account deletion instructions</a>.</p>
 <p>TokenTracker reads the local logs that AI coding tools already write to your disk, and turns them into token counts and cost estimates. It is local-first: the dashboard, the parsers and the database all run on your machine.</p>
 <p>This document lists <strong>every</strong> network request the software can make, what each one sends, and how to switch it off. If you find a request that is not listed here, that is a bug — please <a href="https://github.com/xiufengsun/TokenTracker/issues">open an issue</a>.</p>
 <hr />
@@ -191,7 +192,7 @@
 </ul>
 <hr />
 <h2>4. Cloud account and leaderboard</h2>
-<p>Signing in is <strong>entirely optional</strong>. TokenTracker is fully functional without an account; the leaderboard, cross-device aggregation, badges and public profiles are the only features that require one.</p>
+<p>Local tracking on a computer works without an account. The iPhone app requires an account to read synced information. One active computer can sync daily for free. Access to multiple computers depends on the account’s Cloud plan.</p>
 <p><strong>Sent when signed in:</strong></p>
 <ul>
 <li>Hourly usage buckets, each containing exactly: <code>hour_start</code>, <code>source</code>, <code>model</code>, <code>input_tokens</code>, <code>output_tokens</code>, <code>cached_input_tokens</code>, <code>cache_creation_input_tokens</code>, <code>reasoning_output_tokens</code>, <code>total_tokens</code>, <code>conversation_count</code></li>
@@ -208,7 +209,7 @@
 <li>Any provider credential</li>
 </ul>
 <p><strong>Public visibility:</strong> your profile appears on the public leaderboard only while <code>Settings → Account → Public profile</code> is on. Turning it off removes you from the leaderboard and turns badges into a "private" placeholder.</p>
-<p><strong>Deleting cloud data:</strong> contact us privately at <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a> and we will remove the account and its rows. Deleting <code>~/.tokentracker/</code> removes the local copy immediately.</p>
+<p>To request account deletion on iPhone, open Settings, select your account and choose Delete account. For help contact <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a>. Local computer data is managed separately.</p>
 <hr />
 <h2>5. Third parties</h2>
 <table>
@@ -222,12 +223,12 @@
 <tbody>
 <tr>
 <td>Cloudflare</td>
-<td>Official Cloud API and storage for device quota snapshots</td>
+<td>Official Cloud API, accounts, usage, leaderboard and device quota snapshots</td>
 <td><a href="https://www.cloudflare.com/privacypolicy/">Cloudflare Privacy Policy</a></td>
 </tr>
 <tr>
 <td>InsForge</td>
-<td>Backend for accounts, cloud sync, leaderboard, heartbeat</td>
+<td>Legacy account data, older clients and compatibility services during migration</td>
 <td><a href="https://github.com/InsForge">github.com/InsForge</a></td>
 </tr>
 <tr>
@@ -285,7 +286,7 @@
 <p>Material changes to this policy will be noted in the release notes and in the <code>Last updated</code> date above. The full history is in <a href="https://github.com/xiufengsun/TokenTracker/commits/main/dashboard/public/privacy.html">this file's Git log</a>.</p>
 <h2>9. Contact</h2>
 <p>Questions, corrections, or deletion requests: <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a>. Do not publish private account or payment information in GitHub issues.</p>
-<h2>Planned Cloud billing</h2>
+<h2>Cloud billing</h2>
 <p>Waffo Pancake operates hosted checkout and handles payment details under its own terms and privacy policy. TokenTracker receives the order/payment reference, billing email, purchased plan, amount/currency, payment status, subscription term and refund status necessary to deliver access and handle billing. Full payment card numbers and security codes are not stored by TokenTracker. Cloud sync covers the usage metrics and quota readings described in section 4.</p>
 <p>Cloud membership provides access to 90 days of hourly details and 24 months of daily summaries. After membership expires, personal history has a 30-day read/export window. These are access windows, not a promise to delete all stored usage on the expiry date. Aggregated community statistics and compressed usage metrics may be retained to preserve and correct lifetime statistics. Necessary billing records may be retained to meet legal/accounting obligations and resolve payment disputes. Contact the private support address for access, correction or deletion requests; legally required records may be retained. Local data is unaffected by Cloud expiry.</p>
-<p>TokenTracker is operated by Sun Xiufeng, an individual developer in China. Account and usage storage uses the existing InsForge backend, including infrastructure in the United States; other providers can process data in their operating regions. Contact <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a> for privacy and security requests. This billing supplement was updated on 10 October 2026.</p></main><footer><a href="/pricing.html">Cloud pricing</a><a href="/terms.html">Terms of Service</a><a href="/privacy.html">Privacy Policy</a><a href="mailto:rynnsun0509@gmail.com">Support: rynnsun0509@gmail.com</a></footer></body></html>
+<p>TokenTracker is operated by Sun Xiufeng, an individual developer in China. Our service providers may process account and usage information in their operating regions, including the United States. Contact <a href="mailto:rynnsun0509@gmail.com">rynnsun0509@gmail.com</a> for privacy and security requests.</p></main><footer><a href="/pricing.html">Cloud pricing</a><a href="/terms.html">Terms of Service</a><a href="/privacy.html">Privacy Policy</a><a href="mailto:rynnsun0509@gmail.com">Support: rynnsun0509@gmail.com</a></footer></body></html>

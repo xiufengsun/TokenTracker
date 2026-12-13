@@ -651,14 +651,14 @@ describe("Worker device flow and ingest", () => {
       }] });
     });
 
-    it("requires device credentials for writes, account access for reads and Cloud upload rights", async () => {
+    it("accepts authenticated daily free uploads but keeps unscoped reads and grace-period writes gated", async () => {
       const uid = "limits-auth", jwt = await start(uid);
       const { token } = await issue(jwt);
       const payload = data();
       expect((await post("device-limits", payload)).status).toBe(401);
       expect((await post("device-limits", payload, jwt)).status).toBe(401);
       expect((await get(token)).status).toBe(401);
-      expect((await post("device-limits", payload, token)).status).toBe(402);
+      expect((await post("device-limits", payload, token)).status).toBe(200);
       expect((await get(jwt)).status).toBe(402);
       await trial(uid);
       const blocked = { LEADERBOARD_BLOCKED_USER_IDS: "other, " + uid };

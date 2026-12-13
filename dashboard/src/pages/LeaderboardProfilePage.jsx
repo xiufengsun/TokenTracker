@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Trophy, Download } from "lucide-react";
 import { MetalFx } from "metal-fx";
 import { copy } from "../lib/copy";
@@ -44,7 +44,10 @@ export function LeaderboardProfilePage({ auth, signedIn, sessionSoftExpired, use
     return null;
   }, [auth, authTokenAllowed]);
 
-  const state = useLeaderboardProfileData({ userId, period: "total", accessToken });
+  const [params] = useSearchParams();
+  const requested = params.get("period");
+  const period = requested === "week" || requested === "month" ? requested : "total";
+  const state = useLeaderboardProfileData({ userId, period, accessToken });
 
   return (
     <div className="flex flex-col min-h-screen bg-oai-gray-50 dark:bg-oai-gray-950 text-oai-black dark:text-oai-white font-oai antialiased transition-colors duration-200">
@@ -66,7 +69,7 @@ export function LeaderboardProfilePage({ auth, signedIn, sessionSoftExpired, use
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2">
             <Link
-              to="/leaderboard"
+              to={period === "total" ? "/leaderboard" : `/leaderboard?period=${period}`}
               className="group no-underline inline-flex items-center gap-1.5 h-8 px-3 text-xs font-bold rounded-full border border-oai-gray-200 dark:border-white/10 bg-transparent text-oai-gray-700 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-white/5 hover:text-oai-black dark:hover:text-white transition-all duration-200 active:scale-95 shadow-sm"
             >
               <Trophy
