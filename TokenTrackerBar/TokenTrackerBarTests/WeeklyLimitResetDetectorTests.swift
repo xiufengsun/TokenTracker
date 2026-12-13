@@ -15,6 +15,26 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
         XCTAssertEqual(snap.lastResetAt["codex.primary"], 5000)
     }
 
+    func testSwitchingCodexAccountsOnlyResetsCodexBaselines() throws {
+        var baseline = detector.evaluate(readings: reading(90, resetAt: 5000), snapshot: .init(),
+                                         now: 1000, codexAccountKey: "a").snapshot
+        baseline.lastPercent["codex.secondary"] = 80
+        baseline.lastPercent["claude.5h"] = 60
+        let switched = detector.evaluate(readings: reading(4, resetAt: 9000), snapshot: baseline,
+                                         now: 2000, codexAccountKey: "b")
+        XCTAssertTrue(switched.events.isEmpty)
+        XCTAssertNil(switched.snapshot.lastPercent["codex.secondary"])
+        XCTAssertEqual(switched.snapshot.lastPercent["claude.5h"], 60)
+        let data = try JSONEncoder().encode(switched.snapshot)
+        let restored = try JSONDecoder().decode(WeeklyLimitResetDetector.Snapshot.self, from: data)
+        XCTAssertEqual(restored.codexAccountKey, "b")
+        let climbed = detector.evaluate(readings: reading(75, resetAt: 9000), snapshot: restored,
+                                        now: 3000, codexAccountKey: "b")
+        let reset = detector.evaluate(readings: reading(0, resetAt: 27000), snapshot: climbed.snapshot,
+                                      now: 9001, codexAccountKey: "b")
+        XCTAssertEqual(reset.events.map { $0.previousPercent }, [75])
+    }
+
     func testHighThenResetFires() {
         // High usage, then the window rolls over: reset_at jumps to a new period and usage empties.
         let (_, baseline) = detector.evaluate(readings: reading(90, resetAt: 5000), snapshot: .init(), now: 1000)
@@ -78,6 +98,24 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
         let (_, baseline) = detector.evaluate(readings: reading(80, resetAt: 5000), snapshot: .init(), now: 1000)
         let (events, _) = detector.evaluate(readings: reading(82, resetAt: 5300), snapshot: baseline, now: 1300)
         XCTAssertTrue(events.isEmpty, "advancing reset_at without a usage drop must not celebrate")
+    }
+
+    func testAntigravitySlidingDeadlineOnlyCelebratesAfterOriginalReset() {
+        let key = "antigravity.primary"
+        func poll(_ pct: Double, now: Double, reset: Double, snapshot: WeeklyLimitResetDetector.Snapshot)
+            -> (events: [LimitResetEvent], snapshot: WeeklyLimitResetDetector.Snapshot) {
+            detector.evaluate(readings: [("antigravity", key, "Claude 7d", pct, reset)],
+                              snapshot: snapshot, now: now)
+        }
+        let first = poll(40, now: 1000, reset: 5000, snapshot: .init())
+        let early = poll(10, now: 1120, reset: 5120, snapshot: first.snapshot)
+        XCTAssertTrue(early.events.isEmpty)
+        XCTAssertEqual(early.snapshot.lastPercent[key], 10)
+        let before = poll(45, now: 4999, reset: 8999, snapshot: early.snapshot)
+        XCTAssertTrue(before.events.isEmpty)
+        let due = poll(1, now: 5000, reset: 9000, snapshot: before.snapshot)
+        XCTAssertEqual(due.events.map { $0.previousPercent }, [45])
+        XCTAssertEqual(due.snapshot.lastResetAt[key], 9000)
     }
 
     func testCooldownSuppressesRepeat() {

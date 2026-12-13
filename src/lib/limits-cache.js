@@ -195,7 +195,8 @@ function createLimitsCache(options) {
     }
     if (resetAtMs !== null) return resetAtMs > nowMs;
     if (unknownResetTtlMs !== null) {
-      return Number.isFinite(cachedAtMs) && nowMs - cachedAtMs <= unknownResetTtlMs;
+      const observedAtMs = parseTimeMs(window.observed_at) ?? cachedAtMs;
+      return Number.isFinite(observedAtMs) && nowMs - observedAtMs <= unknownResetTtlMs;
     }
     return true;
   }

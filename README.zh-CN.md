@@ -2,11 +2,11 @@
 
 # Token Tracker
 
-[English](./README.md) · **简体中文** · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md)
+[English](./README.md) · **简体中文** · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md) · [Türkçe](./README.tr.md)
 
 ### 跨所有 CLI，看清你到底在 AI 上花了多少钱
 
-自动采集 **47 款 AI 编码工具** 的 token 用量，全程本地聚合，用一套漂亮的 Dashboard 看真实成本与趋势。不需要云账号、不需要 API Key、不需要任何配置 —— 一条命令搞定。
+自动采集 **48 款 AI 编码工具** 的 token 用量，全程本地聚合，用一套漂亮的 Dashboard 看真实成本与趋势。不需要云账号、不需要 API Key、不需要任何配置 —— 一条命令搞定。
 
 [![npm version](https://img.shields.io/npm/v/tokentracker-cli.svg?color=blue)](https://www.npmjs.com/package/tokentracker-cli)
 [![npm downloads](https://img.shields.io/npm/dm/tokentracker-cli.svg?color=brightgreen)](https://www.npmjs.com/package/tokentracker-cli)
@@ -90,13 +90,14 @@ brew install xiufengsun/tokentracker/tokentracker
 
 ## ✨ 特性
 
-- 🔌 **开箱即用支持 47 款 AI 工具** —— Claude Code、Codex CLI、AStudio、Cursor、Gemini CLI、Kiro、OpenCode、OpenSquilla、OpenClaw、Every Code、Hermes Agent、GitHub Copilot、Kimi Code、CodeBuddy、WorkBuddy、Grok Build、oh-my-pi、OmO、pi、Dots、Prime Agent、Craft Agents、Reasonix、Muse Code、Kilo CLI、Kilo Code、Roo Code、Antigravity、Zed Agent、Goose、Droid、Mimo Code、DuMate、ZCode、Qoder、AnythingLLM Desktop、Claude Science、DeepSeek Harness、TRAE Work CN、LM Studio、Unsloth Studio、Devin CLI、Cline、MiniMax Code、Command Code、TRAE
+- 🔌 **开箱即用支持 48 款 AI 工具** —— Claude Code、Codex CLI、AStudio、Cursor、Gemini CLI、Kiro、OpenCode、OpenSquilla、OpenClaw、Every Code、Hermes Agent、GitHub Copilot、Kimi Code、CodeBuddy、WorkBuddy、Grok Build、oh-my-pi、OmO、pi、Dots、Prime Agent、Craft Agents、Reasonix、Muse Code、Kilo CLI、Kilo Code、Roo Code、Antigravity、Zed Agent、Goose、Droid、Mimo Code、DuMate、ZCode、Qoder、AnythingLLM Desktop、Claude Science、DeepSeek Harness、TRAE Work CN、LM Studio、Unsloth Studio、Devin CLI、Cline、MiniMax Code、Command Code、DeepAI Code、TRAE
 - 🏠 **本地优先** —— 跑在本地。直接在本地机器解析日志，无需账号或 API Key。
 - 🚀 **零配置** —— 首次运行自动安装所有 hook。30 秒从零到 Dashboard
 - 📊 **漂亮的 Dashboard** —— 用量趋势、按模型的成本分解、GitHub 风格活跃度热力图、按项目归因
 - 🖥️ **原生桌面 App** —— macOS 菜单栏（含桌面小组件）与 Windows 系统托盘，各自内嵌服务 + 原生 WebView Dashboard
 - 🎨 **4 种桌面小组件** —— 用量 / 热力图 / 热门模型 / 使用限额 直接钉桌面
-- 📈 **实时限额追踪** —— Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / Antigravity / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 的配额窗口；本地 provider App 暂时退出时保留 last-good 缓存
+- 📈 **实时限额追踪** —— Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 的配额窗口；本地 provider App 暂时退出时保留 last-good 缓存
+- **自定义额度服务** —— 在本地看板的「设置 → 用量与限额 → 自定义额度服务」中连接支持按模型用量接口的网关。看板和 macOS 灵动岛显示日、周、月 Credit 进度，展开看板卡片可看最近 31 天的已计价用量或分摊估算。
 - 🟢 **服务状态页** —— 直接汇总 8 家 provider 官方状态页的实时运行与事故状态
 - 💰 **成本引擎** —— 内置 70+ 模型定价表，精确到 USD
 - 🌐 **可选排行榜** —— 与全球开发者对比；列可拖拽排序，聚焦你关心的 provider（需登录参与）
@@ -209,6 +210,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Cline**（CLI v3 / 桌面 App） | ✅ 自动 | 被动读取 `~/.cline/data/sessions/<id>/*.messages.json`。每轮的 `metrics` 是用量增量，其中 `inputTokens` 已包含 cache 读+写、`outputTokens` 已包含 reasoning——因此缓存前缀会被扣除、reasoning 不会重复计费；Cline 自己上报的 `cost` 优先采用。`cline-free/*` 与 `cline-pass/*` 网关模型计 $0。不读取 VS Code 扩展的 globalStorage 目录。路径覆盖：`TOKENTRACKER_CLINE_SESSIONS_DIR`、`TOKENTRACKER_CLINE_DATA_DIR`、`TOKENTRACKER_CLINE_HOME`、`CLINE_SESSION_DATA_DIR`、`CLINE_DATA_DIR` 或 `CLINE_DIR` |
 | **MiniMax Code** | ✅ 自动 | 被动读取（`~/.minimax/v2/sessions/YYYY/MM/DD/<session>/messages.jsonl`）。按 `message_id` 去重，按消息记录实际路由到的上游模型；`usage.cost` 恒为 0，不采用，按常规定价计算。可用 `TOKENTRACKER_MINIMAX_HOME` 覆盖目录 |
 | **Command Code** | ✅ 自动 | 被动会话读取器（`~/.commandcode/projects/<cwd-slug>/<session-id>.jsonl`，跳过 `*.checkpoints.jsonl` 快照与 `.prompts.` 辅助文件）。在本地扫描会话日志，提取选定的用量元数据，包括 token 计数与 CLI 的 `costUsd` 展示估算值；费用按 Token Tracker 的统一模型价目表估算。从包含缓存的 input 中同时扣除缓存读取和缓存写入，避免重复计数。Token Tracker 不保存或上传 prompt、回复或代码正文。可用 `TOKENTRACKER_COMMANDCODE_HOME` 覆盖目录 |
+| **DeepAI Code** | ✅ 自动 | 被动读取 DeepAI Code 内嵌的 pi 格式会话（`~/.deepai-code/userdata/deepai/pi/*/sessions/**/*.jsonl`）。沿用 pi 用量约定（缓存输入单独上报，`usage.reasoning` 为 `output` 子集且不重复计费），并使用独立的 `deepai` 游标命名空间（与 `pi` 的游标状态隔离）。DeepAI 按套餐计费且日志中的 `usage.cost.total` 恒为 0，因此忽略该费用字段并按统一模型价目表计算。仅读取 token 计数、模型 ID 与时间戳。可用 `TOKENTRACKER_DEEPAI_CODE_USERDATA` 或 `TOKENTRACKER_DEEPAI_CODE_AGENT_DIR` 覆盖路径 |
 | **Claude Science** | ✅ 自动 | 被动 SQLite 读取（`~/.claude-science/operon-cli.db`；只读取 `frames` 表的 token 计数，不读取 prompt、产物或研究内容）。没有原生 Windows 版——Windows 上该应用运行在 WSL 内，从 WSL 中读取。 |
 | **DeepSeek Harness** | ✅ 自动 | 被动读取会话日志（`~/.dsh/sessions/**/session.jsonl[.zstd]`；解析会话头部与 assistant 事件，支持多帧 zstd 解压） |
 | **TRAE（国际版）** | ✅ 自动 | 默认使用共享应用密钥读取 TRAE / TRAE SOLO 本地 SQLCipher 用量元数据；可通过 `TOKENTRACKER_TRAE_SQLCIPHER_KEY` 覆盖密钥。不调用厂商 API。[配置与限制](docs/trae.md)。 |
@@ -236,7 +238,7 @@ brew install xiufengsun/tokentracker/tokentracker
 
 | 功能维度 | **[TokenTracker](https://github.com/xiufengsun/TokenTracker)** | **[ccusage](https://github.com/ccusage/ccusage)** | **[Tokscale](https://github.com/junhoyeo/tokscale)** |
 |---|:---:|:---:|:---:|
-| **支持的 AI 工具数** | **47** | 多 Agent / 工具支持 | 多 Agent / 工具支持 |
+| **支持的 AI 工具数** | **48** | 多 Agent / 工具支持 | 多 Agent / 工具支持 |
 | **主要交互方式** | 原生桌面 App 与 Web Dashboard | 终端命令行（CLI） | 终端 TUI 与 CLI |
 | **本地优先分析** | ✅ | ✅ | ✅ |
 | **原生桌面 App** | ✅ macOS、Windows、Linux | ❌ | ❌ |
@@ -252,7 +254,7 @@ brew install xiufengsun/tokentracker/tokentracker
 
 ```mermaid
 flowchart LR
-    A["AI 编码工具<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi · CodeBuddy · WorkBuddy · Grok · Kilo · Roo · Zed · Goose<br/>Antigravity · oh-my-pi · pi · Craft · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · MiniMax Code · Cline · Command Code"]
+    A["AI 编码工具<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi · CodeBuddy · WorkBuddy · Grok · Kilo · Roo · Zed · Goose<br/>Antigravity · oh-my-pi · pi · Craft · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · MiniMax Code · Cline · Command Code · DeepAI Code"]
     A -->|hook 触发| B[Token Tracker]
     B -->|解析日志<br/>30 分钟 UTC 桶| C[(本地 SQLite)]
     C --> D[Web Dashboard]
@@ -303,7 +305,7 @@ TokenTracker 在本地处理你的用量数据。绝不收集或上传 prompt、
 | `TOKENTRACKER_GROK_HOME` | 覆盖 Grok Build 目录，供 Grok 集成和 Skills Manager 使用 | `~/.grok` |
 | `GROK_HOME` | 旧版 Grok Build 目录覆盖变量；未设置 `TOKENTRACKER_GROK_HOME` 时使用 | `~/.grok` |
 | `TOKENTRACKER_ANTIGRAVITY_HOME` | 强制指定 Antigravity Skills 目录（不设时自动检测 `~/.gemini/antigravity` 和 `~/.gemini/antigravity-ide`，同步会同时写入两者） | 自动 |
-| `TOKENTRACKER_T3_HOME` | 覆盖用于自动发现 Antigravity（`agy`）配置的 T3 Code 状态目录 | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | 覆盖用于自动发现 Antigravity（`agy`）配置的 T3 Code 状态目录。未设置时沿用 T3 Code 自己的 `T3CODE_HOME` | `~/.t3`，或 `$T3CODE_HOME` |
 
 ---
 
@@ -412,6 +414,29 @@ tokentracker uninstall
 
 </details>
 
+<details>
+<summary><b>公司 TLS 检查代理下，限额页显示 fetch failed</b></summary>
+
+<br/>
+
+macOS 应用的内置 Node 默认不使用钥匙串信任库。需要时，在 TokenTracker 菜单中开启 **使用系统证书**（默认关闭）。请退出并重新打开 TokenTracker 后生效。证书和主机名校验仍然开启。已信任的检查代理可以读取它拦截到的流量中的服务商凭据和响应。
+
+该菜单项不会改写独立 CLI，也不会改写系统安装的 `tokentracker` 回退启动。在 Node 22.19–22.x，或 Node 24.6 及以上（以及自行启动 CLI 时应用内置的 22.22.2）可用：
+
+```bash
+NODE_USE_SYSTEM_CA=1 tokentracker serve
+```
+
+在其他仍受支持的 Node 20+ 运行时（包括 Node 23 和 Node 24.0–24.5）上，改为指定已批准的 PEM 根证书：
+
+```bash
+NODE_EXTRA_CA_CERTS=/path/to/approved-root.pem tokentracker serve
+```
+
+如果外部服务器已经在运行，设置上述变量后需要重新启动它。不要关闭 TLS 校验（`NODE_TLS_REJECT_UNAUTHORIZED=0`）。
+
+</details>
+
 ### macOS App
 
 <details>
@@ -456,6 +481,21 @@ xattr -cr /Applications/TokenTracker.app
 - ❌ 不用：点 **不允许**，这两个 provider 会被静默跳过，其他一切正常
 
 授权一次即可记住。注意 ad-hoc 签名的版本每次升级后签名身份会变，所以每次升级都会重新弹一次。
+
+</details>
+
+<details>
+<summary><b>公司网络下限额页显示 fetch failed</b></summary>
+
+<br/>
+
+如果同一台 Mac 上 `curl` 正常，但应用限额页报 `fetch failed` 或 `SELF_SIGNED_CERT_IN_CHAIN`，通常是公司 TLS 检查的根证书已在钥匙串中受信任，而内置 Node 仍只用自带证书库。
+
+1. 打开 TokenTracker 菜单，开启 **使用系统证书**（默认关闭）。
+2. 阅读确认说明：证书和主机名校验仍然开启，但已信任的检查代理可以读取它拦截到的服务商凭据和响应。
+3. 确认后请退出并重新打开 TokenTracker。
+
+独立 CLI 的做法见本节的 [CLI](#cli)（`NODE_USE_SYSTEM_CA=1` 或 `NODE_EXTRA_CA_CERTS`）。
 
 </details>
 

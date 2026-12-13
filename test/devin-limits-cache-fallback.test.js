@@ -84,6 +84,8 @@ function devinFetchImpl(handler, { seen = null } = {}) {
 function baseOptions(home, overrides = {}) {
   return {
     home,
+    // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
+    globalBinDirs: [],
     env: { CLAUDE_CONFIG_DIR: path.join(home, "no-claude") },
     devinEnabled: true,
     fetchImpl: devinFetchImpl(() => jsonResponse(404, {})),

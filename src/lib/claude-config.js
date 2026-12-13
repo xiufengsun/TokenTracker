@@ -5,7 +5,18 @@ const { ensureDir, readJson, writeJson } = require("./fs");
 const { buildNotifyCommand, notifyIdentity } = require("./notify-command");
 
 const DEFAULT_EVENT = "SessionEnd";
-const CLAUDE_USAGE_EVENTS = ["SessionStart", "Stop", DEFAULT_EVENT];
+// UserPromptSubmit marks a turn as started so the desktop pet can animate while Claude works;
+// PreToolUse lets its bubble name the kind of tool in use (tool name only, never its input);
+// Notification (permission prompts) marks Claude as waiting on the user, PostToolUse clears it.
+const CLAUDE_USAGE_EVENTS = [
+  "SessionStart",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "Stop",
+  DEFAULT_EVENT,
+];
 
 async function upsertClaudeHook({ settingsPath, hookCommand, event = DEFAULT_EVENT }) {
   return upsertClaudeHooks({ settingsPath, hookCommand, events: [event] });
@@ -181,15 +192,20 @@ function hookShell(command) {
 function normalizeEntriesForCommand(entries, hookCommand, event) {
   const shell = hookShell(hookCommand);
   const repair = (hook) => {
-    const next = { ...hook, type: "command", command: hookCommand, ...shell };
-    if (shell.shell) delete next.args;
+    const next = { ...hook, type: "command", command: hookCommand };
+    if (shell.shell) {
+      next.shell = shell.shell;
+      delete next.args;
+    } else {
+      delete next.shell;
+    }
     return next;
   };
   let changed = false;
   const nextEntries = entries.map((entry) => {
     if (!entry || typeof entry !== "object") return entry;
     if (entry.command && commandsEqual(entry.command, hookCommand)) {
-      if (entry.type !== "command" || entry.command !== hookCommand || (shell.shell && (entry.shell !== shell.shell || Object.hasOwn(entry, "args")))) {
+      if (entry.type !== "command" || entry.command !== hookCommand || (shell.shell ? (entry.shell !== shell.shell || Object.hasOwn(entry, "args")) : Object.hasOwn(entry, "shell"))) {
         changed = true;
         return repair(entry);
       }
@@ -199,7 +215,7 @@ function normalizeEntriesForCommand(entries, hookCommand, event) {
     let hooksChanged = false;
     const nextHooks = entry.hooks.map((hook) => {
       if (hook && commandsEqual(hook.command, hookCommand)) {
-        if (hook.type !== "command" || hook.command !== hookCommand || (shell.shell && (hook.shell !== shell.shell || Object.hasOwn(hook, "args")))) {
+        if (hook.type !== "command" || hook.command !== hookCommand || (shell.shell ? (hook.shell !== shell.shell || Object.hasOwn(hook, "args")) : Object.hasOwn(hook, "shell"))) {
           hooksChanged = true;
           return repair(hook);
         }

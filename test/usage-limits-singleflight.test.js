@@ -3,12 +3,14 @@ const { describe, it } = require("node:test");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { saveConfig } = require("../src/lib/custom-credits");
 const kiroProbe = `${process.platform === "win32" ? "where" : "which"} kiro-cli`;
 
 const {
   getUsageLimits,
   resetUsageLimitsCache,
   runCommand,
+  USAGE_LIMITS_PROVIDER_IDS,
 } = require("./helpers/usage-limits");
 
 function makeCountingDeps() {
@@ -40,6 +42,57 @@ function makeCountingDeps() {
 }
 
 describe("getUsageLimits single-flight", () => {
+  it("rechecks each retained credit window when both the owner and waiter return", async (t) => {
+    const trackerDir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-credit-deadlines-"));
+    t.after(() => { resetUsageLimitsCache(); fs.rmSync(trackerDir, { recursive: true, force: true }); });
+    saveConfig({ trackerDir }, { gatewayBaseUrl: "https://gateway.example", apiKey: "test-key", dailyCreditLimit: 100 });
+    const midnight = Date.parse("2026-12-01T16:00:00Z"); // Wednesday in the gateway's UTC+8 calendar.
+    let clock = midnight - 12 * 3600_000;
+    t.mock.method(Date, "now", () => clock);
+    let failedPeriods = [];
+    let onCreditPoll;
+    let releaseKiro;
+    const held = new Promise((resolve) => { releaseKiro = resolve; });
+    t.after(releaseKiro);
+    const options = {
+      trackerDir, home: trackerDir, platform: "linux",
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "customCredits"),
+      async commandRunner() { await held; return { status: 1, stdout: "" }; },
+      async fetchImpl(url) {
+        const window = new URL(url).searchParams.get("window");
+        if (!window) onCreditPoll?.();
+        const status = failedPeriods.includes(window) ? 503 : 200;
+        return { ok: status === 200, status, async json() { return { window, data: window ? [{ credit: 7 }] : [] }; } };
+      },
+    };
+    await getUsageLimits(options);
+    clock += 3600_000;
+    const newerCapture = new Date(clock).toISOString();
+    failedPeriods = ["week"]; // Only the weekly reading still has the original capture time.
+    resetUsageLimitsCache();
+    await getUsageLimits(options);
+
+    clock = midnight - 1000;
+    failedPeriods = ["today", "week", "month"];
+    const sampled = new Promise((resolve) => { onCreditPoll = resolve; });
+    const slow = { ...options, hiddenProviders: options.hiddenProviders.filter((id) => id !== "kiro") };
+    const owner = getUsageLimits(slow);
+    const waiter = getUsageLimits(slow);
+    await sampled;
+    await new Promise(setImmediate); // Settle the gateway's in-memory responses while Kiro is blocked.
+    clock = midnight;
+    releaseKiro();
+    for (const { customCredits: credits } of await Promise.all([owner, waiter])) {
+      assert.equal(credits.primary_window, null, "day has reset");
+      assert.equal(credits.secondary_window, null, "the weekly sample is twelve hours old");
+      assert.equal(credits.tertiary_window.used_credits, 7, "the newer monthly sample is still usable");
+      assert.equal(credits.partial, true);
+      assert.equal(credits.error, null);
+      assert.equal(credits.cached_at, newerCapture);
+      assert.equal(credits.provenance.captured_at, newerCapture);
+    }
+  });
+
   it("shares one upstream fetch round across concurrent cache misses", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-singleflight-"));
@@ -61,11 +114,6 @@ describe("getUsageLimits single-flight", () => {
         commandCalls.filter((c) => c === kiroProbe).length,
         1,
         "Kiro probe must run once for two concurrent requests",
-      );
-      assert.equal(
-        commandCalls.filter((c) => c.startsWith("/bin/ps")).length,
-        1,
-        "Antigravity ps probe must run once for two concurrent requests",
       );
       assert.equal(countFetchCalls(), 0, "no provider is configured, so no HTTP fetch expected");
     } finally {

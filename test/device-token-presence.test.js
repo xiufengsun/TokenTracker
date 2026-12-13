@@ -148,3 +148,23 @@ test("doctor reports runtime.device_token ok when only cloud-device-token.json e
   assert.equal(tokenCheck.meta.source, "cloud-device-token");
   assert.ok(!out.includes("oauth-token"), "doctor must not leak the device token");
 });
+
+test("pre-migration cloud-device-token.json counts as set when TOKENTRACKER_SESSION_MIGRATION=1 (#1207)", async (t) => {
+  const { trackerDir } = await fixture(t);
+  createCloudDeviceTokenStore(path.join(trackerDir, "cloud-device-token.json")).set(binding, "oauth-token");
+
+  const presence = resolveDeviceTokenPresence({
+    trackerDir,
+    config: { baseUrl: DEFAULT_BASE_URL, machineId: binding.machineId },
+    env: { TOKENTRACKER_SESSION_MIGRATION: "1" },
+  });
+  assert.equal(presence.set, true);
+  assert.equal(presence.source, "cloud-device-token");
+
+  const unrelated = resolveDeviceTokenPresence({
+    trackerDir,
+    config: { baseUrl: "https://self-hosted.example", machineId: binding.machineId, anonKey: "anon_" + "a".repeat(40) },
+    env: { TOKENTRACKER_SESSION_MIGRATION: "1" },
+  });
+  assert.equal(unrelated.set, false);
+});

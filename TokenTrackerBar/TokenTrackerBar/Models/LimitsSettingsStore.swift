@@ -20,6 +20,14 @@ enum LimitDisplayMode: String, CaseIterable, Identifiable {
 
     /// Stable identifier used by the dashboard bridge payload.
     var bridgeKey: String { rawValue }
+
+    /// Mirror into the Foundation-only widget snapshot representation.
+    var widgetDisplayMode: WidgetLimitDisplayMode {
+        switch self {
+        case .used: return .used
+        case .remaining: return .remaining
+        }
+    }
 }
 
 struct LimitsPreferencesSnapshot: Equatable {
@@ -36,7 +44,7 @@ final class LimitsSettingsStore: ObservableObject {
     static let shared = LimitsSettingsStore(userDefaults: .standard)
 
     /// All known provider identifiers, in default display order.
-    static let allProviders: [String] = ["claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok", "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse"]
+    static let allProviders: [String] = ["claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok", "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse", "customCredits"]
 
     static let displayNames: [String: String] = [
         "claude": "Claude",
@@ -60,6 +68,7 @@ final class LimitsSettingsStore: ObservableObject {
         "workbuddyAi": "WorkBuddy AI",
         "deepseek": "DeepSeek",
         "muse": "Muse Code",
+        "customCredits": "Custom Credits",
     ]
 
     /// Providers whose visibility switch is also the consent to fetch them.

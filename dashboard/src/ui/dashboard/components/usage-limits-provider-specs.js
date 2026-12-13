@@ -136,12 +136,17 @@ export const PROVIDER_LIMIT_SPECS = {
     },
   },
   antigravity: {
+    // Unpinned desktop quota shows this window, not the first listed one, so
+    // listing 5h first does not swap the default away from the weekly cap.
+    defaultQuotaKey: "claude-weekly",
     windows(data) {
       return [
-        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window },
-        { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window },
-        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window },
-        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window },
+        // 5h above 7d within each model group, matching Claude/Codex. The
+        // slot mapping (3p-weekly → primary, …) is unchanged; only display order.
+        { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window, windowSecondsField: "limit_window_seconds" },
       ];
     },
   },
@@ -296,6 +301,20 @@ export const PROVIDER_LIMIT_SPECS = {
   workbuddyAi: {
     windows(data) {
       return PROVIDER_LIMIT_SPECS.workbuddy.windows(data);
+    },
+  },
+  customCredits: {
+    windows(data) {
+      const windows = [
+        ["daily", data.primary_window, "limits.label.devin_daily"],
+        ["weekly", data.secondary_window, "limits.label.devin_weekly"],
+        ["monthly", data.tertiary_window, "limits.label.opencode_go_monthly"],
+      ];
+      return windows.map(([key, window, labelKey]) => ({
+        key, window, labelKey,
+        ...(window?.derived_limit ? { label: copy("limits.customCredits.budget", { period: copy(labelKey) }) } : {}),
+        windowSecondsField: "limit_window_seconds", showCreditDetail: true, creditPrecision: 2,
+      }));
     },
   },
   // DeepSeek (platform.deepseek.com) is pay-as-you-go and publishes no quota

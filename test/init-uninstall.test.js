@@ -73,6 +73,14 @@ async function runGeneratedNotifyHandler({
   originalSource = "codex",
 }) {
   await fs.mkdir(trackerDir, { recursive: true });
+  // Pre-seed throttle far in the future so notify chaining tests skip detached
+  // sync/npx fallback (20s window). Original-notify chaining runs after the
+  // throttle check, so chaining assertions stay intact.
+  await fs.writeFile(
+    path.join(trackerDir, "sync.throttle"),
+    String(Date.now() + 60 * 60 * 1000),
+    "utf8",
+  );
   const notifyPath = path.join(trackerDir, "notify.cjs");
   await fs.writeFile(
     notifyPath,

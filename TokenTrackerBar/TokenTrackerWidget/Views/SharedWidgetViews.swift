@@ -248,9 +248,10 @@ struct HeatmapGridView: View {
 
 struct LimitBarRow: View {
     let limit: LimitProvider
+    var displayMode: WidgetLimitDisplayMode = .used
 
     var body: some View {
-        let f = max(0, min(1, limit.fraction))
+        let presentation = limit.presentation(for: displayMode)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 Circle()
@@ -261,7 +262,7 @@ struct LimitBarRow: View {
                     .foregroundColor(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(WidgetFormat.percent(f * 100, decimals: 0))
+                Text(presentation.percentText)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundColor(.secondary)
                     .monospacedDigit()
@@ -271,8 +272,8 @@ struct LimitBarRow: View {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(WidgetTheme.limitTrack)
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(WidgetTheme.limitBarColor(f))
-                        .frame(width: geo.size.width * f)
+                        .fill(WidgetTheme.limitBarColor(presentation.usedFraction))
+                        .frame(width: geo.size.width * presentation.displayFraction)
                 }
             }
             .frame(height: 4)

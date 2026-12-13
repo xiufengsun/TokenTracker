@@ -48,10 +48,10 @@ test("native macOS strings are wired through the Swift localization helpers", ()
   // Strings.swift goes through the t(en, zhCN, zhTW, ja, ko) helper bound to
   // NativeLocalization.currentResolvedLocale.
   assert.ok(strings.includes("NativeLocalization.currentResolvedLocale"));
-  assert.ok(strings.includes('t("Server Unavailable", "服务器不可用", "伺服器不可用", "サーバーを利用できません", "서버를 사용할 수 없음")'));
-  assert.ok(strings.includes('t("Sync Now", "立即同步", "立即同步", "今すぐ同期", "지금 동기화")'));
-  assert.ok(strings.includes('t("Today", "今日", "今日", "今日", "오늘")'));
-  assert.ok(strings.includes('t("Settings", "设置", "設定", "設定", "설정")'));
+  assert.ok(strings.includes('t("Server Unavailable", "服务器不可用", "伺服器不可用", "サーバーを利用できません", "서버를 사용할 수 없음", "Serveur indisponible")'));
+  assert.ok(strings.includes('t("Sync Now", "立即同步", "立即同步", "今すぐ同期", "지금 동기화", "Synchroniser maintenant")'));
+  assert.ok(strings.includes('t("Today", "今日", "今日", "今日", "오늘", "Aujourd\'hui")'));
+  assert.ok(strings.includes('t("Settings", "设置", "設定", "設定", "설정", "Réglages")'));
   // Menu-bar inline labels stay English on purpose — they sit next to the token
   // count so they should never swap with system language.
   assert.ok(strings.includes('static var menuTokenLabel: String { "Tokens" }'));
@@ -59,8 +59,8 @@ test("native macOS strings are wired through the Swift localization helpers", ()
 
   // WidgetStrings mirrors the same helper for the WidgetKit target.
   assert.ok(widgetStrings.includes("NativeLocalization.currentResolvedLocale"));
-  assert.ok(widgetStrings.includes('t("Usage", "使用情况", "使用情況", "使用状況", "사용량")'));
-  assert.ok(widgetStrings.includes('t("Activity Heatmap", "活跃热力图", "活躍熱力圖", "アクティビティヒートマップ", "활동 히트맵")'));
+  assert.ok(widgetStrings.includes('t("Usage", "使用情况", "使用情況", "使用状況", "사용량", "Utilisation")'));
+  assert.ok(widgetStrings.includes('t("Activity Heatmap", "活跃热力图", "活躍熱力圖", "アクティビティヒートマップ", "활동 히트맵", "Carte d\'activité")'));
 
   // DateHelpers / UsageLimitsView / TopModelsView must not re-implement the
   // en/zh branch inline — they must route through Strings.* so the copy table
@@ -263,5 +263,34 @@ test("token number display setting is localized in every translated locale", () 
       assert.equal(typeof core[key], "string", `${locale} missing ${key}`);
       assert.ok(core[key].trim().length > 0, `${locale} has empty ${key}`);
     }
+  }
+});
+
+test("Antigravity per-family 5h and 7d widget labels are wired and localized", () => {
+  const model = read("TokenTrackerBar/TokenTrackerBar/Models/UsageLimits.swift");
+  const widgetSnapshotWriter = read("TokenTrackerBar/TokenTrackerBar/Services/WidgetSnapshotWriter.swift");
+  const widgetStrings = read("TokenTrackerBar/TokenTrackerWidget/Views/WidgetStrings.swift");
+
+  assert.ok(widgetSnapshotWriter.includes("limits.antigravity.widgetLimitProviders(parseReset: parseISO)"));
+  for (const label of [
+    "Antigravity · Claude 5h",
+    "Antigravity · Claude 7d",
+    "Antigravity · Gemini 5h",
+    "Antigravity · Gemini 7d",
+  ]) {
+    assert.ok(model.includes(`"${label}"`), `UsageLimits.swift missing ${label}`);
+  }
+  for (const localized of [
+    String.raw`\(source) · Claude 5小时`,
+    String.raw`\(source) · Claude 7天`,
+    String.raw`\(source) · Gemini 5小时`,
+    String.raw`\(source) · Gemini 7天`,
+    String.raw`\(source) · Gemini 5小時`,
+    String.raw`\(source) · Gemini 5時間`,
+    String.raw`\(source) · Gemini 7日`,
+    String.raw`\(source) · Gemini 5시간`,
+    String.raw`\(source) · Gemini 7일`,
+  ]) {
+    assert.ok(widgetStrings.includes(localized), `WidgetStrings.swift missing ${localized}`);
   }
 });

@@ -569,6 +569,15 @@ export function CloudMembershipAccount({ account, auth, loading, error, refresh,
   const hasTools = (waffoPortal && !activeSubscription) || membership?.can_read_cloud ||
     (!selfHosted && account?.gift_redemption_available === true);
 
+  if (auth?.loading && !auth.signedIn) {
+    return (
+      <SectionCard title={heading || (showTitle ? copy("cloud.membership.title") : copy("settings.section.cloud"))}>
+        <p role="status" className="py-3 text-sm text-oai-gray-500">
+          {copy(auth.reconnecting ? "auth.reconnect.pending" : "auth.callback.processing")}
+        </p>
+      </SectionCard>
+    );
+  }
   if (!auth?.signedIn) {
     return (
       <div className="space-y-4">
