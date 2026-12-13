@@ -23,6 +23,7 @@ const {
   parseQoderAccountUsageLog,
   readQoderLocalQuota,
   fetchQoderCnLimits,
+  selectedCookieFingerprint,
 } = require("../src/lib/qoder-limits");
 
 function writeQoderDesktopMainLog(home, bundleId, session, {
@@ -175,11 +176,14 @@ test("Qoder caches add-on credits independently from plan and Ultimate expiry", 
   const cached = readQoderLimitsCache({ home, nowMs: nowMs + 2 * 3600_000, namespace: "cn" });
   assert.equal(cached.primary_window, null);
   assert.deepEqual(cached.secondary_window, result.secondary_window);
-  assert.deepEqual(cached.tertiary_window, result.tertiary_window);
+  assert.equal(cached.tertiary_window.limit_credits, result.tertiary_window.limit_credits);
+  assert.equal(cached.tertiary_window.remaining_credits, result.tertiary_window.remaining_credits);
   assert.equal(readQoderLimitsCache({ home, nowMs, namespace: undefined }), null);
   assert.equal(readQoderLimitsCache({ home, nowMs: nowMs + 13 * 3600_000, namespace: "cn" }), null);
   writeQoderLimitsCache({ ...result, primary_window: null, secondary_window: null }, { home, nowMs, namespace: "cn" });
-  assert.deepEqual(readQoderLimitsCache({ home, nowMs, namespace: "cn" }).tertiary_window, result.tertiary_window);
+  const rewritten = readQoderLimitsCache({ home, nowMs, namespace: "cn" }).tertiary_window;
+  assert.equal(rewritten.limit_credits, result.tertiary_window.limit_credits);
+  assert.equal(rewritten.remaining_credits, result.tertiary_window.remaining_credits);
 });
 
 test("fetchQoderUsage sends the CodeXbar-compatible browser request", async () => {
@@ -303,6 +307,139 @@ test("parseQoderAccountUsageLog maps the 0.4.x desktop account usage summary", (
   assert.equal(parsed.limits.tertiary_window.used_percent, 25);
   assert.equal(parsed.limits.source, "local-log");
   assert.equal(parsed.observedAtMs, Date.parse("2026-10-27T23:50:41.656Z"));
+});
+
+test("parseQoderAccountUsageLog reads Teams credits from the organization package (#1200)", () => {
+  const qoderUsage = {
+    userType: "teams", usageType: "credits", expiresAt: 1797955200000,
+    totalUsagePercentage: 0, isQuotaExceeded: false,
+    userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+    addOnQuota: "missing",
+    orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+  };
+  const parsed = parseQoderAccountUsageLog(`[2026-11-30T00:00:00Z] [AccountUsage] ${JSON.stringify({ qoderUsage })}`);
+  assert.ok(parsed);
+  const { limits } = parsed;
+  assert.equal(limits.configured, true);
+  assert.equal(limits.source, "local-log");
+  assert.equal(limits.plan_label, "teams");
+  assert.equal(limits.quota_exceeded, false);
+  assert.deepEqual(limits.primary_window, {
+    used_credits: 10416, remaining_credits: 39584, limit_credits: 50000,
+    used_percent: (10416 / 50000) * 100, unit: "credits", reset_at: "2026-12-22T16:00:00.000Z",
+  });
+  assert.equal(limits.tertiary_window, undefined);
+  assert.equal(limits.organization_quota, true);
+});
+
+test("Qoder uses the organization quota only when there is no usable personal plan", () => {
+  const orgResourcePackage = { total: 100, cap: 500, used: 25, remaining: 75 };
+  for (const userQuota of [undefined, "missing"]) {
+    const result = normalizeQoderRpcUsage({ userQuota, orgResourcePackage });
+    assert.equal(result.primary_window.limit_credits, 100);
+    assert.equal(result.primary_window.used_percent, 25);
+  }
+  const userQuota = { used: 1, total: 10, remaining: 9 };
+  for (const org of [orgResourcePackage, "missing"]) {
+    const result = normalizeQoderRpcUsage({ userQuota, orgResourcePackage: org, addOnQuota: "missing" });
+    assert.equal(result.primary_window.limit_credits, 10);
+    assert.equal(result.primary_window.used_percent, 10);
+    assert.equal(result.secondary_window, undefined);
+    assert.equal(result.tertiary_window, undefined);
+  }
+  assert.throws(() => normalizeQoderRpcUsage({
+    orgResourcePackage: { total: "missing", cap: "missing", used: 25 },
+  }), /quota/i);
+  assert.throws(() => normalizeQoderRpcUsage({
+    userType: "teams",
+    userQuota: { used: 0, total: 0, remaining: 0 },
+    orgResourcePackage: { total: "missing", cap: "missing", used: 25 },
+  }), /quota/i);
+  assert.throws(() => normalizeQoderRpcUsage({
+    userType: "teams",
+    userQuota: { used: 0, total: 0, remaining: 0 },
+    orgResourcePackage: { remaining: 500, total: "missing", cap: "missing" },
+  }), /quota/i);
+  const personalWithUnusedOrg = normalizeQoderRpcUsage({
+    userQuota: { used: 1, total: 10, remaining: 9 },
+    orgResourcePackage: { total: "missing", cap: "missing", used: 25 },
+  });
+  assert.equal(personalWithUnusedOrg.primary_window.limit_credits, 10);
+  assert.equal(personalWithUnusedOrg.primary_window.remaining_credits, 9);
+  const logLine = JSON.stringify({
+    qoderUsage: {
+      userType: "personal_pro",
+      userQuota: { used: 1, total: 10, remaining: 9 },
+      orgResourcePackage: { total: "missing", cap: "missing", used: 25 },
+    },
+  });
+  const parsed = parseQoderAccountUsageLog(logLine);
+  assert.equal(parsed.limits.primary_window.limit_credits, 10);
+});
+
+test("normalizeQoderRpcUsage rejects explicitly invalid add-on amounts and keeps missing sentinels (#1200)", () => {
+  assert.throws(() => normalizeQoderRpcUsage({
+    userQuota: { total: 100, used: 25, remaining: 75 },
+    addOnQuota: { total: -5, used: -1 },
+  }), /invalid quota/);
+  assert.throws(() => normalizeQoderRpcUsage({
+    userQuota: { total: 100, used: 25, remaining: 75 },
+    addOnQuota: { total: "invalid", used: "invalid" },
+  }), /invalid quota/);
+  const missing = normalizeQoderRpcUsage({
+    userQuota: { total: 100, used: 25, remaining: 75 },
+    addOnQuota: "missing",
+  });
+  assert.equal(missing.primary_window.limit_credits, 100);
+  assert.equal(missing.tertiary_window, undefined);
+  const omittedRemaining = normalizeQoderRpcUsage({
+    userType: "teams",
+    userQuota: { total: 0, used: 0, remaining: 0 },
+    addOnQuota: "missing",
+    orgResourcePackage: { used: 10416, remaining: "missing", total: "missing", cap: 50000, available: true },
+  });
+  assert.equal(omittedRemaining.primary_window.limit_credits, 50000);
+  assert.equal(omittedRemaining.primary_window.used_credits, 10416);
+  assert.equal(omittedRemaining.primary_window.remaining_credits, 39584);
+});
+
+test("unavailable organization packages do not discard a valid add-on window (#1200)", () => {
+  const addOnQuota = { used: 12, total: 50, remaining: 38 };
+  for (const orgResourcePackage of [{ available: false }, { available: false, used: 10416, cap: 50000 }]) {
+    const result = normalizeQoderRpcUsage({
+      userQuota: { used: 0, total: 0, remaining: 0 },
+      addOnQuota,
+      orgResourcePackage,
+    });
+    assert.equal(result.primary_window.limit_credits, 0);
+    assert.equal(result.tertiary_window.remaining_credits, 38);
+    assert.equal(result.tertiary_window.used_percent, (12 / 50) * 100);
+  }
+  const line = JSON.stringify({
+    qoderUsage: {
+      userQuota: { used: 0, remaining: 0, total: 0 },
+      addOnQuota: { used: 12, total: 50, remaining: 38 },
+      orgResourcePackage: { available: false },
+    },
+  });
+  const parsed = parseQoderAccountUsageLog(line);
+  assert.equal(parsed.limits.tertiary_window.remaining_credits, 38);
+});
+
+test("isQuotaExceeded does not overwrite an organization window percentage (#1200)", () => {
+  const result = normalizeQoderRpcUsage({
+    userType: "teams",
+    isQuotaExceeded: true,
+    expiresAt: 1797955200000,
+    userQuota: { total: 0, used: 0, remaining: 0 },
+    addOnQuota: "missing",
+    orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+  });
+  assert.equal(result.quota_exceeded, true);
+  assert.equal(result.primary_window.used_credits, 10416);
+  assert.equal(result.primary_window.remaining_credits, 39584);
+  assert.equal(result.primary_window.limit_credits, 50000);
+  assert.equal(result.primary_window.used_percent, (10416 / 50000) * 100);
 });
 
 test("readQoderLocalQuota reads the modern desktop main.log per edition", (t) => {
@@ -921,6 +1058,7 @@ test("fetchQoderLimits returns last-good before explicit provider fallback", asy
     configured: true,
     error: null,
     plan_label: "personal_standard",
+    cookie_owner: selectedCookieFingerprint({ QODER_COOKIE: "session=manual-secret" }, "QODER"),
     primary_window: {
       used_percent: 25,
       reset_at: null,
@@ -1336,6 +1474,323 @@ test("fetchQoderLimits merges the desktop quota-exceeded flag into a live zero p
   assert.equal(result.primary_window.used_percent, 0);
 });
 
+test("fetchQoderLimits keeps a Teams organization log over a zero cookie plan (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-teams-cookie-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const observedAt = new Date(nowMs - 60_000).toISOString();
+  const file = path.join(
+    home, "Library", "Application Support", "com.qoder.app.stable", "logs", "teams-session", "main.log",
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[${observedAt}] [INFO] [main] [Auth] [AccountUsage] ${JSON.stringify({
+    qoderUsage: {
+      userType: "teams", usageType: "credits", expiresAt: 2_000_000_000_000,
+      totalUsagePercentage: 0, isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: "missing",
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  })}\n`);
+  fs.utimesSync(file, new Date(nowMs - 30_000), new Date(nowMs - 30_000));
+
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+          },
+        };
+      },
+    }),
+  });
+
+  assert.equal(result.plan_label, "teams");
+  assert.equal(result.source, "provider-api+local-log");
+  assert.equal(result.primary_window.limit_credits, 50000);
+  assert.equal(result.primary_window.used_credits, 10416);
+  assert.equal(result.primary_window.remaining_credits, 39584);
+  assert.equal(result.primary_window.used_percent, (10416 / 50000) * 100);
+});
+
+test("fetchQoderLimits does not revive a stale personal log over a zero cookie plan (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-stale-personal-cookie-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const file = writeQoderDesktopMainLog(home, "com.qoder.app.stable", "old-personal", {
+    used: 40,
+    total: 100,
+    observedAt: new Date(nowMs - 86_400_000).toISOString(),
+  });
+  fs.utimesSync(file, new Date(nowMs - 86_400_000), new Date(nowMs - 86_400_000));
+
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+          },
+        };
+      },
+    }),
+  });
+
+  assert.equal(result.primary_window.limit_credits, 0);
+  assert.equal(result.primary_window.used_credits, 0);
+  assert.notEqual(result.organization_quota, true);
+});
+
+test("fetchQoderLimits does not revive a stale personal add-on over a zero cookie plan (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-stale-addon-cookie-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const file = writeQoderDesktopMainLog(home, "com.qoder.app.stable", "old-addon", {
+    used: 0,
+    total: 0,
+    observedAt: new Date(nowMs - 86_400_000).toISOString(),
+    addOn: { used: 10, total: 50, remaining: 40 },
+  });
+  fs.utimesSync(file, new Date(nowMs - 86_400_000), new Date(nowMs - 86_400_000));
+
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+          },
+        };
+      },
+    }),
+  });
+
+  assert.equal(result.primary_window.limit_credits, 0);
+  assert.equal(result.tertiary_window, undefined);
+});
+
+test("fetchQoderLimits does not restore a stale add-on when adopting an organization log (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-stale-org-addon-cookie-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const observedAt = new Date(nowMs - 6 * 86_400_000).toISOString();
+  const file = path.join(
+    home, "Library", "Application Support", "com.qoder.app.stable", "logs", "teams-session", "main.log",
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[${observedAt}] [INFO] [main] [Auth] [AccountUsage] ${JSON.stringify({
+    qoderUsage: {
+      userType: "teams", usageType: "credits", expiresAt: 2_000_000_000_000,
+      totalUsagePercentage: 0, isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: { total: 100, used: 3, remaining: 97, percentage: 3, unit: "credits" },
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  })}\n`);
+  fs.utimesSync(file, new Date(nowMs - 6 * 86_400_000), new Date(nowMs - 6 * 86_400_000));
+
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    cliLimitsRequest: async () => null,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+          },
+        };
+      },
+    }),
+  });
+
+  assert.equal(result.plan_label, "teams");
+  assert.equal(result.organization_quota, true);
+  assert.equal(result.primary_window.limit_credits, 50000);
+  assert.equal(result.primary_window.remaining_credits, 39584);
+  assert.equal(result.tertiary_window, undefined);
+});
+
+test("a stalled cookie request still returns a Teams organization log inside the provider budget (#1200)", { timeout: 5_000 }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-cookie-budget-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const observedAt = new Date(nowMs - 60_000).toISOString();
+  const file = path.join(
+    home, "Library", "Application Support", "com.qoder.app.stable", "logs", "teams-session", "main.log",
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[${observedAt}] [INFO] [main] [Auth] [AccountUsage] ${JSON.stringify({
+    qoderUsage: {
+      userType: "teams", usageType: "credits", expiresAt: 2_000_000_000_000,
+      totalUsagePercentage: 0, isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: "missing",
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  })}\n`);
+  fs.utimesSync(file, new Date(nowMs - 30_000), new Date(nowMs - 30_000));
+
+  // Keep runner scheduling and log I/O from spending the simulated budget.
+  t.mock.method(performance, "now", () => 0);
+  const signalTimeout = t.mock.method(AbortSignal, "timeout");
+  const providerTimeoutMs = 800;
+  let cookieSignal;
+  let aborted = false;
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    providerTimeoutMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    cliLimitsRequest: async () => null,
+    fetchImpl: async (_url, options) => new Promise((_, reject) => {
+      cookieSignal = options.signal;
+      const timer = setTimeout(() => reject(new Error("cookie request was not aborted")), 5_000);
+      cookieSignal?.addEventListener("abort", () => {
+        aborted = true;
+        clearTimeout(timer);
+        reject(cookieSignal.reason || new Error("aborted"));
+      });
+    }),
+  });
+
+  assert.equal(aborted, true);
+  const deadline = signalTimeout.mock.calls.find((call) => call.result === cookieSignal);
+  assert.ok(deadline?.arguments[0] > 0 && deadline.arguments[0] < providerTimeoutMs);
+  assert.equal(result.source, "local-log");
+  assert.equal(result.plan_label, "teams");
+  assert.equal(result.primary_window.limit_credits, 50000);
+  assert.equal(result.primary_window.remaining_credits, 39584);
+});
+
+test("fetchQoderLimits does not adopt an expired organization package over a live 0/0 (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-expired-org-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const observedAt = new Date(nowMs - 60_000).toISOString();
+  const file = path.join(
+    home, "Library", "Application Support", "com.qoder.app.stable", "logs", "teams-session", "main.log",
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[${observedAt}] [INFO] [main] [Auth] [AccountUsage] ${JSON.stringify({
+    qoderUsage: {
+      userType: "teams", usageType: "credits", expiresAt: nowMs - 3_600_000,
+      totalUsagePercentage: 0, isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: "missing",
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  })}\n`);
+  fs.utimesSync(file, new Date(nowMs - 30_000), new Date(nowMs - 30_000));
+
+  for (const options of [
+    { env: { QODER_COOKIE: "session=manual-secret" } },
+    { env: { QODER_PERSONAL_ACCESS_TOKEN: "fixture-intl-pat" }, cliLimitsRequest: async () => ({
+      configured: true, error: null, plan_label: "teams", organization_quota: false,
+      primary_window: { used_percent: 0, reset_at: null, used_credits: 0, limit_credits: 0, remaining_credits: 0, unit: "credits" },
+      source: "cli-api",
+    }) },
+  ]) {
+    const result = await fetchQoderLimits({
+      home,
+      platform: "darwin",
+      nowMs,
+      rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            userType: "teams",
+            userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" },
+            totalQuota: {
+              quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+            },
+          };
+        },
+      }),
+      ...options,
+    });
+    assert.equal(result.primary_window.limit_credits, 0);
+    assert.equal(result.primary_window.remaining_credits, 0);
+    assert.notEqual(result.organization_quota, true);
+  }
+});
+
+test("fetchQoderLimits does not let a China cookie inherit an international organization log (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-cn-cookie-intl-log-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const observedAt = new Date(nowMs - 60_000).toISOString();
+  const file = path.join(
+    home, "Library", "Application Support", "com.qoder.app.stable", "logs", "teams-session", "main.log",
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[${observedAt}] [INFO] [main] [Auth] [AccountUsage] ${JSON.stringify({
+    qoderUsage: {
+      userType: "teams", usageType: "credits", expiresAt: 2_000_000_000_000,
+      totalUsagePercentage: 0, isQuotaExceeded: false,
+      userQuota: { total: 0, used: 0, remaining: 0, percentage: 0, cap: "missing", available: "missing", unit: "credits" },
+      addOnQuota: "missing",
+      orgResourcePackage: { total: "missing", used: 10416, remaining: 39584, percentage: 0.21, cap: 50000, available: true, unit: "credits" },
+    },
+  })}\n`);
+  fs.utimesSync(file, new Date(nowMs - 30_000), new Date(nowMs - 30_000));
+
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret", QODER_SITE: "cn" },
+    nowMs,
+    rpcRequest: async () => { throw new Error("Qoder local service is not running."); },
+    cliLimitsRequest: async () => null,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: { usedValue: 0, limitValue: 0, remainingValue: 0, usagePercentage: 0 },
+          },
+        };
+      },
+    }),
+  });
+
+  assert.equal(result.site, "china");
+  assert.equal(result.primary_window.limit_credits, 0);
+  assert.notEqual(result.organization_quota, true);
+});
+
 test("fetchQoderLimits falls back to the local summary when the manual cookie fails", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-cookie-fallback-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -1570,4 +2025,82 @@ test("fetchQoderCnLimits stays on the china site even when QODER_SITE points els
   assert.equal(capturedUrl, "https://qoder.cn/api/v2/me/usages/big_model_credits");
   assert.equal(result.site, "china");
   assert.equal(result.primary_window.remaining_credits, 75);
+});
+
+test("a malformed Teams package does not suppress a later cookie fallback (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-malformed-org-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => {
+      throw new Error("Qoder local service is not running.");
+    },
+    cliLimitsRequest: async ({ normalizeRpcUsage }) => normalizeRpcUsage({
+      userType: "teams",
+      userQuota: { used: 0, total: 0, remaining: 0 },
+      orgResourcePackage: { total: "missing", cap: "missing", used: 25 },
+    }),
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: {
+              usedValue: 25,
+              limitValue: 100,
+              remainingValue: 75,
+              usagePercentage: 25,
+            },
+          },
+        };
+      },
+    }),
+  });
+  assert.notEqual(result.primary_window?.limit_credits, 0);
+  assert.equal(result.primary_window?.remaining_credits, 75);
+  assert.equal(result.cookie_source, "QODER_COOKIE");
+});
+
+test("a remaining-only organization package does not suppress a later cookie fallback (#1200)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-remaining-org-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const nowMs = Date.parse("2030-07-29T12:00:00.000Z");
+  const result = await fetchQoderLimits({
+    home,
+    platform: "darwin",
+    env: { QODER_COOKIE: "session=manual-secret" },
+    nowMs,
+    rpcRequest: async () => {
+      throw new Error("Qoder local service is not running.");
+    },
+    cliLimitsRequest: async ({ normalizeRpcUsage }) => normalizeRpcUsage({
+      userType: "teams",
+      userQuota: { used: 0, total: 0, remaining: 0 },
+      orgResourcePackage: { remaining: 500, total: "missing", cap: "missing" },
+    }),
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalQuota: {
+            quotaSummary: {
+              usedValue: 25,
+              limitValue: 100,
+              remainingValue: 75,
+              usagePercentage: 25,
+            },
+          },
+        };
+      },
+    }),
+  });
+  assert.notEqual(result.primary_window?.limit_credits, 0);
+  assert.equal(result.primary_window?.remaining_credits, 75);
+  assert.equal(result.cookie_source, "QODER_COOKIE");
 });

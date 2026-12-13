@@ -13,6 +13,20 @@ import Foundation
 // MARK: - App Group constants
 
 public enum WidgetSharedConstants {
+#if DEBUG
+    /// Shared App Group identifier for the Dev variant: suite-scoped state
+    /// (NativeLocalization's language preference) isolates with it. Entitlements
+    /// are config-independent and intentionally unchanged — an ad-hoc-signed
+    /// Dev build has no provisioned group container, so snapshot delivery rides
+    /// the widget-bundle container fallback below.
+    public static let appGroupIdentifier = "group.com.tokentracker.bar.dev"
+
+    /// Bundle identifier of the Dev widget extension. Used by the host app to
+    /// write snapshot files directly into the widget's sandbox container as
+    /// a fallback path for ad-hoc / dev signed builds where the App Group
+    /// container is not actually provisioned by the system.
+    public static let widgetBundleIdentifier = "com.tokentracker.bar.dev.widget"
+#else
     /// Shared App Group identifier. Must be added to *both* targets'
     /// entitlements (`com.apple.security.application-groups`).
     public static let appGroupIdentifier = "group.com.tokentracker.bar"
@@ -22,6 +36,7 @@ public enum WidgetSharedConstants {
     /// a fallback path for ad-hoc / dev signed builds where the App Group
     /// container is not actually provisioned by the system.
     public static let widgetBundleIdentifier = "com.tokentracker.bar.widget"
+#endif
 
     /// Filename of the snapshot inside the App Group container.
     public static let snapshotFilename = "widget-snapshot.json"
@@ -31,6 +46,13 @@ public enum WidgetSharedConstants {
 }
 
 // MARK: - Snapshot
+
+/// Rendering mode for rate-limit progress bars in the desktop widget,
+/// mirroring `LimitsSettingsStore.shared.displayMode` ("used" / "remaining").
+public enum WidgetLimitDisplayMode: String, Codable, Equatable {
+    case used
+    case remaining
+}
 
 public struct WidgetSnapshot: Codable, Equatable {
     public var schemaVersion: Int
@@ -61,8 +83,12 @@ public struct WidgetSnapshot: Codable, Equatable {
     /// array length is always 7 (Sun..Sat).
     public var heatmap: HeatmapPayload
 
-    /// Per-provider rate-limit windows.
+    /// Per-provider rate-limit windows (raw utilization fractions, 0.0 – 1.0+).
     public var limits: [LimitProvider]
+
+    /// Whether the Usage Limits widget displays used or remaining percentages.
+    /// Defaults to `.used` when decoding older snapshots that omit this field.
+    public var limitsDisplayMode: WidgetLimitDisplayMode
 
     public init(
         schemaVersion: Int = WidgetSharedConstants.snapshotSchemaVersion,
@@ -77,7 +103,8 @@ public struct WidgetSnapshot: Codable, Equatable {
         topModels: [SnapshotModelEntry] = [],
         sources: [SnapshotSourceEntry] = [],
         heatmap: HeatmapPayload = .empty,
-        limits: [LimitProvider] = []
+        limits: [LimitProvider] = [],
+        limitsDisplayMode: WidgetLimitDisplayMode = .used
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAt = generatedAt
@@ -92,6 +119,31 @@ public struct WidgetSnapshot: Codable, Equatable {
         self.sources = sources
         self.heatmap = heatmap
         self.limits = limits
+        self.limitsDisplayMode = limitsDisplayMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, generatedAt, serverOnline
+        case today, last7d, last30d, total, selected
+        case dailyTrend, topModels, sources, heatmap, limits, limitsDisplayMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        serverOnline = try c.decode(Bool.self, forKey: .serverOnline)
+        today = try c.decode(PeriodTotals.self, forKey: .today)
+        last7d = try c.decode(PeriodTotals.self, forKey: .last7d)
+        last30d = try c.decode(PeriodTotals.self, forKey: .last30d)
+        total = try c.decode(PeriodTotals.self, forKey: .total)
+        selected = try c.decode(PeriodTotals.self, forKey: .selected)
+        dailyTrend = try c.decode([DailyPoint].self, forKey: .dailyTrend)
+        topModels = try c.decode([SnapshotModelEntry].self, forKey: .topModels)
+        sources = try c.decode([SnapshotSourceEntry].self, forKey: .sources)
+        heatmap = try c.decode(HeatmapPayload.self, forKey: .heatmap)
+        limits = try c.decode([LimitProvider].self, forKey: .limits)
+        limitsDisplayMode = try c.decodeIfPresent(WidgetLimitDisplayMode.self, forKey: .limitsDisplayMode) ?? .used
     }
 
     public static let empty = WidgetSnapshot()
@@ -234,11 +286,26 @@ public struct HeatmapPayload: Codable, Equatable {
     public static let empty = HeatmapPayload()
 }
 
+public struct LimitBarPresentation: Equatable {
+    /// Clamped 0.0 – 1.0 raw utilization (drives bar color thresholds and urgency).
+    public let usedFraction: Double
+    /// Clamped 0.0 – 1.0 unrounded bar fill width (inverted in `.remaining` mode).
+    public let displayFraction: Double
+    /// Rounded integer percentage (0 – 100) computed in percentage units with
+    /// half-away-from-zero rounding to match `UsageLimitsView` and
+    /// `LimitsSettingsStore.formatPercentText`.
+    public let displayPercent: Int
+    /// Formatted percentage label (e.g. `"11%"`).
+    public var percentText: String { "\(displayPercent)%" }
+    /// True when usage has reached the urgent threshold (≥90% used / ≤10% remaining).
+    public let isUrgent: Bool
+}
+
 public struct LimitProvider: Codable, Equatable, Identifiable {
     public var id: String { label }
     public var source: String
     public var label: String
-    /// 0.0 – 1.0+ (clamped at render time).
+    /// Raw utilization 0.0 – 1.0+ (clamped at render time).
     public var fraction: Double
     public var resetsAt: Date?
 
@@ -247,6 +314,27 @@ public struct LimitProvider: Codable, Equatable, Identifiable {
         self.label = label
         self.fraction = fraction
         self.resetsAt = resetsAt
+    }
+
+    /// Computes bar width, displayed percentage, and urgency color driver for
+    /// the selected display mode. Mirrors `UsageLimitsView` and
+    /// `DynamicIslandCompactPolicy`: bar fill and percentage invert in
+    /// `.remaining` mode, while color and urgency stay anchored to raw
+    /// utilization so a low remaining bar still warns red.
+    public func presentation(for mode: WidgetLimitDisplayMode) -> LimitBarPresentation {
+        let used = max(0, min(1, fraction))
+        // Recover percentage units without 1-ULP binary scaling drift from
+        // `usedPercent / 100.0` (e.g. 89.5%, 54.5%, 14.5%), then round half
+        // away from zero to match `UsageLimitsView.displayPercentLabel`.
+        let usedPercent = ((used * 100.0) * 1_000_000).rounded() / 1_000_000
+        let displayPercentValue = mode == .remaining ? (100.0 - usedPercent) : usedPercent
+        let displayed = mode == .remaining ? (1.0 - used) : used
+        return LimitBarPresentation(
+            usedFraction: used,
+            displayFraction: displayed,
+            displayPercent: Int(displayPercentValue.rounded()),
+            isUrgent: used >= 0.9
+        )
     }
 }
 
@@ -324,17 +412,22 @@ public enum WidgetSnapshotStore {
         return d
     }
 
+    /// All writable snapshot destinations for the host process.
+    private static func writeURLs() -> [URL] {
+        [
+            sharedSnapshotURL(),
+            fallbackSnapshotURL(),
+            widgetContainerSnapshotURL()
+        ].compactMap { $0 }
+    }
+
     /// Atomically writes the snapshot. Tries the App Group container first,
     /// falls back to Application Support. Returns `true` on success.
     @discardableResult
     public static func write(_ snapshot: WidgetSnapshot) -> Bool {
         do {
             let data = try encoder().encode(snapshot)
-            let urls = [
-                sharedSnapshotURL(),
-                fallbackSnapshotURL(),
-                widgetContainerSnapshotURL()
-            ].compactMap { $0 }
+            let urls = writeURLs()
             guard !urls.isEmpty else { return false }
             var anySuccess = false
             for url in urls {
@@ -349,6 +442,43 @@ public enum WidgetSnapshotStore {
         } catch {
             return false
         }
+    }
+
+    /// Updates `limitsDisplayMode` in each valid persisted snapshot copy
+    /// independently across all writable destinations (App Group, host
+    /// Application Support, and widget sandbox container). Updating each file
+    /// in place ensures a stale or missing host copy never overwrites newer
+    /// totals/limits in the widget container, and ad-hoc installs with only
+    /// a widget-container copy still reconcile.
+    ///
+    /// Returns `true` if at least one destination was updated on disk.
+    @discardableResult
+    public static func updateLimitsDisplayMode(
+        _ mode: WidgetLimitDisplayMode,
+        at urls: [URL]? = nil
+    ) -> Bool {
+        let targets = urls ?? writeURLs()
+        guard !targets.isEmpty else { return false }
+        let dec = decoder()
+        let enc = encoder()
+        var updatedAny = false
+        for url in targets {
+            guard let data = try? Data(contentsOf: url),
+                  var snapshot = try? dec.decode(WidgetSnapshot.self, from: data),
+                  snapshot.schemaVersion == WidgetSharedConstants.snapshotSchemaVersion,
+                  snapshot.limitsDisplayMode != mode
+            else { continue }
+            snapshot.limitsDisplayMode = mode
+            if let encoded = try? enc.encode(snapshot) {
+                do {
+                    try encoded.write(to: url, options: [.atomic])
+                    updatedAny = true
+                } catch {
+                    // Best-effort per destination
+                }
+            }
+        }
+        return updatedAny
     }
 
     /// Reads the most recent snapshot. Tries shared container first, then

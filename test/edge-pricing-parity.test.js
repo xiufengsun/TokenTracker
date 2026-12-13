@@ -14,7 +14,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { transformSync } = require("esbuild");
+const { buildSync, transformSync } = require("esbuild");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const curatedPricing = require("../src/lib/pricing/curated-overrides.json");
@@ -133,7 +133,7 @@ test("Grok 4.7 and Grok 4.7 Build Fast are explicitly priced on the edge too", (
   // Without explicit keys these ids only reached the right numbers through
   // the "grok-4.7" / "grok-4.7"+fast fuzzy matchers, which would silently
   // follow any future edit to the Cursor entries instead of these SKUs.
-  const models = ["grok-4.7", "grok-4.7-build-fast"];
+  const models = ["grok-4.7", "grok-4.7-latest", "grok-4.7-build-fast"];
   for (const name of [CANONICAL, ...MIRRORS]) {
     const { code } = transformSync(extractBlock(name), { loader: "ts", target: "es2020" });
     const edgePricing = vm.runInNewContext(`${code}\ngetModelPricing;`);
@@ -172,7 +172,9 @@ test("canonical pricing block retains regression-prone entries and matcher order
     '"cursor-grok-4.7"',
     '"cursor-grok-4.7-fast"',
     '"grok-4.7"',
+    '"grok-4.7-latest"',
     '"grok-4.7-build-fast"',
+    '"qwen4-max-preview"',
     '"composer-2.5"',
     '"composer-2.5-fast"',
     '"gemini-4-argon"',
@@ -186,6 +188,8 @@ test("canonical pricing block retains regression-prone entries and matcher order
     '"glm-5.3-flash"',
     '"deepseek-v4.1-flash"',
     '"deepseek-flash"',
+    '"MiniMax-M4"',
+    '"MiniMax-M3.1-Flash"',
     '"claude-haiku-5-5"',
     // #929: LiteLLM-only models promoted into curated + edge so cloud account
     // views price them; these entries must never silently disappear again.
@@ -237,10 +241,7 @@ test("canonical pricing block retains regression-prone entries and matcher order
   );
   order('lower.includes("grok-4.5"))', 'lower.includes("grok-4"))');
   order('lower.includes("gemini-4-argon")', 'lower.includes("gemini-3"))');
-  order('/gemini-3\\.[876]-flash-(?!cyber|tts|lite|image|live|thinking|xhigh|high|medium|low|fast)[a-z0-9]/', '/gemini-3\\.8-flash(?!-(?:cyber|tts|lite|image|live))/');
-  order('/gemini-3\\.8-flash(?!-(?:cyber|tts|lite|image|live))/', 'lower.includes("gemini-3"))');
-  order('/gemini-3\\.7-flash(?!-(?:cyber|tts|lite|image|live))/', 'lower.includes("gemini-3"))');
-  order('/gemini-3\\.6-flash(?!-(?:cyber|tts|lite|image|live))/', 'lower.includes("gemini-3"))');
+  order('const gemini3Flash = lower.trim().match(/(?:^|[^a-z0-9])gemini-3[.-]([678])-flash(.*)$/);', 'lower.includes("gemini-3"))');
   order('/gemini-3\\.5-flash(?!-(?:cyber|tts|lite|image|live))/', 'lower.includes("gemini-3"))');
   order('lower.includes("kimi-k3.1-pro-highspeed")', 'lower.includes("kimi-k3.1-pro")');
   order('lower.includes("kimi-k3.1-pro")', 'lower.includes("kimi-k3")');
@@ -252,6 +253,11 @@ test("canonical pricing block retains regression-prone entries and matcher order
   // and glm-5.3 must precede glm-5, or flash rows bill at 6.7x.
   order('lower.includes("glm-5.3-flash")', 'lower.includes("glm-5.3")');
   order('lower.includes("glm-5.3")', 'lower.includes("glm-5")');
+  // MiniMax-M3.1-Flash contains the minimax-m3 needle; M4 must also resolve
+  // before the bare m3 matcher.
+  order('lower.includes("minimax-m3.1-flash")', 'lower.includes("minimax-m3")');
+  order('lower.includes("minimax-m3-1-flash")', 'lower.includes("minimax-m3")');
+  order('lower.includes("minimax-m4")', 'lower.includes("minimax-m3")');
   // Fable 5.2 ($8/$40) must beat the broad fable matcher (Fable 5, $10/$50),
   // and the fast SKU must beat the 5.2 needle it starts with.
   order('/fable-5[.-]2-fast(?:$|[^0-9])/', '/fable-5[.-]2(?:$|[^0-9])/');
@@ -541,19 +547,10 @@ test("all cloud cost paths keep Pi Copilot subscription rows at zero cost", () =
     const source = readEdge(name);
     assert.ok(source.includes('"pi-github-copilot"'), `${name}: Pi Copilot source missing`);
     assert.ok(source.includes('"pi-copilot"'), `${name}: Pi Copilot alias missing`);
-    if (name === "tokentracker-account-model-breakdown.ts") {
-      assert.match(
-        source,
-        /ma\.totalCostUsd \+= subscriptionBacked\s*\? 0/,
-        `${name}: subscription rows must bypass model pricing`,
-      );
-    } else {
-      assert.match(
-        source,
-        /if \(row\.source === "pi-github-copilot" \|\| row\.source === "pi-copilot"\) return 0;/,
-        `${name}: subscription rows must bypass model pricing`,
-      );
-    }
+    assert.match(source,
+      /if \(row\.source === "pi-github-copilot" \|\| row\.source === "pi-copilot"\) return 0;/,
+      `${name}: subscription rows must bypass model pricing`);
+
   }
 });
 
@@ -641,6 +638,11 @@ for (const name of [CANONICAL, ...MIRRORS]) {
         assert.equal(edgeCost(omo), localCost(omo), `${name}: OmO reasoning remains a subset`);
         const claude = { ...row, source: "claude", output_tokens: 10, reasoning_output_tokens: 10 };
         assert.equal(edgeCost(claude), localCost(claude), `${name}: Claude reasoning remains disjoint`);
+        for (const local of ["ollama", "mlx"]) {
+          const localRow = { ...row, source: local };
+          assert.equal(edgeCost(localRow), 0, `${name}: ${local} rows are never priced`);
+          assert.equal(localCost(localRow), 0, `local: ${local} rows are never priced`);
+        }
       }
     }
   });
@@ -736,7 +738,7 @@ test("all cloud cost paths retain DeepSeek V4 peak/off-peak pricing tiers", () =
   const breakdown = readEdge("tokentracker-account-model-breakdown.ts");
   assert.match(
     breakdown,
-    /ma\.totalCostUsd \+= subscriptionBacked/,
+    /ma\.totalCostUsd \+= computeRowCost\(row\)/,
     "model breakdown must price each pricing-tier row before collapsing models",
   );
 });
@@ -818,5 +820,380 @@ test("Kimi K3.1 Pro / Highspeed priced distinctly from kimi-k3 locally and in al
       { input: 1.5, output: 9, cache_read: 0.15 },
       `${name}: gemini-3.5-flash-n keeps the LiteLLM/fuzzy-aligned 3.5 Flash rate`,
     );
+  }
+});
+
+test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in local/cloud parity", () => {
+  const { getModelPricing: localPricing, getModelPricingInfo } = require("../src/lib/pricing");
+  const { lookupPricing } = require("../src/lib/pricing/matcher");
+  const norm = (o) => ({
+    input: o.input || 0,
+    output: o.output || 0,
+    cache_read: o.cache_read || 0,
+    cache_write: o.cache_write || 0,
+  });
+  const neon = { input: 3, output: 15, cache_read: 0.15, cache_write: 0 };
+  const hydrogen = { input: 1.5, output: 7.5, cache_read: 0.075, cache_write: 0 };
+  const carbon = { input: 2, output: 10, cache_read: 0.1, cache_write: 0 };
+  const flash3 = { input: 0.75, output: 3.75, cache_read: 0.075, cache_write: 0 };
+  const gptOss = { input: 2.5, output: 10, cache_read: 0, cache_write: 0 };
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+
+  const pricedCases = [
+    ["gemini-4-neon-control", neon],
+    ["gemini-4-neon-tiered", neon],
+    ["gemini-4-neon-xhigh-control", neon],
+    ["gemini-4-neon-control-xhigh", neon],
+    ["gemini-4-neon-tiered-high", neon],
+    ["gemini-4-neon-minimal", neon],
+    ["gemini-4.neon-control", neon],
+    ["gemini-4-hydrogen-control", hydrogen],
+    ["gemini-4-hydrogen-tiered", hydrogen],
+    ["gemini-4-hydrogen-tiered-high", hydrogen],
+    ["gemini-4-hydrogen-high-tiered", hydrogen],
+    ["gemini-4-hydrogen-minimal", hydrogen],
+    ["gemini-4-hydrogen-tiered-minimal", hydrogen],
+    ["gemini-4.hydrogen-tiered", hydrogen],
+    ["gemini-4-carbon-control", carbon],
+    ["gemini-4-carbon-tiered", carbon],
+    ["gemini-4-carbon-control-low", carbon],
+    ["gemini-4-carbon-high-control", carbon],
+    ["gemini-4-carbon-minimal", carbon],
+    ["gemini-3.8-flash-control", flash3],
+    ["gemini-3.8-flash-tiered", flash3],
+    ["gemini-3.7-flash-control", flash3],
+    ["gemini-3.6-flash-control", flash3],
+    ["gemini-3-8-flash-control", flash3],
+    ["google-gemini-3.8-flash-control", flash3],
+    ["gemini-3.7-flash-tiered", flash3],
+    ["gemini-3.7-flash-tiered-high", flash3],
+    ["gemini-3.8-flash-minimal", flash3],
+  ];
+
+  const unpricedCases = [
+    "gemini-4-neon-lite",
+    "gemini-4-neon-cyber",
+    "gemini-4-neon-for-cyber",
+    "gemini-4-neon-batch",
+    "gemini-4-neon-flex",
+    "gemini-4-neon-priority",
+    "gemini-4-neon-control-cyber",
+    "gemini-4-neon-control-lite",
+    "gemini-4-neon-control-priority",
+    "gemini-4-neon-control-foo",
+    "gemini-4-neon-control-control",
+    "gemini-4-neon-tiered-tiered",
+    "gemini-4-neon-control-tiered",
+    "gemini-4-neon-tiered-control",
+    "gemini-4-neon-control-high-control",
+    "gemini-4-hydrogen-lite",
+    "gemini-4-hydrogen-tiered-lite",
+    "gemini-4-hydrogen-tiered-batch",
+    "gemini-4-hydrogen-tiered-high-tiered",
+    "gemini-4-hydrogen-sonar",
+    "gemini-4-carbon-cyber-permissive",
+    "gemini-4-carbon-control-cyber",
+    "gemini-4-carbon-control-low-tiered",
+    "gemini-3.8-flash-n",
+    "gemini-3-8-flash-n",
+    "google-gemini-3.8-flash-n",
+    "gemini-3.8-flash-cyber",
+    "gemini-3.8-flash-control-cyber",
+    "gemini-3.8-flash-control-lite",
+    "gemini-3.8-flash-control-control",
+    "gemini-3.8-flash-tiered-control",
+    "gemini-3.8-flash-control-high-control",
+    "gemini-3.7-flash-tiered-n",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator-argon",
+    "gemini-flash-worker-agy",
+  ];
+
+  // Simulate a live LiteLLM cache carrying bare Gemini 3.x/4 keys so we prove
+  // guarded suffixes cannot leak through Step 6 reverse-substring matching.
+  const liveLitellm = {
+    "gemini-4-neon": { input: 3, output: 15, cache_read: 0.15 },
+    "gemini-4-hydrogen": { input: 1.5, output: 7.5, cache_read: 0.075 },
+    "gemini-4-carbon": { input: 2, output: 10, cache_read: 0.1 },
+    "gemini-3.8-flash": { input: 0.75, output: 3.75, cache_read: 0.075 },
+    "gemini-3.7-flash": { input: 0.75, output: 3.75, cache_read: 0.075 },
+    "gemini-3.6-flash": { input: 0.75, output: 3.75, cache_read: 0.075 },
+  };
+
+  for (const name of [CANONICAL, ...MIRRORS]) {
+    const { code } = transformSync(extractBlock(name), { loader: "ts", target: "es2020" });
+    const edgePricing = vm.runInNewContext(`${code}\ngetModelPricing;`);
+
+    for (const [model, expected] of pricedCases) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), expected, `${name}: ${model}`);
+      for (const source of ["antigravity", "cursor", undefined]) {
+        const local = localPricing(model, source ? { source } : {});
+        assert.deepEqual(norm(local), expected, `local(${source || "default"}) ${model}`);
+        assert.equal(getModelPricingInfo(model, source ? { source } : {}).status, "priced", `status(${source || "default"}) ${model}`);
+      }
+    }
+
+    for (const model of unpricedCases) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), zero, `${name}: ${model} must stay unpriced`);
+      assert.equal(getModelPricingInfo(model, { source: "antigravity" }).status, "unpriced", `local ${model} must stay unpriced`);
+      assert.equal(lookupPricing(model, { curated: curatedPricing, litellm: liveLitellm, source: "antigravity" }).hit, false, `live-litellm ${model} must not leak`);
+      assert.equal(lookupPricing(model, { curated: curatedPricing, litellm: liveLitellm }).hit, false, `live-litellm(default) ${model} must not leak`);
+    }
+
+    // Source-scoped Antigravity gpt-oss-120b parity.
+    for (const model of [
+      "gpt-oss-120b",
+      "gpt-oss-120b-medium",
+      "gpt-oss-120b-control",
+      "gemini-gpt-oss-120b",
+      "gemini-gpt-oss-120b-medium",
+    ]) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), gptOss, `${name}: antigravity ${model}`);
+      assert.deepEqual(norm(localPricing(model, { source: "antigravity" })), gptOss, `local antigravity ${model}`);
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "openrouter")))), zero, `${name}: openrouter ${model} stays unpriced`);
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "")))), zero, `${name}: unscoped ${model} stays unpriced`);
+    }
+    for (const model of ["gpt-oss-120b-free", "gemini-gpt-oss-120b-free"]) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), zero, `${name}: ${model} stays zero`);
+      assert.deepEqual(norm(localPricing(model, { source: "antigravity" })), zero, `local ${model} stays zero`);
+      assert.equal(getModelPricingInfo(model, { source: "antigravity" }).status, "free", `local ${model} status is free`);
+    }
+    for (const model of ["gpt-oss-120b-batch", "gemini-gpt-oss-120b-batch", "gpt-oss-120b-unknown", "gpt-oss-120b-control-control"]) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), zero, `${name}: ${model} stays unpriced`);
+      assert.equal(getModelPricingInfo(model, { source: "antigravity" }).status, "unpriced", `local ${model} stays unpriced`);
+    }
+    for (const model of [
+      "cline-free/gemini-3.8-flash-n",
+      "cline-pass/gemini-3.8-flash-n",
+      "cline-free/gemini-3.8-flash-control",
+      "cline-pass/google/gemini-3.7-flash-lite",
+    ]) {
+      assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "cline")))), zero, `${name}: ${model} stays zero`);
+      assert.deepEqual(norm(localPricing(model, { source: "cline" })), zero, `local ${model} stays zero`);
+      assert.equal(getModelPricingInfo(model, { source: "cline" }).status, "free", `local ${model} status is free`);
+    }
+  }
+
+  // Cloudflare Worker parity: production https://api.tokentracker.cc runs
+  // report-pricing.ts (account endpoints) and report-public-pricing.ts
+  // (leaderboard/profile endpoints).
+  const loadWorkerModule = (relPath) => {
+    const out = buildSync({
+      entryPoints: [path.join(ROOT, "cloudflare/worker/src", relPath)],
+      bundle: true,
+      write: false,
+      format: "cjs",
+      platform: "node",
+    });
+    const sandbox = { module: { exports: {} }, exports: {}, console };
+    vm.runInNewContext(out.outputFiles[0].text, sandbox);
+    return sandbox.module.exports;
+  };
+  const loadWorkerPricingBlock = (fileName, pricingIdent, modelPricing) => {
+    const src = fs.readFileSync(path.join(ROOT, "cloudflare/worker/src", fileName), "utf8");
+    const start = src.indexOf(`const ${pricingIdent}`);
+    const fn = src.indexOf("\nfunction getModelPricing(", start);
+    const end = src.indexOf("\n}", fn);
+    assert.ok(start >= 0 && fn >= 0 && end >= 0, `${fileName}: pricing block missing`);
+    const { code } = transformSync(src.slice(start, end + 3), { loader: "ts", format: "cjs" });
+    const sandbox = {
+      module: { exports: {} },
+      exports: {},
+      console,
+      MODEL_PRICING: modelPricing,
+      ZERO_PRICING: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+      IFLYTEK_MAAS_MODEL_PRICING: {},
+      normalizeIFlytekMaasModel(model) { return String(model || "").toLowerCase(); },
+    };
+    vm.runInNewContext(`${code}\nmodule.exports = { ${pricingIdent}, getModelPricing };`, sandbox);
+    return sandbox.module.exports;
+  };
+  const workerAccountMod = loadWorkerModule("report-pricing.ts");
+  const workerPublicMod = loadWorkerModule("report-public-pricing.ts");
+  const workerAccount = loadWorkerPricingBlock("report-pricing.ts", "MODEL_PRICING");
+  const workerPublic = loadWorkerPricingBlock(
+    "report-public-pricing.ts",
+    "PUBLIC_MODEL_PRICING",
+    workerAccount.MODEL_PRICING,
+  );
+  const oneMRow = (model, source = "antigravity") => ({
+    bucket: "",
+    source,
+    model,
+    pricing_tier: "peak",
+    conversations: 1,
+    total_tokens: 3_000_000,
+    input_tokens: 1_000_000,
+    output_tokens: 1_000_000,
+    cached_input_tokens: 1_000_000,
+    cache_creation_input_tokens: 0,
+    reasoning_output_tokens: 0,
+  });
+  const expectedOneMCost = (r) => r.input + r.output + r.cache_read;
+
+  for (const [model, expected] of pricedCases) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, "antigravity")))),
+      expected,
+      `worker report-pricing: ${model}`,
+    );
+    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity");
+    assert.equal(usagePricing.status, "priced", `worker getUsageModelPricing status: ${model}`);
+    assert.deepEqual(norm(usagePricing), expected, `worker getUsageModelPricing rates: ${model}`);
+    assert.ok(
+      Math.abs(workerAccountMod.computeRowCost(oneMRow(model, "antigravity")) - expectedOneMCost(expected)) < 1e-9,
+      `worker computeRowCost: ${model}`,
+    );
+  }
+
+  for (const model of unpricedCases) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, "antigravity")))),
+      zero,
+      `worker report-pricing: ${model} must stay unpriced`,
+    );
+    assert.equal(
+      workerAccountMod.getUsageModelPricing(model, "antigravity").status,
+      "unpriced",
+      `worker getUsageModelPricing: ${model} must stay unpriced`,
+    );
+    assert.equal(
+      workerAccountMod.computeRowCost(oneMRow(model, "antigravity")),
+      0,
+      `worker computeRowCost: ${model} must stay zero`,
+    );
+  }
+
+  // Public leaderboard/profile pricing: Gemini 4 -control/-tiered variants and
+  // source-scoped antigravity gpt-oss-120b match account pricing; Gemini 3.6/3.7/3.8
+  // Flash remain intentionally omitted from PUBLIC_MODEL_PRICING to keep historical
+  // public cost calculations stable (falling through to gemini-3-flash-preview).
+  const flash3Preview = { input: 0.5, output: 3, cache_read: 0.05, cache_write: 0 };
+  for (const flashKey of ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]) {
+    assert.equal(workerPublic.PUBLIC_MODEL_PRICING[flashKey], undefined, `public keeps ${flashKey} deleted`);
+  }
+  for (const [model, expected] of pricedCases) {
+    const publicExpected = /gemini-3[.-][678]-flash/.test(model) ? flash3Preview : expected;
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, "antigravity")))),
+      publicExpected,
+      `worker report-public-pricing: ${model}`,
+    );
+    assert.ok(
+      Math.abs(workerPublicMod.publicRowCost(oneMRow(model, "antigravity")) - expectedOneMCost(publicExpected)) < 1e-9,
+      `worker publicRowCost: ${model}`,
+    );
+  }
+  for (const model of unpricedCases.filter((m) => !/gemini-3[.-][678]-flash/.test(m))) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, "antigravity")))),
+      zero,
+      `worker report-public-pricing: ${model} must stay unpriced`,
+    );
+    assert.equal(
+      workerPublicMod.publicRowCost(oneMRow(model, "antigravity")),
+      0,
+      `worker publicRowCost: ${model} must stay zero`,
+    );
+  }
+
+  for (const model of [
+    "gpt-oss-120b",
+    "gpt-oss-120b-medium",
+    "gpt-oss-120b-control",
+    "gemini-gpt-oss-120b",
+    "gemini-gpt-oss-120b-medium",
+  ]) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, "antigravity")))),
+      gptOss,
+      `worker report-pricing: antigravity ${model}`,
+    );
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, "antigravity")))),
+      gptOss,
+      `worker report-public-pricing: antigravity ${model}`,
+    );
+    assert.ok(
+      Math.abs(workerAccountMod.computeRowCost(oneMRow(model, "antigravity")) - expectedOneMCost(gptOss)) < 1e-9,
+      `worker computeRowCost: antigravity ${model}`,
+    );
+    assert.ok(
+      Math.abs(workerPublicMod.publicRowCost(oneMRow(model, "antigravity")) - expectedOneMCost(gptOss)) < 1e-9,
+      `worker publicRowCost: antigravity ${model}`,
+    );
+    for (const otherSource of ["openrouter", "cursor", ""]) {
+      assert.deepEqual(
+        norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, otherSource)))),
+        zero,
+        `worker report-pricing: ${otherSource || "unscoped"} ${model} stays unpriced`,
+      );
+      assert.deepEqual(
+        norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, otherSource)))),
+        zero,
+        `worker report-public-pricing: ${otherSource || "unscoped"} ${model} stays unpriced`,
+      );
+      assert.equal(
+        workerAccountMod.computeRowCost(oneMRow(model, otherSource)),
+        0,
+        `worker computeRowCost: ${otherSource || "unscoped"} ${model} stays zero`,
+      );
+      assert.equal(
+        workerPublicMod.publicRowCost(oneMRow(model, otherSource)),
+        0,
+        `worker publicRowCost: ${otherSource || "unscoped"} ${model} stays zero`,
+      );
+    }
+  }
+
+  for (const model of [
+    "gpt-oss-120b-free",
+    "gemini-gpt-oss-120b-free",
+    "gpt-oss-120b-batch",
+    "gemini-gpt-oss-120b-batch",
+    "gpt-oss-120b-flex",
+    "gpt-oss-120b-unknown",
+    "gpt-oss-120b-control-control",
+    "gemini-gpt-oss-120b-tiered-control",
+    "gemini-4-neon-free",
+    "gemini-4-neon-control-free",
+    "gemini-3.8-flash-free",
+  ]) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, "antigravity")))),
+      zero,
+      `worker report-pricing: ${model} stays zero`,
+    );
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, "antigravity")))),
+      zero,
+      `worker report-public-pricing: ${model} stays zero`,
+    );
+    assert.equal(workerAccountMod.computeRowCost(oneMRow(model, "antigravity")), 0, `worker computeRowCost: ${model}`);
+    assert.equal(workerPublicMod.publicRowCost(oneMRow(model, "antigravity")), 0, `worker publicRowCost: ${model}`);
+  }
+
+  for (const model of [
+    "cline-free/gemini-3.8-flash-n",
+    "cline-pass/gemini-3.8-flash-n",
+    "cline-free/gemini-3.8-flash-control",
+    "cline-pass/google/gemini-3.7-flash-lite",
+    "cline-free/gemini-4-neon-control",
+    "cline-pass/gemini-4-neon-tiered",
+  ]) {
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerAccount.getModelPricing(model, "cline")))),
+      zero,
+      `worker report-pricing: ${model} stays zero`,
+    );
+    assert.deepEqual(
+      norm(JSON.parse(JSON.stringify(workerPublic.getModelPricing(model, "cline")))),
+      zero,
+      `worker report-public-pricing: ${model} stays zero`,
+    );
+    assert.equal(workerAccountMod.getUsageModelPricing(model, "cline").status, "free", `worker status: ${model}`);
+    assert.equal(workerAccountMod.computeRowCost(oneMRow(model, "cline")), 0, `worker computeRowCost: ${model}`);
+    assert.equal(workerPublicMod.publicRowCost(oneMRow(model, "cline")), 0, `worker publicRowCost: ${model}`);
   }
 });

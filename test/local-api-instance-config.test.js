@@ -251,3 +251,42 @@ test("restoring the official cloud overrides a custom environment base URL", asy
     delete process.env.TOKENTRACKER_INSFORGE_BASE_URL;
   }
 });
+
+test("the Cloudflare endpoint is official and switching never carries the old device identity", async () => {
+  const queue = setupQueue();
+  const handler = freshHandler(queue);
+  const token = await authToken(handler);
+  const { CLOUDFLARE_API_URL } = require("../src/lib/runtime-config");
+  fs.writeFileSync(configPath(), JSON.stringify({
+    baseUrl: SELF_HOSTED_URL, anonKey: ANON_KEY, machineId: "machine-abcdef12",
+    deviceTokenBaseUrl: SELF_HOSTED_URL, deviceToken: "fixture-only", user_id: "fixture",
+  }));
+  const res = await call(handler, {
+    method: "POST", endpoint: "/functions/tokentracker-instance-config",
+    headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
+    body: JSON.stringify({ baseUrl: CLOUDFLARE_API_URL }),
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().custom, false);
+  assert.equal(res.json().officialUrl, CLOUDFLARE_API_URL);
+  const persisted = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+  assert.equal(persisted.baseUrl, CLOUDFLARE_API_URL);
+  assert.equal(persisted.machineId, "machine-abcdef12");
+  assert.equal(persisted.deviceToken, undefined);
+  assert.equal(persisted.user_id, undefined);
+});
+
+test("a server switch never replaces malformed config with a partial configuration", async () => {
+  const queue = setupQueue();
+  const handler = freshHandler(queue);
+  const token = await authToken(handler);
+  const damaged = '{"machineId":"fixture",';
+  fs.writeFileSync(configPath(), damaged);
+  const res = await call(handler, {
+    method: "POST", endpoint: "/functions/tokentracker-instance-config",
+    headers: { "content-type": "application/json", "x-tokentracker-local-auth": token },
+    body: JSON.stringify({ baseUrl: SELF_HOSTED_URL, anonKey: ANON_KEY }),
+  });
+  assert.ok(res.statusCode >= 400);
+  assert.equal(fs.readFileSync(configPath(), "utf8"), damaged);
+});

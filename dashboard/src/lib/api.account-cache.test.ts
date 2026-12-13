@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  fetchCloudUsageSummary, fetchCloudUsageDaily, fetchCloudUsageHeatmap,
+  fetchCloudUsageSummary, fetchCloudUsageDaily, fetchCloudUsageHeatmap, getCommunityModels,
   getUsageHeatmap, getUsageLimits, getUserStatus, getUsageSummary, invalidateAccountResponseCache,
 } from "./api";
+import { clearLocalApiAuthToken } from "./local-api-auth";
 import { expandHeatmapCompact } from "./heatmap-compact";
 
 vi.mock("./insforge-config", () => ({
@@ -28,8 +29,41 @@ const compact = {
 beforeEach(() => invalidateAccountResponseCache());
 afterEach(() => {
   invalidateAccountResponseCache();
+  clearLocalApiAuthToken();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it("reads the hosted community overview directly from Cloudflare without an InsForge fallback", async () => {
+  vi.stubEnv("VITE_TOKENTRACKER_CLOUDFLARE_COMMUNITY_READS", "1");
+  vi.stubGlobal("window", { location: { hostname: "www.tokentracker.cc" } });
+  const fetch = vi.fn().mockResolvedValueOnce(json({ top_models: [] })).mockResolvedValueOnce(json({}, 503));
+  vi.stubGlobal("fetch", fetch);
+  expect(await getCommunityModels()).toEqual({ top_models: [] });
+  await expect(getCommunityModels()).rejects.toMatchObject({ status: 503 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [url, options] of fetch.mock.calls) {
+    expect(new URL(url).href).toBe("https://api.tokentracker.cc/functions/tokentracker-community-models");
+    expect(options.headers).toEqual({ Accept: "application/json" });
+  }
+});
+
+describe("Cloudflare account reads", () => {
+  it("keeps the original bearer and surfaces a Cloudflare failure without an InsForge request", async () => {
+    vi.stubEnv("VITE_TOKENTRACKER_CLOUDFLARE_READS", "1");
+    const accessToken = jwt();
+    const fetch = vi.fn().mockResolvedValueOnce(json({}, 401));
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchCloudUsageSummary({ accessToken })).rejects.toMatchObject({ status: 401 });
+    expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
+      "api.tokentracker.cc",
+    ]);
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      credentials: "omit", redirect: "error", headers: { Authorization: "Bearer " + accessToken },
+    });
+    expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("apikey");
+  });
 });
 
 describe("account response cache", () => {
@@ -154,17 +188,36 @@ describe("local API host boundary", () => {
     expect((fetch.mock.calls[0] as any)[1]?.headers.Authorization).toBe(`Bearer ${token}`);
   });
 
-  it.each(["localhost", "127.0.0.1"])("preserves local reads on %s", async (hostname) => {
+  it.each(["localhost", "127.0.0.1", "tokentracker.localhost"])("preserves local reads on %s", async (hostname) => {
     vi.stubGlobal("window", { location: { hostname, origin: `http://${hostname}:7680` } });
-    const fetch = vi.fn(async (_url: string) => json({ data: [], totals: { total_tokens: 42 } }));
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => url === "/api/local-auth"
+      ? json({ token: "local-test" }) : json({ data: [], totals: { total_tokens: 42 } }));
     vi.stubGlobal("fetch", fetch);
     await getUsageLimits();
     await getUserStatus();
     await getUsageSummary({ accessToken: jwt(), from: "2026-10-01", to: "2026-10-02" });
-    expect(fetch).toHaveBeenCalledTimes(3);
-    expect(fetch.mock.calls.map(([input]) => new URL(input).origin)).toEqual(Array(3).fill(`http://${hostname}:7680`));
-    expect(fetch.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
-      "/functions/tokentracker-usage-limits", "/functions/tokentracker-user-status", "/functions/tokentracker-usage-summary",
+    const origin = `http://${hostname}:7680`;
+    const urls = fetch.mock.calls.map(([input]) => new URL(input, origin));
+    expect(urls.map((url) => url.origin)).toEqual(Array(4).fill(origin));
+    expect(urls.map((url) => url.pathname)).toEqual([
+      "/api/local-auth", "/functions/tokentracker-usage-limits", "/functions/tokentracker-user-status", "/functions/tokentracker-usage-summary",
+    ]);
+    expect(fetch.mock.calls[1][1]?.headers).toMatchObject({ "x-tokentracker-local-auth": "local-test" });
+  });
+
+  it("preserves local reads on a configured runtime localHosts alias", async () => {
+    vi.stubGlobal("window", {
+      location: { hostname: "tokentracker.local", origin: "http://tokentracker.local" },
+      __TOKENTRACKER_RUNTIME_CONFIG__: { localHosts: ["tokentracker.local"] },
+    });
+    const fetch = vi.fn(async (url: string) => url === "/api/local-auth"
+      ? json({ token: "local-test" }) : json({ data: [], totals: { total_tokens: 42 } }));
+    vi.stubGlobal("fetch", fetch);
+    await getUsageLimits();
+    await getUsageSummary({ accessToken: jwt(), from: "2026-10-01", to: "2026-10-02" });
+    const urls = fetch.mock.calls.map(([input]) => new URL(input, "http://tokentracker.local"));
+    expect(urls.map((url) => url.pathname)).toEqual([
+      "/api/local-auth", "/functions/tokentracker-usage-limits", "/functions/tokentracker-usage-summary",
     ]);
   });
 });

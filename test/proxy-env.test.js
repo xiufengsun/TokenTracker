@@ -101,6 +101,36 @@ test("relaunchWithProxyEnvIfNeeded only relaunches serve-like commands once", ()
   assert.equal(skipped, null);
 });
 
+test("relaunchWithProxyEnvIfNeeded preserves NODE_USE_SYSTEM_CA for the child process", () => {
+  resetProxyApplyStateForTests();
+  const calls = [];
+  const result = relaunchWithProxyEnvIfNeeded({
+    argv: ["serve", "--no-open"],
+    originalArgv: ["bin/tracker.js", "serve", "--no-open"],
+    env: { NODE_USE_SYSTEM_CA: "1" },
+    platform: "darwin",
+    nodePath: "/usr/local/bin/node",
+    commandRunner(command, args, options) {
+      calls.push({ command, args, options });
+      if (command === "scutil") {
+        return {
+          status: 0,
+          stdout: "HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : 7897\n",
+        };
+      }
+      return { status: 0 };
+    },
+  });
+
+  assert.deepEqual(result, { status: 0 });
+  const child = calls.find((call) => call.command === "/usr/local/bin/node");
+  assert.ok(child, "serve should relaunch under the system proxy");
+  assert.deepEqual(child.args, ["bin/tracker.js", "serve", "--no-open"]);
+  assert.equal(child.options.env.NODE_USE_SYSTEM_CA, "1");
+  assert.equal(child.options.env.NODE_USE_ENV_PROXY, "1");
+  assert.doesNotMatch(JSON.stringify(child.args), /use-system-ca/);
+});
+
 test("pickProxyUrl honors uppercase, lowercase, and ALL_PROXY env vars", () => {
   assert.equal(pickProxyUrl({}), null);
   assert.equal(pickProxyUrl({ HTTPS_PROXY: "http://h:1" }), "http://h:1");

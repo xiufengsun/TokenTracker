@@ -1,12 +1,14 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary.jsx";
+import { CliUpgradeNotice } from "./components/CliUpgradeNotice.jsx";
 import { useLocale } from "./hooks/useLocale.js";
 import { copy } from "./lib/copy";
 import { ThemeProvider } from "./ui/foundation/ThemeProvider.jsx";
 import { useInsforgeAuth } from "./contexts/InsforgeAuthContext.jsx";
 import { LoginModalProvider } from "./contexts/LoginModalContext.jsx";
 import { getBackendBaseUrl, getLeaderboardBaseUrl } from "./lib/config";
+import { isLocalDashboardHost } from "./lib/host-mode";
 import { isMockEnabled } from "./lib/mock-mode";
 import { isScreenshotModeEnabled } from "./lib/screenshot-mode";
 import { useCloudUsageSync } from "./hooks/use-cloud-usage-sync";
@@ -149,9 +151,7 @@ export default function App() {
     sharePathname === "/share.html" ||
     sharePathname.startsWith("/share/");
 
-  const isLocalMode =
-    typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const normalizedPath = pathname.replace(/\/+$/, "") || "/";
   useEffect(() => {
@@ -362,6 +362,9 @@ export default function App() {
     hasLandingFooter = true;
   } else {
     const pageNode = (<>
+      {isDashboardDefaultPath && cloudAuthSignedIn && !publicMode && !mockEnabled && !screenshotMode && (
+        <CliUpgradeNotice className="mx-auto w-full max-w-7xl px-4 pt-4 text-oai-gray-700 dark:text-oai-gray-300 sm:px-6" />
+      )}
       {insforge.configurationError ? (
         <p role="alert" className="mx-auto w-full max-w-7xl px-4 py-4 text-sm leading-6 text-oai-gray-700 dark:text-oai-gray-300 sm:px-6">
           {copy("instance.configuration.invalid")}

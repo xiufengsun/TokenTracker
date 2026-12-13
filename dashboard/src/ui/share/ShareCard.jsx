@@ -1,16 +1,19 @@
 import React, { forwardRef } from "react";
 import { copy } from "../../lib/copy";
-import { BroadsheetCard } from "./variants/BroadsheetCard.jsx";
+import { StatsCard } from "./variants/StatsCard";
+import { OrbitCard } from "./variants/OrbitCard";
 import { AnnualReportCard } from "./variants/AnnualReportCard.jsx";
 import { SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT, VARIANT_SIZES } from "./share-card-constants";
 
 export const SHARE_VARIANTS = [
+  { id: "stats", labelKey: "share.variant.stats" },
+  { id: "orbit", labelKey: "share.variant.orbit" },
   { id: "annual-report", labelKey: "share.variant.neon" },
-  { id: "broadsheet", labelKey: "share.variant.broadsheet" },
 ];
 
 const VARIANT_MAP = {
-  broadsheet: BroadsheetCard,
+  stats: StatsCard,
+  orbit: OrbitCard,
   "annual-report": AnnualReportCard,
 };
 
@@ -26,7 +29,7 @@ export function getShareVariantLabel(variant) {
 }
 
 export const ShareCard = forwardRef(function ShareCard({ data, variant }, ref) {
-  const CardComponent = VARIANT_MAP[variant] || BroadsheetCard;
+  const CardComponent = VARIANT_MAP[variant] || OrbitCard;
   const { width, height } = getVariantSize(variant);
   return (
     <div
