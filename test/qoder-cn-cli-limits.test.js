@@ -14897,9 +14897,20 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
     return origAsync.apply(this, args);
   };
   t.after(() => { fs.promises.readFile = origAsync; });
+  // Expire only the deliberately blocked identity lookup. A real 30 ms
+  // deadline also starved B's subsequent disk read on busy CI hosts.
+  const schedule = globalThis.setTimeout;
+  let expireSelection;
+  const timer = t.mock.method(globalThis, "setTimeout", (cb, ms, ...args) => {
+    if (ms === 2137 && !expireSelection) {
+      expireSelection = cb;
+      return undefined;
+    }
+    return schedule(cb, ms, ...args);
+  });
   const fromB = getUsageLimits({
     ...common, home, env: {},
-    providerTimeoutMs: 30,
+    providerTimeoutMs: 2137,
     fetchImpl: async () => response({
       displayMode: "qoder",
       qoderUsage: { userType: "personal_pro", userId: "user-b", userQuota: { total: 700, used: 0, remaining: 700, unit: "credits" } },
@@ -14908,11 +14919,16 @@ test("an older getUsageLimits poll does not overwrite a later resolved account (
   for (let i = 0; i < 100 && identityReads === 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  releaseBIdentity();
-  assert.equal((await fromB).qoder?.primary_window?.limit_credits, 700);
-  releaseA();
-  await pendingA;
+  assert.equal(identityReads, 1);
+  timer.mock.restore();
+  try {
+    expireSelection();
+    assert.equal((await fromB).qoder?.primary_window?.limit_credits, 700);
+  } finally {
+    releaseBIdentity();
+    releaseA();
+    await pendingA;
+  }
   fs.promises.readFile = origAsync;
   resetUsageLimitsCache();
   const later = await getUsageLimits({
@@ -18709,7 +18725,8 @@ test("a cache hit does not keep an obsolete same-account add-on (#1200)", async 
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   const common = {
-    home, platform: "linux",
+    // Exercise cache replacement, not the 100 ms account-selection fallback.
+    home, platform: "linux", providerTimeoutMs: 2000,
     hiddenProviders: hidden,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
