@@ -190,3 +190,14 @@ describe("sidebar Cloud avatar", () => {
     expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 });
+
+it("offers connection retry rather than sign-in during desktop recovery", async () => {
+  const retryRestore = vi.fn();
+  mocks.auth = { enabled: true, loading: true, signedIn: false, reconnecting: true, retryRestore };
+  render(<InsforgeUserHeaderControls variant="sidebar" />);
+  expect(screen.getByRole("status")).toHaveTextContent("Reconnecting");
+  expect(screen.queryByRole("button", { name: /sign in/i })).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry connection" }));
+  expect(retryRestore).toHaveBeenCalledTimes(1);
+  expect(mocks.login).not.toHaveBeenCalled();
+});

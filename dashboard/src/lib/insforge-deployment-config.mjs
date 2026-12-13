@@ -1,5 +1,11 @@
 export const OFFICIAL_INSFORGE_URL = "https://srctyff5.us-east.insforge.app";
 
+export const CLOUDFLARE_API_URL = "https://api.tokentracker.cc";
+
+export function isOfficialBackend(baseUrl) {
+  return baseUrl === OFFICIAL_INSFORGE_URL || baseUrl === CLOUDFLARE_API_URL;
+}
+
 export function isPublicAnonKey(value) {
   if (typeof value !== "string" || !value.trim()) return false;
   const key = value.trim();
@@ -13,6 +19,21 @@ export function isPublicAnonKey(value) {
   } catch { return false; }
 }
 
+const LDH_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isLoopbackUrlHostname(hostname) {
+  if (typeof hostname !== "string") return false;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw) return false;
+  if (raw === "127.0.0.1" || raw === "::1" || raw === "[::1]") return true;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return false;
+  if (h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  return prefix.length > 0 && prefix.split(".").every((label) => LDH_LABEL_RE.test(label));
+}
+
 export function validateInsforgeDeployment({ baseUrl, anonKey, strictPair = false,
   defaultBaseUrl = OFFICIAL_INSFORGE_URL, defaultAnonKey = "" } = {}) {
   const configuredUrl = typeof baseUrl === "string" ? baseUrl.trim() : "";
@@ -22,12 +43,12 @@ export function validateInsforgeDeployment({ baseUrl, anonKey, strictPair = fals
     const parsed = new URL(configuredUrl || defaultBaseUrl);
     if (parsed.username || parsed.password || parsed.search || parsed.hash ||
       (parsed.protocol !== "https:" && !(parsed.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)))) throw new Error();
+        isLoopbackUrlHostname(parsed.hostname)))) throw new Error();
     normalized = parsed.toString().replace(/\/+$/, "");
   } catch {
     return { baseUrl: "", anonKey: "", errorCode: "invalid_backend_url" };
   }
-  const custom = normalized !== defaultBaseUrl.replace(/\/+$/, "");
+  const custom = normalized !== defaultBaseUrl.replace(/\/+$/, "") && normalized !== CLOUDFLARE_API_URL;
   if ((custom || strictPair) && !configuredKey)
     return { baseUrl: "", anonKey: "", errorCode: "missing_backend_anon_key" };
   if (custom && defaultAnonKey && configuredKey === defaultAnonKey)

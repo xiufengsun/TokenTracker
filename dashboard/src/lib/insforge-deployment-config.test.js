@@ -30,6 +30,12 @@ describe("public backend configuration", () => {
   });
   it("allows loopback development and validates either existing VITE naming pair", () => {
     expect(validateInsforgeBuildEnv({ VITE_TOKENTRACKER_BACKEND_BASE_URL: "http://127.0.0.1:7130", VITE_TOKENTRACKER_BACKEND_ANON_KEY: anon }).errorCode).toBeNull();
+    expect(validateInsforgeBuildEnv({ VITE_INSFORGE_BASE_URL: "http://tokentracker.localhost:7130", VITE_INSFORGE_ANON_KEY: anon })).toEqual({
+      baseUrl: "http://tokentracker.localhost:7130",
+      anonKey: anon,
+      errorCode: null,
+    });
+    expect(validateInsforgeBuildEnv({ VITE_INSFORGE_BASE_URL: "http://localhost.evil.com:7130", VITE_INSFORGE_ANON_KEY: anon }).errorCode).toBe("invalid_backend_url");
     expect(validateInsforgeBuildEnv({}).baseUrl).toBe(OFFICIAL_INSFORGE_URL);
   });
   it.each([40, 64])("accepts an explicit %s-character opaque public key through deployment and both build naming pairs", (length) => {

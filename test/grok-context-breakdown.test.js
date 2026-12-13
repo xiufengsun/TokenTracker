@@ -175,6 +175,37 @@ test("computeGrokContextBreakdown returns empty supported payload without sessio
   assert.equal(result.session_count, 0);
 });
 
+test("computeGrokContextBreakdown reads a bare UTC offset as positive east of UTC", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-ctx-offset-"));
+  const sid = "019f-grok-ctx-offset";
+  const turn = (promptId, at, totalTokens) => JSON.stringify({
+    timestamp: Date.parse(at) / 1000,
+    method: "session/update",
+    params: {
+      sessionId: sid,
+      update: {
+        sessionUpdate: "turn_completed",
+        prompt_id: promptId,
+        usage: { inputTokens: totalTokens, outputTokens: 0, totalTokens },
+      },
+      _meta: { promptId, agentTimestampMs: Date.parse(at) },
+    },
+  });
+  writeSession(root, sid, [
+    turn("p1", "2026-07-18T02:00:00.000Z", 100),
+    turn("p2", "2026-07-18T20:00:00.000Z", 1000),
+  ]);
+  const totalFor = async (day, offsetMinutes) => (await computeGrokContextBreakdown({
+    from: day,
+    to: day,
+    env: { GROK_HOME: root, TOKENTRACKER_GROK_HOME: root },
+    timeZoneContext: { timeZone: null, offsetMinutes },
+  })).totals.total_tokens;
+  assert.equal(await totalFor("2026-07-18", 480), 100);
+  assert.equal(await totalFor("2026-07-19", 480), 1000);
+  assert.equal(await totalFor("2026-07-17", -420), 100);
+  assert.equal(await totalFor("2026-07-18", -420), 1000);
+});
 
 test("computeGrokContextBreakdown reuses result cache on identical range", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-cache-"));

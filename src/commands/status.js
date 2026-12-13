@@ -72,6 +72,8 @@ const {
   piAgentDirCollidesWithOmp,
   resolvePrimeAgentSessionFiles,
   resolvePrimeAgentDir,
+  resolveDeepaiCodeSessionsDir,
+  resolveDeepaiCodeSessionFiles,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
   resolveReasonixHome,
@@ -123,9 +125,10 @@ const {
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
 } = require("../lib/antigravity-discovery");
+const { resolveOpencodeNativeRoots } = require("../lib/opencode-discovery");
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath } = require("../lib/install-resolver");
 const {
@@ -552,6 +555,11 @@ async function cmdStatus(argv = []) {
   const primeAgentInstalled = Boolean(primeAgentDir) && fssync.existsSync(path.join(primeAgentDir, "sessions"));
   const primeAgentFiles = primeAgentInstalled ? resolvePrimeAgentSessionFiles(process.env) : [];
 
+  // DeepAI Code — passive scan of the pi-style sessions it embeds.
+  const deepaiCodeSessionsDir = resolveDeepaiCodeSessionsDir(process.env);
+  const deepaiCodeInstalled = Boolean(deepaiCodeSessionsDir) && fssync.existsSync(deepaiCodeSessionsDir);
+  const deepaiCodeFiles = deepaiCodeInstalled ? resolveDeepaiCodeSessionFiles(process.env) : [];
+
   // Craft Agents — passive scan only (no hooks).
   const craftConfigDir = resolveCraftConfigDir(process.env);
   const craftInstalled = Boolean(craftConfigDir && fssync.existsSync(craftConfigDir));
@@ -669,25 +677,39 @@ async function cmdStatus(argv = []) {
   const claudeScienceDbPath = claudeScienceActive.join(" | ");
 
   // OpenCode (JSON files + SQLite DB) — passive scan of storage/message/ and opencode.db.
-  const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeStorageDir = process.platform === "win32" && shouldProbeWsl(process.env)
+  const nativeOpencodeRoots = resolveOpencodeNativeRoots({
+    home,
+    env: process.env,
+    platform: process.platform,
+  });
+  const wslOpencodeDir = process.platform === "win32" && shouldProbeWsl(process.env)
     ? discoverWslHome(".local/share/opencode")
     : null;
-  const opencodeStoragePaths = resolveInstallPaths({
-    nativeValue: opencodeStorageNativeValue,
-    wslValue: wslOpencodeStorageDir,
+  const opencodePrimaryPaths = resolveInstallPaths({
+    nativeValue: nativeOpencodeRoots.primary,
+    wslValue: wslOpencodeDir,
   });
-  const opencodeStorageActive = formatResolvedPaths(opencodeStoragePaths);
-
-  const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeDbDir = process.platform === "win32" && shouldProbeWsl(process.env)
-    ? discoverWslHome(".local/share/opencode")
-    : null;
-  const opencodeDbPaths = resolveInstallPaths({
-    nativeValue: opencodeDbNativeValue,
-    wslValue: wslOpencodeDbDir,
-  });
-  const opencodeDbActive = formatResolvedPaths(opencodeDbPaths, "opencode.db");
+  const opencodeStorageActive = formatResolvedPaths(opencodePrimaryPaths);
+  const opencodeDbActive = formatResolvedPaths(opencodePrimaryPaths, "opencode.db");
+  const probeNativeOpencode = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+  if (probeNativeOpencode) {
+    const seenStorage = new Set(
+      opencodePrimaryPaths.native ? [path.resolve(opencodePrimaryPaths.native)] : [],
+    );
+    for (const extraRoot of nativeOpencodeRoots.extra) {
+      const resolvedExtra = path.resolve(extraRoot);
+      if (seenStorage.has(resolvedExtra)) continue;
+      seenStorage.add(resolvedExtra);
+      const storageDir = path.join(resolvedExtra, "storage");
+      try {
+        if (fssync.existsSync(storageDir)) opencodeStorageActive.push(`native: ${resolvedExtra}`);
+      } catch (_e) {}
+      const extraDbPath = path.join(resolvedExtra, "opencode.db");
+      try {
+        if (fssync.existsSync(extraDbPath)) opencodeDbActive.push(`native: ${extraDbPath}`);
+      } catch (_e) {}
+    }
+  }
   const opencodeInstalled = opencodeStorageActive.length > 0 || opencodeDbActive.length > 0;
 
   // Every Code (passive sessions scan)
@@ -731,16 +753,17 @@ async function cmdStatus(argv = []) {
     const wslT3Home = discoverWslHome(".t3");
     if (wslT3Home) extraT3Parents.push(path.join(wslT3Home, T3_ANTIGRAVITY_REL));
   }
-  const antigravityHost = await discoverT3AntigravityBrainDirs({
+  const antigravityHost = await discoverAntigravityHostBrainDirs({
     home,
     env: process.env,
     parents: extraT3Parents,
   });
   const antigravityHostLines = formatAntigravityHostStatus(antigravityHost.reports);
+  const antigravityHostNotes = [];
   for (const line of antigravityHostLines) {
-    if (line.startsWith("T3: ")) antigravityActive.push(line);
+    if (line.startsWith("T3: ") || line.startsWith("Orca: ")) antigravityActive.push(line);
+    else antigravityHostNotes.push(line);
   }
-  const antigravityHostNotes = antigravityHostLines.filter((line) => !line.startsWith("T3: "));
   const antigravityInstalled = antigravityActive.length > 0;
 
   // Codex CLI (passive sessions scan). Mirrors the sync resolution exactly
@@ -849,6 +872,10 @@ async function cmdStatus(argv = []) {
   const opensquillaInstalled = opensquillaDbPaths.length > 0;
   const unslothDbPath = resolveUnslothDbPath(process.env);
   const unslothInstalled = Boolean(unslothDbPath && fssync.existsSync(unslothDbPath));
+  const ollamaProxyConfig = require("../lib/ollama-proxy").readOllamaProxyConfig(trackerDir);
+  // Only envs whose hook is actually in place count as tracked.
+  const { findMlxSitePackages, isMlxHookCurrent } = require("../lib/mlx-hook");
+  const mlxEnvs = findMlxSitePackages({ home }).filter((env) => isMlxHookCurrent(env));
 
   // Devin CLI (Cognition) — passive reader of message_nodes usage metrics.
   const devinDbPath = resolveDevinDbPath(process.env);
@@ -1167,6 +1194,9 @@ async function cmdStatus(argv = []) {
         prime_agent: primeAgentInstalled
           ? { installed: true, files: primeAgentFiles.length }
           : { installed: false },
+        deepai: deepaiCodeInstalled
+          ? { installed: true, files: deepaiCodeFiles.length }
+          : { installed: false },
         craft: craftInstalled
           ? { installed: true, files: craftFiles.length }
           : { installed: false },
@@ -1244,6 +1274,8 @@ async function cmdStatus(argv = []) {
         unsloth: unslothInstalled
           ? { installed: true, detail: unslothDbPath }
           : { installed: false },
+        ollama: { installed: ollamaProxyConfig.enabled, detail: ollamaProxyConfig.upstream },
+        mlx: mlxEnvs.length > 0 ? { installed: true, detail: mlxEnvs.join(" | ") } : { installed: false },
         opensquilla: opensquillaInstalled
           ? { installed: true, detail: opensquillaDbPaths.join(" | ") }
           : { installed: false },
@@ -1372,6 +1404,9 @@ async function cmdStatus(argv = []) {
       primeAgentInstalled
         ? `- Prime Agent: passive reader (${primeAgentFiles.length} session jsonl file${primeAgentFiles.length !== 1 ? "s" : ""} found)`
         : null,
+      deepaiCodeInstalled
+        ? `- DeepAI Code: passive reader (${deepaiCodeFiles.length} session jsonl file${deepaiCodeFiles.length !== 1 ? "s" : ""} found)`
+        : null,
       craftInstalled
         ? `- Craft Agents: passive reader (${craftFiles.length} session jsonl file${craftFiles.length !== 1 ? "s" : ""} found)`
         : null,
@@ -1465,6 +1500,12 @@ async function cmdStatus(argv = []) {
         : null,
       unslothInstalled
         ? `- Unsloth Studio: passive reader (${unslothDbPath})`
+        : null,
+      ollamaProxyConfig.enabled
+        ? "- Ollama: usage proxy on :11434 (`ollama-proxy status` for details)"
+        : null,
+      mlxEnvs.length > 0
+        ? `- MLX-LM: usage hook (${mlxEnvs.length} Python env${mlxEnvs.length !== 1 ? "s" : ""})`
         : null,
       opensquillaInstalled
         ? "- OpenSquilla: passive reader (" + opensquillaDbPaths.join(" | ") + ")"

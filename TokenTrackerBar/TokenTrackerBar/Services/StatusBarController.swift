@@ -46,6 +46,12 @@ final class StatusBarController: NSObject {
         settleDelay: BackgroundRefreshPolicy.defaultAccountUploadVisibilityDelay,
         publishInitialState: true
     )
+    private let agentActivityMonitor = QueueActivityMonitor(
+        queueURL: AgentActivity.fileURL,
+        settleDelay: 0.2,
+        publishInitialState: true
+    )
+    private var agentActivityRecheck: Task<Void, Never>?
     private let confettiController = ScreenConfettiOverlayController()
     private var cancellables = Set<AnyCancellable>()
     /// While the status-item menu is open, refreshes the “Check for Updates” row when download/check status changes.
@@ -172,10 +178,17 @@ final class StatusBarController: NSObject {
     }
 
     static let hideMenuBarIconKey = "HideMenuBarIcon"
+    static let launchSilentlyKey = "LaunchSilently"
     private static let hideIconPromptShownKey = "HideMenuBarIconPromptShown"
 
     static func setMenuBarIconHidden(_ hidden: Bool) {
         instance?.updateMenuBarIconVisibility(userRequestedHide: hidden)
+    }
+
+    /// Single write path for the Silent Start preference, shared by the
+    /// status-bar menu toggle and the dashboard panel bridge (spec §5.3).
+    static func setSilentStart(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: launchSilentlyKey)
     }
 
     /// One-time native prompt after the island is enabled: offer to hide the
@@ -253,6 +266,14 @@ final class StatusBarController: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closePopoverIfShown() }
         }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closePopoverIfShown() }
+        }
     }
 
     // MARK: - Status Item
@@ -289,17 +310,25 @@ final class StatusBarController: NSObject {
         // Real-time activity: queue.jsonl appends make the runner icon sprint.
         queueActivityMonitor.onActivity = { [weak self] in
             self?.animator?.noteActivity()
+            self?.viewModel.noteAgentBurst()
         }
         // Publish committed usage without turning every queue write into a full
         // dashboard + widget refresh. QueueActivityMonitor coalesces bursts.
         queueActivityMonitor.onSettledActivity = { [weak self] in
             guard let self else { return }
+            self.dynamicIslandController.refreshLocalUsage()
             let summaries = self.selectedMenuBarSummaries()
             Task { @MainActor [weak self] in
                 await self?.viewModel.refreshAfterQueueChange(menuBarSummaries: summaries)
             }
         }
         queueActivityMonitor.start()
+
+        // Claude Code turn start/stop hooks keep the pet working for the whole turn.
+        agentActivityMonitor.onSettledActivity = { [weak self] in
+            self?.refreshAgentActivity()
+        }
+        agentActivityMonitor.start()
 
         // Cross-device account summaries are authoritative only after upload
         // advances queue.state.json. Local queue writes happen earlier.
@@ -313,6 +342,22 @@ final class StatusBarController: NSObject {
         accountUploadMonitor.start()
 
         updateStatsDisplay()
+    }
+
+    private func refreshAgentActivity() {
+        let summary = (try? Data(contentsOf: AgentActivity.fileURL))
+            .map { AgentActivity.summary(data: $0) } ?? AgentActivity.Summary()
+        let count = summary.activeSessions
+        viewModel.updateAgentActivity(summary)
+        agentActivityRecheck?.cancel()
+        agentActivityRecheck = nil
+        // A missing Stop hook must not keep the pet busy forever: re-read so stale sessions expire.
+        guard count > 0 else { return }
+        agentActivityRecheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshAgentActivity()
+        }
     }
 
     private func selectedMenuBarSummaries() -> MenuBarSummarySelection {
@@ -730,6 +775,7 @@ final class StatusBarController: NSObject {
     }
 
     private func makeDisplayMenuBarImage(icon: NSImage?, textImage: NSImage, textWidth: CGFloat) -> NSImage {
+        if animator?.iconStyle == MenuBarIconStyle.none { return textImage }
         let iconTrailingPadding: CGFloat = 6
 
         // Respect the icon's own aspect ratio: Clawd frames are 22×22 but the
@@ -835,14 +881,22 @@ final class StatusBarController: NSObject {
         guard let button = statusItem.button else { return }
 
         if popover.isShown {
-            // The revealed auto-hiding menu bar over a full-screen Space can
-            // dispatch the status button's action twice for one physical click
-            // (macOS 26), which closed the popover before the user ever saw it.
-            // Swallow a "close" toggle arriving right after the popover opened.
-            if ProcessInfo.processInfo.systemUptime - popoverShownAt > 0.5 {
+            // Check if the popover is still admitted on the active Space. If it
+            // was left behind on another desktop or Space, dismiss it immediately
+            // so this click can cleanly re-open it on the current active Space.
+            let popoverOnActiveSpace = popover.contentViewController?.view.window?.isOnActiveSpace ?? true
+            if !popoverOnActiveSpace {
                 closePopoverIfShown()
+            } else {
+                // The revealed auto-hiding menu bar over a full-screen Space can
+                // dispatch the status button's action twice for one physical click
+                // (macOS 26), which closed the popover before the user ever saw it.
+                // Swallow a "close" toggle arriving right after the popover opened.
+                if ProcessInfo.processInfo.systemUptime - popoverShownAt > 0.5 {
+                    closePopoverIfShown()
+                }
+                return
             }
-            return
         }
 
         // Prefer the status-item button as the positioning view on its own
@@ -1060,7 +1114,7 @@ final class StatusBarController: NSObject {
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.level = .statusBar
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         window.isReleasedWhenClosed = false
         return window
     }
@@ -1302,6 +1356,11 @@ final class StatusBarController: NSObject {
         loginItem.state = launchAtLoginManager.isEnabled ? .on : .off
         menu.addItem(loginItem)
 
+        let silentItem = NSMenuItem(title: Strings.menuSilentStart, action: #selector(toggleSilentStart), keyEquivalent: "")
+        silentItem.target = self
+        silentItem.state = UserDefaults.standard.bool(forKey: Self.launchSilentlyKey) ? .on : .off
+        menu.addItem(silentItem)
+
         let toastItem = NSMenuItem(title: Strings.toastOnResetLabel, action: #selector(toggleResetToast), keyEquivalent: "")
         toastItem.target = self
         toastItem.state = WeeklyLimitResetDetector.toastEnabled() ? .on : .off
@@ -1312,15 +1371,25 @@ final class StatusBarController: NSObject {
         confettiItem.state = WeeklyLimitResetDetector.confettiEnabled() ? .on : .off
         menu.addItem(confettiItem)
 
+        let systemCAItem = NSMenuItem(title: Strings.menuUseSystemCertificates, action: #selector(toggleUseSystemCertificates), keyEquivalent: "")
+        systemCAItem.target = self
+        systemCAItem.state = SystemCATrustPreference.isEnabled() ? .on : .off
+        menu.addItem(systemCAItem)
+
         menu.addItem(.separator())
 
         // ── Group 4: System & App Info ──
+        // "Check for Updates" is unavailable in Debug (Dev variant) builds — it
+        // would install the official app over the dev one. The tag-keyed update
+        // observer below self-guards when the item is absent.
+        #if !DEBUG
         let updateTitle = UpdateChecker.shared.statusText ?? Strings.menuCheckForUpdates
         let updateItem = NSMenuItem(title: updateTitle, action: #selector(checkForUpdates), keyEquivalent: "u")
         updateItem.tag = Self.updateMenuItemTag
         updateItem.target = self
         updateItem.isEnabled = !UpdateChecker.shared.isBusy
         menu.addItem(updateItem)
+        #endif
 
         let version = UpdateChecker.shared.currentVersion()
         let aboutItem = NSMenuItem(title: "TokenTracker v\(version)", action: #selector(openAbout), keyEquivalent: "")
@@ -1406,9 +1475,14 @@ final class StatusBarController: NSObject {
         DashboardWindowController.shared.showSettings()
     }
 
+    // Debug builds hard-off: the selector is only referenced by the guarded
+    // menu item, but keeping it out of the Debug binary closes the last
+    // programmatic path to the updater (dev spec §4-6).
+    #if !DEBUG
     @objc private func checkForUpdates() {
         UpdateChecker.shared.check(silent: false)
     }
+    #endif
 
     @objc private func openGitHub() {
         if let url = URL(string: "https://github.com/xiufengsun/TokenTracker") {
@@ -1463,6 +1537,7 @@ final class StatusBarController: NSObject {
         case .cat: return Strings.iconStyleCat
         case .pet: return Strings.iconStyleMyPet
         case .static: return Strings.iconStyleStatic
+        case .none: return Strings.iconStyleNone
         }
     }
 
@@ -1489,6 +1564,46 @@ final class StatusBarController: NSObject {
 
     @objc private func toggleLaunchAtLogin() {
         launchAtLoginManager.toggle()
+    }
+
+    @objc private func toggleSilentStart() {
+        // The menu is rebuilt from scratch on every open (buildMenu), so the
+        // checkmark reflects this on next open; no in-place refresh (spec §6.1).
+        // pushSettings() echoes the new value to an open dashboard panel, which
+        // renders the same toggle (spec §5.3); it no-ops with no webview alive.
+        Self.setSilentStart(!UserDefaults.standard.bool(forKey: Self.launchSilentlyKey))
+        NativeBridge.shared.pushSettings()
+    }
+
+    @objc private func toggleUseSystemCertificates() {
+        // The menu is rebuilt on every open, so the checkmark updates then.
+        // Enabling requires an explicit confirmation because it expands trust
+        // to eligible Keychain roots and can expose provider credentials to a
+        // trusted inspection proxy. The environment is applied the next time
+        // the app launches the bundled server, avoiding mid-session port races.
+        if SystemCATrustPreference.isEnabled() {
+            SystemCATrustPreference.setEnabled(false)
+            StatusBarController.prepareForSystemAlert()
+            let alert = NSAlert()
+            alert.messageText = Strings.alertUseSystemCAOffTitle
+            alert.informativeText = Strings.alertUseSystemCAOffMessage
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: Strings.alertUseSystemCAOffConfirm)
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+
+        StatusBarController.prepareForSystemAlert()
+        let alert = NSAlert()
+        alert.messageText = Strings.alertUseSystemCATitle
+        alert.informativeText = Strings.alertUseSystemCAMessage
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: Strings.alertUseSystemCAConfirm)
+        alert.addButton(withTitle: Strings.alertUseSystemCACancel)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        SystemCATrustPreference.setEnabled(true)
     }
 
     @objc private func toggleDesktopPet() {

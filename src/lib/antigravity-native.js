@@ -1,7 +1,6 @@
 "use strict";
 
 const fs = require("node:fs");
-const path = require("node:path");
 const { fileURLToPath } = require("node:url");
 const { readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const wsl = require("./wsl-probe");
@@ -41,8 +40,8 @@ async function readAntigravityNativeSnapshot(dbPath, originalPath) {
   const options = { readOnly: true, throwOnReadFailure: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024, label: "Antigravity" };
   const tables = new Set((await readSqliteJsonRowsAsync(dbPath,
     "SELECT name FROM sqlite_master WHERE type='table'", options)).map((row) => row.name));
-  if (!tables.has("gen_metadata")) throw new Error("Unsupported Antigravity conversation schema");
-  const queries = ["SELECT 'generation' AS kind, idx, quote(data) AS hex FROM gen_metadata"];
+  if (!tables.has("gen_metadata") && !tables.has("steps")) throw new Error("Unsupported Antigravity conversation schema");
+  const queries = tables.has("gen_metadata") ? ["SELECT 'generation' AS kind, idx, quote(data) AS hex FROM gen_metadata"] : [];
   if (tables.has("steps")) queries.push("SELECT 'step' AS kind, idx, quote(metadata) AS hex FROM steps");
   if (tables.has("trajectory_metadata_blob")) queries.push("SELECT 'session' AS kind, 0 AS idx, quote(data) AS hex FROM trajectory_metadata_blob");
   const rows = await readSqliteJsonRowsAsync(dbPath, queries.join(" UNION ALL "), options);
@@ -95,23 +94,4 @@ async function readAntigravityNativeSnapshot(dbPath, originalPath) {
   return { events, cwd, createdAt, timestampEstimated };
 }
 
-// The transcript and its native db are two representations of one cascade.
-// Prefer the transcript when present; the hourly reader joins its steps to db
-// usage. Also discover db-only CLI sessions, which never produce brain logs.
-async function listAntigravityNativeFiles(root, transcripts = [], knownFiles = []) {
-  const dir = path.join(root, "conversations");
-  try {
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    const ids = new Set(transcripts.map((file) => path.basename(path.dirname(path.dirname(path.dirname(file))))));
-    return {
-      files: entries.filter((entry) => entry.isFile() && entry.name.endsWith(".db") && !ids.has(path.basename(entry.name, ".db")))
-        .map((entry) => path.join(dir, entry.name)).sort(),
-      complete: true,
-    };
-  } catch (error) {
-    const known = Array.from(knownFiles).some((file) => path.dirname(file) === dir);
-    return { files: [], complete: error.code === "ENOENT" && !known };
-  }
-}
-
-module.exports = { readAntigravityNativeSession, listAntigravityNativeFiles };
+module.exports = { readAntigravityNativeSession };

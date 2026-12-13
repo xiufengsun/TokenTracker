@@ -24,6 +24,7 @@ const sqliteCli = {
 const {
   parseRolloutIncremental,
   parseClaudeIncremental,
+  parseOmoIncremental,
   parseGeminiIncremental,
   parseOpencodeIncremental,
   parseOpencodeDbIncremental,
@@ -4501,6 +4502,7 @@ test("parseOpencodeIncremental updates totals after message rewrite with new tok
     await fs.writeFile(messagePath, JSON.stringify(messageV1), "utf8");
     const res = await parseOpencodeIncremental({ messageFiles: [messagePath], cursors, queuePath });
     assert.equal(res.bucketsQueued, 1);
+    const before = await fs.stat(messagePath);
 
     await fs.rm(messagePath);
     const messageV2 = buildOpencodeMessage({
@@ -4508,6 +4510,15 @@ test("parseOpencodeIncremental updates totals after message rewrite with new tok
       tokens: { input: 8, output: 0, reasoning: 0, cached: 0 },
     });
     await fs.writeFile(messagePath, JSON.stringify(messageV2), "utf8");
+    await fs.utimes(messagePath, before.atime, before.mtime);
+    const collision = await fs.stat(messagePath);
+    Object.assign(cursors.files[messagePath], {
+      inode: collision.ino,
+      size: collision.size,
+      mtimeMs: collision.mtimeMs,
+      ctimeMs: collision.ctimeMs,
+      nlink: collision.nlink,
+    });
 
     const resAgain = await parseOpencodeIncremental({
       messageFiles: [messagePath],
@@ -5426,13 +5437,20 @@ test("parseRolloutIncremental recomputes every-code alignment on codex-only upda
   }
 });
 
-test("parseClaudeIncremental skips OmO-mirrored sdk-ts external Claude SDK usage", async () => {
+test("parseClaudeIncremental skips an ingested OmO mirror and counts other SDK usage", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-claude-omo-"));
   try {
     const claudePath = path.join(tmp, "agent-claude.jsonl");
     const queuePath = path.join(tmp, "queue.jsonl");
     const cursors = { version: 1, files: {}, updatedAt: null };
     const model = "claude-opus-5-5";
+    const omoPath = path.join(tmp, "omo.jsonl");
+    await fs.writeFile(omoPath, JSON.stringify({
+      type: "message",
+      id: "omo-entry",
+      timestamp: "2026-09-27T06:30:00.001Z",
+      message: { role: "assistant", model, responseId: "msg-omo-mirror", usage: { input: 1000, output: 500 } },
+    }) + "\n");
     const lines = [
       buildClaudeUsageLine({
         ts: "2026-09-27T06:30:00.000Z",
@@ -5448,11 +5466,17 @@ test("parseClaudeIncremental skips OmO-mirrored sdk-ts external Claude SDK usage
         input: 200,
         output: 50,
         model,
-        entrypoint: "cli",
-        msgId: "msg-real-claude",
+        entrypoint: "sdk-ts",
+        userType: "external",
+        msgId: "msg-unmatched-sdk",
       }),
     ];
     await fs.writeFile(claudePath, lines.join("\n") + "\n", "utf8");
+    assert.equal((await parseOmoIncremental({ sessionFiles: [omoPath], cursors, queuePath })).eventsAggregated, 1);
+    // Simulate a cursor written by an older release before its OmO IDs were indexed.
+    delete cursors.omo.claudeResponseIds;
+    delete cursors.omo.fileOffsets[omoPath].claudeResponseIdsIndexed;
+    assert.equal((await parseOmoIncremental({ sessionFiles: [omoPath], cursors, queuePath })).eventsAggregated, 0);
     const res = await parseClaudeIncremental({
       projectFiles: [{ path: claudePath, source: "claude" }],
       cursors,
@@ -5460,11 +5484,70 @@ test("parseClaudeIncremental skips OmO-mirrored sdk-ts external Claude SDK usage
     });
     assert.equal(res.eventsAggregated, 1);
     const queued = await readJsonLines(queuePath);
-    assert.equal(queued.length, 1);
-    assert.equal(queued[0].input_tokens, 200);
+    assert.equal(queued.length, 2);
+    assert.equal(queued.find((row) => row.source === "claude").input_tokens, 200);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("parseClaudeIncremental backfills only provably missing SDK windows and never replays a regular record without an ID", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-claude-sdk-recovery-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const claudePath = path.join(tmp, "claude.jsonl");
+  const queuePath = path.join(tmp, "queue.jsonl");
+  const cursors = {};
+  const model = "claude-opus-5-5";
+  const options = { projectFiles: [claudePath], queuePath, cursors };
+  await fs.writeFile(claudePath, buildClaudeUsageLine({
+    ts: "2026-11-09T07:00:00.000Z", input: 10, output: 5, model,
+  }) + "\n");
+  await parseClaudeIncremental(options);
+
+  const sdkLine = (ts, msgId) => buildClaudeUsageLine({
+    ts, input: 40, output: 20, model, msgId, entrypoint: "sdk-ts", userType: "external",
+  });
+  await fs.appendFile(claudePath, [
+    sdkLine("2026-11-09T07:05:00.000Z", "msg_ambiguous"),
+    sdkLine("2026-11-09T07:35:00.000Z", "msg_lost"),
+    sdkLine("2026-10-12T07:35:00.000Z", "msg_before_release"),
+  ].join("\n") + "\n");
+  // The old parser advanced the byte offset past all three SDK records.
+  cursors.files[claudePath].offset = (await fs.stat(claudePath)).size;
+  delete cursors.files[claudePath].claudeSdkRecoveryDone;
+  assert.equal((await parseClaudeIncremental(options)).eventsAggregated, 0);
+
+  const recovered = await parseClaudeIncremental({ ...options, recoverSkippedSdkUsage: true });
+  assert.equal(recovered.eventsAggregated, 1);
+  assert.equal(recovered.sdkRecoveryDeferred, 2);
+  assert.equal((await parseClaudeIncremental({ ...options, recoverSkippedSdkUsage: true })).eventsAggregated, 0);
+  assert.deepEqual((await readJsonLines(queuePath)).map((row) => row.total_tokens), [15, 60]);
+});
+
+test("parseOmoIncremental leaves a later OmO mirror with the Claude response already recorded", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-late-omo-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const claudePath = path.join(tmp, "claude.jsonl");
+  const omoPath = path.join(tmp, "omo.jsonl");
+  const queuePath = path.join(tmp, "queue.jsonl");
+  const cursors = {};
+  const model = "claude-opus-5-5";
+  const timestamp = "2026-11-09T07:05:00.000Z";
+  await fs.writeFile(claudePath, buildClaudeUsageLine({
+    ts: timestamp, input: 30, output: 15, model,
+    entrypoint: "sdk-ts", userType: "external", msgId: "msg_late", requestId: "req_original",
+  }) + "\n");
+  const claude = await parseClaudeIncremental({ projectFiles: [claudePath], queuePath, cursors });
+  assert.equal(claude.eventsAggregated, 1);
+
+  await fs.writeFile(omoPath, JSON.stringify({
+    type: "message", id: "omo-late", timestamp,
+    message: { role: "assistant", model, responseId: "msg_late", usage: { input: 30, output: 15 } },
+  }) + "\n");
+  const options = { sessionFiles: [omoPath], queuePath, cursors };
+  assert.equal((await parseOmoIncremental(options)).eventsAggregated, 0);
+  assert.equal((await parseOmoIncremental(options)).eventsAggregated, 0);
+  assert.deepEqual((await readJsonLines(queuePath)).map((row) => [row.source, row.total_tokens]), [["claude", 45]]);
 });
 
 test("parseClaudeIncremental aggregates usage into half-hour buckets", async () => {
@@ -12047,7 +12130,7 @@ test("parseGrokBuildIncremental reads Grok updates metadata by event timestamp",
     assert.equal(queued[1].input_tokens, 120);
     assert.equal(queued[1].output_tokens, 30);
     assert.equal(queued[1].conversation_count, 2);
-    assert.equal(cursors.grok.version, 5);
+    assert.equal(cursors.grok.version, 6);
     assert.equal(cursors.grok.sessionSnapshots["grok-session-updates"].totalTokens, 250);
     assert.equal(cursors.grok.sessionSnapshots["grok-session-updates"].source, "updates");
     assert.equal(cursors.grok.sessionSnapshots["grok-session-updates"].lastEventId, "evt-2");
@@ -12381,7 +12464,7 @@ test("parseGrokBuildIncremental upgrades legacy Grok cursor by rebuilding from u
       queuePath,
     });
     assert.ok(firstRun.eventsAggregated >= 1);
-    assert.equal(cursors.grok.version, 5);
+    assert.equal(cursors.grok.version, 6);
     assert.equal(cursors.grok.sessionSnapshots["grok-session-v2"].totalTokens, 250);
 
     // Second sync must not double-count the rebuilt totals.
@@ -13330,6 +13413,62 @@ test("resolveAntigravityDbPath maps brain transcript logs to conversations datab
   );
   assert.equal(resolveAntigravityDbPath(transcriptPath), expectedDb);
   assert.equal(resolveAntigravityDbPath("/var/tmp/other.jsonl"), null);
+});
+
+test("Antigravity backfills native-only steps once and keeps their history when the transcript catches up", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-native-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    protos: [buildAntigravityTestProto({
+      model: "gemini-3.8-flash", lastStepIndex: 0, uncachedInput: 20, outputTokens: 5,
+    })],
+  });
+  const created = encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000));
+  const usage = encodeAntigravityTestLd(9, Buffer.concat([
+    encodeAntigravityTestVi(2, 20),
+    encodeAntigravityTestVi(3, 5),
+    encodeAntigravityTestVi(4, 7),
+    encodeAntigravityTestVi(5, 13),
+    encodeAntigravityTestVi(9, 2),
+    encodeAntigravityTestVi(10, 3),
+  ]));
+  const generation = encodeAntigravityTestLd(20, Buffer.alloc(0));
+  const metadata = Buffer.concat([created, usage, generation]).toString("hex");
+  const fork = encodeAntigravityTestLd(20, encodeAntigravityTestLd(4, "12345678-1234-4321-b234-123456789abc"));
+  const borrowed = Buffer.concat([created, usage, fork]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES (1, 15, 3, X'${metadata}'),
+      (2, 15, 1, X'${metadata}'), (3, 15, 3, X'${borrowed}');`,
+  ]);
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  await sync();
+  const key = bucketKey("antigravity", "gemini-3.8-flash", "2026-04-05T13:00:00.000Z");
+  const first = cursors.hourly.buckets[key].totals;
+  assert.equal(first.total_tokens, 45);
+  assert.equal(first.cache_creation_input_tokens, 7);
+  assert.equal(first.reasoning_output_tokens, 2);
+  const queue = await fs.readFile(queuePath, "utf8");
+  assert.equal((await sync()).bucketsQueued, 0);
+  assert.equal(await fs.readFile(queuePath, "utf8"), queue);
+
+  const exported = JSON.stringify({
+    type: "PLANNER_RESPONSE", status: "DONE", step_index: 1,
+    created_at: "2026-04-05T13:00:00Z", model: "gemini-3.8-flash",
+    input_tokens: 20, output_tokens: 5, cache_read_tokens: 13, cache_write_tokens: 7,
+  }) + "\n";
+  await fs.writeFile(path.join(path.dirname(transcriptPath), "transcript_full.jsonl"), exported);
+  await sync();
+  assert.deepEqual(cursors.hourly.buckets[key].totals, first);
+
+  await fs.writeFile(transcriptPath, exported + exported);
+  await sync();
+  assert.deepEqual(cursors.hourly.buckets[key].totals, first);
+  assert.equal(Object.keys(cursors.files).length, 1);
+  assert.equal((await sync()).bucketsQueued, 0);
 });
 
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {

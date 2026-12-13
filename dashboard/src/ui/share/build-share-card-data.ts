@@ -1,6 +1,8 @@
 import { toFiniteNumber } from "../../lib/format";
+import { resolveDisplayTokens } from "../../lib/model-breakdown";
 import { copy } from "../../lib/copy";
 import { getCurrencySymbol } from "../../lib/currency";
+import { buildShareStats, isNamedModel, type ShareStats, type ShareTrendRow } from "./share-stats";
 
 type AnyRec = Record<string, any>;
 
@@ -26,6 +28,7 @@ export interface ShareCardData {
   activeDays: number;
   totalTokens: number;
   totalCost: number;
+  costLabel?: string;
   period: ShareCardPeriod;
   periodFrom: string | null;
   periodTo: string | null;
@@ -37,16 +40,12 @@ export interface ShareCardData {
   capturedAt: string;
   currency: string;
   exchangeRate: number;
+  stats: ShareStats;
 }
 
 function coerceNumber(value: unknown): number {
   const n = toFiniteNumber(value as any);
   return Number.isFinite(n as number) ? (n as number) : 0;
-}
-
-function pickBillable(row: AnyRec | null | undefined): number {
-  if (!row) return 0;
-  return coerceNumber(row.billable_total_tokens ?? row.total_tokens);
 }
 
 function normalizeHeatmap(raw: any): {
@@ -70,8 +69,7 @@ function normalizeHeatmap(raw: any): {
         totalDays += 1;
         if (level > 0) activeDays += 1;
       }
-      const rawValue = cell?.billable_total_tokens ?? cell?.total_tokens ?? cell?.value ?? 0;
-      const value = Number.isFinite(rawValue) ? Math.max(0, rawValue) : 0;
+      const value = Math.max(0, resolveDisplayTokens(cell, coerceNumber(cell?.value)));
       return {
         day: typeof cell?.day === "string" ? cell.day : "",
         level,
@@ -95,6 +93,9 @@ export function buildShareCardData(params: {
   periodFrom: string | null;
   periodTo: string | null;
   heatmap?: AnyRec | null;
+  trendRows?: ShareTrendRow[];
+  today?: string;
+  costLabel?: string;
   capturedAt?: string;
   currency?: string;
   exchangeRate?: number;
@@ -115,11 +116,11 @@ export function buildShareCardData(params: {
     exchangeRate,
   } = params;
 
-  const totalTokens = pickBillable(summary);
+  const totalTokens = resolveDisplayTokens(summary);
   const totalCost = coerceNumber(summary?.total_cost_usd);
 
   const normalizedModels: ShareCardModel[] = Array.isArray(topModels)
-    ? topModels.slice(0, 3).map((m) => ({
+    ? topModels.map((m) => ({
         id: m?.id ?? null,
         name: typeof m?.name === "string" && m.name ? m.name : "—",
         tokens: coerceNumber((m as AnyRec)?.tokens),
@@ -136,10 +137,15 @@ export function buildShareCardData(params: {
     activeDays: Number.isFinite(activeDays) && activeDays > 0 ? Math.floor(activeDays) : 0,
     totalTokens,
     totalCost,
+    costLabel: params.costLabel,
     period,
     periodFrom,
     periodTo,
-    topModels: normalizedModels,
+    topModels: normalizedModels.slice(0, 3),
+    stats: buildShareStats({
+      period, periodFrom, periodTo, summary, topModels: normalizedModels, today: params.today,
+      trendRows: period === "total" ? hm.weeks.flat() : params.trendRows,
+    }),
     rank: typeof rank === "number" && Number.isFinite(rank) && rank > 0 ? Math.floor(rank) : null,
     heatmapWeeks: hm.weeks,
     heatmapTotalDays: hm.totalDays,
@@ -271,4 +277,38 @@ export function heroFontSize(
   if (len <= options.baseChars) return options.baseSize;
   const shrunk = options.baseSize - (len - options.baseChars) * options.shrinkPerChar;
   return Math.max(options.minSize, shrunk);
+}
+
+export function orbitPeriod(data: Pick<ShareCardData, "period" | "periodFrom" | "periodTo">): string {
+  const { period, periodFrom, periodTo } = data;
+  if (!periodTo) return copy("share.issue.all_time");
+  if (period === "total" && periodFrom) {
+    return [periodFrom, periodTo].map((day) => day.slice(0, 7).replace("-", ".")).join(" → ");
+  }
+  const to = periodTo.replace(/-/g, ".");
+  if (period === "month") return to.slice(0, 7);
+  if (period === "day" || !periodFrom || periodFrom === periodTo) return to;
+  const from = periodFrom.replace(/-/g, ".");
+  return from + " → " + (from.slice(0, 4) === to.slice(0, 4) ? to.slice(5) : to);
+}
+
+export function leadingModel(data: Pick<ShareCardData, "topModels">) {
+  const top = data.topModels[0];
+  if (!top || !isNamedModel(top)) return null;
+  return top;
+}
+
+export function shareCaption(data: ShareCardData): string {
+  const lines = [copy("share.caption.total", {
+    period: orbitPeriod(data),
+    total_tokens: formatTokens(data.totalTokens),
+  })];
+  const model = leadingModel(data);
+  if (model) {
+    lines.push(copy("share.caption.model", {
+      model_name: model.name,
+      model_percent: Number(model.percent),
+    }));
+  }
+  return lines.join("\n") + "\n\n" + copy("shared.app_name") + " →";
 }

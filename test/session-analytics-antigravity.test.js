@@ -290,7 +290,8 @@ test("switching between db-only and transcript-backed discovery never bills a ca
   fs.unlinkSync(transcript);
   const fallback = await hourly(home, await listAntigravityTranscripts(path.join(home, ".gemini")), cursors);
   assert.equal(fallback.rows.reduce((sum, row) => sum + row.total_tokens, 0), 335);
-  assert.deepEqual(Object.keys(cursors.files), [db]);
+  // Usage keeps its canonical cursor when only the database remains.
+  assert.deepEqual(Object.keys(cursors.files), [transcript]);
 });
 
 test("an empty transcript keeps sibling database usage instead of zeroing the ledger", async (t) => {
@@ -461,7 +462,9 @@ for (const force of [false, true]) {
     const sidecar = resolveSessionSidecarPath(home);
     const metaPath = sidecar + ".meta.json";
     const recorded = JSON.parse(fs.readFileSync(metaPath, "utf8")).antigravity_files;
-    assert.equal(recorded.some((file) => file.includes(path.join("brain", ID))), true);
+    assert.equal(recorded.length, 1);
+    assert.match(recorded[0], /^[0-9a-f]{64}$/);
+    assert.equal(fs.readFileSync(metaPath, "utf8").includes(home), false);
     const sidecarBefore = fs.readFileSync(sidecar, "utf8");
     const metaBefore = fs.readFileSync(metaPath, "utf8");
     fs.renameSync(brain, brain + "-offline");
@@ -510,7 +513,7 @@ test("extractor revision corrects old model-enum input without duplicating the n
   const cursors = {};
   const first = await hourly(home, [file], cursors);
   const previous = cursors.files[file];
-  previous.extractorRevision = 1;
+  previous.extractorRevision = 2;
   // Recreate the previous extractor's ledger: +1026 enum tokens per call.
   for (const contribution of Object.values(previous.contributions)) {
     contribution.totals.input_tokens += 1026;
@@ -638,7 +641,6 @@ for (const scenario of ["complete", "incomplete", "read-failure"]) {
     // file discovers a database change. A restart must discard that work too.
     runSql(control, "UPDATE gen_metadata SET data=X'" + generation(150, "control-response").toString("hex") + "'");
     const stat = fs.promises.stat;
-    const readFile = fs.promises.readFile;
     let transcriptStats = 0, writes = 0;
     t.mock.method(fs.promises, "stat", async function (target, ...args) {
       const result = await stat.call(this, target, ...args);
@@ -646,15 +648,13 @@ for (const scenario of ["complete", "incomplete", "read-failure"]) {
       if (target === file && ++transcriptStats === 2) {
         runSql(db, "INSERT INTO gen_metadata VALUES " + unlinkedGenerationRow(count));
         writes++;
+        // DB-only cascades are now read through SQLite, never as text files.
+        if (scenario === "read-failure") fs.writeFileSync(control, "not SQLite");
       }
       return result;
     });
     if (scenario === "read-failure") {
-      t.mock.method(fs.promises, "readFile", async function (target, ...args) {
-        if (writes && target === control) throw Object.assign(new Error("fixture read failure"), { code: "EACCES" });
-        return readFile.call(this, target, ...args);
-      });
-      await assert.rejects(hourly(home, files, cursors), /changed while being read/);
+      await assert.rejects(hourly(home, files, cursors), /SQLite is unavailable/);
       assert.equal(writes, 1);
       assert.equal(JSON.stringify(cursors), stateBefore);
       assert.equal(fs.readFileSync(first.queuePath, "utf8"), queueBefore);

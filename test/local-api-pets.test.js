@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { PassThrough, Writable } = require("node:stream");
 const { after, before, describe, it } = require("node:test");
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "tt-localapi-pets-"));
@@ -138,6 +139,28 @@ describe("local Codex pet API", () => {
     assert.equal(imported.status, 200);
     assert.deepEqual(imported.body.imported.map((pet) => pet.id), ["codex-import"]);
     assert.equal(fs.existsSync(path.join(process.env.TOKENTRACKER_PETS_DIR, "codex-import")), true);
+  });
+
+  it("destroys the response instead of crashing when the spritesheet stream errors", async () => {
+    const failure = new Error("EIO: spritesheet vanished after stat");
+    const original = fs.createReadStream;
+    fs.createReadStream = () => {
+      const source = new PassThrough();
+      setImmediate(() => source.emit("error", failure));
+      return source;
+    };
+    let destroyedWith;
+    const { req, url } = request({ pathname: "/api/pets/local/api-v2-pet/spritesheet.webp" });
+    const res = new Writable({ write(_chunk, _encoding, done) { done(); } });
+    res.writeHead = () => res;
+    res.destroy = (error) => { destroyedWith = error; return res; };
+    try {
+      assert.equal(await handler(req, res, url), true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      fs.createReadStream = original;
+    }
+    assert.equal(destroyedWith, failure);
   });
 
   it("protects removal with loopback local auth", async () => {

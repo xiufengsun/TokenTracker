@@ -14,7 +14,8 @@ import {
   listCodexImportable,
   removePet,
 } from "../lib/pets-api.js";
-import { copy } from "../lib/copy";
+import { copy, getCopyLocale } from "../lib/copy";
+import { agentActivityLabel } from "../lib/pet-quips.js";
 import { cn } from "../lib/cn";
 import {
   BOT_COLOR_CHOICES,
@@ -64,6 +65,10 @@ const PREVIEW_STATES = [
   { id: "working-wizard", labelKey: "pet.state.streak" },
   { id: "happy", labelKey: "pet.state.celebrate" },
   { id: "sleeping", labelKey: "pet.state.rest" },
+  // Live Claude Code states (agent-activity.json): working names the tool kind,
+  // waiting waves for attention. The sample activity drives the preview bubble.
+  { id: "working-typing", labelKey: "pet.state.agent_working", activity: { activeSessions: 1, latestTool: "Edit" } },
+  { id: "notification", labelKey: "pet.state.agent_waiting", activity: { activeSessions: 1, waitingSessions: 1 } },
 ];
 
 function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled }) {
@@ -217,6 +222,11 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
         >
           {/* Pixel art upscales cleanly; a transform keeps the sprite responsive
               without re-deriving the atlas geometry from a JS media query. */}
+          {stateSpec?.activity ? (
+            <div role="status" aria-live="polite" className="absolute -top-6 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-black/5 bg-white/90 px-3 py-1.5 text-xs font-medium text-oai-gray-700 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-black/60 dark:text-oai-gray-200">
+              {agentActivityLabel(getCopyLocale(), stateSpec.activity)}
+            </div>
+          ) : null}
           <div className="origin-bottom lg:scale-[1.18]">
             <ClawdAnimated
               state={state}

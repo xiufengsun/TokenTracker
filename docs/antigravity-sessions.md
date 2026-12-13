@@ -7,7 +7,7 @@ command output is retained in the sidecar or returned by the session API.
 
 ## Data and precision
 
-- Scan `~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}`.
+- Scan `~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli,antigravity-acp}`.
   Usage and Sessions honor the same `GEMINI_HOME` and Windows/WSL install selection.
 - A brain transcript and its matching `conversations/<cascade-id>.db` represent
   one session. Prefer the transcript when available and join it to native usage;
@@ -15,7 +15,7 @@ command output is retained in the sidecar or returned by the session API.
 - Native `ModelUsageStats` field 1 is a model enum, field 2 is uncached input,
   fields 3/9/10 are total/thinking/visible output, field 4 is cache write, and
   field 5 is cache read. Thinking is counted once, separately from visible output.
-- Both views share the decoder and normalization. Extractor revision 2 repairs
+- Both views share the decoder and normalization. Extractor revision 3 repairs
   previously parsed Antigravity contributions on the next local sync; repeated
   sync must not append another correction. It preserves the existing legacy
   baseline rules rather than claiming history from an unprovable old ledger.
