@@ -39,37 +39,96 @@ export async function snapshotBounds(db: D1Database, period: string) {
     }
   );
 }
-export interface Snapshot extends Record<string, unknown> {
-  user_id: string;
+export function publicName(name: string | null | undefined) {
+  // OAuth providers can supply an email instead of a display name.
+  return typeof name === "string" && name.trim() && !name.includes("@")
+    ? name.trim()
+    : "TokenTracker User";
+}
+
+// Snapshots supply usage, never consent or identity. Don't fall back to a
+// previous name, avatar, or the account view's email-derived display name.
+export const publicMembers = `
+  SELECT s.user_id,s.leaderboard_anonymous AS is_anonymous,
+    CASE WHEN s.leaderboard_anonymous=1 THEN 'Anonymous'
+         ELSE coalesce(nullif(trim(s.display_name),''),json_extract(a.profile,'$.name')) END AS display_name,
+    CASE WHEN s.leaderboard_anonymous=0 THEN coalesce(s.avatar_url,json_extract(a.profile,'$.avatar_url')) END AS avatar_url,
+    CASE WHEN s.leaderboard_anonymous=0 AND s.show_github_url=1 THEN s.github_url END AS github_url
+  FROM tokentracker_user_settings s JOIN tt_auth_accounts a ON a.id=s.user_id
+  WHERE s.leaderboard_public=1 AND s.leaderboard_anonymous IN (0,1)`;
+
+// A profile and its likes are available only to named, ranked members.
+export const publicProfile = `
+  SELECT * FROM (${publicMembers}) p WHERE p.user_id=?1 AND p.is_anonymous=0
+    AND EXISTS(SELECT 1 FROM tokentracker_leaderboard_snapshots WHERE user_id=?1)`;
+
+const visibleBoard = `
+  FROM tokentracker_leaderboard_snapshots r JOIN (${publicMembers}) p ON p.user_id=r.user_id
+  WHERE r.period=?1 AND r.from_day=?2 AND r.to_day=?3
+    AND (?4='[]' OR lower(r.user_id) NOT IN (SELECT value FROM json_each(?4)))`;
+
+// Never select a stale identity or expose a stable user ID on an anonymous row.
+const snapshotFields = `
+  r.period,r.from_day,r.to_day,r.generated_at,r.total_tokens,r.estimated_cost_usd,
+  r.gpt_tokens,r.claude_tokens,r.gemini_tokens,r.cursor_tokens,r.opencode_tokens,
+  r.openclaw_tokens,r.hermes_tokens,r.kiro_tokens,r.copilot_tokens,r.kimi_tokens,r.other_tokens,
+  CASE WHEN p.is_anonymous=0 THEN p.user_id END AS user_id,p.user_id IS NOT NULL AS is_public,
+  p.is_anonymous,p.display_name,p.avatar_url,p.github_url`;
+
+const throughTarget = `(r.rank,r.user_id) <= (SELECT rank,user_id FROM tokentracker_leaderboard_snapshots
+  WHERE period=?1 AND from_day=?2 AND to_day=?3 AND user_id=?5)`;
+
+interface DbSnapshot extends Record<string, unknown> {
+  user_id: string | null;
   display_name: string | null;
-  rank: number;
   avatar_url: string | null;
+  github_url: string | null;
+  is_public: number;
+  is_anonymous: number | null;
+  rank?: number | null;
   generated_at: string;
   total_tokens: number;
-  estimated_cost_usd: number | null;
-  is_public: boolean | null;
+  estimated_cost_usd: string | null;
+  gpt_tokens: number | null;
+  claude_tokens: number | null;
+  gemini_tokens: number | null;
+  cursor_tokens: number | null;
+  hermes_tokens: number | null;
+  copilot_tokens: number | null;
 }
-type DbSnapshot = Omit<Snapshot, "is_public"> & { is_public: number | null };
-function publicRow(raw: DbSnapshot) {
+function publicRow(row: DbSnapshot, position?: number) {
   return {
-    ...raw,
-    is_public: raw.is_public === null ? null : Boolean(raw.is_public),
+    ...row,
+    rank: position ?? row.rank ?? null,
+    is_public: row.is_public === 1,
+    is_anonymous: row.is_anonymous === 1,
+    display_name: row.is_public ? publicName(row.display_name) : null,
     estimated_cost_usd:
-      raw.estimated_cost_usd == null ? null : Number(raw.estimated_cost_usd),
-  } as Snapshot;
+      row.estimated_cost_usd == null ? null : Number(row.estimated_cost_usd),
+  };
 }
+export type Snapshot = ReturnType<typeof publicRow>;
+
+// For an individual profile or badge, count only currently visible rows
+// through the target's stored position using the snapshot_rank index.
 export async function snapshotRow(
   db: D1Database,
   id: string,
   period: string,
   from: string,
   to: string,
+  blocked: Set<string>,
 ) {
+  if (blocked.has(id.toLowerCase())) return null;
   const raw = await db
-    .prepare(
-      "SELECT * FROM tokentracker_leaderboard_snapshots WHERE user_id=? AND period=? AND from_day=? AND to_day=?",
-    )
-    .bind(id, period, from, to)
+    .prepare(`SELECT ${snapshotFields},
+      CASE WHEN p.user_id IS NOT NULL THEN
+        (SELECT count(*) ${visibleBoard} AND ${throughTarget})
+      END AS rank
+      FROM tokentracker_leaderboard_snapshots r
+      LEFT JOIN (${publicMembers} AND s.user_id=?5 AND s.leaderboard_anonymous=0) p ON p.user_id=r.user_id
+      WHERE r.period=?1 AND r.from_day=?2 AND r.to_day=?3 AND r.user_id=?5`)
+    .bind(period, from, to, JSON.stringify([...blocked]), id)
     .first<DbSnapshot>();
   return raw ? publicRow(raw) : null;
 }
@@ -139,24 +198,36 @@ export async function leaderboard(
     return reportJson({ error: "Failed to fetch leaderboard" }, 500);
   const { from_day, to_day } = await snapshotBounds(db, period);
   const id = highlight(req, p);
-  const base =
-    " FROM tokentracker_leaderboard_snapshots WHERE period=? AND from_day=? AND to_day=?";
-  const args = [period, from_day, to_day];
-  const results = await db.batch([
+  const agent = p.get("agent");
+  if (agent !== null)
+    return agentLeaderboard(db, blocked, agent, period, from_day, to_day, limit, offset, id);
+  const args = [period, from_day, to_day, JSON.stringify([...blocked])];
+  // Reuse the count scan for the highlighted member's position. The caller
+  // supplies an untrusted identifier, so resolve it only against the named list.
+  const queries = [
     db
-      .prepare("SELECT *" + base + " ORDER BY rank LIMIT ? OFFSET ?")
+      .prepare(`SELECT ${snapshotFields} ${visibleBoard} ORDER BY r.rank,r.user_id LIMIT ?5 OFFSET ?6`)
       .bind(...args, limit, offset),
-    db.prepare("SELECT count(*) AS total" + base).bind(...args),
-  ]);
-  const all = (results[0].results as DbSnapshot[]).map(publicRow);
-  const total = Number((results[1].results[0] as { total: number }).total);
-  const me = id
-    ? await snapshotRow(db, id, ...(args as [string, string, string]))
-    : null;
-  const visible = all.filter((r) => !blocked.has(r.user_id.toLowerCase()));
-  const my = me && !blocked.has(me.user_id.toLowerCase()) ? me : null;
+  ];
+  if (id) {
+    queries.push(
+      db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE ${throughTarget}) AS public_rank
+        ${visibleBoard}`).bind(...args, id),
+      db.prepare(`SELECT ${snapshotFields} ${visibleBoard} AND r.user_id=?5 AND p.is_anonymous=0`)
+        .bind(...args, id),
+    );
+  } else {
+    queries.push(db.prepare(`SELECT count(*) AS total ${visibleBoard}`).bind(...args));
+  }
+  const [page, count, highlightRow] = await db.batch(queries);
+  const visible = (page.results as DbSnapshot[]).map((row, index) =>
+    publicRow(row, offset + index + 1),
+  );
+  const { total, public_rank } = count.results[0] as { total: number; public_rank?: number };
+  const me = highlightRow?.results[0] as DbSnapshot | undefined;
+  const my = me ? publicRow(me, public_rank) : null;
   const ids = [
-    ...new Set([...visible.map((r) => r.user_id), ...(my ? [my.user_id] : [])]),
+    ...new Set([...visible, my].flatMap((r) => r?.user_id ? [r.user_id] : [])),
   ];
   const pro = await proBadges(db, ids);
   const badges = new Map<
@@ -180,8 +251,8 @@ export async function leaderboard(
   }
   const decorate = (r: Snapshot) => ({
     ...r,
-    ...(badges.get(r.user_id) || { badges: [], badge_count: 0 }),
-    pro_active: pro.has(r.user_id),
+    ...((r.user_id && badges.get(r.user_id)) || { badges: [], badge_count: 0 }),
+    pro_active: r.user_id !== null && pro.has(r.user_id),
   });
   return reportJson({
     entries: visible.map((r) => ({
@@ -193,6 +264,104 @@ export async function leaderboard(
     total_pages: Math.ceil(total / limit),
     from: from_day,
     to: to_day,
-    generated_at: all[0]?.generated_at ?? me?.generated_at ?? null,
+    generated_at: visible[0]?.generated_at ?? my?.generated_at ?? null,
+  });
+}
+
+// Public Agent rankings use the same source groups as report-refresh. Never use
+// a request value as a SQL identifier.
+const agentColumns = new Map([
+  ["codex", "gpt_tokens"],
+  ["claude", "claude_tokens"],
+  ["gemini", "gemini_tokens"],
+  ["cursor", "cursor_tokens"],
+  ["kiro", "kiro_tokens"],
+  ["copilot", "copilot_tokens"],
+  ["kimi", "kimi_tokens"],
+  ["opencode", "opencode_tokens"],
+  ["openclaw", "openclaw_tokens"],
+  ["hermes", "hermes_tokens"],
+  ["other", "other_tokens"],
+]);
+
+async function agentLeaderboard(
+  db: D1Database,
+  blocked: Set<string>,
+  agent: string,
+  period: string,
+  from: string,
+  to: string,
+  limit: number,
+  offset: number,
+  viewer: string | null,
+) {
+  const column = agentColumns.get(agent);
+  if (!column || !["week", "month", "total"].includes(period))
+    return reportJson({ error: "Unknown leaderboard agent or period" }, 400);
+
+  // Consent and exclusions precede ranking. The page and the viewer's row
+  // come from one snapshot, even when the viewer is on a different page.
+  const { results } = await db.prepare(`
+    WITH ranked AS (
+      SELECT r.user_id, r.${column} AS total_tokens, r.generated_at,
+        s.leaderboard_anonymous AS anonymous,
+        row_number() OVER (ORDER BY r.${column} DESC, r.rank, r.user_id) AS rank
+      FROM tokentracker_leaderboard_snapshots r
+      JOIN tokentracker_user_settings s ON s.user_id=r.user_id
+      JOIN tt_auth_accounts a ON a.id=r.user_id
+      WHERE r.period=?1 AND r.from_day=?2 AND r.to_day=?3 AND r.${column}>0
+        AND s.leaderboard_public=1 AND s.leaderboard_anonymous IN (0,1)
+        AND (?4='[]' OR lower(r.user_id) NOT IN (SELECT value FROM json_each(?4)))
+    ), selected AS (
+      SELECT * FROM ranked WHERE rank BETWEEN ?5 AND ?6 OR (user_id=?7 AND anonymous=0)
+    )
+    SELECT n.total_entries, n.generated_at, p.rank, p.total_tokens, p.anonymous,
+      CASE WHEN p.anonymous=0 THEN p.user_id END AS user_id,
+      CASE WHEN p.anonymous=0 THEN coalesce(s.display_name,json_extract(a.profile,'$.name')) END AS display_name,
+      CASE WHEN p.anonymous=0 THEN coalesce(s.avatar_url,json_extract(a.profile,'$.avatar_url')) END AS avatar_url,
+      CASE WHEN p.anonymous=0 THEN (SELECT count(*) FROM tokentracker_user_badges b
+        JOIN tokentracker_badge_catalog c USING(badge_id) WHERE b.user_id=p.user_id AND b.tier>=1) ELSE 0 END AS badge_count
+    FROM (SELECT count(*) AS total_entries, max(generated_at) AS generated_at FROM ranked) n
+    LEFT JOIN selected p ON true
+    LEFT JOIN tokentracker_user_settings s ON s.user_id=p.user_id
+    LEFT JOIN tt_auth_accounts a ON a.id=p.user_id
+    ORDER BY p.rank`)
+    .bind(period, from, to, JSON.stringify([...blocked]), offset + 1, offset + limit, viewer)
+    .all<{
+      total_entries: number;
+      generated_at: string | null;
+      rank: number | null;
+      total_tokens: number;
+      anonymous: number;
+      user_id: string | null;
+      display_name: string | null;
+      avatar_url: string | null;
+      badge_count: number;
+    }>();
+  const { total_entries, generated_at } = results[0];
+  const pro = await proBadges(db, results.flatMap(r => r.user_id ? [r.user_id] : []));
+  const rows = results.flatMap(r => {
+    if (r.rank === null) return [];
+    const name = r.display_name?.trim();
+    return [{
+      rank: r.rank,
+      user_id: r.user_id,
+      is_public: true,
+      is_anonymous: Boolean(r.anonymous),
+      display_name: r.anonymous ? "Anonymous" : name && !name.includes("@") ? name : "TokenTracker User",
+      avatar_url: r.avatar_url,
+      badge_count: r.badge_count,
+      pro_active: r.user_id !== null && pro.has(r.user_id),
+      is_me: r.user_id !== null && r.user_id === viewer,
+      total_tokens: r.total_tokens,
+      // Snapshots have an all-tools cost only.
+      estimated_cost_usd: null,
+    }];
+  });
+  return reportJson({
+    agent, from, to, generated_at, total_entries,
+    total_pages: Math.ceil(total_entries / limit),
+    entries: rows.filter(r => r.rank > offset && r.rank <= offset + limit),
+    me: rows.find(r => r.is_me) ?? null,
   });
 }

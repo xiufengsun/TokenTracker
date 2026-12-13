@@ -1,4 +1,4 @@
-import type { BillingEnvironment } from "./billing-membership";
+import type { BillingEnvironment, Membership } from "./billing-membership";
 import {
   atomic,
   DeviceFailure,
@@ -177,10 +177,12 @@ export async function uploadToken(
 
 export async function uploadMachine(
   tx: DeviceWrite, uid: string, did: string, environment: BillingEnvironment,
+  // Quota admission may already have read this user's policy in the same DeviceWrite.
+  checkedMembership?: Membership,
 ) {
   const [group, member] = await Promise.all([
     machines(tx, uid, environment),
-    membership(tx, uid, environment),
+    checkedMembership ?? membership(tx, uid, environment),
   ]);
   const device = group.devices.find((d) => d.id === did);
   if (!device) throw new DeviceFailure(403, "cloud_device_revoked");

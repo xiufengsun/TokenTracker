@@ -1,6 +1,38 @@
-import type { BillingEnvironment } from "./billing-membership";
+import type { BillingEnvironment, Membership } from "./billing-membership";
 import { deviceUpload, uploadMachine, uploadToken } from "./device-ingest";
-import { atomic, DeviceFailure } from "./device-store";
+import { atomic, DeviceFailure, type DeviceWrite, limited, membership } from "./device-store";
+
+export function singleMachinePlan(
+  member: Pick<Membership, "phase" | "status" | "can_read_cloud"> & { machine_limit?: number | null },
+) {
+  return member.phase === "active" && member.machine_limit === 1 &&
+    member.can_read_cloud === false && (member.status === "free" || member.status === "expired");
+}
+
+// Bind the authenticated user and server-selected billing environment first.
+export const singleActiveSlot = `(SELECT min(id) FROM tokentracker_cloud_machines
+  WHERE user_id=?1 AND environment=?2 AND status='active' HAVING count(*)=1)`;
+
+// A free quota update must never enroll an unpaired device. Resolve the
+// existing alias in the token's billing environment and recheck it at commit.
+async function freeSlot(tx: DeviceWrite, user: string, device: string, member: Membership) {
+  const [machine] = await tx.rows<{ id: string | null; status: string | null; active: number }>(
+    ["id", "status", "active"],
+    `SELECT m.id,m.status,(SELECT count(*) FROM tokentracker_cloud_machines
+       WHERE user_id=? AND environment=? AND status='active') AS active
+     FROM tokentracker_devices d
+     LEFT JOIN tokentracker_cloud_machine_aliases a ON a.user_id=d.user_id
+       AND a.environment=? AND a.kind='device' AND a.alias=d.id
+     LEFT JOIN tokentracker_cloud_machines m ON m.user_id=a.user_id
+       AND m.environment=a.environment AND m.id=a.machine_id
+     WHERE d.user_id=? AND d.id=? AND d.revoked_at IS NULL`,
+    user, member.environment, member.environment, user, device,
+  );
+  if (!machine) throw new DeviceFailure(403, "cloud_device_revoked");
+  if (!machine.id || machine.status !== "active") throw new DeviceFailure(403, "cloud_machine_paused");
+  limited(member, machine.active, false);
+  return machine.id;
+}
 
 // Keep this list explicit. A new provider or window must opt into the wire format.
 const providers = new Set([
@@ -63,15 +95,23 @@ export async function uploadLimits(
   return atomic(db, async (tx) => {
     const { user_id: uid, device_id: did } = await uploadToken(tx, hash, environment, blocked);
     const { captured_at, rows } = snapshot(body);
-    const { member } = await uploadMachine(tx, uid, did, environment);
-    if (!member.can_upload_cloud) throw new DeviceFailure(402, "cloud_membership_required");
+    const member = await membership(tx, uid, environment);
+    const slotId = singleMachinePlan(member) ? await freeSlot(tx, uid, did, member) : null;
+    if (!slotId) {
+      await uploadMachine(tx, uid, did, environment, member);
+      if (!member.can_upload_cloud) throw new DeviceFailure(402, "cloud_membership_required");
+    }
 
     // DeviceWrite rechecks this row in the same batch as the upsert, including
     // the initially empty row. Concurrent writes share one admission window.
     const [last] = await tx.rows<{ captured_at: string; received_at: string }>(
       ["captured_at", "received_at"],
-      "SELECT captured_at,received_at FROM tokentracker_device_limits WHERE user_id=? AND environment=? AND device_id=?",
-      uid, environment, did,
+      `SELECT captured_at,received_at FROM tokentracker_device_limits l WHERE user_id=? AND environment=?
+       AND ${slotId ? `device_id IN (
+         SELECT alias FROM tokentracker_cloud_machine_aliases a WHERE a.user_id=l.user_id
+           AND a.environment=l.environment AND a.kind='device' AND a.machine_id=?)
+         ORDER BY received_at DESC LIMIT 1` : "device_id=?"}`,
+      uid, environment, slotId ?? did,
     );
     const interval = member.sync_interval_seconds * 1000;
     const now = Date.now();
@@ -97,7 +137,10 @@ export async function uploadLimits(
   });
 }
 
-export async function accountLimits(db: D1Database, user: string, environment: BillingEnvironment) {
+export async function accountLimits(
+  db: D1Database, user: string, environment: BillingEnvironment, singleDeviceFilter?: string[],
+) {
+  if (singleDeviceFilter && singleDeviceFilter.length > 1) return { devices: [] };
   const { results } = await db.prepare(
     `SELECT l.device_id,d.device_name,l.captured_at,l.windows_json
      FROM tokentracker_device_limits l
@@ -106,12 +149,18 @@ export async function accountLimits(db: D1Database, user: string, environment: B
        AND a.kind='device' AND a.alias=l.device_id
      JOIN tokentracker_cloud_machines m ON m.user_id=a.user_id AND m.environment=a.environment
        AND m.id=a.machine_id AND m.status='active'
-     WHERE l.user_id=? AND l.environment=? AND l.captured_at>=? AND l.windows_json<>'[]'
+     WHERE l.user_id=?1 AND l.environment=?2 AND l.captured_at>=?3
+       ${singleDeviceFilter ? `AND m.id=${singleActiveSlot}` : "AND l.windows_json<>'[]'"}
        AND EXISTS (SELECT 1 FROM tokentracker_device_tokens t WHERE t.device_id=l.device_id
          AND t.user_id=l.user_id AND t.cloud_environment=l.environment AND t.revoked_at IS NULL)
-     ORDER BY l.captured_at DESC,l.device_id`,
+     ORDER BY l.captured_at DESC,l.device_id ${singleDeviceFilter ? "LIMIT 1" : ""}`,
   ).bind(user, environment, new Date(Date.now() - 86_400_000).toISOString())
    .all<{ device_id: string; device_name: string; captured_at: string; windows_json: string }>();
+  // Apply any filter after the newest alias wins: an older ID must not
+  // recover a reading cleared by the same physical machine.
+  if (singleDeviceFilter && (results[0]?.windows_json === "[]" ||
+      (singleDeviceFilter.length && singleDeviceFilter[0] !== results[0]?.device_id)))
+    return { devices: [] };
   return {
     devices: results.map(({ windows_json, ...device }) => ({ ...device, windows: JSON.parse(windows_json) })),
   };

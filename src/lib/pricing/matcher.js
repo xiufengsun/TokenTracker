@@ -553,6 +553,21 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
       return { hit: true, source: `curated:${gemini3Flash[1]}`, value: curated.exact[gemini3Flash[1]] };
     }
   }
+  // GPT-6.3 Astra and its official Healthcare configuration have confirmed rates.
+  // Same strict alias set as GPT-6.2: provider prefixes plus published reasoning
+  // effort / -fast decorations. Unknown SKUs (-pro, -effort, dated snapshots,
+  // floating aliases) must not inherit the rate via LiteLLM strip/fuzzy matching.
+  // Explicit curated/LiteLLM exact prices above remain authoritative.
+  const gpt63 = (dotForm || lower).trim().match(/gpt-6\.3(?:-(.*))?$/);
+  if (gpt63) {
+    if (lower.includes("cline-free/") || lower.includes("cline-pass/")) {
+      return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+    }
+    const known = /^(astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
+    const value = known && curated.exact?.[`gpt-6.3-${known[1]}`];
+    return value ? { hit: true, source: "curated:gpt-6.3", value }
+      : { hit: false, source: "miss", value: null };
+  }
   // General Astra/Sol and the specialist Astra Law / Healthcare configs have confirmed rates. Do not let
   // unknown SKUs/snapshots inherit their rates via contained/fuzzy matching.
   // Explicit curated/LiteLLM exact prices above remain authoritative.

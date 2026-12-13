@@ -124,7 +124,7 @@ async function providerIdentity(provider: Provider, token: string) {
 }
 export async function resolveSocial(
   env: LegacyEnv,
-  provider: Provider,
+  provider: Provider | "apple",
   identity: { subject: string; email: string; name: string },
 ): Promise<Account | null> {
   const db = env.DB;
@@ -151,6 +151,7 @@ export async function resolveSocial(
       .run();
     return findUser(env, known);
   }
+  if (provider === "apple" && !identity.email) return null;
   const archivedId = await db
     .prepare("SELECT user_id FROM tt_auth_legacy WHERE identity_digest=?")
     .bind(await legacyDigest(env, provider, identity.subject))

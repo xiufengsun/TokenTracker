@@ -29470,14 +29470,13 @@ test("a mid-poll Claude reset does not receive a full cache TTL (#1200)", async 
 });
 
 test("a cache hit that waited on a lock does not return an Ultimate after reset (#1200)", async (t) => {
-  const { Worker } = require("node:worker_threads");
   const home = fixtureHome(t, {
     access_token: "token-a", organization_id: "org-a", id: "user-a",
   }, ".qoder");
   resetUsageLimitsCache({ invalidateInFlight: true });
   t.after(() => resetUsageLimitsCache({ invalidateInFlight: true }));
   const nowMs = Date.now();
-  const resetMs = nowMs + 1500;
+  const resetMs = nowMs + 30_000;
   const resetAt = new Date(resetMs).toISOString();
   writeQoderActivityCache({
     used_percent: 20, reset_at: resetAt,
@@ -29518,28 +29517,26 @@ test("a cache hit that waited on a lock does not return an Ultimate after reset 
   const fetchesAfterFirst = usageFetches;
   assert.ok(fetchesAfterFirst > 0, "first call should hit the usage API");
   const limitsPath = path.join(home, ".tokentracker", "tracker", "qoder-usage-limits-cache.json");
-  const qoderLimitsPath = require.resolve("../src/lib/qoder-limits");
-  // Start the worker and acquire the lock before entering the reset timing
-  // window so a slow owner lookup cannot miss the second poll.
-  const worker = new Worker(`
-    const { parentPort, workerData } = require("node:worker_threads");
-    const { withQoderCacheLock } = require(workerData.qoderLimitsPath);
-    withQoderCacheLock(workerData.limitsPath, () => {
-      parentPort.postMessage("held");
-      while (Date.now() < workerData.holdUntilMs) { /* hold lock past reset */ }
-    });
-    parentPort.postMessage("released");
-  `, { eval: true, workerData: { limitsPath, qoderLimitsPath, holdUntilMs: resetMs + 250 } });
-  t.after(() => worker.terminate());
-  await new Promise((resolve, reject) => {
-    worker.once("message", (msg) => { if (msg === "held") resolve(); else reject(new Error(String(msg))); });
-    worker.once("error", reject);
+  // Move time across reset only when the cache-hit replay actually reaches
+  // the lock. On busy Windows runners worker startup alone could exceed the
+  // old 1.5s window; an 80ms timer margin could also turn a hit into a miss.
+  // Keep the clock ticking so the lock retry deadline can still expire.
+  const realNow = Date.now;
+  let offset = 0;
+  let reachedLockAt = null;
+  t.mock.method(Date, "now", () => realNow() + offset);
+  const link = fs.linkSync;
+  t.mock.method(fs, "linkSync", (from, to, ...rest) => {
+    if (to === `${limitsPath}.lock` && reachedLockAt === null) {
+      reachedLockAt = Date.now();
+      offset = resetMs - realNow() + 250;
+      throw Object.assign(new Error("cache lock is busy"), { code: "EEXIST" });
+    }
+    return link(from, to, ...rest);
   });
-  const waitFor = resetMs - Date.now() - 80;
-  if (waitFor > 0) await new Promise((resolve) => setTimeout(resolve, waitFor));
-  const enteredAt = Date.now();
-  assert.ok(enteredAt < resetMs, `second call must enter the cache-hit path before reset: ${enteredAt} >= ${resetMs}`);
   const second = await getUsageLimits({ ...providers, env: {} });
+  assert.ok(reachedLockAt !== null && reachedLockAt < resetMs,
+    "second call must enter the cache-hit lock before reset");
   assert.ok(Date.now() >= resetMs, "second call must return after reset");
   assert.equal(usageFetches, fetchesAfterFirst, "second call must be a cache hit, not a refetch");
   assert.notEqual(second.qoder?.secondary_window?.remaining_credits, 40);

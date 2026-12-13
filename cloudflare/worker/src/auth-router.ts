@@ -1,6 +1,8 @@
 import { authError, jsonInput, sessionRoute } from "./auth";
 import { emailRoute } from "./auth-email";
 import { type LegacyEnv, oauthRoute } from "./auth-oauth";
+import { accountDeletionRoute } from "./account-deletion";
+import { appleClientID, appleSignIn, revokeAppleIfLinked } from "./auth-apple";
 
 export async function dispatchAuth(
   req: Request,
@@ -31,6 +33,7 @@ export async function dispatchAuth(
       {
         requireEmailVerification: false,
         passwordMinLength: 6,
+        appleNativeClientID: appleClientID(env),
         oAuthProviders: [
           ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
             ? ["github"]
@@ -56,6 +59,8 @@ export async function dispatchAuth(
   const body = req.method === "POST" ? await jsonInput(req) : {};
   if (!body) return authError("Invalid request", 400);
   const result =
+    (path === "/api/auth/apple" ? await appleSignIn(req, env, body) : null) ??
+    (await accountDeletionRoute(req, env, body, (id) => revokeAppleIfLinked(env, id, body))) ??
     (await sessionRoute(req, env, path, body)) ??
     (path.startsWith("/api/auth/oauth/")
       ? await oauthRoute(req, env, body)
