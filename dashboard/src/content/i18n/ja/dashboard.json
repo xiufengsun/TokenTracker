@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "一部の Qoder セッションを読み取れませんでした。ファイルのアクセス権を確認して更新してください。",
+  "dashboard.sync.cursor_export_failed": "Cursor の使用量をエクスポートできませんでした。Cursor の接続を確認して再試行してください。",
   "limits.antigravity.status.setup": "公式 CLI の利用上限を表示",
   "limits.antigravity.status.disabled": "上限の自動取得は停止しています。Antigravity CLI の /usage で利用上限を確認できます。",
   "limits.antigravity.status.not_installed": "Antigravity CLI がインストールされていません。",

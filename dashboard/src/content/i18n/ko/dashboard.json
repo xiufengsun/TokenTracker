@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "일부 Qoder 세션을 읽지 못했습니다. 파일 접근 권한을 확인한 후 새로고침하세요.",
+  "dashboard.sync.cursor_export_failed": "Cursor 사용량 내보내기에 실패했습니다. Cursor 연결을 확인하고 다시 시도하세요.",
   "limits.antigravity.status.setup": "공식 CLI의 한도 표시",
   "limits.antigravity.status.disabled": "자동 한도 조회가 꺼져 있습니다. Antigravity CLI에서 /usage로 한도를 확인할 수 있습니다.",
   "limits.antigravity.status.not_installed": "Antigravity CLI가 설치되어 있지 않습니다.",

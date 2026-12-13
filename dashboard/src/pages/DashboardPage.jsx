@@ -68,6 +68,7 @@ import { useShareCardData } from "../ui/share/use-share-card-data";
 import { runSingleFlight } from "../lib/single-flight";
 import {
   LOCAL_DASHBOARD_REFRESH_OPTIONS,
+  localSyncWarnings,
   refreshDashboardAggregates,
 } from "../lib/dashboard-refresh";
 
@@ -163,6 +164,8 @@ export function DashboardPage({
   const [installCopied, setInstallCopied] = useState(false);
   const [sessionExpiredCopied, setSessionExpiredCopied] = useState(false);
   const [manualSyncLoading, setManualSyncLoading] = useState(false);
+  const [syncWarnings, setSyncWarnings] = useState([]);
+  const localScanGeneration = useRef(0);
   const [dashboardContentShown, setDashboardContentShown] = useState(false);
   const mainContentVisibleNotifiedRef = useRef(false);
   const mockEnabled = isMockEnabled();
@@ -1070,8 +1073,12 @@ export function DashboardPage({
       });
     }
     let active = true;
+    const scan = localScanGeneration.current;
     localReloadSyncPromiseRef.current
-      .then(() => {
+      .then((result) => {
+        if (active && scan === 0 && localScanGeneration.current === scan) {
+          setSyncWarnings((previous) => localSyncWarnings(result, previous));
+        }
         if (active) return refreshUsageStatsRef.current();
         return undefined;
       })
@@ -1101,7 +1108,9 @@ export function DashboardPage({
     setManualSyncLoading(true);
     try {
       if (isLocalMode) {
-        await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        const scan = ++localScanGeneration.current;
+        const result = await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        if (scan === localScanGeneration.current) setSyncWarnings((previous) => localSyncWarnings(result, previous));
       }
       await refreshAll();
     } catch (error) {
@@ -1422,7 +1431,15 @@ export function DashboardPage({
   return (
     <>
     <DashboardView
-      cloudNotice={cloudNotice}
+      cloudNotice={isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length ? (
+        <>
+          {cloudNotice}
+          <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+            {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
+            {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+          </div>
+        </>
+      ) : cloudNotice}
       copy={copy}
       accountView={accountView}
       accountScopeSwitchable={accountScopeSwitchable}

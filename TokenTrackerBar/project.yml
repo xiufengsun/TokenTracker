@@ -189,6 +189,7 @@ targets:
       - path: TokenTrackerBar/Models/Subscription.swift
       - path: TokenTrackerBar/Models/BackgroundRefreshPolicy.swift
       - path: TokenTrackerBar/Models/SyncRequestPolicy.swift
+      - path: TokenTrackerBar/Models/SyncResponse.swift
       - path: TokenTrackerBar/Models/UsagePublicationPolicy.swift
       - path: TokenTrackerBar/Models/DashboardPresentationPolicy.swift
       - path: TokenTrackerBar/Models/LoginLaunchPresentationPolicy.swift

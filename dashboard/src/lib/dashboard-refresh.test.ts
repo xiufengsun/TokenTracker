@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   LOCAL_DASHBOARD_REFRESH_OPTIONS,
+  localSyncWarnings,
   refreshDashboardAggregates,
 } from "./dashboard-refresh";
 
@@ -42,4 +43,18 @@ describe("dashboard refresh", () => {
     // The quota request is deliberately still pending at this point.
     limits.resolve();
   });
+});
+
+it("only shows known scan warnings once and never renders raw diagnostics", () => {
+  expect(localSyncWarnings({ sync_warnings: ["unknown", "qoder_unreadable", "qoder_unreadable", "cursor_export_failed"],
+    stderr: "private-account-or-path" })).toEqual(["qoder_unreadable", "cursor_export_failed"]);
+  expect(localSyncWarnings({ sync_warnings: "cursor_export_failed" })).toEqual([]);
+  expect(localSyncWarnings({ ok: true, stderr: "private" })).toEqual([]);
+  expect(localSyncWarnings(null)).toEqual([]);
+});
+
+it("keeps notices across a skipped scan and clears them after a clean scan", () => {
+  const previous = ["qoder_unreadable"];
+  expect(localSyncWarnings({ ok: true, sync_skipped: true }, previous)).toEqual(previous);
+  expect(localSyncWarnings({ ok: true }, previous)).toEqual([]);
 });

@@ -1075,6 +1075,18 @@ const USAGE_PAYLOAD_BUILDERS = {
 // Sync helper
 // ---------------------------------------------------------------------------
 
+// Only send stable, allowlisted codes to native UI. Match before trimming
+// stderr: a later provider warning can push the first one out of the tail.
+function localSyncWarnings(stderr) {
+  const text = String(stderr || "");
+  const notices = [];
+  if (/^Qoder(?: CN)? \(new\) sync: \d+ session paths? could not be read\b/m.test(text)) {
+    notices.push("qoder_unreadable");
+  }
+  if (/^Cursor sync: /m.test(text)) notices.push("cursor_export_failed");
+  return notices;
+}
+
 function trimOutput(value, max = 4000) {
   const t = String(value || "");
   return t.length <= max ? t : t.slice(t.length - max);
@@ -1314,6 +1326,11 @@ function runSyncCommand(extraEnv = {}, opts = {}) {
       if (opts.signal?.aborted) { finish(reject, Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 })); return; }
       const r = { code: code ?? 1, stdout: trimOutput(stdout), stderr: trimOutput(stderr) };
       if (code === 0) {
+        // Lock contention exits zero without inspecting any provider.
+        // A skipped scan is not evidence that an earlier error has cleared.
+        if (/^Sync skipped: (?:lock_busy|lock_debris)\b/m.test(stderr)) r.sync_skipped = true;
+        const warnings = localSyncWarnings(stderr);
+        if (warnings.length) r.sync_warnings = warnings;
         finish(resolve, r);
         return;
       }
@@ -4523,6 +4540,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
 module.exports = {
   createLocalApiHandler,
+  localSyncWarnings,
   normalizeLocalHostAlias,
   parseLocalHosts,
   isLoopbackHostname,
