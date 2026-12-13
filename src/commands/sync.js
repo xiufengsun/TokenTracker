@@ -21,6 +21,11 @@ const {
   mergeAntigravityInventories,
 } = require("../lib/antigravity-discovery");
 const {
+  resolveOpencodeNativeRoots,
+  resolveOpencodeDbCursorKey,
+  dedupeOpencodeDbMessagesAcrossRoots,
+} = require("../lib/opencode-discovery");
+const {
   ensureDir,
   readJson,
   writeJson,
@@ -42,6 +47,8 @@ const {
   listOpencodeMessageFiles,
   readOpencodeDbMessages,
   readOpencodeDbMessagesIncremental,
+  opencodeDbIdentity,
+  sameOpencodeDbIdentity,
   readMimoDbMessages,
   readZcodeDbMessages,
   hasZcodeNativeUsageSchema,
@@ -1600,26 +1607,38 @@ async function cmdSync(argv, context = {}) {
 
     let opencodeResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opencode")) {
-      const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeStorageDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
+      const nativeOpencode = resolveOpencodeNativeRoots({
+        home,
+        env: process.env,
+        platform: process.platform,
+      });
+      const wslOpencodeDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
         ? wsl.discoverWslHome(".local/share/opencode")
         : null;
-      const storagePaths = resolveInstallPaths({
-        nativeValue: opencodeStorageNativeValue,
-        wslValue: wslOpencodeStorageDir,
+      const resolvedPaths = resolveInstallPaths({
+        nativeValue: nativeOpencode.primary,
+        wslValue: wslOpencodeDir,
       });
 
-      const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeDbDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
-        ? wsl.discoverWslHome(".local/share/opencode")
+      const probeNative = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+      const rootsByInstall = {};
+      if (probeNative) {
+        const nativeRoots = appendUniqueDirs(
+          resolvedPaths.native ? [resolvedPaths.native] : [],
+          nativeOpencode.extra,
+        );
+        if (nativeRoots.length > 0) rootsByInstall.native = nativeRoots;
+      }
+      if (resolvedPaths.wsl) {
+        rootsByInstall.wsl = [resolvedPaths.wsl];
+      }
+
+      const primaryDbKey = nativeOpencode.primary
+        ? resolveOpencodeDbCursorKey(path.join(nativeOpencode.primary, "opencode.db"))
         : null;
-      const dbPaths = resolveInstallPaths({
-        nativeValue: opencodeDbNativeValue,
-        wslValue: wslOpencodeDbDir,
-      });
 
       const parseOpencodeForInstall = async (options) => {
-        const { dbDir, cursors, messageFiles } = options;
+        const { roots, installKey, cursors, messageFiles } = options;
         let filesResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
         if (messageFiles.length > 0) {
           filesResult = await parseOpencodeIncremental({
@@ -1628,43 +1647,87 @@ async function cmdSync(argv, context = {}) {
           });
         }
 
-        let dbResult = { messagesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-        if (dbDir) {
-          const dbPath = path.join(dbDir, "opencode.db");
+        const reads = [];
+        for (const root of Array.isArray(roots) ? roots : []) {
+          const dbPath = path.join(root, "opencode.db");
+          if (!fssync.existsSync(dbPath)) continue;
+          const cursorKey = resolveOpencodeDbCursorKey(dbPath);
+          const dbCursorsMap =
+            cursors?.opencode?.dbCursors && typeof cursors.opencode.dbCursors === "object"
+              ? cursors.opencode.dbCursors
+              : null;
+          const legacyCursor = cursors?.opencode?.dbCursor || null;
+          const identity = opencodeDbIdentity(dbPath);
+          const prevCursor =
+            dbCursorsMap?.[cursorKey] ||
+            (sameOpencodeDbIdentity(legacyCursor?.identity, identity) ? legacyCursor : null);
           const dbRead = readOpencodeDbMessagesIncremental(
             dbPath,
-            cursors?.opencode?.dbCursor,
+            prevCursor,
             {},
             { usageOnly: true },
           );
-          if (dbRead.messages.length > 0 || dbRead.cursor) {
-            dbResult = await parseOpencodeDbIncremental({
-              ...options,
-              dbMessages: dbRead.messages,
-              dbCursor: dbRead.cursor,
-              dbPath,
-              opencodeCursorStore: cursorStore,
-            });
-          }
+          const cursorChanged = Boolean(
+            dbRead.cursor &&
+              JSON.stringify(dbRead.cursor) !== JSON.stringify(dbCursorsMap?.[cursorKey] || null),
+          );
+          const isPrimary = installKey === "wsl" || (primaryDbKey !== null && cursorKey === primaryDbKey);
+          reads.push({
+            dbPath,
+            cursorKey,
+            isPrimary,
+            dbRead,
+            cursorChanged,
+          });
+        }
+
+        const dedupedReads = dedupeOpencodeDbMessagesAcrossRoots(reads);
+        let dbMessagesProcessed = 0;
+        let dbEventsAggregated = 0;
+        let dbBucketsQueued = 0;
+        for (const entry of dedupedReads) {
+          if (entry.dbRead.messages.length === 0 && !entry.dbRead.cursor) continue;
+          const dbResult = await parseOpencodeDbIncremental({
+            ...options,
+            dbMessages: entry.dbRead.messages,
+            dbCursor: entry.dbRead.cursor,
+            dbPath: entry.dbPath,
+            dbCursorKey: entry.cursorKey,
+            updateLegacyDbCursor: entry.isPrimary,
+            opencodeCursorStore: cursorStore,
+          });
+          if (entry.cursorChanged) cursorStore.requiresCommit = true;
+          dbMessagesProcessed += dbResult.messagesProcessed || 0;
+          dbEventsAggregated += dbResult.eventsAggregated || 0;
+          dbBucketsQueued += dbResult.bucketsQueued || 0;
         }
 
         return {
-          recordsProcessed: filesResult.filesProcessed + dbResult.messagesProcessed,
-          eventsAggregated: filesResult.eventsAggregated + dbResult.eventsAggregated,
-          bucketsQueued: filesResult.bucketsQueued + dbResult.bucketsQueued,
+          recordsProcessed: filesResult.filesProcessed + dbMessagesProcessed,
+          eventsAggregated: filesResult.eventsAggregated + dbEventsAggregated,
+          bucketsQueued: filesResult.bucketsQueued + dbBucketsQueued,
         };
       };
 
       const opencodePaths = {
-        native: storagePaths.native || dbPaths.native,
-        wsl: storagePaths.wsl || dbPaths.wsl,
+        native: rootsByInstall.native?.[0] || null,
+        wsl: rootsByInstall.wsl?.[0] || null,
       };
       const installKeys = Object.keys(opencodePaths).filter((key) => opencodePaths[key]);
       const messageFilesByInstall = {};
       for (const key of installKeys) {
-        messageFilesByInstall[key] = storagePaths[key]
-          ? await listOpencodeMessageFiles(path.join(storagePaths[key], "storage"))
-          : [];
+        const files = [];
+        const seenFiles = new Set();
+        for (const root of rootsByInstall[key] || []) {
+          const storageDir = path.join(root, "storage");
+          for (const filePath of await listOpencodeMessageFiles(storageDir)) {
+            if (seenFiles.has(filePath)) continue;
+            seenFiles.add(filePath);
+            files.push(filePath);
+          }
+        }
+        files.sort((a, b) => a.localeCompare(b));
+        messageFilesByInstall[key] = files;
       }
       const storedOpencode = cursors.opencode;
       const storedNamespaced = Boolean(
@@ -1679,35 +1742,38 @@ async function cmdSync(argv, context = {}) {
         await cursorStore.materializeAllOpencodeState();
       }
 
-      let multiResult;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          multiResult = await multiInstallParse({
-            paths: opencodePaths,
-            parserFn: parseOpencodeForInstall,
-            providerName: "opencode",
-            cursors,
-            queuePath,
-            projectQueuePath,
-            getParams: (_p, key) => ({
-              dbDir: dbPaths[key],
-              messageFiles: messageFilesByInstall[key] || [],
-              opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
-            }),
-            onProgress: (p) => {
-              if (!progress?.enabled) return;
-              const pct = p.total > 0 ? p.index / p.total : 1;
-              progress.update(
-                `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
-                  p.index,
-                )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
-              );
-            },
-            source: "opencode",
-          });
-          break;
-        } catch (error) {
-          if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+      let multiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+      if (installKeys.length > 0) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            multiResult = await multiInstallParse({
+              paths: opencodePaths,
+              parserFn: parseOpencodeForInstall,
+              providerName: "opencode",
+              cursors,
+              queuePath,
+              projectQueuePath,
+              getParams: (_p, key) => ({
+                roots: rootsByInstall[key] || [],
+                installKey: key,
+                messageFiles: messageFilesByInstall[key] || [],
+                opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
+              }),
+              onProgress: (p) => {
+                if (!progress?.enabled) return;
+                const pct = p.total > 0 ? p.index / p.total : 1;
+                progress.update(
+                  `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
+                    p.index,
+                  )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
+                );
+              },
+              source: "opencode",
+            });
+            break;
+          } catch (error) {
+            if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+          }
         }
       }
 

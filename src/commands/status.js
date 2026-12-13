@@ -127,6 +127,7 @@ const {
   discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
 } = require("../lib/antigravity-discovery");
+const { resolveOpencodeNativeRoots } = require("../lib/opencode-discovery");
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath } = require("../lib/install-resolver");
 const {
@@ -691,25 +692,39 @@ async function cmdStatus(argv = []) {
   const claudeScienceDbPath = claudeScienceActive.join(" | ");
 
   // OpenCode (JSON files + SQLite DB) — passive scan of storage/message/ and opencode.db.
-  const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeStorageDir = process.platform === "win32" && shouldProbeWsl(process.env)
+  const nativeOpencodeRoots = resolveOpencodeNativeRoots({
+    home,
+    env: process.env,
+    platform: process.platform,
+  });
+  const wslOpencodeDir = process.platform === "win32" && shouldProbeWsl(process.env)
     ? discoverWslHome(".local/share/opencode")
     : null;
-  const opencodeStoragePaths = resolveInstallPaths({
-    nativeValue: opencodeStorageNativeValue,
-    wslValue: wslOpencodeStorageDir,
+  const opencodePrimaryPaths = resolveInstallPaths({
+    nativeValue: nativeOpencodeRoots.primary,
+    wslValue: wslOpencodeDir,
   });
-  const opencodeStorageActive = formatResolvedPaths(opencodeStoragePaths);
-
-  const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeDbDir = process.platform === "win32" && shouldProbeWsl(process.env)
-    ? discoverWslHome(".local/share/opencode")
-    : null;
-  const opencodeDbPaths = resolveInstallPaths({
-    nativeValue: opencodeDbNativeValue,
-    wslValue: wslOpencodeDbDir,
-  });
-  const opencodeDbActive = formatResolvedPaths(opencodeDbPaths, "opencode.db");
+  const opencodeStorageActive = formatResolvedPaths(opencodePrimaryPaths);
+  const opencodeDbActive = formatResolvedPaths(opencodePrimaryPaths, "opencode.db");
+  const probeNativeOpencode = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+  if (probeNativeOpencode) {
+    const seenStorage = new Set(
+      opencodePrimaryPaths.native ? [path.resolve(opencodePrimaryPaths.native)] : [],
+    );
+    for (const extraRoot of nativeOpencodeRoots.extra) {
+      const resolvedExtra = path.resolve(extraRoot);
+      if (seenStorage.has(resolvedExtra)) continue;
+      seenStorage.add(resolvedExtra);
+      const storageDir = path.join(resolvedExtra, "storage");
+      try {
+        if (fssync.existsSync(storageDir)) opencodeStorageActive.push(`native: ${resolvedExtra}`);
+      } catch (_e) {}
+      const extraDbPath = path.join(resolvedExtra, "opencode.db");
+      try {
+        if (fssync.existsSync(extraDbPath)) opencodeDbActive.push(`native: ${extraDbPath}`);
+      } catch (_e) {}
+    }
+  }
   const opencodeInstalled = opencodeStorageActive.length > 0 || opencodeDbActive.length > 0;
 
   // Every Code (passive sessions scan)
@@ -740,6 +755,7 @@ async function cmdStatus(argv = []) {
       path.join(geminiPaths.native, "antigravity-ide", "brain"),
       path.join(geminiPaths.native, "antigravity-insiders", "brain"),
       path.join(geminiPaths.native, "antigravity-cli", "brain"),
+      path.join(geminiPaths.native, "antigravity-acp", "brain"),
     ];
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`native: ${geminiPaths.native}`);
@@ -751,6 +767,7 @@ async function cmdStatus(argv = []) {
       path.join(geminiPaths.wsl, "antigravity-ide", "brain"),
       path.join(geminiPaths.wsl, "antigravity-insiders", "brain"),
       path.join(geminiPaths.wsl, "antigravity-cli", "brain"),
+      path.join(geminiPaths.wsl, "antigravity-acp", "brain"),
     ];
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`WSL: ${geminiPaths.wsl}`);
