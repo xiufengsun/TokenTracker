@@ -324,6 +324,7 @@ test("local API /api/github-star enforces loopback origin and local auth token",
     const handler = createLocalApiHandler({
       queuePath: path.join(tmpDir, "queue.jsonl"),
       trackerDataDir: tmpDir,
+      localHosts: ["tracker.test"],
       githubStarService: fakeService,
     });
 
@@ -350,6 +351,15 @@ test("local API /api/github-star enforces loopback origin and local auth token",
       count: 42,
       canStar: true,
     });
+
+    const alias = createMockRes();
+    await handler(
+      { method: "GET", headers: { host: "tracker.test:7680", referer: "http://tracker.test:7680/dashboard" } },
+      alias,
+      new URL("http://tracker.test:7680/api/github-star"),
+    );
+    assert.equal(alias.status(), 200);
+    assert.equal(alias.json().count, 42);
 
     // Reject unauthenticated POST
     const unauthPostRes = createMockRes();
@@ -404,4 +414,31 @@ test("local API /api/github-star enforces loopback origin and local auth token",
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("two concurrent controls write once and do not inflate the fallback count", async () => {
+  let writes = 0;
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const service = createGithubStarService({
+    env: { GH_TOKEN: "test-fixture" },
+    fetchImpl: async (url, init) => {
+      if (init.method === "PUT") {
+        writes++;
+        await hold;
+        return mockResponse(204);
+      }
+      if (url.includes("/user/starred/")) return mockResponse(404);
+      return writes ? mockResponse(503) : mockResponse(200, { stargazers_count: 20 });
+    },
+  });
+  assert.equal((await service.getStatus()).count, 20);
+  const a = service.starRepo();
+  const b = service.starRepo();
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  const results = await Promise.all([a, b]);
+  assert.equal(writes, 1);
+  assert.deepEqual(results.map(r => r.count), [21, 21]);
+  assert.equal((await service.getStatus()).starred, true);
 });

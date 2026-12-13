@@ -251,6 +251,48 @@ describe("HeaderGithubStar", () => {
     expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
   });
 
+  it("coalesces clicks across controls without opening a second fallback", async () => {
+    let posts = 0;
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (_url, init = {}) => {
+      if (init.method === "POST") {
+        posts++;
+        await waiting;
+        return { ok: true, json: async () => ({ ok: true, starred: true, count: 201 }) };
+      }
+      return { ok: true, json: async () => ({ starred: false, canStar: true, count: 200 }) };
+    }));
+    render(<><HeaderGithubStar /><HeaderGithubStar /></>);
+    const links = await screen.findAllByRole("link", { name: "Star on GitHub (200)" });
+    fireEvent.click(links[0]);
+    fireEvent.click(links[1]);
+    release();
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+    });
+    expect(posts).toBe(1);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("can fill a missing count after failure without reviving stale authorization", async () => {
+    let gets = 0;
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (_url, init = {}) => {
+      if (init.method === "POST") return { ok: false, status: 403, json: async () => ({}) };
+      if (++gets === 2) await waiting;
+      return { ok: true, json: async () => ({ starred: false, canStar: true, count: 200 }) };
+    }));
+    render(<><HeaderGithubStar /><HeaderGithubStar /></>);
+    fireEvent.click(await screen.findByRole("link", { name: "Star on GitHub (200)" }));
+    await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1));
+    release();
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "Star on GitHub (200)" })).toHaveLength(2);
+    });
+  });
+
   it("falls back to GitHub public API when local API is unavailable", async () => {
     const fetchMock = vi.fn(async (url) => {
       if (url === "/api/github-star") {

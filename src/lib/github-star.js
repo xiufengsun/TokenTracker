@@ -248,7 +248,17 @@ function createGithubStarService({
     return cachedStatus ? { ...cachedStatus } : { ...status };
   }
 
-  async function starRepo() {
+  // A single dashboard can render both a header and a sidebar. Coalesce
+  // concurrent writes to this repository, including across browser tabs.
+  let pendingWrite = null;
+  function starRepo() {
+    if (!pendingWrite) {
+      pendingWrite = applyStar().finally(() => { pendingWrite = null; });
+    }
+    return pendingWrite;
+  }
+
+  async function applyStar() {
     const fallbackUrl = githubRepoUrl(repo);
     const token = await resolveGithubToken({ env, platform, home, execFileImpl, resolveGhBinaryImpl });
     if (!token) {

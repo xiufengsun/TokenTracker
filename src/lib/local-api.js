@@ -2430,7 +2430,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (p === "/api/github-star") {
       const method = String(req.method || "GET").toUpperCase();
       if (method === "GET") {
-        if (!hasAllowedLoopbackOrigin(req.headers || {}) || req.headers?.["sec-fetch-site"] === "cross-site") {
+        if (!hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() }) || req.headers?.["sec-fetch-site"] === "cross-site") {
           json(res, { error: "Forbidden" }, 403);
           return true;
         }

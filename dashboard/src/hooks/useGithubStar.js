@@ -9,6 +9,9 @@ const STAR_SYNC_EVENT = "tokentracker:github-star-updated";
 // Monotonic sequence incremented whenever any instance applies/broadcasts a star
 // update so a slower in-flight status load cannot overwrite a newer result.
 let globalStarSyncSeq = 0;
+// The local mutation is available only for DEFAULT_REPO. Keep one shared
+// flight so a second control cannot issue a duplicate write or fallback.
+let starInFlight = false;
 
 function readPrefersReducedMotion() {
   return (
@@ -127,7 +130,14 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
     async function loadStarState() {
       if (repo === DEFAULT_REPO) {
         const localStatus = await fetchLocalStarStatus();
-        if (isStaleRead()) return;
+        if (isStaleRead()) {
+          // A failed write may have disabled local mutations without knowing
+          // the public count. Do not revive stale auth or replace a newer count.
+          if (!cancelled && typeof localStatus?.stars === "number") {
+            setStars((current) => current ?? localStatus.stars);
+          }
+          return;
+        }
         if (localStatus) {
           setStars(localStatus.stars);
           setStarred(localStatus.starred);
@@ -181,7 +191,8 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
       }
 
       event.preventDefault();
-      if (starring) return;
+      if (starring || starInFlight) return;
+      starInFlight = true;
 
       const repoUrl = `https://github.com/${repo}`;
       setStarring(true);
@@ -208,8 +219,7 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
           return;
         }
 
-        const targetUrl = result?.fallbackUrl || repoUrl;
-        const opened = openExternalRepo(targetUrl);
+        const opened = openExternalRepo(repoUrl);
         const disableLocalStar =
           result?.reason === "no_auth" ||
           result?.reason === "unauthorized" ||
@@ -223,7 +233,7 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
         }
         broadcastStarUpdate({
           repo,
-          starred: false,
+          ...(typeof result?.count === "number" ? { stars: result.count } : {}),
           ...(disableLocalStar ? { canStar: false } : {}),
           ...(!opened ? { fallbackLinkNeeded: true } : {}),
         });
@@ -236,11 +246,11 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
         }
         broadcastStarUpdate({
           repo,
-          starred: false,
           canStar: false,
           ...(!opened ? { fallbackLinkNeeded: true } : {}),
         });
       } finally {
+        starInFlight = false;
         setStarring(false);
       }
     },
