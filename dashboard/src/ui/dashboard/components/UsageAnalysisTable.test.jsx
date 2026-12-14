@@ -1,0 +1,85 @@
+import React from "react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { setCopyLocale, copy } from "../../../lib/copy";
+import { getModelTimings } from "../../../lib/api";
+import { EN_LOCALE } from "../../../lib/locale";
+import { DateRangePopover } from "./DateRangePopover.jsx";
+import { UsageAnalysisTable } from "./UsageAnalysisTable.jsx";
+
+vi.mock("../../../lib/api", () => ({ getModelTimings: vi.fn() }));
+beforeEach(() => { setCopyLocale(EN_LOCALE); vi.resetAllMocks(); });
+
+const range = { from: "2026-12-14", to: "2026-12-14" };
+const timeWindow = "2026-12-14T09:00/2026-12-14T11:00";
+const click = key => fireEvent.click(screen.getByRole("button", { name: copy(key) }));
+
+it("uses the old apply contract unless half-hour filtering is explicitly selected", () => {
+  const onApply = vi.fn();
+  const { rerender } = render(<DateRangePopover {...range} onApply={onApply} numberOfMonths={1} />);
+  expect(screen.queryByLabelText(copy("usage.time.start"))).toBeNull();
+  click("shared.action.apply");
+  expect(onApply).toHaveBeenCalledWith(range.from, range.to);
+  rerender(<DateRangePopover {...range} allowTimes onApply={onApply} numberOfMonths={1} />);
+  const set = (key, value) => fireEvent.change(screen.getByLabelText(copy(key)), { target: { value } });
+  set("usage.time.start", "09:00");
+  set("usage.time.end", "09:00");
+  expect(screen.getByRole("button", { name: copy("shared.action.apply") })).toBeDisabled();
+  set("usage.time.end", "11:00");
+  click("shared.action.apply");
+  expect(onApply).toHaveBeenLastCalledWith(range.from, range.to, { start: "09:00", end: "11:00" });
+  set("usage.time.start", "00:00");
+  set("usage.time.end", "24:00");
+  click("shared.action.apply");
+  expect(onApply).toHaveBeenLastCalledWith(range.from, range.to);
+});
+
+const fleet = [
+  { source: "claude", usage: 400, cacheHitRate: 60, usd: 1.25, models: [
+    { name: "Alpha", usage: 400, tokens: { input: 80, output: 200, cached: 120 }, cost: 1.25 },
+  ] },
+  { source: "codex", usage: 500, cacheHitRate: 30, usd: 0, models: [
+    { name: "vendor/alpha", usage: 420, tokens: { input: 120, output: 200, cached: 50, cacheCreate: 50 },
+      pricing: { status: "unpriced" }, cost: 0 },
+    { name: '=HYPERLINK("x")', usage: 80, tokens: { input: 80 }, pricing: { status: "unpriced" }, cost: 0 },
+  ] },
+];
+
+it("pools timed requests by canonical model, preserves partial cost, and exports the selected columns safely", async () => {
+  vi.mocked(getModelTimings).mockResolvedValue({ models: [
+    { model: "Alpha", output_tokens: 400, duration_ms: 5000 }, { model: "vendor/Alpha", output_tokens: 600, duration_ms: 15000 },
+  ] });
+  render(<UsageAnalysisTable fleet={fleet} query={{ ...range, timeWindow }} canTime />);
+  expect(getModelTimings).not.toHaveBeenCalled();
+  click("usage.analysis.model");
+  await screen.findByText(copy("usage.analysis.tps", { value: "50.0" }));
+  expect(getModelTimings).toHaveBeenCalledWith(expect.objectContaining({ ...range, timeWindow }));
+  const row = screen.getByText("Alpha").closest("tr");
+  expect(within(row).getByText("40%")).toBeInTheDocument();
+  expect(within(row).getByText(/≥.*1\.25/)).toBeInTheDocument();
+  expect(screen.getByText(copy("usage.analysis.no_sample"))).toBeInTheDocument();
+  click("usage.analysis.csv");
+  const preview = screen.getByRole("textbox");
+  expect(preview.value).toContain("Alpha,820,400,40%,50,≥ 1.25");
+  expect(preview.value).toContain(`"'=HYPERLINK(""x"")"`);
+  fireEvent.click(screen.getByLabelText(copy("usage.analysis.cache_toggle")));
+  expect(preview.value).not.toContain("40%");
+  const link = screen.getByRole("link");
+  expect(decodeURIComponent(link.getAttribute("href").split(",")[1]).replace(/^\uFEFF/, "").replaceAll("\r\n", "\n")).toBe(preview.value);
+});
+
+it("never retrieves local timings in account views and clears old results when the range changes", async () => {
+  const pending = [];
+  vi.mocked(getModelTimings).mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+  const view = (canTime, timeWindow) => <UsageAnalysisTable fleet={fleet} query={{ ...range, timeWindow }} canTime={canTime} />;
+  const { rerender } = render(view(false, ""));
+  click("usage.analysis.model");
+  expect(getModelTimings).not.toHaveBeenCalled();
+  rerender(view(true, ""));
+  rerender(view(true, timeWindow));
+  expect(pending).toHaveLength(2);
+  pending[1]({ models: [] });
+  pending[0]({ models: [{ model: "alpha", output_tokens: 500, duration_ms: 1000 }] });
+  await waitFor(() => expect(screen.getAllByText(copy("usage.analysis.no_sample"))).toHaveLength(2));
+  expect(screen.queryByText(/500.0 tok/)).toBeNull();
+});

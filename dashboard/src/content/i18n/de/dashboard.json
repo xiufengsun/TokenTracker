@@ -713,5 +713,22 @@
   "limits.customCredits.legend": "Dunkel: gemeldete Credits. Hell: nach täglichem Tokenverbrauch je Modell aufgeteilt. Lücken: keine Daten.",
   "limits.customCredits.reference": "Gestrichelt: aktuelles Tageslimit von {{amount}} Credits.",
   "limits.customCredits.partialDay": "{{amount}} Credits · einige Modelle ohne Preis",
-  "limits.customCredits.positive": "Gib mindestens ein Kreditlimit ein. Jedes Limit muss größer als null sein."
+  "limits.customCredits.positive": "Gib mindestens ein Kreditlimit ein. Jedes Limit muss größer als null sein.",
+  "usage.time.start": "Startzeit",
+  "usage.time.end": "Endzeit",
+  "usage.time.hint": "Ortszeit in 30-Minuten-Schritten. Die Endzeit zählt nicht mit.",
+  "usage.time.invalid": "Die Endzeit muss nach der Startzeit liegen.",
+  "usage.analysis.tab": "Analyse",
+  "usage.analysis.tool": "Nach Werkzeug",
+  "usage.analysis.model": "Nach Modell",
+  "usage.analysis.cache": "Cache-Trefferrate",
+  "usage.analysis.cache_toggle": "Cache-Trefferrate anzeigen",
+  "usage.analysis.csv": "CSV anzeigen",
+  "usage.analysis.speed": "Geschätztes Tempo",
+  "usage.analysis.no_sample": "Keine Daten",
+  "usage.analysis.speed_hint": "Die Geschwindigkeit ist die Summe der Ausgabetokens lokal gemessener Anfragen geteilt durch ihre Gesamtdauer.",
+  "usage.analysis.tps": "{{value}} Tokens/s",
+  "usage.analysis.empty": "Keine Nutzung für diese Auswahl.",
+  "usage.analysis.speed_failed": "Zeitmessungen konnten nicht geladen werden.",
+  "usage.analysis.cost": "Geschätzte Kosten"
 }

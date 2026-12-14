@@ -129,6 +129,7 @@ const CODEX_USAGE_VERSION = 1;
 const CLAUDE_DEDUP_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
 const ANTIGRAVITY_SESSION_VERSION = 2;
+const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
 const EDIT_TOOLS = new Set([
   "apply_patch",
   "edit",
@@ -869,6 +870,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     })),
     usage_buckets: [...usageBuckets.values()],
     performance: performance.performance,
+    performance_windows: performance.windows,
     ...bounds,
     turns,
     edit_turns: editTurns,
@@ -1057,6 +1059,7 @@ async function scanCodexSession(filePath) {
     model_usage: modelUsage,
     usage_buckets: [...usageBuckets.values()],
     performance: performance.performance,
+    performance_windows: performance.windows,
     ...signals.bounds,
     turns: signals.turns || finite(parsed.turnCount),
     edit_turns: signals.editTurns,
@@ -1787,6 +1790,7 @@ function buildZcodeSessionRecords(inputs, displayPath) {
       model: normalizeSessionModel(row.model_id) || "unknown",
       outputTokens: finite(row.output_tokens),
       durationMs: finite(row.duration_ms),
+      end: requestStartMs > 0 ? requestStartMs + finite(row.duration_ms) : null,
       timeToFirstTokenMs: typeof row.time_to_first_token_ms === "number" ? row.time_to_first_token_ms : undefined,
     });
   }
@@ -1954,6 +1958,7 @@ function buildZcodeSessionRecords(inputs, displayPath) {
       error_count: signals ? signals.errorCount : 0,
       compaction_count: signals ? signals.compactionCount : 0,
       performance: finished.performance,
+      performance_windows: finished.windows,
       provenance: {
         source: "local-session-log",
         confidence: "observed",
@@ -2617,7 +2622,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // `recheck` deliberately skips the TTL so Refresh always re-walks the
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2672,7 +2677,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.signature === signature) {
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -2736,7 +2741,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
     let rows = null;
-    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(entry.source === "antigravity" && (retryAntigravityScan || previousMeta?.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION)) && previousFiles[cacheKey]?.stat_key === statKey) {
+    const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(entry.source === "antigravity" && (retryAntigravityScan || previousMeta?.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION)) && previousFiles[cacheKey]?.stat_key === statKey) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi" || entry.source === "antigravity") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
@@ -2859,6 +2865,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       codex_usage_version: CODEX_USAGE_VERSION,
       claude_dedup_version: CLAUDE_DEDUP_VERSION,
       antigravity_session_version: ANTIGRAVITY_SESSION_VERSION,
+      performance_windows: 1,
       antigravity_files: [...new Set(discovered.antigravity.map(antigravityDirectoryKey))],
       antigravity_observed_databases: [...new Set([
         ...(provenanceMeta?.antigravity_observed_databases || []),
@@ -3160,6 +3167,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
         parent_link_conflict: _parentLinkConflict,
         orphaned_subagent: _orphanedSubagent,
         title: _title,
+        performance_windows: _performanceWindows,
         _cache_key: _cacheKey,
         ...row
       }) => row)

@@ -120,6 +120,7 @@ export function DashboardView(props) {
     projectUsageLimit,
     setProjectUsageLimit,
     projectDetailQuery,
+    canTimeModels,
     topModels,
     signedIn,
     publicMode,
@@ -145,6 +146,8 @@ export function DashboardView(props) {
     periodsForDisplay,
     setSelectedPeriod,
     customFrom,
+    allowTimes,
+    customTimes,
     customTo,
     onCustomRangeApply,
     customRangeOpen,
@@ -344,6 +347,8 @@ export function DashboardView(props) {
               announceLoading={announceUsageLoading}
               onOpenShare={screenshotMode ? null : onOpenShare}
               customFrom={customFrom}
+              allowTimes={allowTimes}
+              customTimes={customTimes}
               customTo={customTo}
               onCustomRangeApply={onCustomRangeApply}
               customRangeOpen={customRangeOpen}
@@ -369,6 +374,8 @@ export function DashboardView(props) {
               projectLimit={projectUsageLimit}
               onProjectLimitChange={setProjectUsageLimit}
               projectDetailQuery={projectDetailQuery}
+              fleetData={selectedProfile ? (fleetData || []).filter(row => row.source === selectedProfile) : fleetData}
+              canTimeModels={canTimeModels}
               copy={copy}
               hasDetailsActual={hasDetailsActual}
               dailyEmptyPrefix={dailyEmptyPrefix}
