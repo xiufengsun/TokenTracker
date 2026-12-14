@@ -1132,5 +1132,22 @@
   "limits.customCredits.legend": "深色为网关已计价值，浅色为按各模型逐日 Token 用量分摊的估算值，空缺表示无数据。",
   "limits.customCredits.reference": "虚线为当前日限额 {{amount}} Credit。",
   "limits.customCredits.partialDay": "{{amount}} Credit · 部分模型未计价",
-  "limits.customCredits.positive": "请至少填写一个 Credit 限额，每个已填限额都必须大于零。"
+  "limits.customCredits.positive": "请至少填写一个 Credit 限额，每个已填限额都必须大于零。",
+  "usage.time.start": "开始时间",
+  "usage.time.end": "结束时间",
+  "usage.time.hint": "按本机时区统计，每 30 分钟一段，不含结束时间。",
+  "usage.time.invalid": "结束时间须晚于开始时间。",
+  "usage.analysis.tab": "分析",
+  "usage.analysis.tool": "按工具",
+  "usage.analysis.model": "按模型",
+  "usage.analysis.cache": "缓存命中率",
+  "usage.analysis.cache_toggle": "显示缓存命中率",
+  "usage.analysis.csv": "查看 CSV",
+  "usage.analysis.speed": "估算速度",
+  "usage.analysis.no_sample": "无样本",
+  "usage.analysis.speed_hint": "速度仅使用本机有计时的请求，按这些请求的输出 token 总量除以总耗时计算。",
+  "usage.analysis.tps": "{{value}} token/秒",
+  "usage.analysis.empty": "所选范围暂无用量。",
+  "usage.analysis.speed_failed": "暂时无法读取计时样本。",
+  "usage.analysis.cost": "估算费用"
 }

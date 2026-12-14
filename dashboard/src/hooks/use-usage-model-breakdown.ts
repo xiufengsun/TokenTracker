@@ -15,6 +15,7 @@ export function useUsageModelBreakdown({
   cacheKey,
   timeZone,
   tzOffsetMinutes,
+  timeWindow = "",
   accountView = false,
   accountAccessToken = null,
   accountRevision = 0,
@@ -22,7 +23,7 @@ export function useUsageModelBreakdown({
   deviceId = null,
 }: any = {}) {
   const useCloud = Boolean(accountView && accountAccessToken);
-  const scopeKey = useCloud ? "cloud" : "local";
+  const scopeKey = useCloud ? "cloud" : timeWindow ? `local.${timeWindow}` : "local";
   const [breakdown, setBreakdown] = useState<any | null>(null);
   const [source, setSource] = useState<string>("edge");
   const [loading, setLoading] = useState(false);
@@ -85,6 +86,7 @@ export function useUsageModelBreakdown({
     deviceId,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     // Keep auth and scope gates in the request identity so an old provider
     // response cannot repopulate the card after a view transition.
     guestAllowed,
@@ -131,6 +133,7 @@ export function useUsageModelBreakdown({
         device: deviceId,
         timeZone,
         tzOffsetMinutes,
+        ...(timeWindow && !useCloud ? { timeWindow } : {}),
       });
       if (!isCurrent()) return;
       setBreakdown(res || null);
@@ -175,6 +178,7 @@ export function useUsageModelBreakdown({
     to,
     tokenReady,
     tzOffsetMinutes,
+    timeWindow,
     clearCache,
     writeCache,
     isLocalMode,

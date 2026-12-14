@@ -370,6 +370,7 @@ export function DashboardPage({
   const [selectedPeriod, setSelectedPeriod] = useState(trendReturn?.period ?? "month");
   const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
   const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
+  const [customTimes, setCustomTimes] = useState(trendReturn?.times ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const period = screenshotMode ? "total" : selectedPeriod;
   const range = useMemo(() => {
@@ -384,6 +385,9 @@ export function DashboardPage({
   }, [mockNow, period, timeZone, tzOffsetMinutes, customFrom, customTo]);
   const from = range.from;
   const to = range.to;
+  const allowTimes = isLocalMode && !accountView && !publicMode && !mockEnabled && !screenshotMode;
+  const timeWindow = allowTimes && period === "custom" && customTimes
+    ? `${from}T${customTimes.start}/${to}T${customTimes.end}` : "";
 
   const [storedDevice, setSelectedDevice] = useState(null);
   const selectedDevice = storedDevice && (storedDevice.startsWith("local:") !== accountView) ? storedDevice : null;
@@ -404,6 +408,7 @@ export function DashboardPage({
   }, []);
   const { devices: accountDevices, accountSources: accountDeviceSources, refresh: refreshAccountDevices,
     loading: devicesLoading, revision: localUsageRevision, localReady: localDevicesReady } = useAccountDevices({
+    timeWindow,
     from,
     to,
     timeZone,
@@ -532,6 +537,7 @@ export function DashboardPage({
     error: usageError,
     refresh: refreshUsage,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -554,6 +560,7 @@ export function DashboardPage({
     loading: dailyBreakdownLoading,
     refresh: refreshDailyBreakdown,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -583,6 +590,7 @@ export function DashboardPage({
     loading: modelBreakdownLoading,
     refresh: refreshModelBreakdown,
   } = useUsageModelBreakdown({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -615,6 +623,7 @@ export function DashboardPage({
     loading: projectUsageLoading,
     refresh: refreshProjectUsage,
   } = useProjectUsageSummary({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     from,
@@ -639,6 +648,7 @@ export function DashboardPage({
     loading: trendLoading,
     refresh: refreshTrend,
   } = useTrendData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -671,6 +681,7 @@ export function DashboardPage({
       cacheKey,
       timeZone: trendTimeZone,
       tzOffsetMinutes: trendTzOffsetMinutes,
+      timeWindow,
       now: mockNow,
       // Carry the account (cross-device cloud) scope into the zoom modal so its
       // granularity drill-down reads the SAME source as the main trend chart —
@@ -683,7 +694,7 @@ export function DashboardPage({
       profile: selectedProfile,
     }),
     [
-      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, mockNow,
+      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, timeWindow, mockNow,
       accountView, accountAccessToken, accountRevision, accountViewResolving,
       selectedDevice, selectedProfile,
     ],
@@ -828,10 +839,10 @@ export function DashboardPage({
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const chart = event.currentTarget.closest("[data-trend-chart]");
     trendReturnEntry = {
-      key: location.key, period: selectedPeriod, from: customFrom, to: customTo,
+      key: location.key, period: selectedPeriod, from: customFrom, to: customTo, times: customTimes,
       y: chart?.getBoundingClientRect().top ?? 0,
     };
-  }, [location.key, selectedPeriod, customFrom, customTo]);
+  }, [location.key, selectedPeriod, customFrom, customTo, customTimes]);
 
   useEffect(() => {
     if (!trendReturn || trendReturnEntry !== trendReturn || trendLoading || !trendRowsForDisplay?.length) return;
@@ -956,8 +967,9 @@ export function DashboardPage({
     }
   }, [customFrom, customTo, accountView, publicMode, auth?.userId]);
 
-  const handleCustomRangeApply = useCallback((fromDate, toDate) => {
+  const handleCustomRangeApply = useCallback((fromDate, toDate, times = null) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
+    setCustomTimes(times);
     setCustomFrom(fromDate);
     setCustomTo(toDate);
     setSelectedPeriod("custom");
@@ -1455,7 +1467,8 @@ export function DashboardPage({
       projectUsageEntries={projectUsageEntries}
       projectUsageLimit={projectUsageLimit}
       setProjectUsageLimit={setProjectUsageLimit}
-      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes }}
+      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes, timeWindow }}
+      canTimeModels={canDrillIntoSessions && !selectedProfile}
       topModels={topModels}
       signedIn={signedIn}
       publicMode={publicMode}
@@ -1482,6 +1495,8 @@ export function DashboardPage({
       periodsForDisplay={periodsForDisplay}
       setSelectedPeriod={handlePeriodChange}
       customFrom={customFrom}
+      allowTimes={allowTimes}
+      customTimes={allowTimes ? customTimes : null}
       customTo={customTo}
       onCustomRangeApply={handleCustomRangeApply}
       customRangeOpen={customRangeOpen}

@@ -42,22 +42,34 @@ function timestampMs(value) {
 function accumulator() {
   let total = normalizePerformance();
   const byModel = new Map();
+  const windows = new Map();
   function add(model, delta) {
     total = mergePerformance(total, delta);
     if (model) byModel.set(model, mergePerformance(byModel.get(model), delta));
   }
   function request(model, outputTokens, start, end) {
     const duration = start !== null && end !== null ? end - start : 0;
-    record(model, outputTokens, duration);
+    record(model, outputTokens, duration, end);
   }
-  function requestDuration(model, outputTokens, durationMs) {
-    record(model, outputTokens, durationMs);
+  function requestDuration(model, outputTokens, durationMs, end) {
+    record(model, outputTokens, durationMs, end);
   }
-  function record(model, outputTokens, duration) {
+  function record(model, outputTokens, duration, end) {
     if (outputTokens < MIN_OUTPUT || duration < MIN_DURATION_MS || duration > MAX_DURATION_MS) return;
     add(model, { estimated_output_tokens: outputTokens, estimated_duration_ms: duration, estimated_request_count: 1 });
+    // A timed request belongs to the half hour in which it completed. Keep
+    // just the sums needed for a weighted speed, never a prompt or request id.
+    if (!model || !Number.isFinite(end) || !Number.isFinite(new Date(end).getTime())) return;
+    const start = Math.floor(end / 1800000) * 1800000;
+    const key = start + "\0" + model;
+    const bucket = windows.get(key) || { hour_start: new Date(start).toISOString(), model,
+      output_tokens: 0, duration_ms: 0, requests: 0 };
+    bucket.output_tokens += outputTokens;
+    bucket.duration_ms += duration;
+    bucket.requests++;
+    windows.set(key, bucket);
   }
-  return { add, request, requestDuration, finish: () => ({ performance: total, byModel }) };
+  return { add, request, requestDuration, finish: () => ({ performance: total, byModel, windows: [...windows.values()] }) };
 }
 
 function createClaudePerformanceCollector() {
@@ -219,8 +231,8 @@ function createCodexPerformanceCollector() {
 // shared usage reader so the browser cannot drift from the usage card).
 function createZcodePerformanceCollector() {
   const totals = accumulator();
-  function consumeUsage({ model, outputTokens, durationMs, timeToFirstTokenMs } = {}) {
-    totals.requestDuration(model, nonNegative(outputTokens), nonNegative(durationMs));
+  function consumeUsage({ model, outputTokens, durationMs, timeToFirstTokenMs, end } = {}) {
+    totals.requestDuration(model, nonNegative(outputTokens), nonNegative(durationMs), end);
     if (typeof timeToFirstTokenMs === "number" && Number.isFinite(timeToFirstTokenMs) && timeToFirstTokenMs >= 0) {
       totals.add(null, { first_response_total_ms: timeToFirstTokenMs, first_response_sample_count: 1 });
     }
@@ -242,7 +254,24 @@ function createDshPerformanceCollector() {
   return { consumeUsage, finish: totals.finish };
 }
 
+function modelTimings(sessions, include) {
+  const totals = new Map();
+  for (const session of sessions) {
+    for (const bucket of session.performance_windows || []) {
+      if (!bucket?.model || !include(bucket) || !(bucket.duration_ms > 0) || !(bucket.output_tokens > 0)) continue;
+      const key = bucket.model.toLowerCase();
+      const row = totals.get(key) || { model: bucket.model, output_tokens: 0, duration_ms: 0, requests: 0 };
+      row.output_tokens += nonNegative(bucket.output_tokens);
+      row.duration_ms += nonNegative(bucket.duration_ms);
+      row.requests += nonNegative(bucket.requests);
+      totals.set(key, row);
+    }
+  }
+  return [...totals.values()];
+}
+
 module.exports = {
+  modelTimings,
   normalizePerformance,
   mergePerformance,
   createClaudePerformanceCollector,

@@ -33,6 +33,7 @@ export function useTrendData({
   cacheKey,
   timeZone,
   tzOffsetMinutes,
+  timeWindow = "",
   now,
   sharedRows,
   sharedRange,
@@ -44,7 +45,7 @@ export function useTrendData({
   profile = null,
 }: any = {}) {
   const useCloud = Boolean(accountView && accountAccessToken);
-  const scopeKey = useCloud ? "cloud" : "local";
+  const scopeKey = useCloud ? "cloud" : timeWindow ? `local.${timeWindow}` : "local";
   const [rows, setRows] = useState<any[]>([]);
   const [range, setRange] = useState<{ from?: any; to?: any }>(() => ({ from, to }));
   const [source, setSource] = useState<string>("edge");
@@ -142,6 +143,7 @@ export function useTrendData({
     profile,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     sharedEnabled,
     sharedRows,
     sharedFrom,
@@ -217,6 +219,7 @@ export function useTrendData({
           profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       } else if (mode === "monthly") {
         response = await monthlyFetcher({
@@ -228,6 +231,7 @@ export function useTrendData({
           profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       } else {
         response = await dailyFetcher({
@@ -239,6 +243,7 @@ export function useTrendData({
           profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       }
 
@@ -367,6 +372,7 @@ export function useTrendData({
     timeZone,
     to,
     tzOffsetMinutes,
+    timeWindow,
     now,
     clearCache,
     writeCache,

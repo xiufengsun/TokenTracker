@@ -29,6 +29,7 @@ export function useUsageData({
   cacheKey,
   timeZone,
   tzOffsetMinutes,
+  timeWindow = "",
   now,
   accountView = false,
   accountAccessToken = null,
@@ -38,7 +39,7 @@ export function useUsageData({
   profile = null,
 }: any = {}) {
   const useCloud = Boolean(accountView && accountAccessToken);
-  const scopeKey = useCloud ? "cloud" : "local";
+  const scopeKey = useCloud ? "cloud" : timeWindow ? `local.${timeWindow}` : "local";
   const [daily, setDaily] = useState<any[]>([]);
   const [summary, setSummary] = useState<any | null>(null);
   const [rolling, setRolling] = useState<any | null>(null);
@@ -132,6 +133,7 @@ export function useUsageData({
     profile,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     // These gates change which source is allowed to render. Invalidate an
     // in-flight response when auth/mock/scope resolution changes so a late
     // local response cannot leak into a guest or cloud view.
@@ -178,6 +180,7 @@ export function useUsageData({
               profile: useCloud ? null : profile,
               timeZone,
               tzOffsetMinutes,
+              ...(timeWindow && !useCloud ? { timeWindow } : {}),
             }),
             summaryFetcher({
               baseUrl,
@@ -188,6 +191,7 @@ export function useUsageData({
               profile: useCloud ? null : profile,
               timeZone,
               tzOffsetMinutes,
+              ...(timeWindow && !useCloud ? { timeWindow } : {}),
               rolling: true,
             }),
           ]);
@@ -204,6 +208,7 @@ export function useUsageData({
             profile: useCloud ? null : profile,
             timeZone,
             tzOffsetMinutes,
+            ...(timeWindow && !useCloud ? { timeWindow } : {}),
           });
         }
       } else if (includeSummary) {
@@ -216,6 +221,7 @@ export function useUsageData({
           profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
           rolling: true,
         });
       }
@@ -245,6 +251,7 @@ export function useUsageData({
             profile: useCloud ? null : profile,
             timeZone,
             tzOffsetMinutes,
+            ...(timeWindow && !useCloud ? { timeWindow } : {}),
             rolling: true,
           });
           nextSummary = fallback?.totals || null;
@@ -332,6 +339,7 @@ export function useUsageData({
     timeZone,
     to,
     tzOffsetMinutes,
+    timeWindow,
     clearCache,
     writeCache,
     isLocalMode,

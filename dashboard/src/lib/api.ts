@@ -259,8 +259,9 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
   });
 }
 
-function buildTimeZoneParams({ timeZone, tzOffsetMinutes }: AnyRecord = {}) {
+function buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }: AnyRecord = {}) {
   const params: AnyRecord = {};
+  if (timeWindow && isLocalhostHost()) params.time_window = timeWindow;
   const tz = typeof timeZone === "string" ? timeZone.trim() : "";
   if (tz) params.tz = tz;
   if (Number.isFinite(tzOffsetMinutes)) {
@@ -292,6 +293,7 @@ export async function getUsageSummary({
   device,
   profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   rolling = false,
   accessToken,
@@ -299,7 +301,7 @@ export async function getUsageSummary({
   if (isMockEnabled()) {
     return getMockUsageSummary({ from, to, seed: accessToken, rolling });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   const rollingParams = rolling ? { rolling: "1" } : {};
   return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams }, { accessToken });
@@ -311,13 +313,14 @@ export async function getProjectUsageSummary({
   source,
   limit,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockProjectUsageSummary({ seed: accessToken, limit });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source });
   const params: AnyRecord = { ...filterParams, ...tzParams };
   if (from) params.from = from;
@@ -331,12 +334,13 @@ export async function getProjectUsageDetail({
   from,
   to,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockProjectUsageDetail({ projectKey, from, to });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const params: AnyRecord = { project_key: projectKey, ...tzParams };
   if (from) params.from = from;
   if (to) params.to = to;
@@ -697,13 +701,14 @@ export async function getUsageModelBreakdown({
   source,
   device,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageModelBreakdown({ from, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, device });
   return fetchLocalJson(PATHS.usageModelBreakdown, { from, to, ...filterParams, ...tzParams }, { accessToken });
 }
@@ -724,6 +729,12 @@ export async function getOutcomes({
   }
   const filterParams = buildFilterParams({ source, device });
   return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, { accessToken });
+}
+
+export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow }: AnyRecord) {
+  return fetchLocalJson(PATHS.sessionInsights, {
+    from, to, by_model_speed: "1", ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
+  });
 }
 
 export async function getSessionInsights({ from, to, refresh = false }: AnyRecord = {}) {
@@ -785,13 +796,14 @@ export async function getUsageDaily({
   device,
   profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageDaily({ from, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   return fetchLocalJson(PATHS.usageDaily, { from, to, ...filterParams, ...tzParams }, { accessToken });
 }
@@ -803,13 +815,14 @@ export async function getUsageHourly({
   device,
   profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageHourly({ day, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   const params = day ? { day, ...filterParams, ...tzParams } : { ...filterParams, ...tzParams };
   return fetchLocalJson(PATHS.usageHourly, params, { accessToken });
@@ -823,13 +836,14 @@ export async function getUsageMonthly({
   device,
   profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageMonthly({ months, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   return fetchLocalJson(PATHS.usageMonthly, {
     ...(months ? { months: String(months) } : {}),

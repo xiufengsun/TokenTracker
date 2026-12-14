@@ -131,6 +131,7 @@ function ProjectDetailModalContent({ entry, query = {}, onClose }) {
     to: query.to,
     timeZone: query.timeZone,
     tzOffsetMinutes: query.tzOffsetMinutes,
+    timeWindow: query.timeWindow,
   });
   const { formatTokens, formatTokensTooltip } = useTokenFormat();
 

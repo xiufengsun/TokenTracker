@@ -748,6 +748,29 @@ function formatPartsDayKey(parts) {
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
+// Compare local wall-clock labels. This keeps both occurrences of a repeated
+// DST hour and handles fractional offsets without inventing sub-bucket usage.
+function localTimeFilter(url) {
+  const raw = url.searchParams.get("time_window");
+  if (!raw) return null;
+  const [start, end, ...rest] = raw.split("/");
+  const valid = (value, allowMidnight) => {
+    if (!/^\d{4}-\d{2}-\d{2}T(?:(?:[01]\d|2[0-3]):(?:00|30)|24:00)$/.test(value)) return false;
+    if (!allowMidnight && value.endsWith("T24:00")) return false;
+    const date = value.slice(0, 10);
+    const ms = Date.parse(date + "T00:00:00Z");
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date;
+  };
+  if (rest.length || !valid(start, false) || !valid(end, true) || start >= end) return false;
+  const zone = getTimeZoneContext(url);
+  return row => {
+    const parts = getZonedParts(row.hour_start, zone);
+    if (!parts) return false;
+    const time = formatPartsDayKey(parts) + "T" + String(parts.hour).padStart(2, "0") + ":" + String(parts.minute).padStart(2, "0");
+    return time >= start && time < end;
+  };
+}
+
 async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
   const byHour = new Map();
   let processed = 0;
@@ -801,12 +824,13 @@ function withUsageScope(payload, scope, excludedSources) {
   return { ...payload, scope, excluded_sources: excludedSources };
 }
 
-async function buildUsageSummaryPayload(rows, url) {
+async function buildUsageSummaryPayload(rows, url, rollingRows = rows) {
   const from = url.searchParams.get("from") || "";
   const to = url.searchParams.get("to") || "";
   const timeZoneContext = getTimeZoneContext(url);
-  const allDaily = await aggregateByDay(rows, timeZoneContext);
-  const daily = allDaily.filter((d) => d.day >= from && d.day <= to);
+  const allDaily = await aggregateByDay(rollingRows, timeZoneContext);
+  const selected = rollingRows === rows ? allDaily : await aggregateByDay(rows, timeZoneContext);
+  const daily = selected.filter((d) => d.day >= from && d.day <= to);
   const totals = daily.reduce(
     (acc, r) => {
       acc.total_tokens += r.total_tokens;
@@ -1564,7 +1588,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
     identity: () => ({ id: getOrCreateMachineId(qp), name: getSystemDeviceName(), platform: process.platform }) });
-  async function scopedQueueRows(queuePath, url) {
+  async function scopedQueueRows(queuePath, url, inWindow) {
     const scope = getRequestedUsageScope(url);
     const ownRows = await readQueueData(queuePath);
     const selected = url.searchParams.get("device_id") || "";
@@ -1574,8 +1598,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const scoped = filterRowsByUsageScope(allRows, scope);
     // ?profile=claude@work (or ?profile=claude for the native ~/.claude)
     // narrows every usage endpoint to that one source.
-    const rows = filterRowsByProfile(scoped, url.searchParams.get("profile"));
-    return { scope, allRows, rows, excludedSources: listExcludedSources(allRows, scope) };
+    const rollingRows = filterRowsByProfile(scoped, url.searchParams.get("profile"));
+    let rows = rollingRows;
+    if (inWindow) {
+      rows = [];
+      for (let i = 0; i < rollingRows.length; i++) {
+        if (i && i % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
+        if (inWindow(rollingRows[i])) rows.push(rollingRows[i]);
+      }
+    }
+    return { scope, allRows, rows, rollingRows, excludedSources: listExcludedSources(allRows, scope) };
   }
   const normalizedServerVersion = typeof serverVersion === "string" ? serverVersion.trim() : "";
 
@@ -2457,6 +2489,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
   async function handleLocalApi(req, res, url) {
     const p = url.pathname;
+    const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
+    if (inWindow === false || (inWindow && url.searchParams.get("account") === "1")) {
+      json(res, { code: "invalid_time_window" }, 400);
+      return true;
+    }
     if (p === "/api/deepseek-status") return relayProviderStatus("deepseek", "DeepSeek")(req, res);
     if (p === "/api/opencode-status") return relayProviderStatus("opencode", "OpenCode")(req, res);
     if (p === "/api/local-usage") {
@@ -2466,7 +2503,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           const from = url.searchParams.get("from") || "";
           const to = url.searchParams.get("to") || "";
           const context = getTimeZoneContext(url);
-          const inRange = (row) => { const day = rowDayKey(row, context); return day && (!from || day >= from) && (!to || day <= to); };
+          const inRange = (row) => {
+            if (inWindow && !inWindow(row)) return false;
+            const day = rowDayKey(row, context);
+            return day && (!from || day >= from) && (!to || day <= to);
+          };
           json(res, await localUsage.devices(await readQueueData(qp), inRange));
         } else if (req.method === "POST") {
           const body = JSON.parse((await readBodyLimited(req, LOCAL_USAGE_MAX_BYTES + 4096)).toString("utf8"));
@@ -3365,14 +3406,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-summary ---
     if (p === "/functions/tokentracker-usage-summary") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
-      json(res, withUsageScope(await buildUsageSummaryPayload(rows, url), scope, excludedSources));
+      const { rows, rollingRows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
+      json(res, withUsageScope(await buildUsageSummaryPayload(rows, url, rollingRows), scope, excludedSources));
       return true;
     }
 
     // --- usage-daily ---
     if (p === "/functions/tokentracker-usage-daily") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageDailyPayload(rows, url), scope, excludedSources));
       return true;
     }
@@ -3421,6 +3462,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // Refresh means "re-walk the session files", not "re-parse everything":
         // recheck skips the TTL but keeps per-file stat reuse.
         const sessions = await buildSessionAnalytics({ recheck: refresh });
+        if (url.searchParams.get("by_model_speed") === "1") {
+          const zone = getTimeZoneContext(url);
+          const { modelTimings } = require("./session-performance");
+          const models = modelTimings(sessions, bucket => {
+            if (inWindow) return inWindow(bucket);
+            const day = rowDayKey(bucket, zone);
+            return day && (!from || day >= from) && (!to || day <= to);
+          });
+          json(res, { models });
+          return true;
+        }
         const wantsCsv = url.searchParams.get("format") === "csv";
         const includeSessions = wantsCsv || ["1", "true"].includes(url.searchParams.get("include_sessions"));
         const result = summarizeSessions(sessions, { from, to, includeSessions, ...getTimeZoneContext(url) });
@@ -3514,7 +3566,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-model-breakdown ---
     if (p === "/functions/tokentracker-usage-model-breakdown") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageModelBreakdownPayload(rows, url), scope, excludedSources));
       return true;
     }
@@ -3610,6 +3662,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         let processed = 0;
         for (const row of rows) {
           if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
+          if (inWindow && !inWindow(row)) continue;
           if (hasRange && !dayInRange(rowDayKey(row, timeZoneContext))) continue;
           const key = keyOf(row);
           if (!byKey.has(key)) {
@@ -3730,7 +3783,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       for (const row of projectRows) {
         if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
         const day = rowDayKey(row, timeZoneContext);
-        if (!dayInRange(day)) continue;
+        if (!dayInRange(day) || (inWindow && !inWindow(row))) continue;
         rangeTotalTokens += Number(row.total_tokens || 0);
         if (row.project_key !== projectKey) continue;
         if (!projectRef && row.project_ref) projectRef = row.project_ref;
@@ -4338,14 +4391,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-hourly (stub for day-view) ---
     if (p === "/functions/tokentracker-usage-hourly") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageHourlyPayload(rows, url), scope, excludedSources));
       return true;
     }
 
     // --- usage-monthly (stub for trend view) ---
     if (p === "/functions/tokentracker-usage-monthly") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageMonthlyPayload(rows, url), scope, excludedSources));
       return true;
     }

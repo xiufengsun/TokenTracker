@@ -4,6 +4,7 @@ import { Card, Select } from "../../components";
 import { toFiniteNumber } from "../../../lib/format";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { ProviderIcon } from "./ProviderIcon";
+import { UsageAnalysisTable } from "./UsageAnalysisTable.jsx";
 import { ProjectDetailModal } from "./ProjectDetailModal.jsx";
 import {
   ProjectAvatar,
@@ -92,6 +93,8 @@ export function DataDetails({
   // { from, to, timeZone, tzOffsetMinutes } — forwarded to the per-project
   // drill-down modal so it queries the same range the panel shows.
   projectDetailQuery = {},
+  fleetData = [],
+  canTimeModels = false,
   // Daily breakdown props
   copy,
   hasDetailsActual,
@@ -153,6 +156,12 @@ export function DataDetails({
           >
             {copy("dashboard.projects.title")}
           </Tab>
+          <Tab role="tab" type="button" aria-selected={activeTab === "analysis"} onClick={() => setActiveTab("analysis")}
+            className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === "analysis"
+              ? "bg-oai-gray-100 text-oai-black dark:bg-oai-gray-800 dark:text-oai-white"
+              : "text-oai-gray-500 hover:bg-oai-gray-50 hover:text-oai-black dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 dark:hover:text-oai-white"}`}>
+            {copy("usage.analysis.tab")}
+          </Tab>
         </TabList>
         {activeTab === "projects" && (
           <Select
@@ -169,6 +178,10 @@ export function DataDetails({
           />
         )}
       </div>
+
+      {activeTab === "analysis" && (
+        <UsageAnalysisTable fleet={fleetData} query={projectDetailQuery} canTime={canTimeModels} />
+      )}
 
       {/* Projects Tab */}
       {activeTab === "projects" && (() => {

@@ -127,11 +127,11 @@ export function TrendMonitorZoomModal({
   );
 
   const [zoomPeriod, setZoomPeriod] = React.useState(() => initialPeriod(period));
-  const [selectedDay, setSelectedDay] = React.useState(todayKey);
+  const [selectedDay, setSelectedDay] = React.useState(zoomConfig?.timeWindow ? to : todayKey);
   // Selected from/to window for the Day and Month tiers (the 30-min tier uses
   // selectedDay instead).
   const [rangeSel, setRangeSel] = React.useState(() =>
-    defaultRangeForPeriod(initialPeriod(period), todayKey),
+    zoomConfig?.timeWindow ? { from, to } : defaultRangeForPeriod(initialPeriod(period), todayKey),
   );
   const [dayPickerOpen, setDayPickerOpen] = React.useState(false);
   const [rangePickerOpen, setRangePickerOpen] = React.useState(false);
@@ -160,6 +160,9 @@ export function TrendMonitorZoomModal({
 
   const { rows, from: dataFrom, to: dataTo, loading } = useTrendData({
     ...zoomConfig,
+    // A different date chosen inside the zoom is an independent view. Do
+    // not mask it with the parent chart's old half-hour boundaries.
+    timeWindow: requestRange.from >= from && requestRange.to <= to ? zoomConfig?.timeWindow : undefined,
     period: zoomPeriod,
     from: requestRange.from,
     to: requestRange.to,

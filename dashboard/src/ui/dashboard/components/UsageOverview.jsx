@@ -247,6 +247,8 @@ export function UsageOverview({
   className = "",
   customFrom,
   customTo,
+  allowTimes = false,
+  customTimes,
   onCustomRangeApply,
   customRangeOpen,
   onCustomRangeOpenChange,
@@ -276,8 +278,9 @@ export function UsageOverview({
     typeof from === "string" &&
     typeof to === "string" &&
     from.slice(0, 7) !== to.slice(0, 7);
-  const periodRangeLabel =
-    period !== "day" && from && to
+  const periodRangeLabel = period === "custom" && allowTimes && customTimes && from && to
+    ? `${formatDateShort(from, dateLocale)} ${customTimes.start} – ${from === to ? "" : formatDateShort(to, dateLocale) + " "}${customTimes.end}`
+    : period !== "day" && from && to
       ? `${formatDateShort(from, dateLocale)} — ${formatDateShort(to, dateLocale)}`
       : null;
   // The digit-by-digit Counter renders at a fixed 72px and would clip on
@@ -417,9 +420,7 @@ export function UsageOverview({
               }`;
 
               if (p.key === "custom") {
-                const customLabel = isActive && customFrom && customTo
-                  ? `${formatDateShort(customFrom, dateLocale)} — ${formatDateShort(customTo, dateLocale)}`
-                  : p.label;
+                const customLabel = isActive && customFrom && customTo ? periodRangeLabel || p.label : p.label;
 
                 return (
                   <Popover.Root
@@ -451,6 +452,9 @@ export function UsageOverview({
                           <DateRangePopover
                             from={customFrom}
                             to={customTo}
+                            allowTimes={allowTimes}
+                            times={customTimes}
+                            numberOfMonths={isCompactSummary ? 1 : 2}
                             onApply={onCustomRangeApply}
                             onCancel={() => onCustomRangeOpenChange?.(false)}
                           />

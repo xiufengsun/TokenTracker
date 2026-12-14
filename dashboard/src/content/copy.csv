@@ -386,6 +386,23 @@ dashboard.install.link_code.loading,dashboard,DashboardPage,AsciiBox,install_sta
 dashboard.install.link_code.failed,dashboard,DashboardPage,AsciiBox,install_status,"Private code unavailable",,active
 dashboard.install.cmd.sync,dashboard,DashboardPage,AsciiBox,install_cmd,"npx --yes tokentracker-cli sync",,active
 dashboard.daily.title,dashboard,DashboardPage,AsciiBox,title,"Daily Breakdown",,active
+usage.time.start,ui,DashboardPage,DataDetails,start,"Start time",,active
+usage.time.end,ui,DashboardPage,DataDetails,end,"End time",,active
+usage.time.hint,ui,DashboardPage,DataDetails,hint,"Local time, in 30-minute steps. The end time is excluded.",,active
+usage.time.invalid,ui,DashboardPage,DataDetails,invalid,"Choose an end time after the start.",,active
+usage.analysis.tab,ui,DashboardPage,DataDetails,tab,"Analysis",,active
+usage.analysis.tool,ui,DashboardPage,DataDetails,tool,"By tool",,active
+usage.analysis.model,ui,DashboardPage,DataDetails,model,"By model",,active
+usage.analysis.cache,ui,DashboardPage,DataDetails,cache,"Cache hit rate",,active
+usage.analysis.cache_toggle,ui,DashboardPage,DataDetails,cache_toggle,"Show cache hit rate",,active
+usage.analysis.csv,ui,DashboardPage,DataDetails,csv,"View CSV",,active
+usage.analysis.speed,ui,DashboardPage,DataDetails,speed,"Est. speed",,active
+usage.analysis.no_sample,ui,DashboardPage,DataDetails,no_sample,"No samples",,active
+usage.analysis.speed_hint,ui,DashboardPage,DataDetails,speed_hint,"Speed uses timed local requests only. It divides their output tokens by their combined duration.",,active
+usage.analysis.tps,ui,DashboardPage,DataDetails,tps,"{{value}} tok/s",,active
+usage.analysis.empty,ui,DashboardPage,DataDetails,empty,"No usage for this selection.",,active
+usage.analysis.speed_failed,ui,DashboardPage,DataDetails,speed_failed,"Could not read timing samples.",,active
+usage.analysis.cost,ui,DashboardPage,DataDetails,cost,"Estimated cost",,active
 dashboard.daily.empty,dashboard,DashboardPage,AsciiBox,empty_state,"No data yet. Use your AI CLI then run {{cmd}}.",,active
 dashboard.identity.title,dashboard,DashboardPage,IdentityCard,title,"Your Profile",,active
 dashboard.identity.subtitle,dashboard,DashboardPage,IdentityCard,subtitle,"Track your coding journey",,active
