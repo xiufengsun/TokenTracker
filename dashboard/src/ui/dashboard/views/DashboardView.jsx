@@ -257,7 +257,7 @@ export function DashboardView(props) {
           <FadeIn delay={delay}>
             <div className="rounded-xl border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 p-3">
               <div className="text-xs text-oai-gray-500 dark:text-oai-gray-300 mb-1.5">{installPrompt}</div>
-              <Control as={motion.button} material="tinted"
+              <Control as={motion.button}
                 onClick={handleCopyInstall}
                 whileHover={{ scale: 1.01 }}
                 whileTap={{ scale: 0.99 }}

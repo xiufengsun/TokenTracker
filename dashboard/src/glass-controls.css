@@ -2,26 +2,21 @@
    charts and exportable content stay with their existing design system. */
 html[data-appearance="glass"] {
   --tt-control-edge: rgb(15 23 42 / 0.1);
-  --tt-control-track: rgb(15 23 42 / 0.045);
-  --tt-control-lens: rgb(255 255 255 / 0.96);
-  --tt-control-glint: rgb(255 255 255 / 0.85);
+  --tt-control-track: rgb(0 0 0 / 0.05);
   --tt-control-focus: var(--brand-700);
 }
 
 html[data-appearance="glass"].dark {
   --tt-control-edge: rgb(255 255 255 / 0.13);
-  --tt-control-track: rgb(255 255 255 / 0.06);
-  --tt-control-lens: rgb(68 68 68 / 0.98);
-  --tt-control-glint: rgb(255 255 255 / 0.17);
+  --tt-control-track: rgb(255 255 255 / 0.08);
   --tt-control-focus: var(--brand-400);
 }
 
-.tt-glass-tabs,
-.tt-glass-segments {
+html[data-appearance="glass"] .tt-glass-tabs {
+  border: 0;
   border-radius: var(--radius-full);
-  border-color: var(--tt-control-edge);
   background-color: var(--tt-control-track);
-  box-shadow: inset 0 0 0 1px var(--tt-control-edge);
+  box-shadow: none;
 }
 
 .tt-glass-tabs {
@@ -43,16 +38,7 @@ html[data-appearance="glass"].dark {
   background-color: var(--tt-control-track);
 }
 
-.tt-glass-highlight {
-  pointer-events: none;
-  background-color: var(--tt-control-lens);
-  box-shadow:
-    inset 0 1px 0 var(--tt-control-glint),
-    inset 0 0 0 1px var(--tt-control-edge),
-    0 1px 3px rgb(0 0 0 / 0.12);
-}
-
-.tt-glass-tabs[data-glass-moving] .tt-glass-highlight {
+.tt-glass-tabs[data-glass-moving] [data-glass-highlight] {
   opacity: 0;
 }
 
@@ -98,7 +84,24 @@ html[data-appearance="glass"] .tt-glass-tabs > [role="tab"]:focus-visible {
   outline-offset: -2px;
 }
 
-.tt-glass-tabs + .tt-period-actions {
+/* Horizontal scrolling clips both axes. Give the moving lens and its shadow
+   room outside the track without increasing the toolbar's layout height. */
+.tt-glass-tab-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: -16px -16px -40px;
+  padding: 16px 16px 40px;
+  scrollbar-width: none;
+}
+.tt-glass-tab-scroll::-webkit-scrollbar { display: none; }
+.tt-glass-tab-scroll > .tt-glass-tabs {
+  width: max-content;
+  max-width: none;
+  touch-action: pan-x pan-y !important;
+}
+
+.tt-glass-tab-scroll + .tt-period-actions {
   margin-left: auto;
   gap: 8px;
 }
@@ -174,12 +177,7 @@ html[data-appearance="glass"] .tt-glass-tabs > [role="tab"]:focus-visible {
   left: 0;
   pointer-events: none;
   border-radius: var(--radius-full);
-  background-color: var(--oai-gray-100);
   transition: transform 190ms cubic-bezier(.2, .8, .2, 1);
-}
-
-.dark .tt-navigation-pill {
-  background-color: var(--oai-gray-200);
 }
 
 .tt-glass-navigation [role="tab"]:hover:not([aria-selected="true"]) {
@@ -200,6 +198,10 @@ html[data-appearance="glass"] :is(#app-sidebar, #mobile-navigation-drawer) {
   touch-action: pan-y;
 }
 .tt-sidebar-nav .tt-glass-navigation {
+  /* Keep the canvas inside the scroller without cutting off the last row. */
+  width: auto;
+  margin: -8px;
+  padding: 8px;
   overflow: clip;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -273,6 +275,11 @@ html[data-appearance="glass"] .tt-glass-field input[type="search"]::-webkit-sear
 .tt-glass-list {
   color: var(--oai-black);
 }
+/* The popup animates its outer list. Keep the nested search results
+   scrollable while the kit is still counting off-screen options. */
+html[data-appearance="glass"] .tt-glass-list [role="listbox"] {
+  overflow-y: auto;
+}
 .tt-glass-list .tt-filter-search {
   border-radius: var(--radius-full);
   background: var(--tt-control-track);
@@ -290,10 +297,6 @@ html[data-appearance="glass"] .tt-glass-control:not(.w-full):not(.flex-1) {
 html[data-appearance="glass"] .tt-glass-field input {
   line-height: 18px;
 }
-html[data-appearance="glass"] .tt-glass-field input::placeholder {
-  color: var(--oai-gray-500);
-  opacity: 1;
-}
 html[data-appearance="glass"] .tt-glass-segments [role="radio"] {
   font-weight: 500;
 }
@@ -304,13 +307,9 @@ html[data-appearance="glass"] .tt-glass-tabs:not(.tt-period-tabs) {
 html[data-appearance="glass"] .tt-glass-tabs:not(.tt-period-tabs) > [role="tab"] {
   min-height: 26px;
 }
-html[data-appearance="glass"] [data-glass-host][data-glass-tone="dark"] {
-  --glass-tint: var(--oai-gray-400);
-}
 
 .tt-trend-toolbar .tt-glass-tabs {
   height: var(--tt-control-height);
-  border: none;
   font-size: 12px;
 }
 .tt-trend-toolbar .tt-glass-tabs > [role="tab"] {
@@ -328,6 +327,12 @@ html[data-appearance="glass"] [data-glass-host][data-glass-tone="dark"] {
 }
 @media (max-width: 1023px) {
   .tt-trend-toolbar { row-gap: 8px; }
+}
+
+/* Flat sign-in actions keep the same shape as the glass buttons. */
+html[data-appearance="glass"] .tt-sign-in,
+html[data-appearance="glass"] .tt-login-dialog :is(button, a).w-full {
+  border-radius: var(--radius-full);
 }
 
 /* Allow longer forms on short screens, without a scrollbar for light spill. */
@@ -386,7 +391,7 @@ html[data-appearance="glass"] .tt-glass-select.tt-session-order {
 
 /* Canvas shadow bounds deliberately extend beyond a pill. Keep them out
    of scroll measurements without clipping the controls' own focus rings. */
-html[data-appearance="glass"] :is(.sessions-filters, .tt-session-order, .tt-skills-search, .tt-ip-mask) {
+html[data-appearance="glass"] .tt-ip-mask {
   overflow: clip;
   overflow-clip-margin: 10px;
 }
@@ -415,7 +420,6 @@ html[data-appearance="glass"] .tt-period-actions > [role="toolbar"] { flex-shrin
   html[data-appearance="glass"] .tt-period-row { margin-inline: -6px; }
   .tt-period-tabs.tt-glass-tabs {
     gap: 0;
-    touch-action: pan-x pan-y !important;
   }
   .tt-period-tabs.tt-glass-tabs > [role="tab"] {
     padding-inline: 5px;

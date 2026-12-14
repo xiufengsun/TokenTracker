@@ -166,12 +166,13 @@ describe("leaderboard participation", () => {
 
   it("only updates visibility on a hosted page and never calls local sync", async () => {
     isLocalDashboardHost.mockReturnValue(false);
-    mount();
+    const { container } = mount();
     await screen.findByRole("dialog");
     await click("Join publicly");
     expect(setPublicVisibility).toHaveBeenCalledOnce();
     expect(getCloudSyncEnabled()).toBe(false);
     expect(runCloudUsageSyncNow).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("keeps the interactive preview separate from the real profile and device", async () => {
@@ -185,9 +186,9 @@ describe("leaderboard participation", () => {
   });
 
   it("does not invite a returning preview member or read the real account", () => {
-    mount({ mock: true, previewJoined: true });
+    const { container } = mount({ mock: true, previewJoined: true });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("Leaderboard enabled");
+    expect(container).toBeEmptyDOMElement();
     expect(getPublicVisibility).not.toHaveBeenCalled();
   });
 });

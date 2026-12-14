@@ -16,9 +16,9 @@ const INVERT_IN_DARK = new Set([
 /**
  * Single provider column header: brand icon + label from copy registry.
  */
-export function LeaderboardProviderColumnHeader({ iconSrc, label, source, compact = false }) {
+export function LeaderboardProviderColumnHeader({ iconSrc, label, source }) {
   return (
-    <span className={compact ? "inline-flex flex-col items-center gap-1" : "inline-flex items-center gap-1.5"}>
+    <span className="inline-flex items-center gap-1.5">
       {iconSrc ? (
         <img
           src={iconSrc}
@@ -31,7 +31,7 @@ export function LeaderboardProviderColumnHeader({ iconSrc, label, source, compac
         />
       ) : null}
       {!iconSrc && source && <ProviderIcon provider={source} />}
-      <span className={compact ? "max-w-[5rem] truncate" : "max-w-36 truncate"}>{label}</span>
+      <span className="max-w-36 truncate">{label}</span>
     </span>
   );
 }

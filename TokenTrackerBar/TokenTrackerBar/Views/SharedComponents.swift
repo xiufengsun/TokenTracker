@@ -82,32 +82,3 @@ struct PlaceholderBlock: View {
             )
     }
 }
-
-// The menu bar popover is SwiftUI. The embedded dashboard uses the React kit.
-struct CompactGlassControl: ViewModifier {
-    @AppStorage("appearance") private var appearance = "glass"
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var selected = true
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if appearance == "glass" && !reduceTransparency {
-            let label = content.padding(.horizontal, 8).frame(minHeight: 32).contentShape(Capsule())
-            if selected {
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) {
-                    label.glassEffect(.regular.interactive(), in: Capsule())
-                } else {
-                    label.background(.thinMaterial, in: Capsule())
-                }
-                #else
-                label.background(.thinMaterial, in: Capsule())
-                #endif
-            } else {
-                label
-            }
-        } else {
-            content
-        }
-    }
-}

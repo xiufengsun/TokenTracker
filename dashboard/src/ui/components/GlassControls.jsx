@@ -6,7 +6,7 @@ import { copy } from "../../lib/copy";
 
 // GlassLayer is the kit's public primitive for a custom host. Keep the real
 // element, its handlers and its ref (including Base UI render props) intact.
-export function Control({ as: Host = "button", material = "clear", onIntent = false, tile = false, children, ...props }) {
+export function Control({ as: Host = "button", material, onIntent = false, tile = false, children, ...props }) {
   const kit = useGlass();
   // Only allocate a lens for a repeated list action when it has focus or hover.
   const [engaged, setEngaged] = useState(false);
@@ -24,7 +24,7 @@ export function Control({ as: Host = "button", material = "clear", onIntent = fa
       data-glass-host={active ? "" : undefined}
       className={kit && !tile ? cn(props.className, "tt-glass-control rounded-full") : props.className}
     >
-      {active ? <kit.GlassLayer material={material} tint={0.04} swell={!tile} pull={!tile} /> : null}
+      {active ? <kit.GlassLayer material={material} swell={!tile} pull={!tile} /> : null}
       {children}
     </Host>
   );
@@ -33,15 +33,19 @@ export function Control({ as: Host = "button", material = "clear", onIntent = fa
 // Use the documented GlassLens contract for existing WAI-ARIA tablists.
 // The selected highlight belongs to its tab so popover triggers, scrolling,
 // disabled items, focus and keyboard handling stay with the original controls.
-export function TabList({ value, children, className, ...props }) {
+export function TabList({ value, children, className, scrollable = false, ...props }) {
   const kit = useGlass();
-  return (
+  const tabs = (
     <div {...props} data-glass-host={kit ? "" : undefined}
-      className={kit ? cn(className, "tt-glass-tabs relative isolate") : className}>
+      className={cn(className, kit ? "tt-glass-tabs relative isolate" : scrollable && "overflow-x-auto")}>
       {kit ? <kit.GlassLens value={value} /> : null}
       {children}
     </div>
   );
+  if (kit && scrollable) {
+    return <div className="tt-glass-tab-scroll">{tabs}</div>;
+  }
+  return tabs;
 }
 
 export function Tab({ children, className, ...props }) {
@@ -52,7 +56,7 @@ export function Tab({ children, className, ...props }) {
   return (
     <button {...props} className={cn(className, "relative rounded-full")}>
       {props["aria-selected"] ? (
-        <span aria-hidden="true" data-glass-highlight="" className="absolute inset-0 rounded-full tt-glass-highlight" />
+        <span aria-hidden="true" data-glass-highlight="" className="pointer-events-none absolute inset-0 rounded-full bg-white dark:bg-neutral-700" />
       ) : null}
       <span className="relative z-20 inline-flex items-center justify-center gap-1.5">{children}</span>
     </button>
@@ -78,8 +82,6 @@ export function useCanvasControls() {
   return ready && available ? kit : null;
 }
 
-const fieldOptics = { shadow: 0.85, shadowSoftness: 1.1, shadowOffset: 0.95 };
-
 export function GlassTextField({
   className, onValueChange, clearable = false, clearLabel, start, inputClassName,
   glassClassName = "w-full", ...props
@@ -93,8 +95,6 @@ export function GlassTextField({
       {...props}
       size="sm"
       start={start}
-      optics={fieldOptics}
-      tint={0.12}
       inputClassName={inputClassName}
       className={cn("tt-glass-field min-w-0", glassClassName)}
       onValueChange={onValueChange}
@@ -120,7 +120,7 @@ export function GlassActions({ label, actions, size = "sm", children }) {
       }}
     >
       {items.map(({ key, label: name, content, className, ...props }) => (
-        <GlassButtonGroup key={key} material="clear" size={size} tint={0.04} className="!border-0">
+        <GlassButtonGroup key={key} size={size}>
           <GlassButtonGroupItem aria-label={name} title={name} className={className} {...props}>
             {content}
           </GlassButtonGroupItem>
@@ -163,7 +163,7 @@ function NavigationPill({ kit, value }) {
     return () => resize.disconnect();
   }, [value]);
   return (
-    <span ref={pill} aria-hidden="true" className="tt-navigation-pill" data-glass-host="">
+    <span ref={pill} aria-hidden="true" className="tt-navigation-pill bg-white dark:bg-neutral-700" data-glass-host="">
       <kit.GlassLayer material="tinted" swell={false} />
     </span>
   );
@@ -305,8 +305,6 @@ export function DownloadAction({ onDownload, disabled, resetKey, children }) {
   return (
     <Action
       size="sm"
-      material="clear"
-      tint={0.04}
       className="w-full [&_.box-content]:box-content"
       resetKey={resetKey}
       resetAfter={2200}

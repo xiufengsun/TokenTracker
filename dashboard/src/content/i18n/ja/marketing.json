@@ -106,7 +106,6 @@
   "leaderboard.join.start": "同期して公開参加",
   "leaderboard.join.later": "今はしない",
   "leaderboard.join.retry": "再試行",
-  "leaderboard.join.enabled": "参加設定済み",
   "leaderboard.join.demo": "プレビューでは送信しません。",
   "leaderboard.join.error": "参加設定にアクセスできません。",
   "leaderboard.join.upload_error": "参加設定済みです。送信に失敗しました。再試行するか設定を確認してください。",

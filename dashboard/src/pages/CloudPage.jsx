@@ -48,6 +48,29 @@ function PlanFeatures({ items }) {
   );
 }
 
+function FreePlanAction({ pending, signedIn, status }) {
+  const { openLoginModal } = useLoginModal();
+  if (pending) {
+    return <div aria-hidden className="min-h-11" />;
+  }
+  if (!signedIn) {
+    return (
+      <Button type="button" glass={false} variant="secondary" className="w-full" onClick={() => openLoginModal({ nextPath: "/cloud" })}>
+        {copy("cloud.free.cta")}
+      </Button>
+    );
+  }
+  if (status === "free") {
+    return (
+      <p className="flex min-h-11 items-center justify-center gap-2 text-sm font-medium text-oai-gray-600 dark:text-oai-gray-300">
+        <Check size={16} aria-hidden />
+        {copy("cloud.notice.free.title")}
+      </p>
+    );
+  }
+  return <Button as={Link} to="/dashboard" glass={false} variant="secondary" className="w-full no-underline">{copy("cloud.action.open_dashboard")}</Button>;
+}
+
 export function CloudPage() {
   const catalogState = useCloudCatalog();
   const accountState = useCloudAccount();
@@ -141,7 +164,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
 
   return (
     <div ref={pageRef} className="tt-cloud-theme flex flex-1 flex-col font-oai text-oai-black dark:text-oai-white">
-      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 sm:py-10">
+      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-5xl overflow-x-clip px-4 py-8 sm:px-6 sm:py-10">
         <div className="tt-cloud-art" aria-hidden="true">
           <CloudElectricLogo />
         </div>
@@ -169,7 +192,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
               copy("cloud.free.exports"), copy("cloud.plan.local_community"),
             ]} />
             <div aria-hidden className="border-t border-oai-gray-200 pt-4 dark:border-oai-gray-800" />
-            <Button as={Link} to={auth?.signedIn ? "/dashboard" : "/landing#download"} variant="secondary" className="w-full no-underline">{copy(auth?.signedIn ? "cloud.action.open_dashboard" : "cloud.free.cta")}</Button>
+            <FreePlanAction pending={accountPending} signedIn={auth?.signedIn} status={membership?.status} />
             <div aria-hidden />
           </Card>
           <Card className="tt-plan-card border-oai-gray-300 dark:border-oai-gray-600" bodyClassName="tt-plan-body" onPointerMove={followPlanPointer}>

@@ -9,7 +9,7 @@ import { cn } from "../lib/cn";
  * `<td data-column-key="{columnKey}">` in the table so the entire column
  * translates together in real time — not just after drop.
  */
-export function SortableColumnHeader({ id, columnKey, thClassName, dragLabel, compact, children }) {
+export function SortableColumnHeader({ id, columnKey, thClassName, dragLabel, children }) {
   const {
     attributes,
     listeners,
@@ -62,7 +62,7 @@ export function SortableColumnHeader({ id, columnKey, thClassName, dragLabel, co
       style={style}
       className={cn(thClassName, "group/col select-none")}
     >
-      <div className={cn("flex items-center", compact ? "relative justify-center" : "justify-end gap-2")}>
+      <div className="flex items-center justify-end gap-1">
         <button
           type="button"
           ref={setActivatorNodeRef}
@@ -72,8 +72,7 @@ export function SortableColumnHeader({ id, columnKey, thClassName, dragLabel, co
           title={dragLabel}
           className={cn(
             "inline-flex cursor-grab touch-none shrink-0 items-center justify-center text-oai-gray-400 active:cursor-grabbing dark:text-oai-gray-500",
-            compact ? "absolute -left-1 top-0 h-6 w-5 opacity-0" : "-my-2 -mr-1.5 h-8 w-4 opacity-40",
-            "transition-opacity duration-150 group-hover/col:opacity-100 focus-visible:opacity-100",
+            "h-8 w-4 opacity-0 transition-opacity duration-150 group-hover/col:opacity-100 focus-visible:opacity-100",
             isDragging && "opacity-100",
           )}
         >

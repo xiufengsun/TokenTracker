@@ -26,14 +26,14 @@ function Bone({ className }) {
 export function LeaderboardToolsSkeleton({ showHeading }) {
   return (
     <div aria-hidden="true" data-testid="leaderboard-tools-skeleton">
-      <div className="mb-5 rounded-2xl border border-oai-gray-200 p-2 dark:border-oai-gray-800">
-        <div className="flex h-[3.25rem] items-center justify-between px-2 sm:h-11 sm:px-3">
+      <div className="mb-6">
+        <div className="mb-3 flex h-10 items-center justify-between sm:h-8">
           <Bone className="h-4 w-20" />
           <Bone className="h-6 w-24 rounded-lg" />
         </div>
-        <div className="grid grid-cols-1 gap-0.5 md:grid-cols-5 md:gap-1 xl:gap-x-2">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-5 xl:gap-3">
           {Array.from({ length: TOOL_RANKING_PREVIEW_COUNT }, (_, i) => (
-            <div key={i} className="flex h-11 items-center justify-between gap-2 p-2 md:h-20 md:flex-col md:items-start">
+            <div key={i} className="flex h-[49px] items-center justify-between gap-2 rounded-xl bg-black/[0.035] p-3 dark:bg-white/[0.055] md:h-[87px] md:flex-col md:items-start">
               <Bone className="h-4 w-1/2" />
               <Bone className="h-4 w-1/3" />
               <Bone className="hidden h-[3px] w-full md:block" />
@@ -151,14 +151,14 @@ export function LeaderboardSkeleton({ rows = 10, columns = DEFAULT_TOOL_COLUMN_C
             >
               <Bone className="h-3.5 w-12" />
             </th>
-            <th className="px-4 py-4">
+            <th className="min-w-24 px-4 py-4">
               <Bone className="h-3.5 w-10" />
             </th>
-            <th className="px-4 py-4">
+            <th className="min-w-28 px-4 py-4">
               <Bone className="h-3.5 w-14" />
             </th>
             {Array.from({ length: columns }, (_, col) => (
-              <th key={col} className="px-4 py-4">
+              <th key={col} className="min-w-28 px-4 py-4">
                 <Bone className="h-3.5 w-12" />
               </th>
             ))}

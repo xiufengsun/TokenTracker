@@ -105,7 +105,6 @@
   "leaderboard.join.start": "Synchronisieren und öffentlich teilnehmen",
   "leaderboard.join.later": "Später",
   "leaderboard.join.retry": "Erneut versuchen",
-  "leaderboard.join.enabled": "Teilnahme aktiviert",
   "leaderboard.join.demo": "Vorschau ohne Upload.",
   "leaderboard.join.error": "Teilnahmeeinstellungen nicht verfügbar.",
   "leaderboard.join.upload_error": "Teilnahme aktiviert. Upload fehlgeschlagen. Erneut versuchen oder Einstellungen prüfen.",

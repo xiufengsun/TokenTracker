@@ -2,7 +2,6 @@ import { Control } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { CloudUpload, X } from "lucide-react";
-import { Link } from "react-router-dom";
 import { copy } from "../../lib/copy";
 import { cn } from "../../lib/cn";
 import { getPublicVisibility, setPublicVisibility } from "../../lib/api";
@@ -26,7 +25,6 @@ export function LeaderboardJoin({ userId, auth, mock, previewJoined = false, onL
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
   const [retry, setRetry] = useState(0);
-  const [confirmed, setConfirmed] = useState(Boolean(mock && previewJoined));
   const active = useRef(false);
   const currentAuth = useRef(auth);
   currentAuth.current = auth;
@@ -136,7 +134,6 @@ export function LeaderboardJoin({ userId, auth, mock, previewJoined = false, onL
         }
       }
       setProfile({ ...profile, enabled: true });
-      setConfirmed(true);
       setOpen(false);
       onJoined();
     } catch {
@@ -147,13 +144,7 @@ export function LeaderboardJoin({ userId, auth, mock, previewJoined = false, onL
   }
 
   if (!mock && ready && !profile && !failure && !open) return null;
-  if (joined && !open && !failure) {
-    if (!confirmed) return null;
-    const label = copy("leaderboard.join.enabled");
-    return mock ? <span role="status" className="text-xs">{label}</span> : (
-      <Link to="/settings" className={cn("text-xs hover:underline", muted)}>{label}</Link>
-    );
-  }
+  if (joined && !open && !failure) return null;
   const startSync = !guest && (needsSync || failure === "upload");
   const resume = profile?.enabled && startSync;
   const loading = busy || (!guest && !profile && !failure);

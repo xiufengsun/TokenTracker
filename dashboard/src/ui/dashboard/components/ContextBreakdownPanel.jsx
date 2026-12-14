@@ -534,7 +534,6 @@ function ExecDrillDown({ execDetails, source = "claude" }) {
           value={activeTab}
           onValueChange={setActiveTab}
           className="tt-glass-segments"
-          highlightClassName="tt-glass-highlight"
           options={EXEC_DETAIL_TABS.map(([value, key]) => ({ value, label: copy(key) }))}
         />
       ) : (

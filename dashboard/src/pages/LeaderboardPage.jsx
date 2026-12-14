@@ -1,9 +1,9 @@
 import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
-import { Control } from "../ui/components/GlassControls.jsx";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { Select } from "../ui/components";
 import { motion } from "motion/react";
+import { ChartNoAxesCombined } from "lucide-react";
 import {
   DndContext,
   KeyboardSensor,
@@ -145,44 +145,38 @@ function CommunityStatsChip({ communityStats, onClick }) {
   if (communityStats.status !== "ready") return null;
 
   return (
-    <Control
+    <button
       type="button"
       onClick={onClick}
-      className="inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 whitespace-nowrap rounded-xl border border-oai-gray-200 bg-oai-gray-50/50 px-2.5 py-2 text-xs text-oai-gray-500 backdrop-blur-md transition-all duration-300 hover:border-oai-gray-400 hover:bg-oai-gray-100/40 active:scale-[0.97] dark:border-oai-gray-800 dark:bg-white/[0.02] dark:text-oai-gray-400 dark:hover:border-oai-gray-500/80 dark:hover:bg-oai-gray-900/20 sm:h-9 sm:flex-none sm:gap-2.5 sm:rounded-full sm:px-3.5 sm:py-0"
+      className="inline-flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1 text-xs text-oai-gray-500 transition-colors hover:bg-oai-gray-100 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 sm:gap-x-2.5"
       title={copy("leaderboard.community.view_stats")}
     >
-      <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-oai-gray-400/80 opacity-75 duration-1000" />
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-oai-gray-400 dark:bg-oai-gray-500" />
-      </span>
-      
       <span className="flex items-center gap-1">
+        <ChartNoAxesCombined size={14} aria-hidden className="mr-1" />
         <span className="font-semibold text-oai-black dark:text-white tabular-nums">
           <span title={formatTokensTooltip(communityStats.tokenFloor)}>
             {formatTokens(communityStats.tokenFloor)}
           </span>
         </span>
-        <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+        <span className="text-[11px]">
           {copy("leaderboard.community.tokens_chip")}
         </span>
       </span>
 
-      <span className="text-oai-gray-200 dark:text-oai-gray-800 select-none">·</span>
-
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-1 border-l border-oai-gray-200 pl-2 dark:border-oai-gray-700 sm:pl-2.5">
         <span className="font-semibold text-oai-black dark:text-white tabular-nums">
           <span className="sm:hidden">{formatCompactNumber(communityStats.totalEntries)}</span>
           <span className="hidden sm:inline">{(Number(communityStats.totalEntries) || 0).toLocaleString("en-US")}</span>
         </span>
-        <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+        <span className="text-[11px]">
           {copy("leaderboard.community.devs_chip")}
         </span>
       </span>
-    </Control>
+    </button>
   );
 }
 
-function LeaderboardTokenCells({ entry, isMe, orderedColumns, compact }) {
+function LeaderboardTokenCells({ entry, isMe, orderedColumns }) {
   const { formatTokens, formatTokensTooltip } = useTokenFormat();
   const numCls = isMe
     ? "text-oai-gray-700 dark:text-oai-gray-300"
@@ -197,8 +191,7 @@ function LeaderboardTokenCells({ entry, isMe, orderedColumns, compact }) {
         key={col.key}
         data-column-key={col.key}
         title={formatTokensTooltip(value)}
-        className={cn("hidden sm:table-cell py-4 whitespace-nowrap tabular-nums", numCls, cellBg,
-          compact ? "px-1.5 text-center text-[13px]" : "px-4 text-right")}
+        className={cn("hidden sm:table-cell px-4 py-4 text-right whitespace-nowrap tabular-nums", numCls, cellBg)}
       >
         {value ? formatTokens(value) : (
           <span className="text-oai-gray-300 dark:text-oai-gray-700">{copy("shared.placeholder.short")}</span>
@@ -751,7 +744,6 @@ export function LeaderboardPage({
   const legacy = !Array.isArray(catalog) || (!catalog.length && listData?.entries?.some(row => row.tool_tokens == null));
   const columns = useColumnOrder(legacy ? legacySources().filter(s => s !== "gemini") : tools.map(t => t.source));
   const orderedColumns = columns.order.filter(s => s !== agent).map(toolColumn);
-  const compactColumns = orderedColumns.length >= 6;
   function handleDragEnd({ active, over }) {
     if (over) columns.reorder(active.id, over.id);
   }
@@ -824,7 +816,7 @@ export function LeaderboardPage({
         onDragEnd={handleDragEnd}
       >
       <LeaderboardTableScroll>
-        <table className="w-full text-left text-sm">
+        <table className="min-w-max w-full text-left text-sm">
           <thead className="border-b border-oai-gray-200 dark:border-oai-gray-800">
             <tr>
               <th className={cn(LB_STICKY_TH_RANK, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500")}>
@@ -834,12 +826,12 @@ export function LeaderboardPage({
                 {copy("leaderboard.column.user")}
               </th>
               <th aria-sort="descending"
-                className="px-2.5 py-4 text-xs font-semibold text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right align-middle">
+                className="min-w-24 px-4 py-4 text-xs font-semibold text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right align-middle">
                 {selectedTool ? (
-                  <LeaderboardProviderColumnHeader compact={compactColumns} iconSrc={selectedTool.icon} source={agent} label={selectedTool.label} />
+                  <LeaderboardProviderColumnHeader iconSrc={selectedTool.icon} source={agent} label={selectedTool.label} />
                 ) : copy("leaderboard.column.total")}
               </th>
-              <th className="hidden sm:table-cell px-2.5 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+              <th className="hidden sm:table-cell min-w-28 px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
                 {selectedTool ? copy("leaderboard.tools.overall") : copy("leaderboard.column.est_cost")}
               </th>
               <SortableContext items={orderedColumns.map(col => col.source)} strategy={horizontalListSortingStrategy}>
@@ -848,18 +840,16 @@ export function LeaderboardPage({
                     key={col.key}
                     id={col.source}
                     columnKey={col.key}
-                    compact={compactColumns}
                     dragLabel={copy("leaderboard.tools.drag", { tool: col.label })}
-                    thClassName={cn("hidden sm:table-cell font-medium text-oai-gray-600 dark:text-oai-gray-300 whitespace-nowrap align-middle",
-                      compactColumns ? "min-w-14 px-1 py-2 text-[11px]" : "px-3 py-4 text-xs")}
+                    thClassName="hidden sm:table-cell min-w-28 px-4 py-2 text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 whitespace-nowrap align-middle"
                   >
-                    <Control onIntent type="button" className="inline-flex min-h-10 items-center justify-center hover:text-oai-black dark:hover:text-oai-white"
+                    <button type="button" className="inline-flex min-h-10 items-center justify-center hover:text-oai-black dark:hover:text-oai-white"
                       aria-label={copy("leaderboard.tools.filter", { tool: col.label })}
                       title={copy("leaderboard.tools.filter", { tool: col.label })}
                       disabled={legacy}
                       onClick={() => handleAgentChange(col.source)}>
-                      <LeaderboardProviderColumnHeader compact={compactColumns} iconSrc={col.icon} source={col.source} label={col.label} />
-                    </Control>
+                      <LeaderboardProviderColumnHeader iconSrc={col.icon} source={col.source} label={col.label} />
+                    </button>
                   </SortableColumnHeader>
                 ))}
               </SortableContext>
@@ -956,13 +946,13 @@ export function LeaderboardPage({
                         <BadgeMini badges={entry?.badges} className="hidden sm:inline-flex" />
                       </div>
                     </td>
-                    <td className="px-2.5 py-4 font-medium text-oai-black dark:text-oai-white whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900">
+                    <td className="px-4 py-4 font-medium text-oai-black dark:text-oai-white whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900">
                       <TotalTokens value={entry?.total_tokens} />
                     </td>
-                    <td className="hidden sm:table-cell px-2.5 py-4 font-medium text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+                    <td className="hidden sm:table-cell px-4 py-4 font-medium text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
                       {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
                     </td>
-                    <LeaderboardTokenCells entry={entry} isMe orderedColumns={orderedColumns} compact={compactColumns} />
+                    <LeaderboardTokenCells entry={entry} isMe orderedColumns={orderedColumns} />
                   </tr>
                 );
               }
@@ -1007,13 +997,13 @@ export function LeaderboardPage({
                       <BadgeMini badges={entry?.badges} className="hidden sm:inline-flex" />
                     </div>
                   </td>
-                  <td className="px-2.5 py-4 font-semibold text-oai-gray-800 dark:text-oai-gray-200 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60">
+                  <td className="px-4 py-4 font-semibold text-oai-gray-800 dark:text-oai-gray-200 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60">
                     <TotalTokens value={entry?.total_tokens} />
                   </td>
-                  <td className="hidden sm:table-cell px-2.5 py-4 text-oai-gray-500 dark:text-oai-gray-400 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+                  <td className="hidden sm:table-cell px-4 py-4 text-oai-gray-500 dark:text-oai-gray-400 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
                     {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
                   </td>
-                  <LeaderboardTokenCells entry={entry} isMe={false} orderedColumns={orderedColumns} compact={compactColumns} />
+                  <LeaderboardTokenCells entry={entry} isMe={false} orderedColumns={orderedColumns} />
                 </tr>
               );
             })}
@@ -1065,7 +1055,7 @@ export function LeaderboardPage({
         );
       }
       return (
-        <Control onIntent
+        <button type="button"
           key={`page-${p}`}
           className={cn(
             "flex h-8 w-8 items-center justify-center rounded-md text-sm font-medium transition-colors",
@@ -1077,7 +1067,7 @@ export function LeaderboardPage({
           disabled={currentListState.loading}
         >
           {String(p)}
-        </Control>
+        </button>
       );
     });
   } else {
@@ -1137,7 +1127,6 @@ export function LeaderboardPage({
                   aria-label={copy("usage.overview.tablist_aria")}
                   size="sm"
                   className="tt-glass-segments"
-                  highlightClassName="tt-glass-highlight"
                   value={period}
                   onValueChange={(next) => { if (!currentListState.loading) handlePeriodChange(next); }}
                   options={[
@@ -1228,7 +1217,7 @@ export function LeaderboardPage({
               </div>
               <div className="hidden h-5 w-px bg-oai-gray-200 dark:bg-oai-gray-800 sm:block" aria-hidden="true" />
               <div className="flex w-full items-center justify-between sm:w-auto sm:justify-end gap-1.5">
-                <Control
+                <button type="button"
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canPrev && !currentListState.loading
@@ -1239,7 +1228,7 @@ export function LeaderboardPage({
                   disabled={!canPrev || currentListState.loading}
                 >
                   {copy("leaderboard.pagination.prev")}
-                </Control>
+                </button>
                 
                 <span className="text-xs font-semibold tabular-nums text-oai-gray-500 dark:text-oai-gray-455 px-2 sm:hidden">
                   {currentPage} / {totalPages == null ? "?" : Math.max(1, totalPages)}
@@ -1247,7 +1236,7 @@ export function LeaderboardPage({
 
                 <div className="hidden sm:flex items-center gap-1">{pageButtons}</div>
                 
-                <Control
+                <button type="button"
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canNext && !currentListState.loading
@@ -1258,7 +1247,7 @@ export function LeaderboardPage({
                   disabled={!canNext || currentListState.loading}
                 >
                   {copy("leaderboard.pagination.next")}
-                </Control>
+                </button>
               </div>
             </div>
           </div>

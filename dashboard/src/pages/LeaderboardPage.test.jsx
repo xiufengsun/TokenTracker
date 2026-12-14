@@ -192,6 +192,7 @@ describe("LeaderboardPage window-session cache reuse", () => {
     expect(container.querySelectorAll("section button[aria-description]")).toHaveLength(5);
     await click("All 12");
     expect(container.querySelectorAll("section button[aria-description]")).toHaveLength(12);
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
     await click("Collapse");
     await click("Columns");
     expect(screen.getByRole("checkbox", { name: "Kilo Code" })).not.toBeChecked();

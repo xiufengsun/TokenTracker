@@ -534,8 +534,8 @@ function CommunityStatsModalContent({ isOpen, onClose, communityStats }) {
                 <Metric label={copy("leaderboard.community.modal.contributors")} value={compactCount(developersTotal)} title={developersTotal.toLocaleString()} />
               </div>
 
-              <TabList value={activeTab}
-                className="mt-4 flex items-end overflow-x-auto border-b border-oai-gray-100 dark:border-oai-gray-900"
+              <TabList scrollable value={activeTab}
+                className="mt-4 flex items-end border-b border-oai-gray-100 dark:border-oai-gray-900"
                 role="tablist"
                 aria-label={copy("leaderboard.community.modal.views")}
                 onKeyDown={onTablistKeyDown}

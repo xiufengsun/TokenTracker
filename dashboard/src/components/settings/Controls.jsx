@@ -15,7 +15,6 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescr
         className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center"
         size="sm"
         label={ariaLabel}
-        color={getComputedStyle(document.documentElement).getPropertyValue("--brand-500").trim()}
         checked={checked}
         onChange={() => onChange()}
         disabled={disabled}
@@ -104,7 +103,6 @@ export function SegmentedControl({ options, value, onChange, disabled = false, a
           if (selected) onChange(selected.value);
         }}
         className="tt-glass-segments"
-        highlightClassName="tt-glass-highlight"
         options={options.map(({ value, label, Icon }) => ({
           value: String(value), label, icon: Icon ? <Icon aria-hidden /> : undefined,
         }))}

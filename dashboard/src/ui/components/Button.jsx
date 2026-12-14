@@ -11,6 +11,7 @@ import { Control } from "./GlassControls.jsx";
  * @param {'sm'|'md'|'lg'} [props.size='md'] - 按钮尺寸
  * @param {function} [props.onClick] - 点击事件处理函数
  * @param {boolean} [props.disabled=false] - 是否禁用
+ * @param {boolean} [props.glass=true] - 玻璃模式下是否绘制材质，关闭时保留胶囊轮廓
  * @param {string} [props.className] - 额外的 CSS 类名
  * @param {React.ElementType} [props.as] - 渲染的元素类型
  */
@@ -20,12 +21,13 @@ export function Button({
   size = "md",
   onClick,
   disabled = false,
+  glass = true,
   className = "",
   as: Component = "button",
   ...props
 }) {
-  const baseStyles =
-    "inline-flex items-center justify-center font-medium transition-all duration-200 rounded-md focus:outline-none focus:ring-2 focus:ring-oai-blue/30 active:scale-[0.98] active:duration-100";
+  const kit = useGlass();
+  const baseStyles = `inline-flex items-center justify-center font-medium transition-all duration-200 ${kit ? "rounded-full" : "rounded-md"} focus:outline-none focus:ring-2 focus:ring-oai-blue/30 active:scale-[0.98] active:duration-100`;
 
   const variantStyles = {
     primary:
@@ -47,21 +49,21 @@ export function Button({
     : "cursor-pointer";
 
   const mergedClassName = `${baseStyles} ${variantStyles[variant]} ${sizeStyles[size]} ${disabledStyles} ${className}`;
-  const kit = useGlass();
-  if (kit) {
+  if (kit && glass) {
+    // The kit's tinted preset draws the primary action's own solid fill.
+    const primary = variant === "primary";
+    const material = primary ? "tinted" : undefined;
     // Compact icon controls and row actions have custom hit areas. Use
     // GlassLayer on their existing host instead of resizing GlassButton.
     if (variant === "ghost" || /(?:^|\s)!?(?:h-|w-\d|p-0)/.test(className)) {
       return (
-        <Control as={Component} material={variant === "primary" ? "tinted" : "clear"} className={mergedClassName} onClick={onClick}
+        <Control as={Component} material={material} className={mergedClassName} onClick={onClick}
           disabled={disabled} {...props}>{children}</Control>
       );
     }
-    const primary = variant === "primary";
     const glassProps = {
       size: "sm",
-      tint: 0.04,
-      material: primary ? "tinted" : "clear",
+      material,
       className: `${primary ? "bg-oai-black text-white dark:bg-oai-white dark:text-oai-black" : ""} ${className}`,
     };
     if (Component !== "button") {

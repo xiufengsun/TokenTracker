@@ -457,6 +457,7 @@ export function CloudCheckoutPage() {
     contentNode = (
       <div className="space-y-5">
         <Button
+          glass={false}
           onClick={() => openLoginModal({ nextPath: checkoutPath, subtitle: loginSubtitle, closePath: "/cloud" })}
           className="w-full"
           disabled={auth?.loading}
@@ -745,6 +746,7 @@ export function CloudCheckoutPage() {
         "invalid_authentication",
       ].includes(displayError.code || displayError.message) ? (
         <Button
+          glass={false}
           onClick={async () => {
             await auth?.signOut?.();
             promptedLogin.current = checkoutPath;

@@ -750,7 +750,8 @@ export function SessionsPage() {
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
       <main className="flex-1 pt-8 sm:pt-10 pb-12 sm:pb-16">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        {/* Contain canvas spill at the padded page edge. WebKit clips shadows at the control edge. */}
+        <div className="mx-auto max-w-6xl overflow-x-clip px-4 sm:px-6">
           {/* A plain div, not a header element: the macOS app injects
               `.native-app header { padding-top: 36px }`, which pushed this
               title below every other page's. */}

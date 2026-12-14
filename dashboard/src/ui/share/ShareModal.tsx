@@ -85,7 +85,7 @@ function useToast(open: boolean) {
 
 function ActionButton({ onClick, disabled, children, emphasis, ariaLabel }: any) {
   return (
-    <Control material={emphasis ? "tinted" : "clear"}
+    <Control material={emphasis ? "tinted" : undefined}
       type="button"
       onClick={onClick}
       disabled={disabled}

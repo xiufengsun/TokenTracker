@@ -1026,8 +1026,7 @@ function HeatmapActions({ kit, playing, onPlay, onReset, accent }) {
     return (
       <kit.GlassButtonGroup
         aria-label={copy("heatmap.iso.aria")}
-        size="sm" material="clear" tint={0.06}
-        className="tt-heatmap-actions !border-0"
+        size="sm"
       >
         <kit.GlassButtonGroupItem
           aria-label={play} title={play} aria-pressed={playing} onClick={onPlay}

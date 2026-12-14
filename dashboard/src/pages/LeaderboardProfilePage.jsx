@@ -116,13 +116,13 @@ export function LeaderboardProfilePage({ auth, signedIn, sessionSoftExpired, use
             ) : realSignedIn ? (
               <InsforgeUserHeaderControls />
             ) : (
-              <Control material="tinted"
+              <button
                 type="button"
                 onClick={openLoginModal}
                 className="inline-flex h-8 min-w-[76px] items-center justify-center px-3 text-xs font-bold rounded-full border border-oai-gray-200 dark:border-white/10 bg-transparent text-oai-gray-700 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-white/5 hover:text-oai-black dark:hover:text-white transition-all duration-200 active:scale-95 shadow-sm select-none"
               >
                 {copy("header.auth.sign_in_aria")}
-              </Control>
+              </button>
             )}
           </div>
         </div>

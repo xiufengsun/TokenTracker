@@ -106,7 +106,6 @@
   "leaderboard.join.start": "동기화 및 공개 참여",
   "leaderboard.join.later": "나중에",
   "leaderboard.join.retry": "다시 시도",
-  "leaderboard.join.enabled": "순위 참여 설정됨",
   "leaderboard.join.demo": "미리보기로 데이터가 업로드되지 않습니다.",
   "leaderboard.join.error": "순위 설정에 접근하지 못했습니다.",
   "leaderboard.join.upload_error": "순위 참여가 설정되었지만 업로드에 실패했습니다. 다시 시도하거나 설정을 확인하세요.",

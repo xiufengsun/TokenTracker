@@ -1,4 +1,3 @@
-import { Control } from "../components/GlassControls.jsx";
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { cn } from "../../lib/cn";
@@ -128,13 +127,13 @@ export function MarketingLanding({
                 </>
               ) : (
                 // 未登录：Sign In 展示为主行动实色按钮，点击唤起 Modal
-                <Control material="tinted"
+                <button
                   type="button"
                   onClick={openLoginModal}
-                  className="inline-flex h-8 min-w-[80px] select-none items-center justify-center rounded-[8px] bg-white px-3.5 text-xs font-bold text-oai-gray-950 shadow-sm transition-all duration-200 hover:bg-oai-gray-100 active:scale-[0.98]"
+                  className="tt-sign-in inline-flex h-8 min-w-[80px] select-none items-center justify-center rounded-[8px] bg-white px-3.5 text-xs font-bold text-oai-gray-950 shadow-sm transition-all duration-200 hover:bg-oai-gray-100 active:scale-[0.98]"
                 >
                   {copy("header.auth.sign_in_aria")}
-                </Control>
+                </button>
               )}
             </div>
           </div>

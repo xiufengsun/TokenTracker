@@ -1710,7 +1710,7 @@ export function SkillsPage() {
   return (
     <div className="flex flex-1 flex-col font-oai text-oai-black antialiased dark:text-oai-white">
       <main className="flex-1 pb-12 pt-8 sm:pb-16 sm:pt-10">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        <div className="mx-auto max-w-6xl overflow-x-clip px-4 sm:px-6">
           <div className="mb-6 flex items-end justify-between gap-4">
             <h1 className="text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">
               {copy("skills.page.title")}
@@ -1734,7 +1734,6 @@ export function SkillsPage() {
               value={tab}
               onValueChange={setTab}
               className="tt-glass-segments mb-5"
-              highlightClassName="tt-glass-highlight"
               options={[
                 { value: "my", label: copy("skills.tab.my") },
                 { value: "browse", label: copy("skills.tab.browse") },
@@ -1771,7 +1770,7 @@ export function SkillsPage() {
           ) : null}
 
           {tab === "browse" ? (
-            <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <SegmentedControl
                 className="shrink-0"
                 ariaLabel={copy("skills.source.label")}
@@ -1845,60 +1844,62 @@ export function SkillsPage() {
                   </Select.Root>
                 )
               ) : null}
-              <div className="tt-skills-search relative min-w-0 flex-1">
-                {!kit && <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />}
-                <Input
-                  type="search"
-                  value={query}
-                  onValueChange={setQuery}
-                  clearLabel={copy("skills.action.search_clear")}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && source === SOURCE_SKILLSSH) handleSearch();
-                  }}
-                  aria-label={copy("skills.action.search_aria")}
-                  placeholder={
-                    source === SOURCE_SKILLSSH
-                      ? copy("skills.browse.placeholder_skillssh")
-                      : source === SOURCE_POPULAR
-                        ? copy("skills.browse.placeholder_popular")
-                        : source === SOURCE_ALL
-                          ? copy("skills.browse.placeholder_all")
-                          : copy("skills.browse.placeholder_repo", { repo: source })
-                  }
-                  className="h-8 pl-9 !border-oai-gray-200 dark:!border-oai-gray-800 focus:!border-oai-gray-400 focus:!ring-oai-gray-400/20 dark:focus:!border-oai-gray-500 dark:focus:!ring-oai-gray-500/20"
-                />
+              <div className="flex min-w-0 flex-col gap-3 sm:flex-[1_1_26rem] sm:flex-row sm:items-center">
+                <div className="relative min-w-0 flex-1">
+                  {!kit && <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-400" aria-hidden />}
+                  <Input
+                    type="search"
+                    value={query}
+                    onValueChange={setQuery}
+                    clearLabel={copy("skills.action.search_clear")}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && source === SOURCE_SKILLSSH) handleSearch();
+                    }}
+                    aria-label={copy("skills.action.search_aria")}
+                    placeholder={
+                      source === SOURCE_SKILLSSH
+                        ? copy("skills.browse.placeholder_skillssh")
+                        : source === SOURCE_POPULAR
+                          ? copy("skills.browse.placeholder_popular")
+                          : source === SOURCE_ALL
+                            ? copy("skills.browse.placeholder_all")
+                            : copy("skills.browse.placeholder_repo", { repo: source })
+                    }
+                    className="h-8 pl-9 !border-oai-gray-200 dark:!border-oai-gray-800 focus:!border-oai-gray-400 focus:!ring-oai-gray-400/20 dark:focus:!border-oai-gray-500 dark:focus:!ring-oai-gray-500/20"
+                  />
+                </div>
+                {source === SOURCE_SKILLSSH ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleSearch}
+                    disabled={query.trim().length < 2 || busyKey === "search"}
+                    className="focus:!ring-oai-gray-400/30"
+                  >
+                    {busyKey === "search" ? (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden />
+                    ) : (
+                      <Search className="mr-1.5 h-4 w-4" aria-hidden />
+                    )}
+                    {copy("skills.action.search")}
+                  </Button>
+                ) : source === SOURCE_POPULAR ? null : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setManageOpen((prev) => !prev)}
+                    aria-expanded={manageOpen}
+                    className="!h-8 shrink-0 whitespace-nowrap !border-oai-gray-200 dark:!border-oai-gray-800 hover:!border-oai-gray-300 dark:hover:!border-oai-gray-700 hover:!text-oai-black dark:hover:!text-white focus:!ring-oai-gray-400/30"
+                  >
+                    <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+                    {copy("skills.browse.manage_sources")}
+                    <span className="ml-1.5 rounded bg-oai-gray-100 px-1.5 py-0.5 text-xs font-medium text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300">
+                      {repos.length}
+                    </span>
+                  </Button>
+                )}
               </div>
-              {source === SOURCE_SKILLSSH ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleSearch}
-                  disabled={query.trim().length < 2 || busyKey === "search"}
-                  className="focus:!ring-oai-gray-400/30"
-                >
-                  {busyKey === "search" ? (
-                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden />
-                  ) : (
-                    <Search className="mr-1.5 h-4 w-4" aria-hidden />
-                  )}
-                  {copy("skills.action.search")}
-                </Button>
-              ) : source === SOURCE_POPULAR ? null : (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setManageOpen((prev) => !prev)}
-                  aria-expanded={manageOpen}
-                  className="!h-8 shrink-0 whitespace-nowrap !border-oai-gray-200 dark:!border-oai-gray-800 hover:!border-oai-gray-300 dark:hover:!border-oai-gray-700 hover:!text-oai-black dark:hover:!text-white focus:!ring-oai-gray-400/30"
-                >
-                  <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden />
-                  {copy("skills.browse.manage_sources")}
-                  <span className="ml-1.5 rounded bg-oai-gray-100 px-1.5 py-0.5 text-xs font-medium text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300">
-                    {repos.length}
-                  </span>
-                </Button>
-              )}
             </div>
           ) : null}
 

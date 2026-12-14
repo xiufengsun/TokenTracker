@@ -33,7 +33,7 @@ export function SearchableSelect(props) {
 }
 
 function AnimatedList({ kit, ...props }) {
-  const popup = kit.useGlassPopup({ opening: "grow", tempo: "quick" });
+  const popup = kit.useGlassPopup({ opening: "stretch", tempo: "quick" });
   return <SearchableList {...props} kit={kit} popup={popup} />;
 }
 
@@ -78,8 +78,6 @@ function SearchableList({
   const select = (next) => {
     onChange(next);
     setOpen(false);
-    setQuery("");
-    setActiveIndex(-1);
   };
 
   // Keep the highlighted row scrolled into view while navigating by keyboard.
@@ -117,8 +115,10 @@ function SearchableList({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        setActiveIndex(-1);
-        if (!next) setQuery("");
+        if (next) {
+          setQuery("");
+          setActiveIndex(-1);
+        }
       }}
     >
       <Popover.Trigger
@@ -140,11 +140,14 @@ function SearchableList({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-oai-gray-400" aria-hidden />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner sideOffset={4} side="bottom" align="start" className="z-[60]">
+        <Popover.Positioner sideOffset={kit ? 12 : 4} side="bottom" align="start" className="z-[60]">
           <Popover.Popup
             data-glass-popup={kit ? "" : undefined}
             data-glass-skip={kit ? "" : undefined}
-            className={kit ? "tt-glass-list w-56 rounded-2xl p-1.5 outline-none" : "w-56 overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] outline-none dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]"}
+            className={cn(
+              "w-56 outline-none motion-safe:transition-opacity motion-safe:duration-200 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0",
+              kit ? "tt-glass-list rounded-2xl p-1.5" : "overflow-hidden rounded-md border border-oai-gray-200 bg-white p-1 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.18)] dark:border-oai-gray-800 dark:bg-oai-gray-950 dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]",
+            )}
           >
             {kit && <kit.GlassPopupSurface popup={popup} />}
             <div data-glass-list={kit ? "" : undefined}>
@@ -173,6 +176,7 @@ function SearchableList({
                   id={`${listId}-${index}`}
                   type="button"
                   role="option"
+                  style={kit ? { "--glass-i": Math.min(index, 5) } : undefined}
                   aria-selected={value === option.value}
                   data-active={index === activeIndex ? "true" : undefined}
                   onMouseEnter={() => setActiveIndex(index)}

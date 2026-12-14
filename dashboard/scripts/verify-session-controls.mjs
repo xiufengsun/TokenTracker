@@ -20,9 +20,12 @@ const sessions = ["Review layout", "检查搜索"].map((title, index) => ({
 
 const browser = await chromium.launch(existsSync(chromium.executablePath()) ? {} : { channel: "chrome" });
 try {
-  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1024, height: 800 } });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1024, height: 800 }, reducedMotion: "no-preference" });
   await page.route("**/functions/tokentracker-sessions**", route => route.fulfill({
-    json: { available: true, session_count: sessions.length, returned_count: sessions.length, sessions },
+    json: {
+      available: true, session_count: sessions.length, returned_count: sessions.length, sessions,
+      facets: { projects: ["demo", ...Array.from({ length: 100 }, (_, i) => "demo-" + i)] },
+    },
   }));
   await page.goto(url.href, { waitUntil: "domcontentloaded" });
   const search = page.locator(".sessions-toolbar-search input");
@@ -39,6 +42,25 @@ try {
   await page.getByText(sessions[1].title, { exact: true }).waitFor();
   await search.press("Escape");
   await first.waitFor();
+
+  // WebKit has no overflow-clip-margin. The shadow and focus ring must be
+  // able to paint beyond each trigger without scrolling the page sideways.
+  const clipped = await page.locator(".sessions-filters, .tt-session-order").evaluateAll(elements =>
+    elements.filter(el => getComputedStyle(el).overflowY !== "visible").map(el => el.className)
+  );
+  assert.deepEqual(clipped, []);
+  const project = page.getByRole("button", { name: "Filter by project" });
+  const dialog = page.getByRole("dialog");
+  await project.click();
+  await dialog.getByRole("option", { name: "demo-0", exact: true }).waitFor();
+  await dialog.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+  });
+  assert.equal(await project.evaluate(el => el.hasAttribute("data-glass-morphing")), false);
+  assert.equal(await dialog.getByRole("listbox").evaluate(el => getComputedStyle(el).overflowY), "auto");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert.ok(await project.evaluate(el => el === document.activeElement));
 
   await page.getByRole("button", { name: "Filter by session model" }).click();
   const query = page.getByRole("dialog").getByRole("combobox");
@@ -61,6 +83,7 @@ try {
   await order.first().getByText("By project", { exact: true }).waitFor();
   await page.setViewportSize({ width: 360, height: 800 });
   await assertLabelsFit();
+  assert.ok(await page.locator("#app-main-content").evaluate(el => el.scrollWidth === el.clientWidth));
 
   await page.getByRole("combobox", { name: "Filter by date range" }).click();
   await page.getByRole("option", { name: "Custom", exact: true }).click();

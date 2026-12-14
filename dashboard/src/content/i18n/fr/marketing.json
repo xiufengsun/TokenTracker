@@ -79,7 +79,6 @@
   "leaderboard.join.start": "Synchroniser et participer publiquement",
   "leaderboard.join.later": "Plus tard",
   "leaderboard.join.retry": "Réessayer",
-  "leaderboard.join.enabled": "Participation activée",
   "leaderboard.join.demo": "Aperçu sans envoi de données.",
   "leaderboard.join.error": "Paramètres de participation indisponibles.",
   "leaderboard.join.upload_error": "Participation activée. Échec de l’envoi. Réessayez ou vérifiez les réglages.",

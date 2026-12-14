@@ -79,7 +79,6 @@
   "leaderboard.join.start": "開始同步並公開上榜",
   "leaderboard.join.later": "暫不參與",
   "leaderboard.join.retry": "重試",
-  "leaderboard.join.enabled": "已開啟上榜",
   "leaderboard.join.demo": "示範模式，不會上傳資料。",
   "leaderboard.join.error": "無法讀取或儲存上榜設定，請重試。",
   "leaderboard.join.upload_error": "已啟用上榜，上傳失敗。請重試或前往設定管理同步。",

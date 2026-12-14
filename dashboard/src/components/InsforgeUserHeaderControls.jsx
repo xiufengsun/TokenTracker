@@ -1,4 +1,3 @@
-import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useMemo } from "react";
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -96,7 +95,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
   if (!signedIn) {
     if (isSidebar) {
       return (
-        <Control
+        <button
           type="button"
           onClick={() => { openLoginModal(); onAfterAction?.(); }}
           className={cn(
@@ -117,21 +116,22 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
             />
           </span>
           {!collapsed && <span className="truncate flex-1 text-left">{copy("header.auth.sign_in_aria")}</span>}
-        </Control>
+        </button>
       );
     }
     return (
-      <Control material="tinted"
+      <button
         type="button"
         onClick={openLoginModal}
         className={cn(
+          "tt-sign-in",
           "shrink-0 inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-4 text-sm font-medium transition-colors duration-200 ease-out shadow-sm ring-1 ring-oai-gray-200 dark:ring-white/10 bg-oai-gray-900 text-white hover:bg-oai-gray-800 active:bg-oai-gray-950 dark:bg-white dark:text-oai-gray-900 dark:hover:bg-oai-gray-100 dark:active:bg-oai-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-oai-gray-950",
           className,
         )}
         aria-label={copy("header.auth.sign_in_aria")}
       >
         {copy("header.auth.sign_in_aria")}
-      </Control>
+      </button>
     );
   }
 
@@ -147,7 +147,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
         className,
       )}
     >
-      <Control
+      <button
         type="button"
         onClick={handleClick}
         className={cn(
@@ -226,7 +226,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
           </span>
         )}
         {proActive && !collapsed && <span aria-hidden title={copy("leaderboard.pro.badge_aria")} className="leaderboard-pro-badge shrink-0">{copy("leaderboard.pro.badge")}</span>}
-      </Control>
+      </button>
     </div>
   );
 }

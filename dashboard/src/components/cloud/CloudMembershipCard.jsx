@@ -590,6 +590,7 @@ export function CloudMembershipAccount({ account, auth, loading, error, refresh,
             <Button
               variant="primary"
               size="sm"
+              glass={false}
               onClick={() => openLoginModal({ subtitle: copy("cloud.membership.signed_out") })}
             >
               {copy("cloud.action.sign_in_continue")}

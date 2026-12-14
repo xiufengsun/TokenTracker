@@ -260,6 +260,7 @@ export function SignedOutAccountSection() {
         <Button
           variant="primary"
           size="sm"
+          glass={false}
           onClick={openLoginModal}
         >
           {copy("settings.account.signIn")}

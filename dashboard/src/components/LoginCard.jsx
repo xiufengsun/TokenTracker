@@ -1,4 +1,4 @@
-import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { GlassScope, useGlass } from "../ui/foundation/AppearanceProvider.jsx";
 import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Mail, ArrowLeft } from "lucide-react";
@@ -493,7 +493,7 @@ export function LoginCard({
 
       {/* Render normal signin/signup flows */}
       {!isResetMode && (
-        <>
+        <GlassScope active={false}>
           {/* OAuth buttons */}
           {showOAuthChoices ? <div className="space-y-2.5 mb-5">
             {configLoading ? (
@@ -569,7 +569,6 @@ export function LoginCard({
                   value={mode}
                   onValueChange={(next) => { setMode(next); setError(null); }}
                   className="tt-glass-segments mb-4 w-full [&_button]:flex-1"
-                  highlightClassName="tt-glass-highlight"
                   options={[
                     { value: "signin", label: copy("login.tab.sign_in") },
                     { value: "signup", label: copy("login.tab.sign_up") },
@@ -687,7 +686,7 @@ export function LoginCard({
               </form>
             </>
           )}
-        </>
+        </GlassScope>
       )}
     </div>
   );

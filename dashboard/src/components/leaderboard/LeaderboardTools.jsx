@@ -13,6 +13,7 @@ import { ProviderIcon } from "../../ui/dashboard/components/ProviderIcon";
 const muted = "text-oai-gray-500 dark:text-oai-gray-400";
 const hover = "hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 active:bg-oai-gray-200 dark:active:bg-oai-gray-700";
 const action = "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium sm:min-h-8";
+const toolbarAction = cn(action, hover, "shrink-0 text-oai-gray-600 dark:text-oai-gray-300");
 const iconAction = cn(hover, "grid size-10 place-items-center rounded-lg sm:size-8");
 const checkbox = "size-4 shrink-0 accent-oai-black dark:accent-oai-white";
 
@@ -26,7 +27,6 @@ function ToolMetric({ metric, onMetric }) {
         value={metric}
         onValueChange={onMetric}
         className="tt-glass-segments"
-        highlightClassName="tt-glass-highlight"
         options={[
           { value: "tokens", label: copy("leaderboard.tools.tokens") },
           { value: "users", label: copy("leaderboard.tools.users") },
@@ -55,14 +55,15 @@ function RankedTool({ tool, active, metric, best, onSelect }) {
   const byTokens = metric === "tokens";
   const description = copy("leaderboard.tools.stats", { users, tokens: formatTokensTooltip(tool.tokens) });
   return (
-    <Control tile onIntent={!active} type="button" aria-pressed={active}
+    <button type="button" aria-pressed={active}
       aria-label={copy("leaderboard.tools.filter", { tool: tool.label })}
       aria-description={description} title={tool.label + " · " + description}
       onClick={() => onSelect(tool.source)}
-      className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg px-2 py-2 text-left transition-colors md:flex md:flex-col md:gap-1.5 md:px-1 md:py-2.5 xl:px-3",
-        active ? "bg-oai-gray-100 ring-1 ring-inset ring-oai-gray-300 dark:bg-oai-gray-900 dark:ring-oai-gray-600" : hover)}>
-      <span className="flex w-full min-w-0 items-center gap-1.5 md:gap-1 xl:gap-2">
-        <span className={cn("w-5 shrink-0 text-xs font-medium tabular-nums md:w-auto", muted)}>#{tool.rank}</span>
+      className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 rounded-xl px-3 py-2.5 text-left transition-colors focus-visible:outline-offset-[-2px] md:flex md:flex-col md:gap-2 md:px-2.5 md:py-3 xl:px-3.5",
+        active ? "bg-black/[0.08] ring-1 ring-inset ring-oai-gray-400 dark:bg-white/[0.12] dark:ring-oai-gray-500"
+          : "bg-black/[0.035] hover:bg-black/[0.065] dark:bg-white/[0.055] dark:hover:bg-white/10")}>
+      <span className="flex w-full min-w-0 items-center gap-1.5">
+        <span className={cn("w-5 shrink-0 text-xs font-medium tabular-nums md:order-last md:ml-auto md:w-auto", muted)}>#{tool.rank}</span>
         <ProviderIcon provider={tool.source} size={17} className="shrink-0" />
         <span className="truncate text-[13px] font-medium md:text-xs xl:text-sm">{tool.label}</span>
       </span>
@@ -72,7 +73,7 @@ function RankedTool({ tool, active, metric, best, onSelect }) {
           {byTokens ? copy("leaderboard.tools.count", { users }) : copy("leaderboard.tools.volume", { tokens })}
         </span>
       </span>
-      <span aria-hidden className="col-span-2 ml-6 h-[3px] overflow-hidden rounded-full md:ml-0 md:w-full bg-oai-gray-100 dark:bg-oai-gray-800">
+      <span aria-hidden className="col-span-2 ml-6 h-[3px] overflow-hidden rounded-full md:ml-0 md:w-full bg-black/[0.06] dark:bg-white/10">
         <span className="block h-full min-w-px rounded-full"
           style={{
             width: (tool[metric] / best * 100) + "%",
@@ -81,7 +82,7 @@ function RankedTool({ tool, active, metric, best, onSelect }) {
               : `var(--community-${tool.source}, var(--community-muted))`,
           }} />
       </span>
-    </Control>
+    </button>
   );
 }
 
@@ -107,39 +108,36 @@ function ToolSearch({ search, setSearch }) {
 
 function ToolRanking({ tools, agent, onAgent, metric, onMetric }) {
   const [expanded, setExpanded] = useState(false);
-  const [search, setSearch] = useState("");
   const hasMore = tools.length > TOOL_RANKING_PREVIEW_COUNT;
   const showAll = hasMore && expanded;
-  const visible = showAll
-    ? tools.filter(tool => { return matchesTool(tool, search); })
-    : tools.slice(0, TOOL_RANKING_PREVIEW_COUNT);
+  const visible = showAll ? tools : tools.slice(0, TOOL_RANKING_PREVIEW_COUNT);
+  function selectTool(source) {
+    setExpanded(false);
+    onAgent(source);
+  }
   return (
-    <section className="mb-5 rounded-2xl border border-oai-gray-200 p-2 dark:border-oai-gray-800">
-      <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 sm:px-3">
+    <section className="mb-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold sm:text-base">
           {copy("leaderboard.tools.title")}
         </h2>
         <div className="flex items-center gap-1 sm:gap-3">
           <ToolMetric metric={metric} onMetric={onMetric} />
           {hasMore && (
-            <Control type="button" className={cn(action, hover, muted, "gap-1 px-2.5")} aria-expanded={showAll}
-              onClick={() => { setExpanded(!expanded); setSearch(""); }}>
+            <button type="button" className={toolbarAction} aria-expanded={showAll}
+              onClick={() => setExpanded(!expanded)}>
               {showAll ? copy("leaderboard.tools.collapse") : copy("leaderboard.tools.browse", { count: tools.length })}
-              <ChevronDown size={14} className={cn(showAll && "rotate-180")} />
-            </Control>
+              <ChevronDown size={14} className={cn("motion-safe:transition-transform", showAll && "rotate-180")} />
+            </button>
           )}
         </div>
       </div>
-      {showAll && <div className="flex px-2 py-1 sm:px-3"><ToolSearch search={search} setSearch={setSearch} /></div>}
-      <div key={search} className={cn("oai-scrollbar grid grid-cols-1 gap-0.5 md:grid-cols-5 md:gap-1 xl:gap-x-2",
+      <div className={cn("oai-scrollbar grid grid-cols-1 gap-2 md:grid-cols-5 xl:gap-3",
         showAll && "max-h-[50dvh] overflow-y-auto")}>
         {visible.map(tool => (
           <RankedTool key={tool.source} tool={tool} active={agent === tool.source} metric={metric}
-            best={tools[0][metric]} onSelect={source => { setSearch(""); setExpanded(false); onAgent(source); }} />
+            best={tools[0][metric]} onSelect={selectTool} />
         ))}
-        {!visible.length && <p role="status" className={cn("col-span-full py-4 text-center text-sm", muted)}>
-          {copy("leaderboard.tools.no_results")}
-        </p>}
       </div>
     </section>
   );
@@ -245,17 +243,17 @@ export function LeaderboardTools({ tools, columns, agent, onAgent, metric, onMet
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <h2 className="shrink-0 text-sm font-semibold sm:text-base">{copy("leaderboard.tools.members")}</h2>
             {selected && (
-              <Control type="button" onClick={() => onAgent(null)} aria-label={copy("leaderboard.tools.clear")}
+              <button type="button" onClick={() => onAgent(null)} aria-label={copy("leaderboard.tools.clear")}
                 className={cn(action, "min-w-0 bg-oai-gray-100 text-oai-gray-800 dark:bg-oai-gray-800 dark:text-oai-gray-100")}>
                 <ProviderIcon provider={agent} size={15} className="shrink-0" />
                 <span className="truncate">{selected.label}</span><X size={14} className="shrink-0" />
-              </Control>
+              </button>
             )}
           </div>
-          <Control type="button" className={cn(action, hover, muted, "shrink-0 border border-oai-gray-200 dark:border-oai-gray-800")}
+          <button type="button" className={toolbarAction}
             aria-haspopup="dialog" onClick={() => onEdit(true)} disabled={loading}>
             <Columns3 size={14} />{copy("leaderboard.tools.columns")}
-          </Control>
+          </button>
         </div>
       )}
       {editing && <ColumnDialog columns={columns} onClose={() => onEdit(false)} onApply={apply} />}

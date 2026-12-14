@@ -92,7 +92,7 @@ export function LinuxPetCard({ enterDelay = 0 }) {
           </div>
 
           <div className="mt-3 flex items-center gap-3">
-            <Control as={motion.button}
+            <Control as={motion.button} material="tinted"
               type="button"
               onClick={handleShow}
               whileHover={reduceMotion ? undefined : { scale: 1.03 }}

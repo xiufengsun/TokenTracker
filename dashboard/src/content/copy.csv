@@ -319,7 +319,6 @@ leaderboard.join.web,dashboard,LeaderboardPage,LeaderboardPage,join_web,"Publish
 leaderboard.join.start,dashboard,LeaderboardPage,LeaderboardPage,join_start,"Start sync and join publicly",,active
 leaderboard.join.later,dashboard,LeaderboardPage,LeaderboardPage,join_later,"Maybe later",,active
 leaderboard.join.retry,dashboard,LeaderboardPage,LeaderboardPage,join_retry,"Try again",,active
-leaderboard.join.enabled,dashboard,LeaderboardPage,LeaderboardPage,join_enabled,"Leaderboard enabled",,active
 leaderboard.join.demo,dashboard,LeaderboardPage,LeaderboardPage,join_demo,"Preview only. No data will be uploaded.",,active
 leaderboard.join.error,dashboard,LeaderboardPage,LeaderboardPage,join_error,"Couldn’t access leaderboard settings. Try again.",,active
 leaderboard.join.upload_error,dashboard,LeaderboardPage,LeaderboardPage,join_upload_error,"Leaderboard enabled. Upload failed. Retry or manage sync in Settings.",,active
