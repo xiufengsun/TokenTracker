@@ -1013,6 +1013,28 @@ function ZcodeOtherRegionSection({ data, mode, now }) {
   );
 }
 
+export function LimitProfileWindows({ provider, data, mode }) {
+  const now = Date.now();
+  const windows = provider === "trae-cn"
+    ? [{ key: "credits", labelKey: "limits.label.qoder_credits", window: data.primary_window, showCreditDetail: true, creditPrecision: 2 }]
+    : PROVIDER_LIMIT_SPECS[provider].windows(data);
+  const rows = windows.filter(s => s.window).map(s => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <LimitWindowSection rows={rows} mode={mode} />
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
+        {rows.map(({ spec }) => {
+          const reset = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
+          const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
+          if (!reset && !quota) return null;
+          return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
+            reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
+        })}
+      </div>
+    </div>
+  );
+}
+
 function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, badge = null, subscription = null, now = Date.now(), onKeySaved = null) {
   const spec = PROVIDER_LIMIT_SPECS[id];
   if (!spec) return null;

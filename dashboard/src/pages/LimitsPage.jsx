@@ -2,7 +2,7 @@ import { Control } from "../ui/components/GlassControls.jsx";
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
-import { Bell, BellOff, CalendarClock, RefreshCw, Settings as SettingsIcon } from "lucide-react";
+import { Bell, BellOff, CalendarClock, RefreshCw, UserRoundPlus, Settings as SettingsIcon } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
 import { useUsageLimits } from "../hooks/use-usage-limits";
 import { hiddenProviderIds, useLimitsDisplayPrefs } from "../hooks/use-limits-display-prefs.js";
@@ -10,6 +10,7 @@ import { copy, getCopyLocale } from "../lib/copy";
 import { LimitsPageSkeleton } from "../components/LimitsPageSkeleton.jsx";
 import { UsageLimitsPanel } from "../ui/dashboard/components/UsageLimitsPanel.jsx";
 import { SubscriptionSettingsCard } from "../ui/dashboard/components/SubscriptionSettingsCard.jsx";
+import { LocalLimitProfiles } from "../components/LocalLimitProfiles.jsx";
 import { LocalOnlyNotice } from "../components/LocalOnlyNotice.jsx";
 import { isMockEnabled } from "../lib/mock-data";
 import { readUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
@@ -132,6 +133,8 @@ export function LimitsPage() {
       : { initialRefresh: true, publishToPreloadCache: true, getHiddenProviders },
   );
   const alerts = useLimitAlertPrefs();
+  const localProfiles = isLocalDashboardHost() && !isMockEnabled();
+  const showAddAccount = localProfiles && ["codex", "qoder", "qoderCn"].some(id => prefs.visibility?.[id] !== false);
   const [subscriptions, setSubscriptions] = React.useState([]);
   const [subscriptionsError, setSubscriptionsError] = React.useState(false);
   const [subscriptionsOpen, setSubscriptionsOpen] = React.useState(false);
@@ -142,12 +145,15 @@ export function LimitsPage() {
   // operationInFlight pattern; `isRefreshing` only drives the disabled/spin UI.
   const refreshInFlightRef = React.useRef(false);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [addingAccount, setAddingAccount] = React.useState(false);
+  const [profileRefresh, setProfileRefresh] = React.useState(0);
   const [refreshNotice, setRefreshNotice] = React.useState(null);
 
   const handleManualRefresh = React.useCallback(async () => {
     if (refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
     setIsRefreshing(true);
+    setProfileRefresh(value => value + 1);
     setRefreshNotice(null);
     try {
       // The hook's forced refresh keeps stale rows on screen while it runs and
@@ -243,6 +249,12 @@ export function LimitsPage() {
             </h1>
             <div className="flex items-center gap-1 sm:gap-2">
               {alerts.enabled && alerts.permissionBlocked ? <NotificationBlockedBubble /> : null}
+              {showAddAccount && <Control type="button"
+                aria-label={copy("limits.profiles.add")} title={copy("limits.profiles.add")}
+                aria-expanded={addingAccount} onClick={() => setAddingAccount(open => !open)}
+                className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-oai-gray-200 text-oai-gray-600 transition-colors hover:bg-oai-gray-100 focus-visible:ring-2 focus-visible:ring-oai-brand-500 sm:h-9 sm:w-9 dark:border-oai-gray-800 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800">
+                <UserRoundPlus className="h-4 w-4" aria-hidden />
+              </Control>}
               <Control
                 type="button"
                 onClick={() => void handleManualRefresh()}
@@ -323,6 +335,8 @@ export function LimitsPage() {
             </p>
           ) : null}
 
+          {localProfiles && <LocalLimitProfiles adding={addingAccount} onClose={() => setAddingAccount(false)}
+            mode={prefs.displayMode} visibility={prefs.visibility} refreshTick={profileRefresh} />}
           {isLoading ? (
             <LimitsPageSkeleton />
           ) : (

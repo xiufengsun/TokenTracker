@@ -1788,7 +1788,7 @@ async function fetchCodexResetCreditList(fetchImpl, headers, timeoutMs = CODEX_R
 
 async function fetchCodexUsageLimits(
   accessToken,
-  { fetchImpl = fetch, accountId = null, providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS } = {},
+  { fetchImpl = fetch, accountId = null, providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS, includeResetBank = true } = {},
 ) {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -1805,6 +1805,7 @@ async function fetchCodexUsageLimits(
     .then(() => fetchImpl("https://chatgpt.com/backend-api/wham/usage", {
       method: "GET",
       headers,
+      redirect: "error",
     }))
     .then(async (res) => {
       // 401/403/404 from wham means "no usage data available for this auth state" — render
@@ -1835,7 +1836,7 @@ async function fetchCodexUsageLimits(
     ? providerTimeoutMs - (performance.now() - startedAtMs)
     : CODEX_RESET_CREDIT_LIST_TIMEOUT_MS;
   const resetCreditListTimeoutMs = codexResetCreditListTimeoutMs(remainingProviderBudgetMs);
-  if (resetCreditListTimeoutMs > 0) {
+  if (includeResetBank && resetCreditListTimeoutMs > 0) {
     const resetCreditsList = await fetchCodexResetCreditList(
       fetchImpl,
       headers,
@@ -1847,6 +1848,7 @@ async function fetchCodexUsageLimits(
   }
   return {
     upstream_status: usage.status,
+    plan_type: body.plan_type,
     ...normalizeCodexRateWindows(body.rate_limit || {}),
     credit_window: normalizeCodexCreditWindow(body.spend_control?.individual_limit),
     ...normalizeCodexSparkRateWindows(body.additional_rate_limits),
@@ -5695,6 +5697,7 @@ function publicUsageLimitsSnapshot(data) {
 
 module.exports = {
   getUsageLimits,
+  fetchCodexUsageLimits,
   publicUsageLimitsSnapshot,
   normalizePlanLabel,
   normalizeHiddenProviders,
