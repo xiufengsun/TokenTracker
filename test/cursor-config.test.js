@@ -1082,3 +1082,71 @@ describe("fetchCursorUsageCsv — injectable fetch", () => {
     assert.match(src, /return fetchImpl\(urlStr,/);
   });
 });
+
+describe("Cursor CSV transfer progress (#1128)", () => {
+  it("a complete body can outlive the timeout if each chunk arrives in time", async (t) => {
+    const chunks = [Buffer.from("Model,Date\n"), Buffer.from("模型").subarray(0, 2), Buffer.from("模型").subarray(2)];
+    const controllers = [];
+    let refreshes = 0;
+    t.mock.method(global, "setTimeout", (callback, delay) => {
+      const timer = { delay, callback, refresh: () => { refreshes++; }, unref() { return this; } };
+      controllers.push(timer);
+      return timer;
+    });
+    const csv = await fetchCursorUsageCsv({
+      cookie: CURSOR_CSV_COOKIE, timeoutMs: 90,
+      fetchImpl: async () => ({
+        status: 200, body: (async function* () { yield* chunks; })(),
+        text: async () => { throw timeoutError(); },
+      }),
+    });
+    assert.equal(csv, "Model,Date\n模型");
+    assert.ok(controllers.some(t => t.delay === 90));
+    assert.ok(refreshes >= chunks.length);
+  });
+
+  it("an interrupted stream never commits its partly downloaded CSV", async () => {
+    await assert.rejects(fetchCursorUsageCsv({
+      cookie: CURSOR_CSV_COOKIE,
+      fetchImpl: async () => ({
+        status: 200,
+        body: (async function* () { yield Buffer.from(CURSOR_CSV_BODY); throw timeoutError(); })(),
+        text: async () => CURSOR_CSV_BODY,
+      }),
+    }), /Cursor API request timed out/);
+  });
+
+  it("uses a bounded inclusive start and end when asked for a recent export", async () => {
+    let observed;
+    await fetchCursorUsageCsv({ cookie: CURSOR_CSV_COOKIE, sinceMs: 200, untilMs: 501,
+      fetchImpl: async url => { observed = new URL(url); return Response.json({}); } });
+    assert.equal(observed.origin, "https://cursor.com");
+    assert.equal(observed.searchParams.get("startDate"), "200");
+    assert.equal(observed.searchParams.get("endDate"), "501");
+    assert.equal(observed.searchParams.get("strategy"), "tokens");
+  });
+});
+
+it("a stalled Cursor export aborts during the body, including after a trusted redirect", async () => {
+  const http = require("node:http");
+  const server = http.createServer((_, res) => {
+    res.writeHead(200, { "Content-Type": "text/csv" });
+    res.write(CURSOR_CSV_BODY);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    let gotHeaders = false;
+    await assert.rejects(fetchCursorUsageCsv({ cookie: CURSOR_CSV_COOKIE, timeoutMs: 800,
+      fetchImpl: async (url, options) => {
+        if (url === CURSOR_CSV_URL) return jsonLikeResponse({ status: 308, headers: { Location: "/export" } });
+        const response = await fetch("http://127.0.0.1:" + server.address().port, { signal: options.signal });
+        gotHeaders = response.status === 200;
+        return response;
+      },
+    }), /Cursor API request timed out/);
+    assert.equal(gotHeaders, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

@@ -181,12 +181,44 @@ function resolveCursorRedirect(location, baseUrl) {
   return url.toString();
 }
 
-/**
- * Fetch full usage CSV from Cursor API.
- * Returns raw CSV string or throws on error.
- */
-function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
-  return fetchImpl(CURSOR_CSV_URL, {
+// Full-history exports can keep delivering rows for several minutes. Stop
+// a stalled transfer after the usual timeout, never accept a partial CSV,
+// and keep an absolute ceiling on a sync that holds the local writer lock.
+function csvTransfer(timeoutMs) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const idle = setTimeout(abort, timeoutMs);
+  const deadline = setTimeout(abort, 10 * 60_000);
+  idle.unref();
+  deadline.unref();
+  return {
+    signal: controller.signal,
+    async read(res) {
+      if (!res.body?.[Symbol.asyncIterator]) return res.text();
+      const decoder = new TextDecoder();
+      const parts = [];
+      for await (const chunk of res.body) {
+        controller.signal.throwIfAborted();
+        if (!chunk.length) continue;
+        idle.refresh();
+        parts.push(decoder.decode(chunk, { stream: true }));
+      }
+      controller.signal.throwIfAborted();
+      parts.push(decoder.decode());
+      return parts.join("");
+    },
+    close() { clearTimeout(idle); clearTimeout(deadline); },
+  };
+}
+
+function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch, sinceMs, untilMs }) {
+  const transfer = csvTransfer(timeoutMs);
+  const url = new URL(CURSOR_CSV_URL);
+  if (Number.isSafeInteger(sinceMs) && Number.isSafeInteger(untilMs) && sinceMs < untilMs) {
+    url.searchParams.set("startDate", String(sinceMs));
+    url.searchParams.set("endDate", String(untilMs));
+  }
+  return fetchImpl(url.toString(), {
     method: "GET",
     headers: {
       Accept: "*/*",
@@ -196,7 +228,7 @@ function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     },
     redirect: "manual",
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: transfer.signal,
   }).then(async (res) => {
     if (res.status === 401 || res.status === 403) {
       throw new Error("Cursor session expired — re-login in Cursor to refresh");
@@ -212,8 +244,8 @@ function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
     if (res.status !== 200) {
       throw new Error(`Cursor API returned ${res.status}`);
     }
-    return res.text();
-  }).catch(remapCursorFetchTimeout);
+    return transfer.read(res);
+  }).catch(remapCursorFetchTimeout).finally(transfer.close);
 }
 
 /**
@@ -713,6 +745,7 @@ async function fetchCursorSandUsageStatus({ accessToken, timeoutMs, fetchImpl = 
 }
 
 function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
+  const transfer = csvTransfer(timeoutMs);
   return fetchImpl(urlStr, {
     method: "GET",
     headers: {
@@ -726,13 +759,13 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
     // redirect:"follow" would turn a second 301/302/308 into a silent
     // success and may drop the explicit Cookie on a cross-host hop.
     redirect: "manual",
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: transfer.signal,
   }).then(async (res) => {
     if (res.status !== 200) {
       throw new Error(`Cursor API returned ${res.status} after redirect`);
     }
-    return res.text();
-  }).catch(remapCursorFetchTimeout);
+    return transfer.read(res);
+  }).catch(remapCursorFetchTimeout).finally(transfer.close);
 }
 
 // ── CSV parsing ──

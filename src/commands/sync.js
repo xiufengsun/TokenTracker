@@ -436,6 +436,10 @@ const AUTO_SYNC_SOURCES = new Set([
 // How far back the first read of Cursor's Grok Bot billing items reaches.
 // Grok Bot usage before then stays as the older sources recorded it.
 const CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS = 90;
+// A slow full export previously failed every time at 90s. Reconcile the
+// entire ledger on manual sync and at least daily. In between, request the
+// tail from a complete half-hour boundary, including two hours of overlap.
+const CURSOR_SLOW_EXPORT_MS = 90000;
 const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   // Keep unscoped native 5-minute syncs bounded to dated local session trees.
   "acode",
@@ -896,8 +900,22 @@ async function cmdSync(argv, context = {}) {
             billingChecked ? billingChecked - 2 * hourMs : 0,
             Number.isFinite(billingFrom) ? billingFrom : 0,
           ) / halfHourMs) * halfHourMs;
+          const csvAccount = cursorAuth.userId
+            ? require("node:crypto").createHash("sha256").update(cursorAuth.userId).digest("hex") : null;
+          const baseline = cursors.cursorApi?.slowCsvBaseline;
+          const recent = opts.auto && csvAccount && baseline?.account === csvAccount &&
+            Number.isSafeInteger(baseline.at) && baseline.at <= untilMs && untilMs - baseline.at < 24 * hourMs;
+          const csvOptions = { cookie: cursorAuth.cookie };
+          if (recent) {
+            csvOptions.sinceMs = Math.floor((baseline.at - 2 * hourMs) / halfHourMs) * halfHourMs;
+            csvOptions.untilMs = untilMs;
+          }
+          let slowExport = false;
           const [csv, bots, billing] = await Promise.allSettled([
-            cursorUsageFetcher({ cookie: cursorAuth.cookie }),
+            Promise.resolve().then(() => cursorUsageFetcher(csvOptions)).then(text => {
+              slowExport = Date.now() - untilMs >= CURSOR_SLOW_EXPORT_MS;
+              return text;
+            }),
             cursorAuth.accessToken && !Number.isFinite(billingFrom)
               ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
               : null,
@@ -958,6 +976,15 @@ async function cmdSync(argv, context = {}) {
               },
               source: "cursor",
             });
+          }
+          if (!recent && records.length && csvAccount) {
+            if (slowExport) {
+              cursors.cursorApi.slowCsvBaseline = { account: csvAccount, at: untilMs };
+              cursorApiCheckpointAdvanced = true;
+            } else if (baseline) {
+              delete cursors.cursorApi.slowCsvBaseline;
+              cursorApiCheckpointAdvanced = true;
+            }
           }
           if (bots.status === "fulfilled" && bots.value) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
