@@ -8,12 +8,15 @@ const DEFAULT_EVENT = "SessionEnd";
 // UserPromptSubmit marks a turn as started so the desktop pet can animate while Claude works;
 // PreToolUse lets its bubble name the kind of tool in use (tool name only, never its input);
 // Notification (permission prompts) marks Claude as waiting on the user, PostToolUse clears it.
-const CLAUDE_USAGE_EVENTS = [
-  "SessionStart",
+const ACTIVITY_EVENTS = [
   "UserPromptSubmit",
   "PreToolUse",
   "PostToolUse",
   "Notification",
+];
+const CLAUDE_USAGE_EVENTS = [
+  "SessionStart",
+  ...ACTIVITY_EVENTS,
   "Stop",
   DEFAULT_EVENT,
 ];
@@ -37,8 +40,8 @@ async function upsertClaudeHooks({ settingsPath, hookCommand, events }) {
     const entries = normalizeEntries(hooks[event]);
     const normalized = normalizeEntriesForCommand(entries, hookCommand, event);
     let nextEntries = normalized.entries;
-    if (!hasHook(nextEntries, hookCommand)) {
-      nextEntries = nextEntries.concat([{ hooks: [{ type: "command", command: hookCommand, ...hookShell(hookCommand) }] }]);
+    if (!hasHook(nextEntries, hookCommand, event)) {
+      nextEntries = nextEntries.concat([{ hooks: [{ type: "command", command: hookCommand, ...hookShell(hookCommand), ...activityOptions(event) }] }]);
       changed = true;
     }
     if (normalized.changed) changed = true;
@@ -111,7 +114,7 @@ async function areClaudeHooksConfigured({ settingsPath, hookCommand, events }) {
   if (!hooks || typeof hooks !== "object") return false;
   return normalizeEventList(events).every((event) => {
     const entries = normalizeEntries(hooks[event]);
-    return hasHook(entries, hookCommand);
+    return hasHook(entries, hookCommand, event);
   });
 }
 
@@ -151,9 +154,15 @@ function normalizeCommand(cmd) {
   return null;
 }
 
-function hasHook(entries, hookCommand) {
+// Pet activity is observational. Leave the session and accounting hooks synchronous.
+function activityOptions(event) {
+  return ACTIVITY_EVENTS.includes(event) ? { async: true } : {};
+}
+
+function hasHook(entries, hookCommand, event) {
   const shell = hookShell(hookCommand).shell;
   const configured = (hook) => normalizeCommand(hook?.command) === normalizeCommand(hookCommand) &&
+    (!ACTIVITY_EVENTS.includes(event) || hook.async === true) &&
     (!shell || (hook.shell === shell && !Object.hasOwn(hook, "args")));
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
@@ -191,8 +200,11 @@ function hookShell(command) {
 
 function normalizeEntriesForCommand(entries, hookCommand, event) {
   const shell = hookShell(hookCommand);
+  const needsRepair = (hook) => hook.type !== "command" || hook.command !== hookCommand ||
+    (ACTIVITY_EVENTS.includes(event) && hook.async !== true) ||
+    (shell.shell ? hook.shell !== shell.shell || Object.hasOwn(hook, "args") : Object.hasOwn(hook, "shell"));
   const repair = (hook) => {
-    const next = { ...hook, type: "command", command: hookCommand };
+    const next = { ...hook, type: "command", command: hookCommand, ...activityOptions(event) };
     if (shell.shell) {
       next.shell = shell.shell;
       delete next.args;
@@ -205,7 +217,7 @@ function normalizeEntriesForCommand(entries, hookCommand, event) {
   const nextEntries = entries.map((entry) => {
     if (!entry || typeof entry !== "object") return entry;
     if (entry.command && commandsEqual(entry.command, hookCommand)) {
-      if (entry.type !== "command" || entry.command !== hookCommand || (shell.shell ? (entry.shell !== shell.shell || Object.hasOwn(entry, "args")) : Object.hasOwn(entry, "shell"))) {
+      if (needsRepair(entry)) {
         changed = true;
         return repair(entry);
       }
@@ -215,7 +227,7 @@ function normalizeEntriesForCommand(entries, hookCommand, event) {
     let hooksChanged = false;
     const nextHooks = entry.hooks.map((hook) => {
       if (hook && commandsEqual(hook.command, hookCommand)) {
-        if (hook.type !== "command" || hook.command !== hookCommand || (shell.shell ? (hook.shell !== shell.shell || Object.hasOwn(hook, "args")) : Object.hasOwn(hook, "shell"))) {
+        if (needsRepair(hook)) {
           hooksChanged = true;
           return repair(hook);
         }
