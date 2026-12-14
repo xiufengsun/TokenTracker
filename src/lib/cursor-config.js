@@ -311,6 +311,7 @@ async function fetchCursorGrokBotUsage({
     throw new Error("Invalid Cursor account membership");
   }
   const records = [];
+  const seenEventIds = new Set();
   const pageSize = 1000;
   for (const teamId of [null, ...new Set(teams.map(team => team.id))]) {
     const scope = teamId === null ? {} : { teamId, userId };
@@ -327,8 +328,6 @@ async function fetchCursorGrokBotUsage({
           events.length !== Math.min(pageSize, total - (number - 1) * pageSize)) {
         throw new Error("Incomplete Cursor usage event pages");
       }
-      // A repeated billable event can be real. Only complete, stable page sets
-      // are accepted, and all occurrences in them contribute to the total.
       for (const event of events) {
         if (!isCursorGrokBot(event?.model)) continue;
         const timestamp = Number(event.timestamp);
@@ -341,6 +340,13 @@ async function fetchCursorGrokBotUsage({
         if (counts.some(n => !Number.isSafeInteger(n) || n < 0) ||
             (cents !== undefined && (!Number.isFinite(cents) || cents < 0))) {
           throw new Error("Invalid Cursor Grok Bot usage totals");
+        }
+        // The personal and team feeds can return the same billable event.
+        // Equal timestamps and token counts alone do not identify a request.
+        const eventId = typeof event.usageEventId === "string" ? event.usageEventId.trim() : "";
+        if (eventId) {
+          if (seenEventIds.has(eventId)) continue;
+          seenEventIds.add(eventId);
         }
         const [inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens] = counts;
         records.push({
