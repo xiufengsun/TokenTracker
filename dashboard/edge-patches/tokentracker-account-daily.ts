@@ -350,6 +350,11 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "MiniMax-M2.7-highspeed": { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 },
   "minimax-m3": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0 },
   "MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 },
+  // MiniMax-M4-Highspeed (official id, ~2-3x output speed, pay-as-you-go only):
+  // $1.60 input / $6.20 output / $0.10 cache read per MTok; cache creation bills
+  // at the input rate (official MiniMax cost formula). Must precede the broad
+  // minimax-m4 matcher. https://platform.minimax.io/docs/guides/pricing
+  "MiniMax-M4-Highspeed": { input: 1.6, output: 6.2, cache_read: 0.1, cache_write: 1.6 },
   "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 },
   "deepseek-v4-flash": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
   "deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 },
@@ -675,6 +680,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("gemini-3")) return MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5")) return MODEL_PRICING["gemini-2.5-pro"];
   if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4-highspeed")) return MODEL_PRICING["MiniMax-M4-Highspeed"];
   if (lower.includes("minimax-m4")) return MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed")) return MODEL_PRICING["MiniMax-M2.7-highspeed"];
