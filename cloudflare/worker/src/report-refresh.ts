@@ -5,7 +5,7 @@ import {
   COST_TOKEN_FIELDS,
 } from "./report-cost-provenance";
 import { publicRowCost as computeRowCost } from "./report-public-pricing";
-import { shiftDay } from "./report-usage";
+import { reportClusterKey, shiftDay } from "./report-usage";
 import { snapshotBounds, publicBlocklist, publicMembers } from "./report-public";
 import type { PublicEnv } from "./report-public";
 import type { UsageRow } from "./report-usage";
@@ -48,7 +48,7 @@ function rollupSelect(
     ${userExpr ? " AND " + alias + ".user_id=" + userExpr : ""}
     ${daySetExpr ? " AND substr(" + alias + "." + time + ",1,10) IN (" + daySetExpr + ")" : ""}`;
   return `WITH base AS NOT MATERIALIZED (
-      SELECT h.*, CASE WHEN h.source='cursor' THEN '' ELSE coalesce(dm.machine_cluster_id,h.device_id) END AS cluster
+      SELECT h.*, ${reportClusterKey} AS cluster
       FROM tokentracker_hourly h LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
       LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id WHERE ${inScope("h", "hour_start")}
       ${evidenceOnly ? "AND (h.source='grok' OR (h.source='cursor' AND lower(h.model) GLOB 'grok-bot-*'))" : ""}

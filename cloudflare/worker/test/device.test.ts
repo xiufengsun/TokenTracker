@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import hourly from "../../migrations/0002_hourly.sql?raw";
 import auth from "../../migrations/0003_account_auth.sql?raw";
 import schema from "../../migrations/0010_devices.sql?raw";
+import usageSeparation from "../../migrations/0075_device_usage_separation.sql?raw";
 import resets from "../../migrations/0011_device_resets.sql?raw";
 import rollups from "../../migrations/0032_report_rollup.sql?raw";
 import reports from "../../migrations/0030_public_reports.sql?raw";
@@ -76,7 +77,7 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema, usageSeparation]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")

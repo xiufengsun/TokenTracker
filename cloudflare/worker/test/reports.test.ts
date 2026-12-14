@@ -6,7 +6,7 @@ import rollup from "../../migrations/0032_report_rollup.sql?raw";
 import catalog from "../../migrations/0033_badge_catalog.sql?raw";
 import { refreshCommunity } from "../src/report-community";
 import { refreshAchievements } from "../src/report-achievements";
-import { refreshRanking } from "../src/report-refresh";
+import { rebuildReportDayStatements, refreshRanking } from "../src/report-refresh";
 import moderation from "../../migrations/0034_report_moderation.sql?raw";
 import {detectAnomalies,pruneSnapshots,quarantineAudit,reconcileQueue} from "../src/report-moderation";
 import { beforeAll, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import devices from "../../migrations/0010_devices.sql?raw";
 import auth from "../../migrations/0003_account_auth.sql?raw";
 import publics from "../../migrations/0030_public_reports.sql?raw";
 import tools from "../../migrations/0061_leaderboard_tools.sql?raw";
+import usageSeparation from "../../migrations/0075_device_usage_separation.sql?raw";
 import { accountReport } from "../src/report-account";
 import { accountUsage, reportClock } from "../src/report-usage";
 import { dispatchReports } from "../src/reports";
@@ -39,6 +40,7 @@ beforeAll(async () => {
     snapshots,
     hourly,
     devices,
+    usageSeparation,
     auth,
     publics,
     tools,
@@ -81,8 +83,8 @@ beforeAll(async () => {
       )
       .run();
     await db
-      .prepare("INSERT INTO tokentracker_device_machine VALUES (?,?)")
-      .bind(d, "cluster")
+      .prepare("INSERT INTO tokentracker_device_machine(device_id,machine_cluster_id) VALUES (?,?)")
+      .bind(d, d2)
       .run();
   }
   for (const [d, src, n, at] of [
@@ -136,6 +138,42 @@ it("groups account observations once across devices, filters revocations and fol
     reportClock(null, null),
   );
   expect(selected.map((r) => r.total_tokens)).toEqual([16, 11, 3]);
+});
+
+it("only separates verified usage from the cutover, leaving shared history and Cursor deduplicated", async () => {
+  const totals = async (id: string | null, evidence = true) => {
+    const rows = await accountUsage(db, user, id, "2026-11-01", "2026-11-01", "day",
+      reportClock(null, null), false, evidence);
+    return Object.fromEntries(rows.map(row => [row.source, row.total_tokens]));
+  };
+  const changeBoundary = async (at: string | null) => {
+    await db.batch([
+      db.prepare("UPDATE tokentracker_device_machine SET usage_separate_from=? WHERE device_id=?").bind(at, d2),
+      ...rebuildReportDayStatements(db, "2026-11-01"),
+    ]);
+    const rows = await db.prepare(`SELECT source,sum(total_tokens) AS tokens
+      FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id=? AND day='2026-11-01'
+      GROUP BY source`).bind(user).all<{ source: string; tokens: number }>();
+    return Object.fromEntries(rows.results.map(row => [row.source, row.tokens]));
+  };
+
+  const old = { codex: 20 + 6, cursor: 11, "trae-cn": 3 };
+  const split = { ...old, codex: 10 + 20 + 6 };
+  try {
+    // Both devices reported the same model at t. The boundary is inclusive.
+    expect(await changeBoundary(t2)).toEqual(old);
+    expect(await totals(null)).toEqual(old);
+    expect(await changeBoundary(t)).toEqual(split);
+    expect(await totals(null)).toEqual(split);
+    expect(await totals(null, false)).toEqual(split);
+    expect((await totals(d1)).codex).toBe(16);
+    expect((await totals(d2)).codex).toBe(20);
+    await expect(changeBoundary("2026-11-01T05:31:00.000000Z")).rejects.toThrow(/CHECK/i);
+    expect(await totals(null)).toEqual(split);
+  } finally {
+    await changeBoundary(null);
+  }
+  expect(await totals(null)).toEqual(old);
 });
 
 it("keeps the source pricing table and matching rules in parity", () => {
