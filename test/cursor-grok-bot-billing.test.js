@@ -285,3 +285,27 @@ test("a billing range that starts inside a bucket leaves that bucket alone", asy
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an availability answer without a page means billing items are not offered to the account (#1279)", async () => {
+  const args = {
+    cookie: "WorkosCursorSessionToken=fixture", sinceMs: Date.now() - DAY, untilMs: Date.now(),
+    sleep: async () => {},
+  };
+  await assert.rejects(
+    fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => Response.json({ availability: "missing_team_id" }) }),
+    (err) => err.code === "CURSOR_BILLING_UNAVAILABLE" && /missing_team_id/.test(err.message),
+  );
+  // Anything that is not exactly that shape stays an invalid response.
+  for (const body of [
+    { availability: "missing_team_id", data: [] },
+    { availability: "" },
+    { availability: 1 },
+    { items: [] },
+  ]) {
+    await assert.rejects(
+      fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => Response.json(body) }),
+      (err) => err.code !== "CURSOR_BILLING_UNAVAILABLE" && /Invalid Cursor billing items response/.test(err.message),
+      JSON.stringify(body),
+    );
+  }
+});
