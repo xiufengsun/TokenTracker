@@ -695,5 +695,22 @@
   "settings.local_data.error.too_many_devices": "Importgrenze erreicht. Zuerst eine ungenutzte Quelle entfernen.",
   "settings.local_data.error.unknown_device": "Diese importierte Quelle ist nicht mehr vorhanden.",
   "settings.local_data.error.transfer_failed": "Übertragung fehlgeschlagen. Datei und lokale App prüfen und erneut versuchen.",
-  "settings.local_data.local_history_only": "Offline-Snapshots enthalten keine Sitzungen. Für die Kontextanalyse dieses Gerät auswählen. Projekt-, Sitzungs- und Ergebnisanalysen verwenden immer nur Aufzeichnungen dieses Geräts."
+  "settings.local_data.local_history_only": "Offline-Snapshots enthalten keine Sitzungen. Für die Kontextanalyse dieses Gerät auswählen. Projekt-, Sitzungs- und Ergebnisanalysen verwenden immer nur Aufzeichnungen dieses Geräts.",
+  "limits.profiles.title": "Konten auf diesem Gerät",
+  "limits.profiles.add": "Konto hinzufügen",
+  "limits.profiles.name": "Kurzname",
+  "limits.profiles.directory": "CLI-Konfigurationsordner",
+  "limits.profiles.consent": "Wählen Sie den Ordner einer angemeldeten CLI. Bei geöffneter Limits-Seite wird das Kontingent beim Anbieter abgefragt. Der lokale Qoder-Verlauf wird beim Entfernen gelöscht. Die CLI bleibt angemeldet.",
+  "limits.profiles.signin": "Melden Sie sich in der zugehörigen CLI oder App erneut an und aktualisieren Sie die Anzeige.",
+  "limits.profiles.error": "Prüfen Sie Ordner und Kurzname und versuchen Sie es erneut.",
+  "limits.profiles.duplicate": "Dieser Ordner ist bereits vorhanden.",
+  "limits.profiles.history": "Letzte Guthabenänderungen",
+  "limits.profiles.trae": "TRAE CN-Kontingente",
+  "limits.profiles.grants": "Ablaufdaten",
+  "limits.profiles.left": "{{count}} Credits übrig",
+  "limits.profiles.invalid_response": "Der Anbieter hat keine nutzbaren Kontingentdaten zurückgegeben.",
+  "limits.profiles.load_failed": "Konten auf diesem Gerät konnten nicht geladen werden.",
+  "limits.profiles.remove_history": "Profil und lokalen Guthabenverlauf löschen?",
+  "limits.profiles.remove": "Dieses Profil entfernen? Die CLI bleibt angemeldet.",
+  "limits.profiles.tool": "Werkzeug"
 }

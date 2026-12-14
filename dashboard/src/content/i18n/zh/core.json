@@ -982,5 +982,22 @@
   "nav.update_confirm_description": "检测到新版本 {{version}}（当前 {{current}}）。是否立即更新？",
   "nav.update_confirm_yes": "立即更新",
   "nav.update_confirm_no": "稍后",
-  "settings.menubar.autoUpdateHintWindows": "在后台自动检查新版本并在有更新时提醒你。关闭后仍可手动检查更新。"
+  "settings.menubar.autoUpdateHintWindows": "在后台自动检查新版本并在有更新时提醒你。关闭后仍可手动检查更新。",
+  "limits.profiles.title": "本机额度账号",
+  "limits.profiles.add": "添加账号",
+  "limits.profiles.name": "昵称",
+  "limits.profiles.directory": "CLI 配置目录",
+  "limits.profiles.consent": "选择已登录的 CLI 目录。打开限额页时，应用会用该登录向对应服务商查询额度。Qoder 积分历史仅保存在本机。移除账号会清除对应历史，CLI 仍保持登录。",
+  "limits.profiles.signin": "请在该账号对应的 CLI 或应用里重新登录，再刷新。",
+  "limits.profiles.error": "请检查目录和昵称后重试。",
+  "limits.profiles.duplicate": "该目录已添加。",
+  "limits.profiles.history": "近期积分变化",
+  "limits.profiles.trae": "TRAE 国内版额度",
+  "limits.profiles.grants": "积分到期时间",
+  "limits.profiles.left": "剩余 {{count}} 积分",
+  "limits.profiles.invalid_response": "服务商未返回可用的额度数据。",
+  "limits.profiles.load_failed": "无法读取本机额度账号。",
+  "limits.profiles.remove_history": "移除此账号并清除本机的积分历史？",
+  "limits.profiles.remove": "从列表中移除此账号？不会退出 CLI 登录。",
+  "limits.profiles.tool": "工具"
 }

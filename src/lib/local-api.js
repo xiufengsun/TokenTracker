@@ -1586,6 +1586,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   let relayCookies = new Map();
   const localAuthToken = crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
+  const { createLimitProfiles, ProfileError } = require("./limit-profiles");
+  const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
   const cursorLogin = require("./cursor-login").createCursorLogin({ trackerDir: trackerDataDir });
   const cookiePath = path.join(trackerDataDir, "relay-cookies.json");
   const localSyncDeviceTokenStore = createCloudDeviceTokenStore(path.join(trackerDataDir, "cloud-device-token.json"));
@@ -3839,6 +3841,36 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, result);
       } catch {
         json(res, { error: "Could not update the Cursor connection" }, 500);
+      }
+      return true;
+    }
+
+    if (p === "/functions/tokentracker-limit-profiles") {
+      if (!isAuthorizedLocalMutation(req) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, { code: "unauthorized" }, 401);
+        return true;
+      }
+      try {
+        const profiles = () => ({
+          profiles: limitProfiles.list(),
+          traeCnEnabled: require("./trae-cn-config").isTraeCnUsageEnabled(process.env),
+        });
+        if (req.method === "GET") json(res, profiles());
+        else if (req.method === "POST") {
+          const input = await readJsonBody(req).catch(() => null);
+          if (input?.action === "refresh") {
+            const result = input.id === "trae-cn"
+              ? await require("./trae-cn-limits").fetchTraeCnLimits()
+              : await limitProfiles.refresh(input.id, input.force === true);
+            json(res, result);
+          } else if (["add", "remove", "rename"].includes(input?.action)) {
+            limitProfiles.change(input.action, input);
+            json(res, profiles());
+          } else json(res, { code: "invalid_action" }, 400);
+        } else json(res, { code: "method_not_allowed" }, 405);
+      } catch (error) {
+        if (error instanceof ProfileError) json(res, { code: error.message }, 400);
+        else json(res, { code: "profiles_unavailable" }, 500);
       }
       return true;
     }

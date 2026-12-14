@@ -1728,6 +1728,23 @@ limits.page.refreshed_at,ui,LimitsPage,LimitsPage,refreshed_at,"Limits updated {
 limits.page.refresh_failed,ui,LimitsPage,LimitsPage,refresh_failed,"Couldn't refresh limits.",,active
 limits.page.refresh_partial,ui,LimitsPage,LimitsPage,refresh_partial,"Limits refreshed {{time}}, but some data still comes from cache or failed to update.",,active
 limits.page.refresh_stale,ui,LimitsPage,LimitsPage,refresh_stale,"Refresh finished, but every provider still reports cached or failed data.",,active
+limits.profiles.title,ui,LimitsPage,LocalLimitProfiles,title,"Accounts on this device",,active
+limits.profiles.add,ui,LimitsPage,LocalLimitProfiles,add,"Add account",,active
+limits.profiles.name,ui,LimitsPage,LocalLimitProfiles,name,"Nickname",,active
+limits.profiles.directory,ui,LimitsPage,LocalLimitProfiles,directory,"CLI configuration folder",,active
+limits.profiles.consent,ui,LimitsPage,LocalLimitProfiles,consent,"Choose a signed-in CLI folder. While Limits is open, the app checks that login’s quota with its provider. Qoder credit history stays on this device. Removing a profile clears its history and keeps your CLI signed in.",,active
+limits.profiles.signin,ui,LimitsPage,LocalLimitProfiles,signin,"Sign in again using the CLI or app for this account, then refresh.",,active
+limits.profiles.error,ui,LimitsPage,LocalLimitProfiles,error,"Check the folder and nickname, then try again.",,active
+limits.profiles.duplicate,ui,LimitsPage,LocalLimitProfiles,duplicate,"This folder is already listed.",,active
+limits.profiles.history,ui,LimitsPage,LocalLimitProfiles,history,"Recent credit changes",,active
+limits.profiles.trae,ui,LimitsPage,LocalLimitProfiles,trae,"TRAE CN quotas",,active
+limits.profiles.grants,ui,LimitsPage,LocalLimitProfiles,grants,"Credit expirations",,active
+limits.profiles.left,ui,LimitsPage,LocalLimitProfiles,left,"{{count}} credits left",,active
+limits.profiles.invalid_response,ui,LimitsPage,LocalLimitProfiles,invalid_response,"The provider returned no usable quota data.",,active
+limits.profiles.load_failed,ui,LimitsPage,LocalLimitProfiles,load_failed,"Could not load this device’s accounts.",,active
+limits.profiles.remove_history,ui,LimitsPage,LocalLimitProfiles,remove_history,"Remove this profile and delete its local credit history?",,active
+limits.profiles.remove,ui,LimitsPage,LocalLimitProfiles,remove,"Remove this profile? Your CLI stays signed in.",,active
+limits.profiles.tool,ui,LimitsPage,LocalLimitProfiles,tool,"Tool",,active
 limits.provider.ark_coding_plan,ui,LimitsPage,UsageLimitsPanel,provider_ark_coding_plan,"Ark Coding Plan",,active
 limits.label.ark_coding_plan_5h,ui,LimitsPage,UsageLimitsPanel,ark_coding_plan_5h,"5h",,active
 limits.label.ark_coding_plan_weekly,ui,LimitsPage,UsageLimitsPanel,ark_coding_plan_weekly,"Weekly",,active

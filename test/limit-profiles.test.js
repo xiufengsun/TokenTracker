@@ -1,0 +1,155 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const http = require("node:http");
+const { createLimitProfiles, ProfileError } = require("../src/lib/limit-profiles");
+const { fetchTraeCnLimits, normalizeEntitlements } = require("../src/lib/trae-cn-limits");
+const { createLocalApiHandler } = require("../src/lib/local-api");
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-limit-profiles-"));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  return dir;
+}
+
+test("three opt-in Codex profiles use independent read-only sessions, caches and error states", async t => {
+  const home = temp(t);
+  const calls = [];
+  const profiles = createLimitProfiles({ trackerDir: home, home, fetchImpl: async (url, opts) => {
+    assert.equal(url, "https://chatgpt.com/backend-api/wham/usage");
+    assert.equal(opts.redirect, "error");
+    const account = opts.headers["ChatGPT-Account-Id"];
+    calls.push(account);
+    if (account === "private-1") return new Response("", { status: 401 });
+    return Response.json({ plan_type: "plus", rate_limit: {
+      primary_window: { used_percent: account === "private-0" ? 25 : 65, limit_window_seconds: 604800,
+        reset_at: 1950000000, private: "secret-data" },
+      secondary_window: { used_percent: 3, limit_window_seconds: 18000, reset_at: 1950000000 },
+    } });
+  } });
+  const files = [];
+  for (let i = 0; i < 3; i++) {
+    const root = path.join(home, "account-" + i);
+    fs.mkdirSync(root);
+    const bytes = JSON.stringify({ tokens: { access_token: "fixture", refresh_token: "do-not-refresh", account_id: "private-" + i } });
+    const file = path.join(root, "auth.json");
+    fs.writeFileSync(file, bytes);
+    files.push({ file, bytes });
+    profiles.change("add", { provider: "codex", root: "~/account-" + i, name: "profile " + i });
+  }
+  const list = profiles.list();
+  const fetchAll = () => Promise.all(list.map(p => profiles.refresh(p.id)));
+  const [rows, again] = await Promise.all([fetchAll(), fetchAll()]);
+  assert.deepEqual(rows, again);
+  assert.deepEqual(rows.map(p => p.status), ["ok", "signin", "ok"]);
+  assert.equal(rows[0].plan_label, "plus");
+  assert.equal(rows[0].primary_window.used_percent, 3);
+  assert.equal(rows[0].secondary_window.used_percent, 25);
+  assert.equal(rows[2].secondary_window.used_percent, 65);
+  assert.equal(calls.filter(id => id === "private-0").length, 1);
+  assert.doesNotMatch(JSON.stringify([list, rows]), /private-|fixture|secret-data|auth.json|do-not-refresh|account-/);
+  assert.ok(!fs.readFileSync(path.join(home, "limit-profiles.json"), "utf8").includes("fixture"));
+  for (const { file, bytes } of files) assert.equal(fs.readFileSync(file, "utf8"), bytes);
+  await profiles.refresh(list[0].id, true);
+  assert.equal(calls.filter(id => id === "private-0").length, 2);
+  fs.writeFileSync(files[0].file, files[1].bytes);
+  assert.equal((await profiles.refresh(list[0].id)).status, "signin", "a login change bypasses the old cache");
+  assert.throws(() => profiles.change("add", { provider: "codex", root: "~/account-1", name: "repeat" }), ProfileError);
+  profiles.change("rename", { id: list[0].id, name: "Personal" });
+  assert.equal(profiles.list()[0].name, "Personal");
+  profiles.change("remove", { id: list[0].id });
+  assert.equal(createLimitProfiles({ trackerDir: home }).list().length, 2);
+  await assert.rejects(profiles.refresh(list[0].id), ProfileError);
+  assert.ok(fs.existsSync(files[0].file));
+});
+
+test("Qoder credit samples stay local to a login and root, survive restart and are removed on disconnect", async t => {
+  const home = temp(t);
+  let used = 20;
+  let user = "private-one";
+  let time = Date.parse("2026-12-14T00:00:00Z");
+  const options = { trackerDir: home, home, now: () => time,
+    readQoderCn: async ({ env }) => {
+      assert.equal(env.QODERCN_CONFIG_DIR, fs.realpathSync(home));
+      return { userId: user, token: "private-token" };
+    },
+    fetchImpl: async (url, opts) => {
+      assert.equal(url, "https://openapi.qoder.com.cn/api/v2/quota/usage");
+      assert.equal(opts.redirect, "error");
+      return Response.json({ user_id: user, user_type: "personal_pro",
+        user_quota: { total: 100, used, remaining: 100 - used, percentage: used / 100, unit: "credits" },
+        add_on_quota: { total: 20, used: 2, remaining: 18, unit: "credits" } });
+    },
+  };
+  let profiles = createLimitProfiles(options);
+  const [{ id }] = profiles.change("add", { provider: "qoderCn", root: home, name: "Work" });
+  assert.equal((await profiles.refresh(id)).history.length, 1);
+  assert.equal((await profiles.refresh(id, true)).history.length, 1);
+  used = 29; time += 300000;
+  const next = await profiles.refresh(id);
+  assert.deepEqual(next.history.map(p => p.plan.used_credits), [20, 29]);
+  assert.equal(next.history.at(-1).addon.remaining_credits, 18);
+  user = "private-two";
+  assert.equal((await profiles.refresh(id)).history.length, 1);
+  user = "private-one";
+  profiles = createLimitProfiles(options);
+  const history = path.join(home, "limit-history", id + ".json");
+  assert.equal((await profiles.refresh(id)).history.length, 2);
+  assert.doesNotMatch(fs.readFileSync(history, "utf8"), /private-|token|\.auth/);
+  assert.equal(fs.existsSync(path.join(home, "queue.jsonl")), false);
+  profiles.change("remove", { id });
+  assert.equal(fs.existsSync(history), false);
+});
+
+test("profile API requires loopback auth and never returns config paths", async t => {
+  const home = temp(t);
+  const handler = createLocalApiHandler({ queuePath: path.join(home, "queue.jsonl") });
+  const server = http.createServer((req, res) => handler(req, res, new URL(req.url, "http://localhost")));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const auth = (await (await fetch(base + "/api/local-auth")).json()).token;
+  const endpoint = base + "/functions/tokentracker-limit-profiles";
+  const post = (body, headers) => fetch(endpoint, { method: "POST", headers: { "x-tokentracker-local-auth": auth, ...headers }, body: JSON.stringify(body) });
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await post({ action: "add" }, { "sec-fetch-site": "cross-site" })).status, 401);
+  const payload = { action: "add", provider: "codex", root: home, name: "Local" };
+  assert.equal((await post({ ...payload, root: "not-an-absolute-root" })).status, 400);
+  const list = await (await post(payload)).json();
+  assert.deepEqual(Object.keys(list.profiles[0]).sort(), ["id", "name", "provider"]);
+  const id = list.profiles[0].id;
+  assert.deepEqual(await (await post({ action: "refresh", id })).json(), { status: "signin" });
+  assert.equal((await post({ action: "remove", id })).status, 200);
+  assert.equal((await post({ action: "refresh", id })).status, 400);
+});
+
+test("TRAE CN stays off without opt-in and distinguishes sign-in errors from invalid responses", async () => {
+  assert.deepEqual(await fetchTraeCnLimits({ env: {}, readAuth: assert.fail, fetchImpl: assert.fail }), { status: "disabled" });
+  const opts = { env: { TOKENTRACKER_TRAE_CN_USAGE: "1" }, readAuth: () => ({ token: "fixture" }) };
+  assert.equal((await fetchTraeCnLimits({ ...opts, fetchImpl: async () => new Response("", { status: 401 }) })).status, "signin");
+  assert.equal((await fetchTraeCnLimits({ ...opts, fetchImpl: async () => Response.json({}) })).status, "invalid_response");
+  const calls = [];
+  const pack = (limit, used, expires) => ({ group_name: "paid", entitlement_base_info: {
+    end_time: expires, quota: { credits_limit: limit }, product_extra: { package_extra: { package_name: "Plan" } },
+  }, usage: { credits_amount: used } });
+  const data = await fetchTraeCnLimits({ ...opts, nowMs: 100000, fetchImpl: async (url, request) => {
+    calls.push(url);
+    assert.equal(new URL(url).hostname, "api.trae.cn");
+    assert.equal(request.redirect, "error");
+    assert.equal(request.method, "POST");
+    assert.equal(request.body, "{}");
+    assert.equal(request.headers.Authorization, "Cloud-IDE-JWT fixture");
+    if (calls.length === 1) return new Response("");
+    return Response.json({ user_entitlement_pack_list: [
+      {}, pack(1000, 125.5, 500), pack(200, 200, 200), pack(50, 20, 500), pack(100, 5, 300), pack(10, 0, 50),
+    ] });
+  } });
+  assert.equal(calls.length, 2);
+  assert.equal(data.primary_window.remaining_credits, 999.5);
+  assert.equal(data.primary_window.limit_credits, 1350);
+  assert.deepEqual(data.grants.map(item => item.remaining_credits), [95, 904.5]);
+  assert.equal(normalizeEntitlements({ user_entitlement_pack_list: [pack(100, null, 500)] }, 100000), null);
+});

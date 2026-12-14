@@ -923,5 +923,22 @@
   "nav.update_confirm_description": "偵測到新版本 {{version}}（目前 {{current}}）。是否立即更新？",
   "nav.update_confirm_yes": "立即更新",
   "nav.update_confirm_no": "稍後",
-  "settings.menubar.autoUpdateHintWindows": "在背景自動檢查新版本並在有更新時提醒你。關閉後仍可手動檢查更新。"
+  "settings.menubar.autoUpdateHintWindows": "在背景自動檢查新版本並在有更新時提醒你。關閉後仍可手動檢查更新。",
+  "limits.profiles.title": "本機額度帳號",
+  "limits.profiles.add": "新增帳號",
+  "limits.profiles.name": "暱稱",
+  "limits.profiles.directory": "CLI 設定目錄",
+  "limits.profiles.consent": "選擇已登入的 CLI 目錄。開啟額度頁面時，應用程式會向服務商查詢該帳號的額度。Qoder 點數記錄僅存於本機。移除帳號會清除對應記錄，CLI 仍保持登入。",
+  "limits.profiles.signin": "請在此帳號對應的 CLI 或應用程式重新登入，再重新整理。",
+  "limits.profiles.error": "請檢查目錄與暱稱後重試。",
+  "limits.profiles.duplicate": "此目錄已新增。",
+  "limits.profiles.history": "近期點數變化",
+  "limits.profiles.trae": "TRAE 中國版額度",
+  "limits.profiles.grants": "點數到期時間",
+  "limits.profiles.left": "剩餘 {{count}} 點",
+  "limits.profiles.invalid_response": "服務商未傳回可用的額度資料。",
+  "limits.profiles.load_failed": "無法讀取本機額度帳號。",
+  "limits.profiles.remove_history": "移除此帳號並清除本機點數記錄？",
+  "limits.profiles.remove": "從清單移除此帳號？不會登出 CLI。",
+  "limits.profiles.tool": "工具"
 }
