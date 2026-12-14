@@ -219,6 +219,8 @@
   "settings.appearance.theme.light": "Hell",
   "settings.appearance.theme.dark": "Dunkel",
   "settings.appearance.theme.system": "System",
+  "settings.appearance.overview_period.label": "Bereich beim Öffnen",
+  "settings.appearance.overview_period.hint": "Wird beim Öffnen des Dashboards angezeigt. Tag, Woche und Monat folgen dem Kalender. Gesamt umfasst die letzten 24 Monate.",
   "settings.appearance.language.label": "Sprache",
   "settings.appearance.language.hint": "Bei „System“ wird standardmäßig die Sprache des Terminals verwendet.",
   "settings.appearance.language.system": "System",

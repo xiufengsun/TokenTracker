@@ -312,6 +312,8 @@
   "settings.appearance.theme.light": "라이트",
   "settings.appearance.theme.dark": "다크",
   "settings.appearance.theme.system": "시스템",
+  "settings.appearance.overview_period.label": "열 때 표시 범위",
+  "settings.appearance.overview_period.hint": "대시보드를 열 때 표시합니다. 일, 주, 월은 달력 기준이고 전체는 최근 24개월입니다.",
   "settings.account.displayName": "표시 이름",
   "settings.account.edit": "편집",
   "settings.account.save": "저장",

@@ -449,6 +449,8 @@
   "settings.appearance.theme.light": "Clair",
   "settings.appearance.theme.dark": "Sombre",
   "settings.appearance.theme.system": "Système",
+  "settings.appearance.overview_period.label": "Période à l'ouverture",
+  "settings.appearance.overview_period.hint": "Affichée à l'ouverture du tableau de bord. Jour, semaine et mois sont des périodes calendaires. Total couvre les 24 derniers mois.",
   "settings.account.displayName": "Nom affiché",
   "settings.account.edit": "Modifier",
   "settings.account.save": "Enregistrer",

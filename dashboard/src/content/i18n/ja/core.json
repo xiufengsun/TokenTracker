@@ -312,6 +312,8 @@
   "settings.appearance.theme.light": "ライト",
   "settings.appearance.theme.dark": "ダーク",
   "settings.appearance.theme.system": "システム",
+  "settings.appearance.overview_period.label": "起動時の範囲",
+  "settings.appearance.overview_period.hint": "ダッシュボードを開いたときに表示します。日・週・月は暦の範囲、合計は直近 24 か月です。",
   "settings.account.displayName": "表示名",
   "settings.account.edit": "編集",
   "settings.account.save": "保存",

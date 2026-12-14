@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
-import { useActivityHeatmap } from "../hooks/use-activity-heatmap.js";
+import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
 import { useDashboardCardOrder } from "../hooks/use-dashboard-card-order.js";
 import { useProjectUsageSummary } from "../hooks/use-project-usage-summary";
-import { useTrendData } from "../hooks/use-trend-data.js";
-import { useUsageData } from "../hooks/use-usage-data.js";
-import { useUsageLimits } from "../hooks/use-usage-limits.js";
-import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown.js";
+import { useTrendData } from "../hooks/use-trend-data";
+import { useUsageData } from "../hooks/use-usage-data";
+import { useUsageLimits } from "../hooks/use-usage-limits";
+import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown";
 import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
   isAccessTokenReady,
@@ -21,6 +21,12 @@ import { useTokenFormat } from "../hooks/useTokenFormat.js";
 import { TOKEN_FORMAT_MODES } from "../lib/token-format.js";
 import { getDetailsSortColumns, sortDailyRows } from "../lib/daily";
 import { getRangeForPeriod } from "../lib/date-range";
+import {
+  DEFAULT_OVERVIEW_PERIOD,
+  OVERVIEW_PERIODS,
+  readOverviewPeriod,
+  resolveDashboardOpeningPeriods,
+} from "../lib/overview-period-pref.js";
 import { DETAILS_PAGE_SIZE, paginateRows, trimLeadingZeroMonths } from "../lib/details";
 import {
   toDisplayNumber,
@@ -52,7 +58,7 @@ import {
 } from "../lib/api";
 import { ActivityHeatmap } from "../ui/dashboard/components/ActivityHeatmap.jsx";
 import { DashboardView } from "../ui/dashboard/views/DashboardView.jsx";
-import { useAccountDevices } from "../hooks/use-account-devices.js";
+import { useAccountDevices } from "../hooks/use-account-devices";
 import { DeviceUsageCard } from "../ui/dashboard/components/DeviceUsageCard.jsx";
 import { formatDeviceLabel } from "../lib/device-label.js";
 import { localDeviceUsage } from "../lib/local-usage-transfer";
@@ -72,7 +78,7 @@ import {
   refreshDashboardAggregates,
 } from "../lib/dashboard-refresh";
 
-const PERIODS = ["day", "week", "month", "total", "custom"];
+const PERIODS = [...OVERVIEW_PERIODS, "custom"];
 let trendReturnEntry = null;
 const DETAILS_DATE_KEYS = new Set(["day", "hour", "month"]);
 const DETAILS_PAGED_PERIODS = new Set(["day", "total", "custom"]);
@@ -367,7 +373,8 @@ export function DashboardPage({
   const location = useLocation();
   const navigationType = useNavigationType();
   const [trendReturn] = useState(() => navigationType === "POP" && trendReturnEntry?.key === location.key ? trendReturnEntry : null);
-  const [selectedPeriod, setSelectedPeriod] = useState(trendReturn?.period ?? "month");
+  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn }));
+  const [selectedPeriod, setSelectedPeriod] = useState(initialPeriods.selectedPeriod);
   const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
   const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
@@ -938,11 +945,11 @@ export function DashboardPage({
     return count;
   }, [signedIn, mockEnabled, heatmap?.active_days, heatmap?.weeks, heatmapDaily]);
 
-  const [prevPeriod, setPrevPeriod] = useState("month");
+  const [prevPeriod, setPrevPeriod] = useState(initialPeriods.prevPeriod);
   const handlePeriodChange = useCallback((p) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
     if (p === "custom") {
-      setPrevPeriod((prev) => (prev === "custom" ? "month" : prev));
+      setPrevPeriod((prev) => (prev === "custom" ? (publicMode ? DEFAULT_OVERVIEW_PERIOD : readOverviewPeriod()) : prev));
       setSelectedPeriod((cur) => {
         // If already have custom dates, switch to custom immediately
         if (customFrom && customTo) return "custom";
@@ -967,10 +974,10 @@ export function DashboardPage({
   const handleCustomRangeOpenChange = useCallback((open) => {
     setCustomRangeOpen(open);
     // If popover closed without applying and no custom dates exist, revert
-    if (!open && selectedPeriod === "custom" && !customFrom) {
+    if (!open && selectedPeriod === "custom" && (!customFrom || !customTo)) {
       setSelectedPeriod(prevPeriod);
     }
-  }, [selectedPeriod, customFrom, prevPeriod]);
+  }, [selectedPeriod, customFrom, customTo, prevPeriod]);
 
   // Refreshes can originate from the manual button, a visibility event, and
   // the local queue watcher at nearly the same time.  Keep one in-flight

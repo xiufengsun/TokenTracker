@@ -381,6 +381,8 @@
   "settings.appearance.theme.light": "淺色",
   "settings.appearance.theme.dark": "深色",
   "settings.appearance.theme.system": "系統",
+  "settings.appearance.overview_period.label": "開啟時的範圍",
+  "settings.appearance.overview_period.hint": "開啟儀表板時顯示。日、周、月依日曆計算，總計為最近 24 個月。",
   "settings.account.displayName": "顯示名稱",
   "settings.account.edit": "編輯",
   "settings.account.save": "儲存",
