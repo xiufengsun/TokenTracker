@@ -272,6 +272,16 @@ html[data-appearance="glass"] .tt-glass-field input[type="search"]::-webkit-sear
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The kit sizes a select list to its trigger. Like the classic select, let
+   it grow to its longest option instead of wrapping inside a 32px row. */
+html[data-appearance="glass"] [data-glass-popup]:not(.tt-glass-list):has(> [role="listbox"]) {
+  width: max-content !important;
+  min-width: var(--anchor-width);
+  max-width: min(24rem, calc(100vw - 32px));
+}
+html[data-appearance="glass"] [data-glass-popup] [role="option"] {
+  white-space: nowrap;
+}
 .tt-glass-list {
   color: var(--oai-black);
 }

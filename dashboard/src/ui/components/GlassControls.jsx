@@ -104,6 +104,14 @@ export function GlassTextField({
   );
 }
 
+// A tinted GlassButtonGroup without its own `bg-*` is white in both themes.
+// Its glass and any menu anchored to it take this fill, so give dark mode
+// the same surface as the selected tab and navigation pill. Never spell a
+// kit text class (its neutral 900) anywhere in src: the app's Tailwind 3
+// would emit an unlayered copy that overrides the kit's tone-based text
+// colour in every popup.
+export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-700 dark:text-white";
+
 // One keyboard toolbar. Each action has its own body so the kit can join
 // their edges at rest, separate on hover, and stretch independently on drag.
 export function GlassActions({ label, actions, size = "sm", children }) {
@@ -120,7 +128,7 @@ export function GlassActions({ label, actions, size = "sm", children }) {
       }}
     >
       {items.map(({ key, label: name, content, className, ...props }) => (
-        <GlassButtonGroup key={key} size={size}>
+        <GlassButtonGroup key={key} size={size} className={GLASS_GROUP_TINT}>
           <GlassButtonGroupItem aria-label={name} title={name} className={className} {...props}>
             {content}
           </GlassButtonGroupItem>

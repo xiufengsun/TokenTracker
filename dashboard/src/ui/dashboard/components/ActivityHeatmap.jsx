@@ -1,6 +1,6 @@
 import { cn } from "../../../lib/cn";
 import { useGlass } from "../../foundation/AppearanceProvider.jsx";
-import { TabList, Tab } from "../../components/GlassControls.jsx";
+import { GLASS_GROUP_TINT, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useMemo, useRef, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { buildActivityHeatmap } from "../../../lib/activity-heatmap";
@@ -1027,6 +1027,7 @@ function HeatmapActions({ kit, playing, onPlay, onReset, accent }) {
       <kit.GlassButtonGroup
         aria-label={copy("heatmap.iso.aria")}
         size="sm"
+        className={GLASS_GROUP_TINT}
       >
         <kit.GlassButtonGroupItem
           aria-label={play} title={play} aria-pressed={playing} onClick={onPlay}

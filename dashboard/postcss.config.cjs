@@ -34,6 +34,17 @@ module.exports = {
           decl.value = namespace(decl.value);
         });
         root.walkAtRules("property", (rule) => { rule.params = namespace(rule.params); });
+
+        // The kit's dark variants must beat the app's unlayered Tailwind 3
+        // utilities and preflight border colour, as they would with one
+        // Tailwind. Otherwise a kit input keeps `bg-white/70` in dark mode.
+        // Unlayered, their (0,1,0) selector still loses to the app's own
+        // `dark:` classes passed through `className`.
+        root.walkAtRules("layer", (layer) => {
+          if (layer.params !== "tt-kit") return;
+          const dark = layer.nodes.filter((node) => node.type === "rule" && node.selector.includes(":where(.dark, .dark *)"));
+          for (const rule of dark) root.append(rule.remove());
+        });
       },
     },
     require("autoprefixer")(),

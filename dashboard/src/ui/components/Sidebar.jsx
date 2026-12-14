@@ -22,7 +22,7 @@ import {
   Cloud,
 } from "lucide-react";
 import { copy } from "../../lib/copy";
-import { Control, NavigationTab, NavigationTabs } from "./GlassControls.jsx";
+import { Control, GLASS_GROUP_TINT, NavigationTab, NavigationTabs } from "./GlassControls.jsx";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
 import { cn } from "../../lib/cn";
 import { useTheme } from "../../hooks/useTheme.js";
@@ -267,7 +267,7 @@ function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
   if (kit && typeof HTMLElement.prototype.showPopover === "function") {
     return (
       <kit.GlassMenu>
-        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm">
+        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm" className={GLASS_GROUP_TINT}>
           <kit.GlassMenuTrigger asChild>
             <kit.GlassButtonGroupItem
               aria-label={copy("settings.appearance.theme.label")}
