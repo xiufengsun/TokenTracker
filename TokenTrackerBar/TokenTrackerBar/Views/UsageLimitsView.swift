@@ -259,6 +259,19 @@ struct UsageLimitsView: View {
             if let muse = limits.muse, muse.configured, muse.error == nil {
                 return toolSection(id: id, title: planTitle("Muse Code", muse.planLabel), assetName: "MuseLogo", toolName: "Muse Code", specs: museSpecs(muse), updatedAtISO: muse.cachedAt, isStale: muse.stale ?? false)
             }
+        case "tokenlab":
+            // Pay-as-you-go dollar allowance read from the rate-limit headers
+            // of a one-token probe: one budget window with the credit detail.
+            // No pace projection — the reset instant is server-chosen.
+            if let tokenlab = limits.tokenlab, tokenlab.configured, tokenlab.error == nil {
+                var specs: [LimitWindowSpec] = []
+                if let window = tokenlab.primaryWindow {
+                    var spec = makeSpec("Budget", window.usedPercent, windowSeconds: window.limitWindowSeconds, iso: window.resetAt)
+                    spec.creditsDetail = window.creditsDetail
+                    specs.append(spec)
+                }
+                return toolSection(id: id, title: "Token Lab", assetName: nil, toolName: "Token Lab", specs: specs, updatedAtISO: tokenlab.cachedAt, isStale: tokenlab.stale ?? false)
+            }
         default:
             break
         }

@@ -358,6 +358,7 @@ export function LimitsPage() {
                 workbuddy={usageLimits?.workbuddy}
                 workbuddyAi={usageLimits?.workbuddyAi}
                 deepseek={usageLimits?.deepseek}
+                tokenlab={usageLimits?.tokenlab}
                 muse={usageLimits?.muse}
                 customCredits={usageLimits?.customCredits}
                 order={prefs.order}

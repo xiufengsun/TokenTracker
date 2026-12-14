@@ -667,6 +667,43 @@ describe("UsageLimitsPanel", () => {
     expect(document.querySelector("[data-deepseek-balance] .rounded-full")).toBeNull();
   });
 
+  it("renders the Token Lab budget window with dollar credit detail", () => {
+    render(
+      <UsageLimitsPanel
+        tokenlab={{
+          configured: true,
+          error: null,
+          primary_window: {
+            used_percent: 0.19,
+            reset_at: "2027-01-11T09:31:31.000Z",
+            used_credits: 0.009507,
+            limit_credits: 5,
+            remaining_credits: 4.990493,
+            unit: "usd",
+          },
+        }}
+        order={["tokenlab"]}
+      />,
+    );
+
+    expect(screen.getByText("Token Lab")).toBeInTheDocument();
+    expect(screen.getByText("Budget")).toBeInTheDocument();
+    // 0.19% is under one percent: the bar keeps the shared "<1" marker instead
+    // of rounding down to a misleading 0%.
+    expect(screen.getByText("<1%")).toBeInTheDocument();
+    // Dollar amounts render through the shared credit-detail line.
+    expect(screen.getByText(/0\.01 \/ 5 credits used · 4\.99 left/)).toBeInTheDocument();
+  });
+
+  it("shows the Token Lab setup hint with the console link when not connected", () => {
+    render(<UsageLimitsPanel tokenlab={{ configured: false }} order={["tokenlab"]} />);
+
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByText("Connect Token Lab")).toBeInTheDocument();
+    expect(screen.getByText("Open notebooks.amd.com/tokenlab")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Paste API key")).toBeInTheDocument();
+  });
+
   it("shows the DeepSeek unavailable notice while keeping balances visible", () => {
     render(
       <UsageLimitsPanel

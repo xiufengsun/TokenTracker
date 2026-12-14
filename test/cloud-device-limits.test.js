@@ -60,8 +60,13 @@ test("missing, stale, inferred, expired or failed reads never masquerade as an i
   assert.equal(cloudLimitsSnapshot(sample(start - 610_000), start), null);
   assert.equal(cloudLimitsSnapshot(sample(start + 1), start), null);
   const providers = Object.fromEntries(USAGE_LIMITS_PROVIDER_IDS.map(id => [id, row]));
+  // deepseek/muse carry balance/subscription shapes and customCredits is a
+  // gateway reading, so none of them map onto the cloud window list. tokenlab
+  // is local-only for the same reason the cloud boundary requires an explicit
+  // review of new providers (cloud-device-limits.js PROVIDERS): its dollar
+  // budget ships once the edge function accepts the id.
   assert.deepEqual(cloudLimitsSnapshot({ ...data, ...providers }, start).body.windows.map(w => w.provider),
-    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "muse", "customCredits"].includes(id)));
+    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "muse", "tokenlab", "customCredits"].includes(id)));
 });
 
 test("capture time is the oldest included observation, never the age of a fresh poll over cached windows", () => {

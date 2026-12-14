@@ -22,6 +22,7 @@ struct UsageLimitsResponse: Codable, Equatable {
     let workbuddy: WorkbuddyLimits?
     let workbuddyAi: WorkbuddyLimits?
     let deepseek: DeepseekLimits?
+    let tokenlab: TokenlabLimits?
     let muse: MuseLimits?
     var customCredits: ThreeWindowLimits?
 
@@ -30,7 +31,7 @@ struct UsageLimitsResponse: Codable, Equatable {
         case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
-        case deepseek, muse, customCredits
+        case deepseek, tokenlab, muse, customCredits
     }
 }
 
@@ -850,6 +851,24 @@ struct MuseLimits: Codable, Equatable {
         case secondaryWindow = "secondary_window"
         case cachedAt = "cached_at"
         case authActionRequired = "auth_action_required"
+    }
+}
+
+/// Token Lab (api.tokenlab.amd.com, AMD) is pay-as-you-go: the dollar
+/// allowance and its reset instant are read from the rate-limit headers of a
+/// one-token probe, so the panel shows one budget window (no pace projection —
+/// the reset instant is server-chosen).
+struct TokenlabLimits: Codable, Equatable {
+    let configured: Bool
+    let error: String?
+    let primaryWindow: GenericLimitWindow?
+    let cachedAt: String?
+    let stale: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, error, stale
+        case primaryWindow = "primary_window"
+        case cachedAt = "cached_at"
     }
 }
 

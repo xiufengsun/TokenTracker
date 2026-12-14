@@ -44,6 +44,7 @@ const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits } = require("./workbuddy-limits");
 const { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
+const { fetchTokenlabLimits } = require("./tokenlab-limits");
 const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
@@ -1091,7 +1092,7 @@ const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
   "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
-  "workbuddy", "workbuddyAi", "deepseek", "muse", "customCredits",
+  "workbuddy", "workbuddyAi", "deepseek", "tokenlab", "muse", "customCredits",
 ]);
 
 // Normalize a caller-supplied hidden-provider list (array, Set, or
@@ -4736,7 +4737,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, tokenlab, muse, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4969,6 +4970,23 @@ async function fetchUsageLimitsUncached({
         persistCache: cacheGeneration === usageLimitsCacheGeneration,
       }),
       "DeepSeek",
+      providerTimeoutMs,
+    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    // Token Lab (api.tokenlab.amd.com, AMD): pay-as-you-go dollar allowance with
+    // no usage endpoint. The remaining budget only exists in the
+    // x-ratelimit-*-user-budget-usd headers of a 200 chat completion, so the
+    // fetcher spends one max_tokens=1 probe per refresh window, bounds repeat
+    // polls with an in-memory gate, and keeps a key-fingerprinted last-good
+    // cache for restarts and transient failures (tokenlab-limits.js).
+    hiddenSet.has("tokenlab") ? hiddenSentinel : withProviderTimeout(
+      fetchTokenlabLimits({
+        home,
+        trackerDir,
+        env,
+        fetchImpl: providerFetch,
+        persistCache: cacheGeneration === usageLimitsCacheGeneration,
+      }),
+      "Token Lab",
       providerTimeoutMs,
     ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     // Muse Code (Meta AI): rolling 5h + weekly subscription quota via the
@@ -5531,6 +5549,7 @@ async function fetchUsageLimitsUncached({
     // stamps cached_at/stale on both its live and last-good paths, so pass it
     // through verbatim like grok.
     deepseek,
+    tokenlab,
     muse: withPlanLabel(muse, muse?.plan_label, "Muse Code"),
     customCredits,
   };

@@ -164,6 +164,7 @@ describe("useLimitsDisplayPrefs", () => {
         "opencodeGo",
         "qoder",
         "qoderCn",
+        "tokenlab",
         "zcode",
       ].sort(),
     );

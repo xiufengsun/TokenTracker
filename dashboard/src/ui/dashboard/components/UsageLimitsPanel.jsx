@@ -26,12 +26,14 @@ const PROVIDER_KEY_ENV = {
   opencodeGo: "OPENCODE_GO_API_KEY",
   commandCode: "COMMAND_CODE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  tokenlab: "TOKENLAB_API_KEY",
 };
 
 const PROVIDER_KEY_STORE_ID = {
   opencodeGo: "opencode-go",
   commandCode: "command-code",
   deepseek: "deepseek",
+  tokenlab: "tokenlab",
 };
 
 function cliSetupPlatform() {
@@ -1038,7 +1040,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
-      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" ? (
+      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" || id === "tokenlab" ? (
         <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} />
       ) : null}
       {subscription ? <SubscriptionBar subscription={subscription} now={now} mode={mode} /> : null}
@@ -1136,6 +1138,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "tokenlab" ? <SetupHint title={copy("limits.tokenlab.setupHint.title")}><TokenlabSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
       </>,
       expanded,
@@ -1168,7 +1171,9 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
           ? renderProviderExtra(PROVIDER_LIMIT_SPECS.kiro.extra, data)
           : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "tokenlab" ? <SetupHint title={copy("limits.tokenlab.setupHint.title")}><TokenlabSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "deepseek" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
+        {id === "tokenlab" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
         {id === "opencodeGo" ? <SetupHint title={copy("limits.opencodeGo.setupHint.title")}><OpenCodeGoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "commandCode" ? <SetupHint title={copy("limits.commandCode.setupHint.title")}><CommandCodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "codingPlan" ? <SetupHint title={copy("limits.codingPlan.setupHint.title")}><ArkCodingPlanSetupHint /></SetupHint> : null}
@@ -1563,6 +1568,39 @@ function DeepseekSetupHint({ onSaved }) {
   );
 }
 
+// Token Lab (api.tokenlab.amd.com, AMD) is pay-as-you-go with no usage
+// endpoint: the remaining budget is only visible in the rate-limit headers of a
+// chat completion. The key is entered here and stored by the backend in a 0600
+// file, same flow as DeepSeek/OpenCode Go/CommandCode.
+function TokenlabSetupHint({ onSaved }) {
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.tokenlab.setupHint.subtitle")}
+      </div>
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.tokenlab.setupHint.step1")}</div>
+          <Control as="a"
+            href="https://notebooks.amd.com/tokenlab"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 inline-flex items-center gap-1 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 transition-colors"
+          >
+            {copy("limits.tokenlab.setupHint.cta")}
+            <ExternalArrow />
+          </Control>
+        </HintStep>
+        <HintStep n="2">
+          <div>{copy("limits.tokenlab.setupHint.step2")}</div>
+          <ProviderKeyInput provider="tokenlab" onSaved={onSaved} />
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
 // Devin quota is read through the Devin CLI's saved sign-in on this machine
 // — the backend reuses the session token the CLI wrote to its credentials
 // file, so all the row needs is the CLI installed and signed in once.
@@ -1734,8 +1772,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, tokenlab, muse, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, tokenlab, muse, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);

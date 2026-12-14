@@ -22,6 +22,7 @@ export const LIMIT_PROVIDER_IDS = [
   "workbuddy",
   "workbuddyAi",
   "deepseek",
+  "tokenlab",
   "muse",
   "customCredits",
 ];
@@ -61,6 +62,9 @@ export const LIMIT_PROVIDER_ICON_KEYS = {
   // DeepSeek (platform.deepseek.com) — the whale mark under /brand-logos/,
   // already present for the service-status card.
   deepseek: "DEEPSEEK",
+  // Token Lab (api.tokenlab.amd.com, AMD) has no standalone square brand mark,
+  // so it intentionally stays out of this map and renders the dashed
+  // placeholder rather than an invented logo.
   // Muse Code (Meta AI) — official gradient Meta infinity mark under /brand-logos/.
   muse: "MUSE",
 };
@@ -115,6 +119,8 @@ export function limitProviderName(id) {
       return copy("limits.provider.deepseek");
     case "muse":
       return copy("limits.provider.muse");
+    case "tokenlab":
+      return copy("limits.provider.tokenlab");
     default:
       return String(id || "");
   }
