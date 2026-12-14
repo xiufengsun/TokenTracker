@@ -162,7 +162,7 @@ export function TrendMonitorZoomModal({
     ...zoomConfig,
     // A different date chosen inside the zoom is an independent view. Do
     // not mask it with the parent chart's old half-hour boundaries.
-    timeWindow: requestRange.from >= from && requestRange.to <= to ? zoomConfig?.timeWindow : undefined,
+    timeWindow: from <= requestRange.from && to >= requestRange.to ? zoomConfig?.timeWindow : undefined,
     period: zoomPeriod,
     from: requestRange.from,
     to: requestRange.to,

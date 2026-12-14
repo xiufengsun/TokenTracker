@@ -16,11 +16,12 @@ const click = key => fireEvent.click(screen.getByRole("button", { name: copy(key
 
 it("uses the old apply contract unless half-hour filtering is explicitly selected", () => {
   const onApply = vi.fn();
-  const { rerender } = render(<DateRangePopover {...range} onApply={onApply} numberOfMonths={1} />);
+  const picker = (allowTimes) => <DateRangePopover {...range} allowTimes={allowTimes} onApply={onApply} numberOfMonths={1} />;
+  const { rerender } = render(picker(false));
   expect(screen.queryByLabelText(copy("usage.time.start"))).toBeNull();
   click("shared.action.apply");
   expect(onApply).toHaveBeenCalledWith(range.from, range.to);
-  rerender(<DateRangePopover {...range} allowTimes onApply={onApply} numberOfMonths={1} />);
+  rerender(picker(true));
   const set = (key, value) => fireEvent.change(screen.getByLabelText(copy(key)), { target: { value } });
   set("usage.time.start", "09:00");
   set("usage.time.end", "09:00");
