@@ -97,6 +97,23 @@ enum Strings {
                  "\(used) / \(total) クレジット使用 · 残り \(remaining)",
                  "\(used) / \(total) 크레딧 사용 · \(remaining) 남음", "\(used) / \(total) crédits utilisés · \(remaining) restants")
     }
+
+    /// Credit detail for dollar-denominated budgets (Token Lab, `unit: "usd"`).
+    /// Shares the number formatting of `limitCreditsDetail` so both read alike.
+    static func limitUsdDetail(used: Double, total: Double, remaining: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: loc)
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 2
+        func amount(_ value: Double) -> String { formatter.string(from: NSNumber(value: value)) ?? String(value) }
+        let used = amount(used), total = amount(total), remaining = amount(remaining)
+        return t("\(used) / \(total) USD used · \(remaining) left",
+                 "已用 \(used) / \(total) 美元 · 剩余 \(remaining)",
+                 "已用 \(used) / \(total) 美元 · 剩餘 \(remaining)",
+                 "\(used) / \(total) USD 使用 · 残り \(remaining)",
+                 "\(used) / \(total) USD 사용 · \(remaining) 남음", "\(used) / \(total) USD utilisés · \(remaining) restants")
+    }
     static var kimiWeeklyLabel: String { t("Weekly", "周", "周", "週間", "주간", "Hebdomadaire") }
     static var kimiFiveHourLabel: String { t("5h", "5h", "5h", "5h", "5h", "5h") }
     static var kimiTotalLabel: String { t("Total", "总量", "總量", "合計", "총량", "Total") }

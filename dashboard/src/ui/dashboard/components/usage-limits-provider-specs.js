@@ -326,6 +326,19 @@ export const PROVIDER_LIMIT_SPECS = {
       return [];
     },
   },
+  // Token Lab (api.tokenlab.amd.com, AMD) is pay-as-you-go against a dollar
+  // allowance. It publishes no usage endpoint: the budget only appears in the
+  // x-ratelimit-*-user-budget-usd headers of a successful chat completion, so
+  // the backend spends one max_tokens=1 probe and reports a single budget
+  // window with credit detail. No limit_window_seconds is supplied because the
+  // reset instant is server-chosen, so no pace projection is invented.
+  tokenlab: {
+    windows(data) {
+      return [
+        { key: "budget", labelKey: "limits.label.tokenlab_budget", window: data.primary_window, creditPrecision: 2, showCreditDetail: true },
+      ];
+    },
+  },
   // Muse Code subscription quota (muse usage --json): rolling 5-hour window
   // plus weekly window, with server-supplied reset instants and fixed window
   // lengths (18000 / 604800) for pace projection.

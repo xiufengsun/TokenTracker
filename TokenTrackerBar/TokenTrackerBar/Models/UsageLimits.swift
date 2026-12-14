@@ -22,6 +22,7 @@ struct UsageLimitsResponse: Codable, Equatable {
     let workbuddy: WorkbuddyLimits?
     let workbuddyAi: WorkbuddyLimits?
     let deepseek: DeepseekLimits?
+    let tokenlab: TokenlabLimits?
     let muse: MuseLimits?
     var customCredits: ThreeWindowLimits?
 
@@ -30,7 +31,7 @@ struct UsageLimitsResponse: Codable, Equatable {
         case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
-        case deepseek, muse, customCredits
+        case deepseek, tokenlab, muse, customCredits
     }
 }
 
@@ -122,6 +123,8 @@ extension UsageLimitsResponse {
             return guarded(devin?.configured, devin?.error, devin?.primaryWindow?.usedPercent)
         case .devinWeekly:
             return guarded(devin?.configured, devin?.error, devin?.secondaryWindow?.usedPercent)
+        case .tokenlabBudget:
+            return guarded(tokenlab?.configured, tokenlab?.error, tokenlab?.primaryWindow?.usedPercent)
         }
     }
 }
@@ -387,8 +390,11 @@ struct GenericLimitWindow: Codable, Equatable {
     let usedCredits: Double?
     let remainingCredits: Double?
     let derivedLimit: Bool?
+    /// Pay-as-you-go dollar budgets (Token Lab) carry `unit: "usd"` so the
+    /// credit detail reads as currency instead of the generic "credits" copy.
+    let unit: String?
 
-    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil) {
+    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil, unit: String? = nil) {
         self.usedPercent = usedPercent
         self.resetAt = resetAt
         self.limitWindowSeconds = limitWindowSeconds
@@ -396,6 +402,7 @@ struct GenericLimitWindow: Codable, Equatable {
         self.usedCredits = usedCredits
         self.remainingCredits = remainingCredits
         self.derivedLimit = derivedLimit
+        self.unit = unit
     }
 
     var creditsDetail: String? {
@@ -403,6 +410,16 @@ struct GenericLimitWindow: Codable, Equatable {
               total.isFinite, used.isFinite, remaining.isFinite, total > 0, used >= 0, remaining >= 0 else { return nil }
         let detail = Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
         return derivedLimit == true ? "\(detail) · \(Strings.dailyCreditBudgetExplanation)" : detail
+    }
+
+    /// Same shape as `creditsDetail`, denominated in US dollars for
+    /// pay-as-you-go budget windows (`unit == "usd"`, Token Lab).
+    var budgetDetail: String? {
+        guard let total = limitCredits, let used = usedCredits, let remaining = remainingCredits,
+              total.isFinite, used.isFinite, remaining.isFinite, total > 0, used >= 0, remaining >= 0 else { return nil }
+        return unit == "usd"
+            ? Strings.limitUsdDetail(used: used, total: total, remaining: remaining)
+            : Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -413,6 +430,7 @@ struct GenericLimitWindow: Codable, Equatable {
         case usedCredits = "used_credits"
         case remainingCredits = "remaining_credits"
         case derivedLimit = "derived_limit"
+        case unit
     }
 }
 
@@ -853,6 +871,24 @@ struct MuseLimits: Codable, Equatable {
     }
 }
 
+/// Token Lab (api.tokenlab.amd.com, AMD) is pay-as-you-go: the dollar
+/// allowance and its reset instant are read from the rate-limit headers of a
+/// one-token probe, so the panel shows one budget window (no pace projection —
+/// the reset instant is server-chosen).
+struct TokenlabLimits: Codable, Equatable {
+    let configured: Bool
+    let error: String?
+    let primaryWindow: GenericLimitWindow?
+    let cachedAt: String?
+    let stale: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, error, stale
+        case primaryWindow = "primary_window"
+        case cachedAt = "cached_at"
+    }
+}
+
 struct AntigravityLimits: Codable, Equatable {
     let configured: Bool
     let error: String?
@@ -1066,6 +1102,7 @@ extension UsageLimitsResponse {
             workbuddy: workbuddy,
             workbuddyAi: workbuddyAi,
             deepseek: deepseek,
+            tokenlab: tokenlab,
             muse: muse,
             customCredits: customCredits
         )
