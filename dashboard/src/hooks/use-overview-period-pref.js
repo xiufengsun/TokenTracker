@@ -3,7 +3,6 @@ import {
   OVERVIEW_PERIOD_CHANGED_EVENT,
   OVERVIEW_PERIOD_STORAGE_KEY,
   isOverviewPeriod,
-  normalizeOverviewPeriod,
   persistOverviewPeriod,
   readOverviewPeriod,
 } from "../lib/overview-period-pref.js";
@@ -16,7 +15,7 @@ export function useOverviewPeriodPref() {
 
     const handleStorage = (event) => {
       if (event.key !== null && event.key !== OVERVIEW_PERIOD_STORAGE_KEY) return;
-      setPeriod(normalizeOverviewPeriod(event.newValue));
+      setPeriod(readOverviewPeriod());
     };
 
     const handleChange = (event) => {

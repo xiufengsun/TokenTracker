@@ -61,6 +61,7 @@ describe("useOverviewPeriodPref", () => {
     expect(result.current.period).toBe("month");
 
     act(() => {
+      window.localStorage.setItem(OVERVIEW_PERIOD_STORAGE_KEY, "total");
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: OVERVIEW_PERIOD_STORAGE_KEY,
@@ -71,6 +72,7 @@ describe("useOverviewPeriodPref", () => {
     expect(result.current.period).toBe("total");
 
     act(() => {
+      window.localStorage.setItem(OVERVIEW_PERIOD_STORAGE_KEY, "week");
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: "tt.theme",
@@ -81,6 +83,7 @@ describe("useOverviewPeriodPref", () => {
     expect(result.current.period).toBe("total");
 
     act(() => {
+      window.localStorage.removeItem(OVERVIEW_PERIOD_STORAGE_KEY);
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: OVERVIEW_PERIOD_STORAGE_KEY,
@@ -91,6 +94,7 @@ describe("useOverviewPeriodPref", () => {
     expect(result.current.period).toBe("month");
 
     act(() => {
+      window.localStorage.setItem(OVERVIEW_PERIOD_STORAGE_KEY, "day");
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: OVERVIEW_PERIOD_STORAGE_KEY,
@@ -101,9 +105,31 @@ describe("useOverviewPeriodPref", () => {
     expect(result.current.period).toBe("day");
 
     act(() => {
+      window.localStorage.clear();
       window.dispatchEvent(new StorageEvent("storage", { key: null, newValue: null }));
     });
     expect(result.current.period).toBe("month");
+  });
+
+  it("reads live localStorage on stale storage events and non-localStorage clears", () => {
+    const { result } = renderHook(() => useOverviewPeriodPref());
+    expect(result.current.period).toBe("month");
+
+    act(() => {
+      window.localStorage.setItem(OVERVIEW_PERIOD_STORAGE_KEY, "day");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: OVERVIEW_PERIOD_STORAGE_KEY,
+          newValue: "week",
+        }),
+      );
+    });
+    expect(result.current.period).toBe("day");
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: null, newValue: null }));
+    });
+    expect(result.current.period).toBe("day");
   });
 
   it("syncs two hook instances in the same window even when storage writes fail", () => {

@@ -107,6 +107,7 @@ describe("AppearanceSection opening range", () => {
     expect(month).toHaveAttribute("aria-pressed", "true");
 
     act(() => {
+      window.localStorage.setItem(OVERVIEW_PERIOD_STORAGE_KEY, "week");
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: OVERVIEW_PERIOD_STORAGE_KEY,
@@ -119,6 +120,7 @@ describe("AppearanceSection opening range", () => {
     expect(month).toHaveAttribute("aria-pressed", "false");
 
     act(() => {
+      window.localStorage.removeItem(OVERVIEW_PERIOD_STORAGE_KEY);
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: OVERVIEW_PERIOD_STORAGE_KEY,
