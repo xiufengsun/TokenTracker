@@ -1102,6 +1102,7 @@ extension UsageLimitsResponse {
             workbuddy: workbuddy,
             workbuddyAi: workbuddyAi,
             deepseek: deepseek,
+            tokenlab: tokenlab,
             muse: muse,
             customCredits: customCredits
         )
