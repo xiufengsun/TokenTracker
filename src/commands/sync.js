@@ -2645,7 +2645,14 @@ async function cmdSync(argv, context = {}) {
           if (billing.status === "rejected") {
             // Once billing items own Grok Bot nothing else reports it, so a
             // failure is said in the desktop apps' automatic refresh too.
-            warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
+            // An account Cursor does not offer billing items to is not a
+            // failure while the export and the RPC still report Grok Bot; once
+            // billing items have taken over, say it like any other failure.
+            const billingUnavailable = billing.reason?.code === "CURSOR_BILLING_UNAVAILABLE" &&
+              !Number.isFinite(billingFrom);
+            if (!billingUnavailable) {
+              warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
+            }
           }
           const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
             ? { records: billing.value, sinceMs: billingSinceMs, untilMs }

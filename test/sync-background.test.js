@@ -2130,3 +2130,76 @@ test("the plain background refresh still leaves Cursor alone, so it has nothing 
     assert.doesNotMatch(written.join(""), /Cursor sync/);
   });
 });
+
+test("Cursor billing items not offered to an individual account do not warn before the hand-over (#1279)", async () => {
+  const unavailable = () => {
+    const err = new Error("Cursor billing items are not available for this account (missing_team_id)");
+    err.code = "CURSOR_BILLING_UNAVAILABLE";
+    return Promise.reject(err);
+  };
+  const csvText = `Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+"2026-06-30T10:15:00.000Z","Included","grok-bot-automation","No","120","100","30","40","190","0.01"`;
+  const run = async (prepare, billingImpl) => {
+    const out = [];
+    await withTempSyncEnv(async (home) => {
+      if (prepare) await prepare(home);
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: async () => csvText,
+          fetchGrokBotUsage: async () => [],
+          fetchGrokBotBillingItems: billingImpl,
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      const perRun = [];
+      try {
+        for (const flags of [[], ["--auto"]]) {
+          written.length = 0;
+          await cmdSync(flags, context);
+          perRun.push(written.join(""));
+        }
+      } finally {
+        process.stderr.write = realWrite;
+      }
+      out.push({ runs: perRun, stderr: perRun.join(""), queue: await readQueue(home), cursors: await readCursors(home) });
+    });
+    return out[0];
+  };
+
+  const quiet = await run(null, unavailable);
+  for (const run of quiet.runs) assert.doesNotMatch(run, /Cursor Grok Bot sync/);
+  assert.equal(quiet.runs.length, 2);
+  assert.match(quiet.queue, /"model":"grok-bot-automation"/, "the export still reports Grok Bot");
+  assert.equal(quiet.cursors.cursorApi.grokBotBillingFrom, undefined, "no hand-over happened");
+  assert.equal(quiet.cursors.cursorApi.grokBotBillingSyncedThrough, undefined);
+
+  // Once billing items own Grok Bot, the same answer is a failure worth saying.
+  const owned = await run(async (home) => {
+    await cmdSync([], {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotUsage: async () => [],
+        fetchGrokBotBillingItems: async () => [{
+          date: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(), model: "grok-bot-automation",
+          inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5, tokenUsage: { totalCents: 0 },
+        }],
+      },
+    });
+    const cursors = await readCursors(home);
+    assert.ok(cursors.cursorApi.grokBotBillingFrom, "fixture handed Grok Bot over");
+  }, unavailable);
+  // Both the manual sync and the desktop apps' --auto refresh say it.
+  for (const run of owned.runs) assert.match(run, /Cursor Grok Bot sync: Cursor billing items are not available/);
+
+  // Other billing failures are still reported.
+  const broken = await run(null, () => Promise.reject(new Error("Invalid Cursor billing items response")));
+  for (const run of broken.runs) assert.match(run, /Cursor Grok Bot sync: Invalid Cursor billing items response/);
+});

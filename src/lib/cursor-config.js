@@ -428,6 +428,8 @@ async function fetchCursorGrokBotBillingItems({
   if (!cookie) throw new Error("Cursor billing items need a Cursor web session");
   if (!Number.isFinite(sinceMs) || !Number.isFinite(untilMs) || sinceMs >= untilMs) return [];
 
+  // Counts pages already accepted in this fetch, across windows.
+  let pagesRead = 0;
   async function requestPage(startMs, endMs, pageCursor) {
     const url = new URL(CURSOR_BILLING_ITEMS_URL);
     url.searchParams.set("scope", "user");
@@ -490,10 +492,26 @@ async function fetchCursorGrokBotBillingItems({
         throw new Error("Invalid Cursor billing items response");
       }
       const pagination = body?.pagination;
+      // An individual account without a team gets HTTP 200 and
+      // `{"availability":"missing_team_id"}` instead of a page (#1279). That is
+      // "billing items are not offered to this account", not a broken answer:
+      // report it as unavailable so sync can leave Grok Bot to the older
+      // sources without calling the response invalid. Only that observed
+      // answer, and only as the very first response of the fetch, qualifies:
+      // any other availability value, or one that interrupts a range whose
+      // earlier pages were read, stays an invalid response.
+      if (body && typeof body === "object" && !Array.isArray(body) &&
+          body.availability === "missing_team_id" && pagesRead === 0 &&
+          body.data === undefined && pagination === undefined) {
+        const error = new Error(`Cursor billing items are not available for this account (${body.availability})`);
+        error.code = "CURSOR_BILLING_UNAVAILABLE";
+        throw error;
+      }
       if (!body || !Array.isArray(body.data) || !pagination || typeof pagination.hasMore !== "boolean" ||
           (pagination.hasMore && (typeof pagination.nextCursor !== "string" || !pagination.nextCursor))) {
         throw new Error("Invalid Cursor billing items response");
       }
+      pagesRead += 1;
       return body;
     }
   }
