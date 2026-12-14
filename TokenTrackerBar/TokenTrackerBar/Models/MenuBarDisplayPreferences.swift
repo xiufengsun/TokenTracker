@@ -43,6 +43,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
     case qoderUltimate
     case devinDaily
     case devinWeekly
+    case tokenlabBudget
 
     var menuLabel: String {
         switch self {
@@ -90,6 +91,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .qoderUltimate: return "Qd Ult"
         case .devinDaily: return "Dv Day"
         case .devinWeekly: return "Dv Wk"
+        case .tokenlabBudget: return "TL $"
         }
     }
 
@@ -137,6 +139,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .qoderUltimate: return "Qoder Ultimate Free Calls"
         case .devinDaily: return "Devin Daily Limit"
         case .devinWeekly: return "Devin Weekly Limit"
+        case .tokenlabBudget: return "Token Lab Budget Limit"
         }
     }
 
@@ -158,7 +161,8 @@ enum MenuBarDisplayMetric: String, CaseIterable {
              .opencodeGo5h, .opencodeGoWeekly, .opencodeGoMonthly,
              .commandCode5h, .commandCodeWeekly,
              .qoderQuota, .qoderUltimate,
-             .devinDaily, .devinWeekly:
+             .devinDaily, .devinWeekly,
+             .tokenlabBudget:
             return "limits"
         }
     }
@@ -184,6 +188,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .commandCode5h, .commandCodeWeekly: return "commandCode"
         case .qoderQuota, .qoderUltimate: return "qoder"
         case .devinDaily, .devinWeekly: return "devin"
+        case .tokenlabBudget: return "tokenlab"
         }
     }
 }
@@ -216,6 +221,7 @@ private extension UsageLimitsResponse {
         case "commandCode": return (commandCode?.configured == true) && (commandCode?.error == nil)
         case "qoder": return (qoder?.configured == true) && (qoder?.error == nil)
         case "devin": return (devin?.configured == true) && (devin?.error == nil)
+        case "tokenlab": return (tokenlab?.configured == true) && (tokenlab?.error == nil)
         default: return false
         }
     }
@@ -261,6 +267,7 @@ private extension UsageLimitsResponse {
         case .qoderUltimate: return qoder?.secondaryWindow != nil
         case .devinDaily: return devin?.primaryWindow != nil
         case .devinWeekly: return devin?.secondaryWindow != nil
+        case .tokenlabBudget: return tokenlab?.primaryWindow != nil
         }
     }
 }

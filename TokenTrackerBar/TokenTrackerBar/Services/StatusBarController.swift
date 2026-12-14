@@ -600,6 +600,8 @@ final class StatusBarController: NSObject {
                 return genericLimitValue(id: id, metric: metric, configured: viewModel.usageLimits?.devin?.configured, error: viewModel.usageLimits?.devin?.error, window: viewModel.usageLimits?.devin?.primaryWindow)
             case .devinWeekly:
                 return genericLimitValue(id: id, metric: metric, configured: viewModel.usageLimits?.devin?.configured, error: viewModel.usageLimits?.devin?.error, window: viewModel.usageLimits?.devin?.secondaryWindow)
+            case .tokenlabBudget:
+                return genericLimitValue(id: id, metric: metric, configured: viewModel.usageLimits?.tokenlab?.configured, error: viewModel.usageLimits?.tokenlab?.error, window: viewModel.usageLimits?.tokenlab?.primaryWindow)
             }
         }
     }

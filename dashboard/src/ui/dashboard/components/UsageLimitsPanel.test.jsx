@@ -692,7 +692,7 @@ describe("UsageLimitsPanel", () => {
     // of rounding down to a misleading 0%.
     expect(screen.getByText("<1%")).toBeInTheDocument();
     // Dollar amounts render through the shared credit-detail line.
-    expect(screen.getByText(/0\.01 \/ 5 credits used · 4\.99 left/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.01 \/ 5 USD used · 4\.99 left/)).toBeInTheDocument();
   });
 
   it("shows the Token Lab setup hint with the console link when not connected", () => {

@@ -267,7 +267,7 @@ struct UsageLimitsView: View {
                 var specs: [LimitWindowSpec] = []
                 if let window = tokenlab.primaryWindow {
                     var spec = makeSpec("Budget", window.usedPercent, windowSeconds: window.limitWindowSeconds, iso: window.resetAt)
-                    spec.creditsDetail = window.creditsDetail
+                    spec.creditsDetail = window.budgetDetail
                     specs.append(spec)
                 }
                 return toolSection(id: id, title: "Token Lab", assetName: nil, toolName: "Token Lab", specs: specs, updatedAtISO: tokenlab.cachedAt, isStale: tokenlab.stale ?? false)

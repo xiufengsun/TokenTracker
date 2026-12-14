@@ -125,7 +125,9 @@ function buildQuotaDetail(window, maximumFractionDigits) {
   if (!used || !limit || !remaining) return null;
   const key = window.unit === "calls"
     ? "limits.qoder_calls.detail"
-    : "limits.codex_credits.detail";
+    : window.unit === "usd"
+      ? "limits.tokenlab.budget_detail"
+      : "limits.codex_credits.detail";
   return copy(key, { used, limit, remaining });
 }
 

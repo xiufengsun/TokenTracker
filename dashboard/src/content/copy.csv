@@ -2385,3 +2385,4 @@ limits.tokenlab.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,tokenlab_hint_
 limits.tokenlab.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,tokenlab_hint_step1,"Create an API key in the Token Lab console.",,active
 limits.tokenlab.setupHint.cta,ui,LimitsPage,UsageLimitsPanel,tokenlab_hint_cta,"Open notebooks.amd.com/tokenlab",,active
 limits.tokenlab.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,tokenlab_hint_step2,"Paste the API key (it starts with tl-). TokenTracker stores it in a 0600 file and uses it only for the budget probe.",,active
+limits.tokenlab.budget_detail,ui,LimitsPage,UsageLimitsPanel,tokenlab_budget_detail,"{{used}} / {{limit}} USD used · {{remaining}} left",,active
