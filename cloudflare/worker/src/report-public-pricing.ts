@@ -26,6 +26,8 @@ for (const model of [
   "gpt-6.2-astra-healthcare",
   "gpt-6.3-astra-healthcare",
   "gpt-6.2-sol-healthcare",
+  "gpt-6.1-terra-healthcare",
+  "gpt-6-luna-healthcare",
   "grok-4.7-latest",
   "qwen4-max-preview",
   "gpt-6-luna",
