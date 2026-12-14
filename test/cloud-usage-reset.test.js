@@ -383,6 +383,36 @@ for (const forceV2 of [false, true]) {
       await previous.commit();
       await previous.writeDeferredCodexAuditSyncs(3);
     }
+    // A later local scan can terminate the process before it touches a
+    // single directory. The CSV and RPC must already be durable (#1241).
+    const calls = [];
+    const cursorSyncDeps = {
+      isInstalled: () => true,
+      extractAuth: () => ({ cookie: "test", accessToken: "test" }),
+      fetchUsageCsv: async () => [
+        "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost",
+        "2026-11-29T10:00:00Z,Included,composer,No,3,3,0,2,5,0.01",
+      ].join("\n"),
+      fetchGrokBotUsage: async ({ sinceMs, untilMs }) => { calls.push({ sinceMs, untilMs }); return []; },
+      fetchGrokBotBillingItems: async () => { throw Object.assign(new Error("no team"), { code: "CURSOR_BILLING_UNAVAILABLE" }); },
+    };
+    const interrupted = ["cursor"];
+    interrupted.includes = source => {
+      if (source === "codex") throw new Error("interrupted before local scan");
+      return source === "cursor";
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(cmdSync(args, { ...context, scanSources: interrupted, cursorSyncDeps }), /interrupted before local scan/);
+      const saved = await openCursorStore({ trackerDir, forceV2 });
+      assert.equal(calls.length, attempt + 1);
+      assert.equal(saved.cursors.cursorApi.grokBotSyncedThrough, calls[attempt].untilMs);
+      assert.equal(saved.cursors.cursorApi.grokBotBillingSyncedThrough, undefined);
+      assert.equal((fs.readFileSync(queue, "utf8").match(/"model":"composer"/g) || []).length, 1);
+    }
+    const hour = 3600000;
+    assert.ok(calls[0].untilMs - calls[0].sinceMs >= 28 * 24 * hour);
+    assert.ok(calls[1].sinceMs <= calls[0].untilMs - 2 * hour && calls[1].sinceMs > calls[0].untilMs - 3 * hour);
+
     const scanSources = ["opencode", "codex"];
     scanSources.includes = source => {
       if (source === "qoder") throw new Error("provider interrupted after OpenCode");

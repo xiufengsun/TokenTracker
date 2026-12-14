@@ -848,6 +848,141 @@ async function cmdSync(argv, context = {}) {
       if (autoSourceScope) return sources.includes(autoSourceScope);
       return true;
     };
+    let codexAuditPending = false;
+    // ── Cursor (API-based) ──
+    // One-time migration: earlier CLI versions mis-parsed the Cursor CSV after
+    // Cursor inserted new "Cloud Agent ID"/"Automation ID" columns, writing
+    // cursor records under model="unknown". Purge those local buckets, emit
+    // zero retractions so the cloud upserts overwrite them to zero, and reset
+    // the incremental cursor so the fixed parser re-fetches all affected rows.
+    if (isFullSourceScan) {
+      await migrateCursorUnknownBuckets({ cursors, queuePath });
+    }
+
+    let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    // A successful empty RPC or billing read still moves its checkpoint. The
+    // no-op commit gate below must not drop it.
+    let cursorApiCheckpointAdvanced = false;
+    const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
+    const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
+    const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
+    if (sourceAllowed("cursor") && cursorInstalled({ home, trackerDir })) {
+      const cursorAuth = cursorAuthExtractor({ home, trackerDir });
+      if (cursorAuth) {
+        try {
+          if (progress?.enabled) {
+            progress.start(`Fetching Cursor usage...`);
+          }
+          const untilMs = Date.now();
+          const hourMs = 60 * 60 * 1000;
+          // A first sync or a long interruption can predate the last week.
+          // Keep the RPC fallback within a single monthly window.
+          const oldest = untilMs - 30 * 24 * hourMs;
+          const priorFetch = cursors.cursorApi?.grokBotSyncedThrough || 0;
+          const sinceMs = Math.floor(Math.max(oldest, priorFetch - 2 * hourMs) / hourMs) * hourMs;
+          const grokBotFetcher = cursorSyncDeps.fetchGrokBotUsage || fetchCursorGrokBotUsage;
+          // Grok Bot tokens now come from Cursor's billing items (see
+          // fetchCursorGrokBotBillingItems). The first fetch reaches back a
+          // bounded CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS; later ones resume
+          // from the checkpoint with the same two-hour overlap as above. Once
+          // billing items own Grok Bot, the usage-event RPC has nothing left
+          // to add and is no longer called.
+          const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
+          const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
+          const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
+          const halfHourMs = 30 * 60 * 1000;
+          const billingSinceMs = Math.floor(Math.max(
+            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
+            billingChecked ? billingChecked - 2 * hourMs : 0,
+            Number.isFinite(billingFrom) ? billingFrom : 0,
+          ) / halfHourMs) * halfHourMs;
+          const [csv, bots, billing] = await Promise.allSettled([
+            cursorUsageFetcher({ cookie: cursorAuth.cookie }),
+            cursorAuth.accessToken && !Number.isFinite(billingFrom)
+              ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
+              : null,
+            billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
+          ]);
+          if (billing.status === "rejected") {
+            // Once billing items own Grok Bot nothing else reports it, so a
+            // failure is said in the desktop apps' automatic refresh too.
+            // An account Cursor does not offer billing items to is not a
+            // failure while the export and the RPC still report Grok Bot; once
+            // billing items have taken over, say it like any other failure.
+            const billingUnavailable = billing.reason?.code === "CURSOR_BILLING_UNAVAILABLE" &&
+              !Number.isFinite(billingFrom);
+            if (!billingUnavailable) {
+              warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
+            }
+          }
+          const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
+            ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
+            : null;
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way — in the desktop apps' automatic
+          // refresh too, since that is where #1128 was reported from and its
+          // server log keeps stderr. It used to be passed over in silence
+          // whenever the Bot RPC delivered rows, and Cursor then looked like it
+          // tracked nothing on the Tokens tab while its Bot usage did show.
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts, { force: true });
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
+          }
+          const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
+          if (records.length || grokBotRecords.length || grokBotBilling) {
+            if (progress?.enabled) {
+              progress.start(
+                `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
+              );
+            }
+            cursorResult = await parseCursorApiIncremental({
+              records,
+              grokBotRecords,
+              grokBotBilling,
+              cursors,
+              queuePath,
+              onProgress: (p) => {
+                if (!progress?.enabled) return;
+                const pct = p.total > 0 ? p.index / p.total : 1;
+                progress.update(
+                  `Parsing Cursor ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(
+                    p.total,
+                  )} records | buckets ${formatNumber(p.bucketsQueued)}`,
+                );
+              },
+              source: "cursor",
+            });
+          }
+          if (bots.status === "fulfilled" && bots.value) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.grokBotSyncedThrough = untilMs;
+            cursorApiCheckpointAdvanced = true;
+          }
+          if (grokBotBilling) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
+            cursorApiCheckpointAdvanced = true;
+          }
+        } catch (err) {
+          if (!opts.auto) {
+            process.stderr.write(`Cursor sync: ${err.message}\n`);
+          }
+        }
+      }
+    }
+
+    // Commit a rebuilt Cursor export before directory discovery can run out
+    // of memory. No Codex files have been opened or audited at this point.
+    if (reset && (cursorApiCheckpointAdvanced || cursorResult.bucketsQueued > 0)) {
+      await checkpointCursors();
+    }
+
     // Desktop refreshes are deliberately lightweight, but that also means a
     // migration wired only to full sync would never repair an existing native
     // install. Escalate exactly the first eligible background run: fresh
@@ -1204,7 +1339,7 @@ async function cmdSync(argv, context = {}) {
         warnProviderParseFailure("Codex", err, opts);
       }
     }
-    let codexAuditPending = codexColdSkipEnabled && codexParseSucceeded;
+    codexAuditPending = codexColdSkipEnabled && codexParseSucceeded;
     if (codexAuditPending) {
       recordCodexColdScanAudit(cursors, {
         fullAudit: codexColdAuditDue || codexFallbackRetryRan,
@@ -2590,131 +2725,6 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    // ── Cursor (API-based) ──
-    // One-time migration: earlier CLI versions mis-parsed the Cursor CSV after
-    // Cursor inserted new "Cloud Agent ID"/"Automation ID" columns, writing
-    // cursor records under model="unknown". Purge those local buckets, emit
-    // zero retractions so the cloud upserts overwrite them to zero, and reset
-    // the incremental cursor so the fixed parser re-fetches all affected rows.
-    if (isFullSourceScan) {
-      await migrateCursorUnknownBuckets({ cursors, queuePath });
-    }
-
-    let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-    // A billing read that found nothing still moves its checkpoint, which the
-    // no-op commit gate below must not drop.
-    let cursorBillingCheckpointAdvanced = false;
-    const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
-    const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
-    const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
-    if (sourceAllowed("cursor") && cursorInstalled({ home, trackerDir })) {
-      const cursorAuth = cursorAuthExtractor({ home, trackerDir });
-      if (cursorAuth) {
-        try {
-          if (progress?.enabled) {
-            progress.start(`Fetching Cursor usage...`);
-          }
-          const untilMs = Date.now();
-          const hourMs = 60 * 60 * 1000;
-          const oldest = untilMs - 7 * 24 * hourMs;
-          const priorFetch = cursors.cursorApi?.grokBotSyncedThrough || 0;
-          const sinceMs = Math.floor(Math.max(oldest, priorFetch - 2 * hourMs) / hourMs) * hourMs;
-          const grokBotFetcher = cursorSyncDeps.fetchGrokBotUsage || fetchCursorGrokBotUsage;
-          // Grok Bot tokens now come from Cursor's billing items (see
-          // fetchCursorGrokBotBillingItems). The first fetch reaches back a
-          // bounded CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS; later ones resume
-          // from the checkpoint with the same two-hour overlap as above. Once
-          // billing items own Grok Bot, the usage-event RPC has nothing left
-          // to add and is no longer called.
-          const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
-          const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
-          const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
-          const halfHourMs = 30 * 60 * 1000;
-          const billingSinceMs = Math.floor(Math.max(
-            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
-            billingChecked ? billingChecked - 2 * hourMs : 0,
-            Number.isFinite(billingFrom) ? billingFrom : 0,
-          ) / halfHourMs) * halfHourMs;
-          const [csv, bots, billing] = await Promise.allSettled([
-            cursorUsageFetcher({ cookie: cursorAuth.cookie }),
-            cursorAuth.accessToken && !Number.isFinite(billingFrom)
-              ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
-              : null,
-            billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
-          ]);
-          if (billing.status === "rejected") {
-            // Once billing items own Grok Bot nothing else reports it, so a
-            // failure is said in the desktop apps' automatic refresh too.
-            // An account Cursor does not offer billing items to is not a
-            // failure while the export and the RPC still report Grok Bot; once
-            // billing items have taken over, say it like any other failure.
-            const billingUnavailable = billing.reason?.code === "CURSOR_BILLING_UNAVAILABLE" &&
-              !Number.isFinite(billingFrom);
-            if (!billingUnavailable) {
-              warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
-            }
-          }
-          const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
-            ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
-            : null;
-          // An export that could not be fetched, or that has rows this parser
-          // cannot read, is said so either way — in the desktop apps' automatic
-          // refresh too, since that is where #1128 was reported from and its
-          // server log keeps stderr. It used to be passed over in silence
-          // whenever the Bot RPC delivered rows, and Cursor then looked like it
-          // tracked nothing on the Tokens tab while its Bot usage did show.
-          let records = [];
-          if (csv.status === "fulfilled") {
-            try {
-              records = parseCursorCsv(csv.value);
-            } catch (err) {
-              warnProviderParseFailure("Cursor", err, opts, { force: true });
-            }
-          } else {
-            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
-          }
-          const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
-          if (records.length || grokBotRecords.length || grokBotBilling) {
-            if (progress?.enabled) {
-              progress.start(
-                `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
-              );
-            }
-            cursorResult = await parseCursorApiIncremental({
-              records,
-              grokBotRecords,
-              grokBotBilling,
-              cursors,
-              queuePath,
-              onProgress: (p) => {
-                if (!progress?.enabled) return;
-                const pct = p.total > 0 ? p.index / p.total : 1;
-                progress.update(
-                  `Parsing Cursor ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(
-                    p.total,
-                  )} records | buckets ${formatNumber(p.bucketsQueued)}`,
-                );
-              },
-              source: "cursor",
-            });
-          }
-          if (bots.status === "fulfilled" && bots.value) {
-            if (!cursors.cursorApi) cursors.cursorApi = {};
-            cursors.cursorApi.grokBotSyncedThrough = untilMs;
-          }
-          if (grokBotBilling) {
-            if (!cursors.cursorApi) cursors.cursorApi = {};
-            cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
-            cursorBillingCheckpointAdvanced = true;
-          }
-        } catch (err) {
-          if (!opts.auto) {
-            process.stderr.write(`Cursor sync: ${err.message}\n`);
-          }
-        }
-      }
-    }
-
     let traeResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("trae")) {
       try {
@@ -3994,7 +4004,7 @@ async function cmdSync(argv, context = {}) {
       !codexColdAuditDue &&
       !codexFallbackRetryRan &&
       !grokHookSignalConsumed &&
-      !cursorBillingCheckpointAdvanced &&
+      !cursorApiCheckpointAdvanced &&
       !cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction &&
       !opts.repairGrok;
 
