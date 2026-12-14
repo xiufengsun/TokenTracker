@@ -123,12 +123,11 @@ function buildQuotaDetail(window, maximumFractionDigits) {
   const limit = formatCreditAmount(window.limit_credits, formatOptions);
   const remaining = formatCreditAmount(window.remaining_credits, formatOptions);
   if (!used || !limit || !remaining) return null;
-  const key = window.unit === "calls"
-    ? "limits.qoder_calls.detail"
-    : window.unit === "usd"
-      ? "limits.tokenlab.budget_detail"
-      : "limits.codex_credits.detail";
-  return copy(key, { used, limit, remaining });
+  const values = { used, limit, remaining };
+  if (window.unit === "calls") return copy("limits.qoder_calls.detail", values);
+  // Pay-as-you-go dollar budgets (Token Lab) read as currency, not credits.
+  if (window.unit === "usd") return copy("limits.tokenlab.budget_detail", values);
+  return copy("limits.codex_credits.detail", values);
 }
 
 /** Pace + projection for one window spec, in the active display mode. */

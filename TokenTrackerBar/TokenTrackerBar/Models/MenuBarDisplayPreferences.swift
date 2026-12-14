@@ -378,7 +378,8 @@ enum MenuBarDisplayPreferences {
                  .opencodeGo5h, .opencodeGoWeekly, .opencodeGoMonthly,
                  .commandCode5h, .commandCodeWeekly,
                  .qoderQuota, .qoderUltimate,
-                 .devinDaily, .devinWeekly:
+                 .devinDaily, .devinWeekly,
+                 .tokenlabBudget:
                 break
             }
         }
