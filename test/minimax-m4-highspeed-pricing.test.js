@@ -131,6 +131,8 @@ test("free, gateway and batch/flex MiniMax-M4-Highspeed ids stay unpriced", () =
     "cline-free/MiniMax-M4-Highspeed",
     "cline-pass/MiniMax-M4-Highspeed",
     "batch/minimax-m4-highspeed",
+    "flex/minimax-m4-highspeed",
+    "minimax-m4-highspeed-flex",
   ]) {
     assert.deepEqual(rates(account.getModelPricing(name)), zero, `account ${name}`);
     assert.deepEqual(rates(pub.getModelPricing(name)), zero, `public ${name}`);
