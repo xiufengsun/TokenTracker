@@ -2156,19 +2156,24 @@ test("Cursor billing items not offered to an individual account do not warn befo
       const written = [];
       const realWrite = process.stderr.write;
       process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      const perRun = [];
       try {
-        await cmdSync([], context);
-        await cmdSync(["--auto"], context);
+        for (const flags of [[], ["--auto"]]) {
+          written.length = 0;
+          await cmdSync(flags, context);
+          perRun.push(written.join(""));
+        }
       } finally {
         process.stderr.write = realWrite;
       }
-      out.push({ stderr: written.join(""), queue: await readQueue(home), cursors: await readCursors(home) });
+      out.push({ runs: perRun, stderr: perRun.join(""), queue: await readQueue(home), cursors: await readCursors(home) });
     });
     return out[0];
   };
 
   const quiet = await run(null, unavailable);
-  assert.doesNotMatch(quiet.stderr, /Cursor Grok Bot sync/);
+  for (const run of quiet.runs) assert.doesNotMatch(run, /Cursor Grok Bot sync/);
+  assert.equal(quiet.runs.length, 2);
   assert.match(quiet.queue, /"model":"grok-bot-automation"/, "the export still reports Grok Bot");
   assert.equal(quiet.cursors.cursorApi.grokBotBillingFrom, undefined, "no hand-over happened");
   assert.equal(quiet.cursors.cursorApi.grokBotBillingSyncedThrough, undefined);
@@ -2191,9 +2196,10 @@ test("Cursor billing items not offered to an individual account do not warn befo
     const cursors = await readCursors(home);
     assert.ok(cursors.cursorApi.grokBotBillingFrom, "fixture handed Grok Bot over");
   }, unavailable);
-  assert.match(owned.stderr, /Cursor Grok Bot sync: Cursor billing items are not available/);
+  // Both the manual sync and the desktop apps' --auto refresh say it.
+  for (const run of owned.runs) assert.match(run, /Cursor Grok Bot sync: Cursor billing items are not available/);
 
   // Other billing failures are still reported.
   const broken = await run(null, () => Promise.reject(new Error("Invalid Cursor billing items response")));
-  assert.match(broken.stderr, /Cursor Grok Bot sync: Invalid Cursor billing items response/);
+  for (const run of broken.runs) assert.match(run, /Cursor Grok Bot sync: Invalid Cursor billing items response/);
 });
