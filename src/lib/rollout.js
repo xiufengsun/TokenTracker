@@ -19915,6 +19915,7 @@ async function parseDoubaoIncremental({
     // which source owns this conversation's input before billing the chunk.
     const convKey = doubaoTrajectoryConversationId(filePath);
     const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+    seedDoubaoLegacyEstimateFence(usageState, doubaoState);
     let outputOnly = convKey ? usageState.authority[convKey] === "exact" : false;
     if (convKey && turns > 0 && !usageState.authority[convKey]) {
       // The transcript bills every round ever recorded, while exact figures
@@ -20075,6 +20076,7 @@ function normalizeDoubaoUsageState(raw) {
       state.estimateInputThrough && typeof state.estimateInputThrough === "object"
         ? state.estimateInputThrough
         : {},
+    legacyFenceSeeded: state.legacyFenceSeeded === true,
   };
 }
 
@@ -20098,6 +20100,30 @@ function doubaoTrajectoryConversationIds(files) {
     if (convId) ids.add(convId);
   }
   return ids;
+}
+
+// One-time upgrade bridge: an install that synced with the transcript estimate
+// before this reader existed already billed input (and output) for every round
+// present in each transcript up to the old cursor's `lastSeenAt`. Seed the
+// per-conversation fence with that timestamp once, so the exact reader never
+// re-bills those rounds on top of the historical estimate rows. Fresh installs
+// mark the flag without seeding anything.
+function seedDoubaoLegacyEstimateFence(usageState, doubaoState) {
+  if (usageState.legacyFenceSeeded) return;
+  usageState.legacyFenceSeeded = true;
+  const files =
+    doubaoState && doubaoState.files && typeof doubaoState.files === "object"
+      ? doubaoState.files
+      : null;
+  if (!files) return;
+  for (const [filePath, fileState] of Object.entries(files)) {
+    const convKey = doubaoTrajectoryConversationId(filePath);
+    if (!convKey) continue;
+    const seen = Number(fileState && fileState.lastSeenAt) || 0;
+    if (seen > (usageState.estimateInputThrough[convKey] || 0)) {
+      usageState.estimateInputThrough[convKey] = seen;
+    }
+  }
 }
 
 function evictDoubaoUsageStateBounds(state) {
@@ -20136,6 +20162,9 @@ async function parseDoubaoUsageIncremental({
   await ensureDir(path.dirname(queuePath));
   const effectiveEnv = env || process.env;
   const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  // Installations that synced with the transcript estimate before this reader
+  // existed: fence off every round the old cursor already billed.
+  seedDoubaoLegacyEstimateFence(usageState, cursors && cursors.doubao);
   const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
   const nowMs = Date.now();
   const storeDirs = resolveDoubaoIdbStoreDirs(effectiveEnv);

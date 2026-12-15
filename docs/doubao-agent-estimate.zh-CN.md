@@ -57,6 +57,8 @@
 
 两种来源混在同一个桶里时标记 `usage_precision=mixed`。
 
+已经写入的行不会被改写。旧版（纯估算）已经计过费的行保持 `estimated`；升级后第一次运行时，旧游标 `cursors.doubao.files[].lastSeenAt` 会一次性写入 `estimateInputThrough`，把旧版已经计过费的轮次圈起来，精确读取器不会重复计费。只有旧版从未见过、IndexedDB 里还留着的轮次（比如轨迹已被删除的会话）才会以 `reported` 补计。
+
 ### 审计
 
 `scripts/doubao-usage-audit.cjs` 是只读工具：用同一个模块解码三个库，按会话分组打印每次调用的数字、轮次、时间和合计。不打开数据库写、不碰运行中的客户端。

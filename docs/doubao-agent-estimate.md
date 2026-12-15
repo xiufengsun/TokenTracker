@@ -104,6 +104,14 @@ only output source. To avoid double-billing input, each conversation gets an
 
 A bucket that mixes both sources is marked `usage_precision=mixed`.
 
+Rows already queued are never rewritten. Rows the estimate-only version billed
+stay `estimated`; on the first run after upgrading, the legacy
+`cursors.doubao.files[].lastSeenAt` timestamps seed `estimateInputThrough`
+once, so rounds the old version already billed are fenced off instead of being
+billed again by the exact reader. Only rounds the old version never saw (for
+example a conversation whose transcript was already deleted) are recovered as
+`reported`.
+
 ### Audit
 
 `scripts/doubao-usage-audit.cjs` is a read-only helper that decodes all three

@@ -771,6 +771,98 @@ test("backfilled transcripts stay estimated when they cover far more calls", asy
   }
 });
 
+test("legacy transcript-only cursors fence off rounds the old estimate already billed", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-legacy-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = {
+    TOKENTRACKER_DOUBAO_INDEXEDDB: root,
+    TOKENTRACKER_DOUBAO_HOME: workspace,
+    TOKENTRACKER_DOUBAO_SYSTEM_TOKENS: "1000",
+  };
+  try {
+    // Pre-upgrade install: the transcript estimate has billed two rounds of
+    // conv-legacy and stored its per-file cursor (no doubaoUsage state yet).
+    const trajPath = writeTrajectory(workspace, "conv-legacy", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    const legacyTime = new Date(FIXED_T + 60_000);
+    fs.utimesSync(trajPath, legacyTime, legacyTime);
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    const legacyRow = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(legacyRow.input_tokens, 1007 + 1020);
+    assert.equal(legacyRow.usage_precision, "estimated");
+    const legacySeenAt = cursors.doubao.files[trajPath].lastSeenAt;
+    delete cursors.doubaoUsage; // cursor as written by the estimate-only version
+    // A transcript the old estimate billed and the app later deleted.
+    const gonePath = path.join(workspace, ".sessions", "conv-gone", "agents", "agent-a", "system", "trajectory.jsonl");
+    cursors.doubao.files[gonePath] = { offset: 10, lastSeenAt: FIXED_T, accountedTurns: 1 };
+
+    // Exact events: one legacy round for conv-legacy, one legacy round plus a
+    // genuinely new round for conv-gone.
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({ conversationId: "conv-legacy", messageId: "m1", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) }),
+          usageStateValue({ conversationId: "conv-gone", messageId: "m1", createTimeMs: FIXED_T - 1000, usageJson: usageJson(100, 200, 30, 50) }),
+          usageStateValue({ conversationId: "conv-gone", messageId: "m2", createTimeMs: FIXED_T + 3_600_000, usageJson: usageJson(100, 200, 30, 50) }),
+        ]),
+      ),
+    ]);
+
+    // First sync under the exact reader: conv-gone's legacy round is fenced
+    // off, its new round bills; conv-legacy's round is held for the verdict.
+    const first = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(first.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-legacy"], legacySeenAt);
+    assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-gone"], FIXED_T);
+    assert.equal(cursors.doubaoUsage.pendingOrder.includes("conv-legacy"), true);
+    const billed = readRows(queuePath).filter((r) => r.source === "doubao");
+    const exactRows = billed.filter((r) => r.usage_precision === "reported");
+    assert.equal(exactRows.length, 1);
+    assert.equal(exactRows[0].input_tokens, 380);
+    assert.equal(exactRows[0].hour_start, "2026-12-01T11:00:00.000Z");
+
+    // conv-legacy gets a new turn: the estimate reader hands input ownership to
+    // the exact reader and bills output only for the new chunk.
+    appendTrajectory(trajPath, [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(cursors.doubaoUsage.authority["conv-legacy"], "exact");
+    assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-legacy"], legacySeenAt);
+
+    // The exact reader flushes the held legacy round: the fence suppresses it,
+    // and only a genuinely new call is billed.
+    writeIdbStore(root, "000002.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({ conversationId: "conv-legacy", messageId: "m3", createTimeMs: Date.now() + 5000, usageJson: usageJson(100, 200, 30, 50) }),
+        ]),
+      ),
+    ]);
+    const flushed = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(flushed.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.pendingOrder.length, 0);
+    const allRows = readRows(queuePath).filter((r) => r.source === "doubao");
+    // Exactly two exact-input bills: conv-gone's new round and conv-legacy's
+    // new round. The held legacy round was fenced off, not re-billed.
+    assert.equal(allRows.filter((r) => r.input_tokens === 380).length, 2);
+    // The historic estimate row is untouched.
+    assert.equal(allRows.filter((r) => r.input_tokens === 1007 + 1020).length, 1);
+    assert.equal(allRows.filter((r) => r.usage_precision === "estimated" && r.input_tokens > 0).length, 1);
+    // The bucket that also received the exact flush merges to "mixed".
+    assert.equal(allRows.filter((r) => r.usage_precision === "mixed").length, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a conversation billed exactly before its transcript appears stays exact", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-late-"));
   const workspace = path.join(root, "workspace");
