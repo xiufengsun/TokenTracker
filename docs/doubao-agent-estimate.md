@@ -1,11 +1,16 @@
-# Doubao desktop "work-task" agent: estimated usage
+# Doubao desktop "work-task" agent: exact input + estimated output
 
 ## TL;DR
 
-The Doubao desktop app does not write token usage to disk. The usage numbers the
-app shows are rendered in the client and used for quota accounting; none of them
-reach a file that can be read afterwards. TokenTracker therefore treats this
-source as an **estimate**, and it is **opt-in** (`TOKENTRACKER_DOUBAO_ESTIMATE=1`).
+The Doubao desktop app **does** write its input bill to disk: every agent-mode
+reply message carries `extra.ext.context_window_usage` — the client-reported,
+exact per-model-call input breakdown (system prompt, messages, skills, tools) —
+persisted in the app's Chromium IndexedDB LevelDB stores. TokenTracker reads
+those records (`src/lib/doubao-idb.js`) and bills them as **reported input**.
+No output-token ledger exists anywhere on disk, so output — and any conversation
+the IndexedDB no longer retains — is still **estimated** from the session
+transcripts below. The whole source is **opt-in**
+(`TOKENTRACKER_DOUBAO_ESTIMATE=1`).
 
 The source covers the desktop app's work-task / Agent mode (`agent_mode`). It
 does not cover the web chat, and it does not cover the Volcano Ark API.
@@ -14,9 +19,9 @@ does not cover the web chat, and it does not cover the Volcano Ark API.
 
 The client computes an exact bill for every request and streams it to the
 renderer as `context_window_usage` (system prompt, messages, skills, tools and
-`total_window_size`). It is not written for every round; the live work-task stream is only
-readable from the renderer's memory, but the launcher and COT stores keep
-copies in their IndexedDB LevelDB logs. The 2026-12-09 snapshot for the main agent was:
+`total_window_size`). Those figures are also persisted to disk (next section);
+this calibration came from a live snapshot. The 2026-12-09 snapshot for the
+main agent was:
 
 | Part | Tokens |
 | --- | ---: |
@@ -31,37 +36,82 @@ conversation it grew from 7k to 155k as tools ran, and a sub-agent had only
 14k. The transcript already contains that output, so the estimator only adds
 the fixed system prompt and skill catalog.
 
-## Persisted usage audit
+## Exact input usage on disk
 
-`scripts/doubao-usage-audit.cjs` read-only scans the write-ahead logs of three
-IndexedDB stores and prints the `context_window_usage` records the client
-already wrote:
+The usage records live in the app's Chromium **IndexedDB LevelDB** stores under
+`%LOCALAPPDATA%\Doubao\User Data\Default\IndexedDB`:
 
-- `chrome_doubao-general-agent-cot_0`: work-task COT records
-- `chrome_doubao-launcher_0`: launcher chat
-- `chrome_doubao-text-picker_0`: text picker
+- `chrome_doubao-general-agent-cot_0.indexeddb.leveldb` — work-task COT records
+- `chrome_doubao-launcher_0.indexeddb.leveldb` — launcher chat
+- `chrome_doubao-text-picker_0.indexeddb.leveldb` — text picker
 
-Samples read on 2026-12-09:
+Each store's write-ahead log (`*.log`) and SSTables (`*.ldb`) hold the renderer's
+persisted redux state (`;im-sdk:user:<uid>:default-chat-im-protocol-store`), where
+`state.mainTaskDataMap[sessionId].receivedMessages[messageId].extra.ext` carries
+`context_window_usage` as a JSON string. One user round maps to **many model
+calls** (the agent loop) and the figure is overwritten call by call as the context
+grows — but every intermediate state survives twice, so a full harvest yields one
+exact input figure **per model call**:
 
-| Source | Conversation | System | Messages | Skills | Tools | Total | Window |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| work-task COT | 38439959768998146 | 9,977 | 27,249 | 8,770 | 133,993 | 179,989 | 256,000 |
-| launcher round 1 | - | 6,126 | 13,265 | 0 | 0 | 19,391 | 300,000 |
-| launcher round 12 | 38453224660465154 | 6,345 | 15,755 | 52 | 54,785 | 76,937 | 256,000 |
-| text picker | 545195229592322 | 8,132 | 20,886 | 0 | 21,652 | 50,670 | 256,000 |
+1. the IndexedDB record itself, and
+2. an **im-sdk write journal** kept in the same LevelDB: `0x0a` + varint(length)
+   + protobuf `{ 1: idb-key, 2: idb-value }` under sequence-numbered keys.
 
-Launcher round 1 is a text-only short chat. Decoding the same record as UTF-16
-gives 12,920 CJK characters plus 2,871 ASCII/other characters, or 13,718 tokens
-with the current heuristic; the client reports 13,265, a +3.4% error. That
-supports keeping CJK 1 token/char and other 3.6 chars/token; do not switch to
-the 1.7 chars/token guide from the `bbpe155k` tool description.
+Decoding stack (all in `src/lib/doubao-idb.js`, dependency-free): LevelDB WAL
+records / SSTable blocks (snappy-compressed) → write-batch values → IDB value or
+im-sdk journal entry → Blink SerializedScriptValue (the Doubao fork wraps larger
+values in `ff 11 02` + a snappy stream) → V8 ValueSerializer stream → redux
+state. The value on one message evolves per call, e.g. round 2 of one
+conversation grew 68,974 → 70,237 → 71,519 → 72,804 → 74,179 → 75,439 → 76,937
+tokens across seven calls; summing the distinct figures gives the round's exact
+input (510,089 tokens), while the newest snapshot alone would understate it.
 
-The audit is read-only: it does not open the database for writing and does not
-touch the client. It only covers rounds already flushed to LevelDB. The live
-work-task SSE still exists only in renderer memory, so the persistent source
-remains the trajectory estimate.
+These records double as tokenizer calibration. Launcher round 1 of one
+conversation is a text-only short chat: decoding the same record as UTF-16
+gives 12,920 CJK characters plus 2,871 other characters, or 13,718 tokens
+under the current heuristic, against the client's 13,265 — a +3.4% error.
+That supports keeping CJK at 1 token per character and other text at 3.6
+characters per token; do not switch to the 1.7 characters/token guide from
+the `bbpe155k` tool description.
 
-## The only readable input: session trajectories
+Retention is the catch: the IndexedDB keeps only the **latest** message per
+session, and LevelDB compaction eventually reclaims old WAL/journal versions.
+That makes the exact source a **live tracker**, not an archive:
+
+- rounds that complete between two syncs are captured exactly;
+- history from before tracking started survives only as each conversation's
+  final figure (and only for the ~most recent conversations);
+- on one machine the whole `~/.doubao` agent workspace was wiped while these
+  IndexedDB records survived — the exact source also outlives the transcripts.
+
+### Merging exact input with the transcript estimate
+
+Output tokens do not exist on disk, so the transcript estimate below stays the
+only output source. To avoid double-billing input, each conversation gets an
+**authority** verdict when the transcript reader first bills it:
+
+- **no transcript on disk** → the exact reader bills input directly
+  (`usage_precision=reported`);
+- the exact reader **holds back** events for conversations that have a transcript
+  until that transcript is first billed:
+  - transcript covers far more calls than the exact reader holds (a backfilled
+    conversation) → the **estimate stays authoritative** and the held events are
+    dropped;
+  - otherwise (live conversation, both sources tracking it) → **exact wins**, the
+    transcript bills **output only**, and the held events are flushed and billed.
+- rounds the estimate already billed input for are fenced per conversation by a
+  timestamp (`estimateInputThrough`) and never re-billed by the exact reader.
+
+A bucket that mixes both sources is marked `usage_precision=mixed`.
+
+### Audit
+
+`scripts/doubao-usage-audit.cjs` is a read-only helper that decodes all three
+stores with the same module and prints every distinct per-call figure grouped by
+conversation, with the round, timestamps and totals. It does not open any
+database for writing and does not touch the running app.
+
+## Session transcripts: the output estimate's raw material
 
 Every agent run appends to a transcript under:
 
@@ -78,7 +128,8 @@ Each line is one JSON record with a role of `user`, `assistant` or `tool`:
 {"role":"tool","content":"...","tool_call_id":"..."}
 ```
 
-There are no timestamps and no `usage` fields. That is the entire raw material.
+There are no timestamps and no `usage` fields. That is the entire raw
+material for the output estimate.
 
 ## Estimation model
 
@@ -95,8 +146,9 @@ So, per assistant record:
 
 The fixed overhead has two parts:
 
-- **System prompt**: assembled server-side and never written to disk. The live
-  snapshot was 4,084 tokens; the estimator uses a 4,000 floor.
+- **System prompt**: assembled server-side; its text is never written to disk
+  (only its token count is, via `context_window_usage`). The live snapshot
+  was 4,084 tokens; the estimator uses a 4,000 floor.
 - **Skill catalog**: the bundled manifest's 105 skills, injected as "name +
   ~80-character description + location" on every request. At 80 characters the
   measured catalog is 9,229 tokens, matching the reported 9,216. User skill
@@ -123,6 +175,8 @@ Optional variables:
 | `TOKENTRACKER_DOUBAO_SKILL_CATALOG` | `0` disables catalog measurement and keeps only the 4,000 floor | on |
 | `TOKENTRACKER_DOUBAO_IMAGE_TOKENS` | Tokens per attached image | `1000` |
 | `TOKENTRACKER_DOUBAO_CONTEXT_LIMIT` | Input cap; `0` disables truncation | `232000` |
+| `TOKENTRACKER_DOUBAO_EXACT` | `0` disables the exact IndexedDB input reader, keeping the transcript estimate | on |
+| `TOKENTRACKER_DOUBAO_INDEXEDDB` | Override the IndexedDB store root (defaults to `%LOCALAPPDATA%\Doubao\User Data\Default\IndexedDB`) | unset |
 
 Rows are written with `source=doubao` and `model=doubao-agent`. They carry no
 billing relationship: `total_cost_usd` is always 0.
@@ -176,7 +230,16 @@ time; there is no cap.
    documented.
 10. The character-based tokenizer is still an approximation. The text-only
     short sample was +3.4%, tool-heavy sessions are around 5%, and very short
-    sessions can still be worse.
+    sessions can still be worse. It now only applies to output and to
+    conversations the IndexedDB no longer retains.
+11. Output tokens are not on disk anywhere, so output is always estimated — and
+    for conversations whose input the exact reader owns, the estimated output
+    rides in the same bucket (`usage_precision=mixed`).
+12. The exact reader only sees what LevelDB still holds. A conversation that
+    finished entirely between two syncs is captured; rounds whose journal
+    versions were compacted away before the first sync are not.
+13. Two different calls with byte-identical usage figures on the same message
+    (e.g. a retried call with the same context) collapse into one billed call.
 
 ## Can the system prompt be read?
 
@@ -208,22 +271,27 @@ tokentracker sync
 `status` shows a line such as:
 
 ```
-- Doubao work-task agent: passive ESTIMATE (42 agent transcripts found, enabled, ~13.2k system tokens/request)
+- Doubao work-task agent: passive reader (42 agent transcripts, 3 IndexedDB stores found, enabled, exact input usage + estimated output)
 ```
 
-## Why not real numbers
+## Where the exact numbers live (and where they don't)
 
-Before writing the parser these locations were checked and none carry token
-detail:
+Before writing the parser these locations were checked for token detail:
 
 - `User Data\sdk_storage\log\saman_*.log`, `agent_infra_*.log`: events and
   paths only, no request bodies or usage.
 - `User Data\Tea\tea.db`: telemetry database, no token fields.
-- `User Data\Default\IndexedDB\chrome_doubao-chat_*`: chat metadata, no usage; `chrome_doubao-general-agent-cot_0`, `chrome_doubao-launcher_0` and `chrome_doubao-text-picker_0` keep `context_window_usage` copies in their LevelDB logs, auditable with `scripts/doubao-usage-audit.cjs`.
+- `User Data\Default\IndexedDB\chrome_doubao-chat_*`: chat metadata, no usage.
+- `chrome_doubao-general-agent-cot_0`, `chrome_doubao-launcher_0` and
+  `chrome_doubao-text-picker_0`: the win — their LevelDB write-ahead logs,
+  SSTables and im-sdk journal carry `context_window_usage` for every model
+  call (see "Exact input usage on disk"), auditable with
+  `scripts/doubao-usage-audit.cjs`.
 - `saman_shell_db_storage`, `saman_shell_persistent_storage_v1`: app config and
   caches, no usage.
 - `trajectory.jsonl`: full conversation, no timestamps and no usage.
 
-The live `context_window_usage` is readable from the renderer's memory and was
-used for calibration, but it is not written to disk. A persistent reader still
-has to estimate. Packet capture or patching the client remains out of scope.
+So the input bill is now read exactly from disk. What is missing everywhere is
+the **output** side: no store, log or transcript records how many tokens a
+model call produced, which is why output stays estimated. Packet capture or
+patching the client remains out of scope.

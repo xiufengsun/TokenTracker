@@ -77,6 +77,8 @@ const {
   resolveCraftConfigDir,
   resolveDoubaoSessionFiles,
   isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
+  resolveDoubaoIdbStoreDirs,
   resolveDoubaoSystemTokens,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
@@ -566,10 +568,13 @@ async function cmdStatus(argv = []) {
   const craftInstalled = Boolean(craftConfigDir && fssync.existsSync(craftConfigDir));
   const craftFiles = craftInstalled ? resolveCraftSessionFiles(process.env) : [];
 
-  // Doubao desktop work-task agent — passive, ESTIMATED, opt-in.
+  // Doubao desktop work-task agent — passive, opt-in: exact input usage
+  // from the app's IndexedDB plus an output estimate from agent transcripts.
   const doubaoFiles = resolveDoubaoSessionFiles(process.env);
-  const doubaoInstalled = doubaoFiles.length > 0;
+  const doubaoIdbStores = resolveDoubaoIdbStoreDirs(process.env);
+  const doubaoInstalled = doubaoFiles.length > 0 || doubaoIdbStores.length > 0;
   const doubaoEstimateEnabled = isDoubaoEstimateEnabled(process.env);
+  const doubaoExactEnabled = doubaoEstimateEnabled && isDoubaoExactEnabled(process.env);
   // Fixed per-request overhead: system prompt floor + the measured skill catalog.
   const doubaoSystemTokens = resolveDoubaoSystemTokens(process.env);
 
@@ -1205,12 +1210,15 @@ async function cmdStatus(argv = []) {
           ? {
               installed: true,
               files: doubaoFiles.length,
+              indexeddb_stores: doubaoIdbStores.length,
               estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
               system_tokens: doubaoSystemTokens,
             }
           : {
               installed: false,
               estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
               system_tokens: doubaoSystemTokens,
             },
         reasonix: reasonixInstalled
@@ -1424,10 +1432,16 @@ async function cmdStatus(argv = []) {
         ? `- Craft Agents: passive reader (${craftFiles.length} session jsonl file${craftFiles.length !== 1 ? "s" : ""} found)`
         : null,
       doubaoInstalled
-        ? `- Doubao work-task agent: passive ESTIMATE (${doubaoFiles.length} agent transcript${doubaoFiles.length !== 1 ? "s" : ""} found, ${
-            doubaoEstimateEnabled
-              ? `enabled, ~${(doubaoSystemTokens / 1000).toFixed(1)}k system tokens/request`
-              : "disabled: set TOKENTRACKER_DOUBAO_ESTIMATE=1"
+        ? `- Doubao work-task agent: passive reader (${
+            doubaoFiles.length
+          } agent transcript${doubaoFiles.length !== 1 ? "s" : ""}, ${
+            doubaoIdbStores.length
+          } IndexedDB store${doubaoIdbStores.length !== 1 ? "s" : ""} found, ${
+            !doubaoEstimateEnabled
+              ? "disabled: set TOKENTRACKER_DOUBAO_ESTIMATE=1"
+              : doubaoExactEnabled
+                ? "exact input usage + estimated output"
+                : "estimate only (TOKENTRACKER_DOUBAO_EXACT=0)"
           })`
         : null,
       reasonixInstalled

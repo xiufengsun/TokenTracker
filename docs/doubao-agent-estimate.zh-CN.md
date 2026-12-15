@@ -1,16 +1,16 @@
-# 豆包桌面端「工作任务」Agent 模式的用量估算
+# 豆包桌面端「工作任务」Agent 模式：精确输入 + 估算输出
 
 > 英文版见 [doubao-agent-estimate.md](./doubao-agent-estimate.md)。
 
 ## 结论先说
 
-豆包桌面端不把 token 用量写到本地。模型返回的用量统计只用于界面展示和额度扣减，落不到任何能读的文件里。所以 TokenTracker 对这个来源给的是**估算值**，而且默认关闭，需要手动打开。
+豆包桌面端**会**把输入账单写到本地：每条 Agent 模式的回复消息都带着 `extra.ext.context_window_usage` —— 客户端上报的、每次模型调用的精确输入明细（系统提示、消息、技能、工具），落在应用的 Chromium IndexedDB LevelDB 库里。TokenTracker 读取这些记录（`src/lib/doubao-idb.js`），按**上报的精确输入**计费。磁盘上任何地方都没有输出 token 账本，所以输出——以及 IndexedDB 已经不再保留的会话——仍然靠下面的会话轨迹**估算**。整个来源默认关闭，需要手动打开（`TOKENTRACKER_DOUBAO_ESTIMATE=1`）。
 
 估算对象是豆包桌面端的工作任务 / Agent 模式（`agent_mode`），不是网页版聊天，也不是火山方舟 API。
 
 ## 和客户端实测对账
 
-客户端其实算了一份精确账单，随 SSE 以 `context_window_usage` 下发给渲染进程，包含系统提示、消息、技能、工具四项和 `total_window_size`。它不是每轮都落盘；工作任务的实时流只能从运行中的渲染进程内存里只读扫出来，但启动器和 COT 库会在 IndexedDB 的 LevelDB 日志里留下副本。2026-12-09 主 Agent 的快照是：
+客户端其实算了一份精确账单，随 SSE 以 `context_window_usage` 下发给渲染进程，包含系统提示、消息、技能、工具四项和 `total_window_size`。这些数字同时也会落盘（见下一节），这次标定取的是实时快照。2026-12-09 主 Agent 的快照是：
 
 | 部分 | token |
 | --- | ---: |
@@ -22,28 +22,46 @@
 
 这里的 `tools` 是工具和子智能体累计的**输出**，不是工具 schema：同一段对话里它随着工具执行从 7k 涨到 155k，子智能体只有 14k。轨迹里本来就包含这些输出，所以估算器只需要额外加系统提示词和技能目录。
 
-## 持久化用量审计
+## 磁盘上的精确输入用量
 
-`scripts/doubao-usage-audit.cjs` 只读扫描下面三个 IndexedDB LevelDB 的写前日志，把客户端已经写进去的 `context_window_usage` 原样打印出来：
+用量记录在应用的 Chromium **IndexedDB LevelDB** 库里：
 
-- `chrome_doubao-general-agent-cot_0`：工作任务 COT 记录
-- `chrome_doubao-launcher_0`：启动器聊天
-- `chrome_doubao-text-picker_0`：划词/文本选择
+- `%LOCALAPPDATA%\Doubao\User Data\Default\IndexedDB\chrome_doubao-general-agent-cot_0.indexeddb.leveldb`：工作任务 COT 记录
+- `chrome_doubao-launcher_0.indexeddb.leveldb`：启动器聊天
+- `chrome_doubao-text-picker_0.indexeddb.leveldb`：划词/文本选择
 
-2026-12-09 在本机读到的样本：
+每个库的写前日志（`*.log`）和 SSTable（`*.ldb`）保存着渲染进程持久化的 redux 状态（`;im-sdk:user:<uid>:default-chat-im-protocol-store`），其中 `state.mainTaskDataMap[sessionId].receivedMessages[messageId].extra.ext` 里带着 `context_window_usage`（JSON 字符串）。一轮用户对话对应**很多次模型调用**（Agent 循环），数字随着上下文增长被一次次覆盖——但每个中间状态都留存了两份，完整采集下来能得到**每次调用**一个的精确输入：
 
-| 来源 | 会话 | 系统 | 消息 | 技能 | 工具 | 合计 | 窗口 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 工作任务 COT | 38439959768998146 | 9,977 | 27,249 | 8,770 | 133,993 | 179,989 | 256,000 |
-| 启动器 round 1 | - | 6,126 | 13,265 | 0 | 0 | 19,391 | 300,000 |
-| 启动器 round 12 | 38453224660465154 | 6,345 | 15,755 | 52 | 54,785 | 76,937 | 256,000 |
-| 划词 | 545195229592322 | 8,132 | 20,886 | 0 | 21,652 | 50,670 | 256,000 |
+1. IndexedDB 记录本身；
+2. 同一个 LevelDB 里的 **im-sdk 写日志**：`0x0a` + varint(长度) + protobuf `{ 1: idb键, 2: idb值 }`，挂在递增序号键下。
 
-启动器 round 1 是纯文本短会话：把同一条记录按 UTF-16 解出正文，CJK 12,920 字、ASCII/其他 2,871 字，按当前算法算是 13,718 token，客户端报 13,265，误差 +3.4%。这组样本说明「中文 1 字≈1 token、其他 3.6 字符≈1 token」对短文本是站得住的，不应该按 `bbpe155k` 说明里的 1.7 字/token 去改。
+解码链（全部在 `src/lib/doubao-idb.js`，零依赖）：LevelDB WAL 记录 / SSTable 块（snappy 压缩）→ 写批的值 → IDB 值或 im-sdk 日志项 → Blink SerializedScriptValue（豆包分支把较大的值包成 `ff 11 02` + snappy 流）→ V8 ValueSerializer 流 → redux 状态。同一条消息上的数字按调用演进，例如某个会话第 2 轮先后是 68,974 → 70,237 → 71,519 → 72,804 → 74,179 → 75,439 → 76,937，七次调用去重求和就是这个轮次的精确输入（510,089 token），只看最新快照则会少算。
 
-审计脚本只读，不打开数据库写、不改客户端；它只覆盖已经写进 LevelDB 的轮次。工作任务的实时 SSE 仍然只在渲染进程内存里，常驻数据源还是轨迹估算。
+这些记录还能反过来标定字符换算。启动器 round 1 是纯文本短会话：把同一条记录按 UTF-16 解出正文，CJK 12,920 字、其他 2,871 字，按当前算法算是 13,718 token，客户端报 13,265，误差 +3.4%。这组样本说明「中文 1 字≈1 token、其他 3.6 字符≈1 token」对短文本是站得住的，不应该按 `bbpe155k` 说明里的 1.7 字/token 去改。
 
-## 唯一能读到的数据：会话轨迹
+保留期限是短板：IndexedDB 每个会话只留**最新**一条消息，LevelDB 压实后旧的 WAL/日志版本会被回收。所以精确源是**实时追踪器**，不是存档：
+
+- 两次同步之间完成的轮次能精确拿到；
+- 开始追踪之前的历史只剩下每个会话的最后一个数字（而且只有最近的几个会话）；
+- 在某台机器上整个 `~/.doubao` Agent 工作区被清空后这些 IndexedDB 记录还在——精确源也比轨迹活得久。
+
+### 精确输入与轨迹估算的合并
+
+输出 token 磁盘上没有，轨迹估算仍是唯一的输出来源。为了避免输入重复计费，轨迹读取器首次给某个会话计费时给出**权威**判定：
+
+- **磁盘上没有轨迹** → 精确读取器直接计输入（`usage_precision=reported`）；
+- 精确读取器对有轨迹的会话**先扣住**事件，等轨迹首次计费：
+  - 轨迹覆盖的调用数远多于精确读取器手里的（回填的会话）→ **估算保持权威**，扣住的事件丢弃；
+  - 否则（活跃会话，两边都在追）→ **精确胜出**，轨迹只计**输出**，扣住的事件放行计费。
+- 估算已经计过输入的轮次，按会话用时间戳（`estimateInputThrough`）圈起来，精确读取器不再重复计费。
+
+两种来源混在同一个桶里时标记 `usage_precision=mixed`。
+
+### 审计
+
+`scripts/doubao-usage-audit.cjs` 是只读工具：用同一个模块解码三个库，按会话分组打印每次调用的数字、轮次、时间和合计。不打开数据库写、不碰运行中的客户端。
+
+## 会话轨迹：输出估算的原料
 
 Agent 每次干活都会在下面这个路径留一份追加写入的对话记录：
 
@@ -60,7 +78,7 @@ Agent 每次干活都会在下面这个路径留一份追加写入的对话记�
 {"role":"tool","content":"...","tool_call_id":"..."}
 ```
 
-没有时间戳，没有 token 字段。这是估算的全部原料。
+没有时间戳，没有 token 字段。这是输出估算的全部原料。
 
 ## 估算口径
 
@@ -72,7 +90,7 @@ Agent 的每一轮工具调用都是一次完整的模型请求：系统提示�
 
 固定开销分两块：
 
-- **系统提示词**：服务端拼装，落不到磁盘。实测是 4,084 token，估算器保留 4,000 底数。
+- **系统提示词**：服务端拼装，正文落不到磁盘（只有 token 数会随 `context_window_usage` 落盘）。实测是 4,084 token，估算器保留 4,000 底数。
 - **技能目录**：内置 manifest 里的 105 个技能，按「名字 + 约 80 字描述 + 位置」逐轮注入。按 80 字截断实测是 9,229 token，和客户端报的 9,216 基本一致。本地技能根目录是按需加载的，不算在这个目录里。
 
 所以这台机器上每轮固定开销约 1.32 万 token，不是 3.7 万。旧版把本地每个 `SKILL.md` 都加进去，把技能目录放大了约三倍。
@@ -94,6 +112,8 @@ tokentracker sync
 | `TOKENTRACKER_DOUBAO_SKILL_CATALOG` | 设为 `0` 关掉技能目录实测，只留 4000 底数 | 开启 |
 | `TOKENTRACKER_DOUBAO_IMAGE_TOKENS` | 每张附图折多少 token | `1000` |
 | `TOKENTRACKER_DOUBAO_CONTEXT_LIMIT` | 输入上限，超过按上限算；`0` 关闭截断 | `232000` |
+| `TOKENTRACKER_DOUBAO_EXACT` | 设为 `0` 关掉 IndexedDB 精确输入读取，只留轨迹估算 | 开启 |
+| `TOKENTRACKER_DOUBAO_INDEXEDDB` | 覆盖 IndexedDB 库根目录（默认 `%LOCALAPPDATA%\Doubao\User Data\Default\IndexedDB`） | 不设 |
 
 数据以 `source=doubao`、`model=doubao-agent` 写进 `queue.jsonl`，成本和账单数据没有关系，`total_cost_usd` 固定为 0。
 
@@ -122,7 +142,10 @@ tokentracker sync
 7. 时间只落到半小时，轨迹本身没有逐条时间戳。
 8. 技能目录按「内置 manifest 全量注入」计算；实测 105 个技能是 9216 token。客户端改目录或描述长度后要重新标定。
 9. 超长会话按 232k 截断。客户端报的窗口是 300k，但 `300k_230` 配置的输入上限约 230k；实测最大值是 232,641。具体压缩规则是从快照反推的，没有文档。
-10. 字符换算法仍是近似；纯文本短会话实测 +3.4%，工具多的会话误差约 5%，没到上限的超短会话仍可能更大。
+10. 字符换算法仍是近似；纯文本短会话实测 +3.4%，工具多的会话误差约 5%，没到上限的超短会话仍可能更大。现在它只作用于输出和 IndexedDB 不再保留的会话。
+11. 输出 token 磁盘上任何地方都没有，输出永远是估算值——对精确读取器管输入的会话，估算的输出进同一个桶（`usage_precision=mixed`）。
+12. 精确读取器只能看到 LevelDB 还留着的东西。两次同步之间完整结束的会话能拿到；首次同步前就被压实掉日志版本的轮次拿不到。
+13. 同一条消息上字节数完全相同的两次调用（比如重试时上下文一致）会被合并成一次计费。
 
 ## 系统提示词到底能不能读到
 
@@ -146,17 +169,18 @@ tokentracker sync
 `status` 的 Sources 段会显示：
 
 ```
-- Doubao work-task agent: passive ESTIMATE (42 agent transcripts found, enabled, ~13.2k system tokens/request)
+- Doubao work-task agent: passive reader (42 agent transcripts, 3 IndexedDB stores found, enabled, exact input usage + estimated output)
 ```
 
-## 为什么不做“真数”
+## 精确数字在哪里（又不在哪里）
 
-写这个解析器之前把这些地方都翻过一遍，全都没有 token 明细：
+写这个解析器之前把这些地方都翻过一遍：
 
 - `User Data\sdk_storage\log\saman_*.log`、`agent_infra_*.log`：只有事件和路径，没有请求体或用量。
 - `User Data\Tea\tea.db`：埋点数据库，没有 token 字段。
-- `User Data\Default\IndexedDB\chrome_doubao-chat_*`：会话元数据，没有用量；`chrome_doubao-general-agent-cot_0`、`chrome_doubao-launcher_0`、`chrome_doubao-text-picker_0` 的 LevelDB 日志里有 `context_window_usage` 副本，可用 `scripts/doubao-usage-audit.cjs` 只读审计。
+- `User Data\Default\IndexedDB\chrome_doubao-chat_*`：会话元数据，没有用量。
+- `chrome_doubao-general-agent-cot_0`、`chrome_doubao-launcher_0`、`chrome_doubao-text-picker_0`：收获所在——它们的 LevelDB 写前日志、SSTable 和 im-sdk 日志带着每次模型调用的 `context_window_usage`（见「磁盘上的精确输入用量」），可用 `scripts/doubao-usage-audit.cjs` 只读审计。
 - `saman_shell_db_storage`、`saman_shell_persistent_storage_v1`：应用配置和缓存，没有用量。
 - `trajectory.jsonl`：完整对话，但没有时间戳和用量。
 
-实时的 `context_window_usage` 能从渲染进程内存里读出来，这次就是用它做的标定；但它不落盘，常驻读取仍然只能估算。抓包或改客户端不适合做成常驻功能。
+所以输入账单现在从磁盘精确读取。真正哪里都没有的是**输出**侧：任何库、日志、轨迹都不记录一次模型调用产出了多少 token，输出因此保持估算。抓包或改客户端仍然不做。

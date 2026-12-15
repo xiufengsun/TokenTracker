@@ -1,0 +1,641 @@
+// Doubao desktop — IndexedDB leveldb reader for the client-reported
+// context-window usage records (exact per-call input tokens).
+//
+// The Doubao desktop app runs on a Chromium fork whose agent-mode UI keeps a
+// redux store ("default-chat-im-protocol-store") inside IndexedDB. Every
+// agent reply message carries `extra.ext.context_window_usage`: the exact
+// input breakdown — `{"system_prompt":N,"messages":N,"skills":N,"tools":N}`
+// — of the model call that produced it. One user round maps to many model
+// calls (the agent loop), and the figure is overwritten call by call, but
+// every intermediate state survives twice in the leveldb:
+//   • as the IndexedDB record itself (key `;im-sdk:user:<uid>:…`), and
+//   • in an im-sdk write journal: 0x0a + varint(len) + protobuf
+//     { 1: idb-key, 2: idb-value } under sequence-numbered keys.
+// Each distinct figure per message is one model call, so a full harvest
+// yields the exact input side of every call. No output-token ledger exists
+// anywhere on disk.
+//
+// This module only decodes and harvests; callers (rollout.js) own cursors,
+// dedup, aggregation, and billing. Pure decode chain, bottom to top:
+//   leveldb WAL/SSTable → write batch → IDB value or im-sdk journal entry →
+//   Blink SSV envelope (optional Doubao snappy wrapper ff 11 02) →
+//   V8 ValueSerializer stream → redux state → mainTaskDataMap.
+
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+// ── snappy block/stream decompression (spec port, no dependencies) ─────────
+
+function readVarintFrom(buf, pos) {
+  let result = 0;
+  let shift = 0;
+  let p = pos;
+  while (p < buf.length) {
+    const b = buf[p++];
+    result += (b & 0x7f) * 2 ** shift;
+    if ((b & 0x80) === 0) break;
+    shift += 7;
+  }
+  return [result, p];
+}
+
+function snappyUncompress(input) {
+  const [uncompressedLen, headerEnd] = readVarintFrom(input, 0);
+  const out = Buffer.allocUnsafe(uncompressedLen);
+  let op = 0;
+  let ip = headerEnd;
+  const len = input.length;
+  while (ip < len) {
+    const tag = input[ip++];
+    const type = tag & 3;
+    if (type === 0) {
+      // literal: length in the tag (60..63 mean 1..4 extra little-endian bytes)
+      let literalLen = tag >> 2;
+      if (literalLen >= 60) {
+        const extra = literalLen - 59;
+        literalLen = 0;
+        for (let i = 0; i < extra; i++) literalLen += input[ip + i] * 2 ** (8 * i);
+        ip += extra;
+      }
+      literalLen += 1;
+      input.copy(out, op, ip, ip + literalLen);
+      ip += literalLen;
+      op += literalLen;
+    } else {
+      let copyLen;
+      let offset;
+      if (type === 1) {
+        copyLen = 4 + ((tag >> 2) & 7);
+        offset = ((tag >> 5) << 8) | input[ip];
+        ip += 1;
+      } else if (type === 2) {
+        copyLen = (tag >> 2) + 1;
+        offset = input[ip] | (input[ip + 1] << 8);
+        ip += 2;
+      } else {
+        copyLen = (tag >> 2) + 1;
+        offset = input[ip] | (input[ip + 1] << 8) | (input[ip + 2] << 16) | (input[ip + 3] << 24);
+        ip += 4;
+      }
+      if (offset <= 0 || offset > op) throw new Error(`snappy: bad offset ${offset}`);
+      const from = op - offset;
+      for (let i = 0; i < copyLen; i++) out[op + i] = out[from + i];
+      op += copyLen;
+    }
+  }
+  if (op !== uncompressedLen) throw new Error(`snappy: wrote ${op}, expected ${uncompressedLen}`);
+  return out;
+}
+
+// ── leveldb write-ahead log (.log) ─────────────────────────────────────────
+
+const LEVELDB_BLOCK_SIZE = 32768;
+
+// Walk the WAL's 32 KiB blocks and emit complete logical records (headers:
+// crc(4) + len(2) + type(1); types 1=full 2=first 3=middle 4=last). Returns
+// the byte offset after the last COMPLETE record, so a torn tail (crash or
+// mid-write scan) is retried on the next run.
+function parseLevelDbLogChunk(buffer, onRecord) {
+  let pos = 0;
+  let fragments = [];
+  let consumed = 0;
+  while (pos + 7 <= buffer.length) {
+    const blockOffset = pos % LEVELDB_BLOCK_SIZE;
+    if (LEVELDB_BLOCK_SIZE - blockOffset < 7) {
+      pos += LEVELDB_BLOCK_SIZE - blockOffset;
+      continue;
+    }
+    const length = buffer.readUInt16LE(pos + 4);
+    const type = buffer[pos + 6];
+    if (length === 0 && type === 0) {
+      pos += LEVELDB_BLOCK_SIZE - blockOffset;
+      continue;
+    }
+    const end = pos + 7 + length;
+    if (end > buffer.length) break;
+    const data = buffer.subarray(pos + 7, end);
+    if (type === 1) {
+      onRecord(data);
+      fragments = [];
+      consumed = end;
+    } else if (type === 2) {
+      fragments = [data];
+    } else if (type === 3) {
+      fragments.push(data);
+    } else if (type === 4) {
+      fragments.push(data);
+      onRecord(Buffer.concat(fragments));
+      fragments = [];
+      consumed = end;
+    }
+    pos = end;
+  }
+  return consumed;
+}
+
+// Write batch: sequence(8) + count(4) + entries. kTypeValue (0x01) entries
+// carry varint-prefixed key + value; we only ever need the values.
+function* writeBatchValues(record) {
+  const count = record.readUInt32LE(8);
+  let p = 12;
+  for (let e = 0; e < count && p < record.length; e++) {
+    const type = record[p++];
+    if (type !== 1) continue;
+    const [keyLen, keyEnd] = readVarintFrom(record, p);
+    p = keyEnd + keyLen;
+    const [valueLen, valueStart] = readVarintFrom(record, p);
+    p = valueStart + valueLen;
+    yield record.subarray(valueStart, valueStart + valueLen);
+  }
+}
+
+// ── leveldb SSTable (.ldb) ─────────────────────────────────────────────────
+
+const LEVELDB_SSTABLE_MAGIC = 0xdb4775248b80fb57n;
+
+function readSstableBlock(file, offset, size) {
+  const raw = file.subarray(offset, offset + size + 5);
+  const type = raw[size];
+  const data = raw.subarray(0, size);
+  if (type === 0) return data; // no compression
+  if (type === 1) return snappyUncompress(data);
+  throw new Error(`sstable: unsupported compression type ${type}`);
+}
+
+// Data blocks use the restart-point format: entries of
+// (shared varint, non-shared varint, value len varint, key delta, value).
+function* sstableBlockEntries(block) {
+  if (block.length < 4) return;
+  const restartCount = block.readUInt32LE(block.length - 4);
+  const restartsStart = block.length - 4 - restartCount * 4;
+  if (restartsStart < 0) return;
+  let pos = 0;
+  let prevKey = Buffer.alloc(0);
+  while (pos < restartsStart) {
+    const start = pos;
+    if (pos + 4 > restartsStart) break;
+    let p = pos;
+    let shared;
+    let nonShared;
+    let valueLen;
+    [shared, p] = readVarintFrom(block, p);
+    [nonShared, p] = readVarintFrom(block, p);
+    [valueLen, p] = readVarintFrom(block, p);
+    if (nonShared > 1000000 || valueLen > 100000000) break;
+    if (p + nonShared + valueLen > restartsStart + 4) break;
+    const key = Buffer.concat([prevKey.subarray(0, shared), block.subarray(p, p + nonShared)]);
+    p += nonShared;
+    const value = block.subarray(p, p + valueLen);
+    prevKey = key;
+    yield value;
+    pos = p + valueLen;
+    if (pos <= start) break;
+  }
+}
+
+function* sstableValues(fileBuf) {
+  if (fileBuf.length < 53) return;
+  const footer = fileBuf.subarray(fileBuf.length - 48);
+  if (footer.readBigUInt64LE(40) !== LEVELDB_SSTABLE_MAGIC) return;
+  let p = 0;
+  let [metaOffset, p1] = readVarintFrom(footer, p);
+  let [metaSize, p2] = readVarintFrom(footer, p1);
+  let [indexOffset, p3] = readVarintFrom(footer, p2);
+  let [indexSize] = readVarintFrom(footer, p3);
+  void metaOffset;
+  void metaSize;
+  const indexBlock = readSstableBlock(fileBuf, indexOffset, indexSize);
+  for (const value of sstableBlockEntries(indexBlock)) {
+    let [dataOffset, q] = readVarintFrom(value, 0);
+    let [dataSize] = readVarintFrom(value, q);
+    const dataBlock = readSstableBlock(fileBuf, dataOffset, dataSize);
+    yield* sstableBlockEntries(dataBlock);
+  }
+}
+
+// ── im-sdk write journal (protobuf) ────────────────────────────────────────
+
+// value = 0x0a + varint(payloadLen) + protobuf { 1: wrapped idb key, 2: idb value }
+function imSdkJournalValue(buf) {
+  if (buf[0] !== 0x0a) return null;
+  const [payloadLen, payloadStart] = readVarintFrom(buf, 1);
+  if (payloadStart + payloadLen > buf.length) return null;
+  let p = payloadStart;
+  const end = payloadStart + payloadLen;
+  while (p < end) {
+    const [tag, tagEnd] = readVarintFrom(buf, p);
+    const fieldNum = tag >> 3;
+    const wireType = tag & 7;
+    if (wireType === 2) {
+      const [len, lenEnd] = readVarintFrom(buf, tagEnd);
+      if (lenEnd + len > end) return null;
+      if (fieldNum === 2) return buf.subarray(lenEnd, lenEnd + len);
+      p = lenEnd + len;
+    } else if (wireType === 0) {
+      const [, lenEnd] = readVarintFrom(buf, tagEnd);
+      p = lenEnd;
+    } else {
+      return null;
+    }
+  }
+  return null;
+}
+
+// ── Chromium IndexedDB value → V8 ValueSerializer decode ───────────────────
+
+class V8ValueReader {
+  constructor(buf, pos) {
+    this.buf = buf;
+    this.pos = pos;
+    this.ids = [];
+    this.nextId = 0;
+  }
+
+  readVarint() {
+    let v = 0;
+    let shift = 0;
+    while (this.pos < this.buf.length) {
+      const b = this.buf[this.pos++];
+      v += (b & 0x7f) * 2 ** shift;
+      if ((b & 0x80) === 0) break;
+      shift += 7;
+    }
+    return v;
+  }
+
+  readZigZag() {
+    const n = this.readVarint();
+    return (n % 2 === 1 ? -(n + 1) : n) / 2;
+  }
+
+  readDouble() {
+    const v = this.buf.readDoubleLE(this.pos);
+    this.pos += 8;
+    return v;
+  }
+
+  readRaw(n) {
+    const v = this.buf.subarray(this.pos, this.pos + n);
+    this.pos += n;
+    return v;
+  }
+
+  readOneByteString() {
+    return this.readRaw(this.readVarint()).toString("latin1");
+  }
+
+  readTwoByteString() {
+    const byteLen = this.readVarint(); // byte length, not code-unit count
+    return this.readRaw(byteLen).toString("utf16le");
+  }
+
+  readUtf8String() {
+    return this.readRaw(this.readVarint()).toString("utf8");
+  }
+
+  readValue() {
+    if (this.pos >= this.buf.length) throw new Error("V8 stream overrun");
+    const tag = this.buf[this.pos++];
+    switch (tag) {
+      case 0x5f: return undefined; // '_' undefined
+      case 0x30: return null; // '0' null
+      case 0x54: return true; // 'T' true
+      case 0x46: return false; // 'F' false
+      case 0x2d: return undefined; // '-' the hole
+      case 0x49: return this.readZigZag(); // 'I' int32 (zigzag varint)
+      case 0x55: return this.readVarint(); // 'U' uint32
+      case 0x4e: return this.readDouble(); // 'N' double
+      case 0x22: return this.readOneByteString(); // '"' one-byte string
+      case 0x63: return this.readTwoByteString(); // 'c' two-byte string
+      case 0x53: return this.readUtf8String(); // 'S' utf8 string
+      case 0x6f: return this.readJSObject(); // 'o'
+      case 0x61: return this.readSparseArray(); // 'a'
+      case 0x41: return this.readDenseArray(); // 'A'
+      case 0x3b: return this.readJSMap(); // ';'
+      case 0x27: return this.readJSSet(); // "'"
+      case 0x44: { // 'D' date
+        const id = this.nextId++;
+        const d = new Date(this.readDouble());
+        this.ids[id] = d;
+        return d;
+      }
+      case 0x5e: { // '^' object reference
+        const id = this.readVarint();
+        if (this.ids[id] === undefined) throw new Error(`bad object reference ${id}`);
+        return this.ids[id];
+      }
+      case 0x73: return this.readUtf8String(); // 's' string object
+      case 0x6e: return this.readDouble(); // 'n' number object
+      case 0x42: { // 'B' array buffer
+        const id = this.nextId++;
+        const len = this.readVarint();
+        this.ids[id] = this.readRaw(len);
+        return this.ids[id];
+      }
+      case 0x3f: { // '?' verify object count
+        this.readVarint();
+        return this.readValue();
+      }
+      case 0x00: return this.readValue(); // padding
+      default:
+        throw new Error(`unhandled V8 tag 0x${tag.toString(16)}`);
+    }
+  }
+
+  readJSObject() {
+    const id = this.nextId++;
+    const obj = {};
+    this.ids[id] = obj;
+    while (this.pos < this.buf.length) {
+      if (this.buf[this.pos] === 0x7b) {
+        this.pos++;
+        this.readVarint(); // numProperties
+        return obj;
+      }
+      const key = this.readValue();
+      const value = this.readValue();
+      obj[key] = value;
+    }
+    throw new Error("object not terminated");
+  }
+
+  readSparseArray() {
+    const id = this.nextId++;
+    const arr = [];
+    this.ids[id] = arr;
+    this.readVarint(); // length up front
+    while (this.pos < this.buf.length) {
+      if (this.buf[this.pos] === 0x40) {
+        this.pos++;
+        this.readVarint(); // numProperties
+        this.readVarint(); // length
+        return arr;
+      }
+      const key = this.readValue();
+      arr[key] = this.readValue();
+    }
+    throw new Error("sparse array not terminated");
+  }
+
+  readDenseArray() {
+    const id = this.nextId++;
+    const len = this.readVarint();
+    const arr = new Array(len);
+    this.ids[id] = arr;
+    for (let i = 0; i < len; i++) arr[i] = this.readValue();
+    while (this.pos < this.buf.length) {
+      if (this.buf[this.pos] === 0x24) {
+        this.pos++;
+        this.readVarint(); // numProperties
+        this.readVarint(); // length
+        return arr;
+      }
+      const key = this.readValue();
+      arr[key] = this.readValue();
+    }
+    throw new Error("dense array not terminated");
+  }
+
+  readJSMap() {
+    const id = this.nextId++;
+    const map = new Map();
+    this.ids[id] = map;
+    while (this.pos < this.buf.length) {
+      if (this.buf[this.pos] === 0x3a) {
+        this.pos++;
+        this.readVarint(); // length
+        return map;
+      }
+      map.set(this.readValue(), this.readValue());
+    }
+    throw new Error("map not terminated");
+  }
+
+  readJSSet() {
+    const id = this.nextId++;
+    const set = new Set();
+    this.ids[id] = set;
+    while (this.pos < this.buf.length) {
+      if (this.buf[this.pos] === 0x2c) {
+        this.pos++;
+        this.readVarint(); // length
+        return set;
+      }
+      set.add(this.readValue());
+    }
+    throw new Error("set not terminated");
+  }
+}
+
+// IDB value: varint(version) + Blink SerializedScriptValue bits. The Doubao
+// fork wraps larger values with snappy: ff 11 02 <snappy stream>. The SSV
+// itself: ff <version> [fe + 12-byte trailer offset] ff <V8 version> <V8 data>.
+function decodeIdbValue(valueBuf) {
+  let p = 0;
+  while (p < valueBuf.length && valueBuf[p] & 0x80) p++;
+  p++;
+  let bits = valueBuf.subarray(p);
+  if (bits[0] === 0xff && bits[1] === 0x11 && bits[2] === 0x02) {
+    bits = snappyUncompress(bits.subarray(3));
+  }
+  if (bits[0] !== 0xff) throw new Error("not an SSV value");
+  let q = 1;
+  [, q] = readVarintFrom(bits, q);
+  if (bits[q] === 0xfe) q += 13; // trailer offset (v17+): fe + 12 bytes
+  if (bits[q] !== 0xff) throw new Error("no V8 envelope");
+  q++;
+  [, q] = readVarintFrom(bits, q);
+  return new V8ValueReader(bits, q).readValue();
+}
+
+// ── usage event harvest ────────────────────────────────────────────────────
+
+const DOUBAO_IDB_STORE_NAMES = [
+  "chrome_doubao-general-agent-cot_0.indexeddb.leveldb",
+  "chrome_doubao-launcher_0.indexeddb.leveldb",
+  "chrome_doubao-text-picker_0.indexeddb.leveldb",
+];
+
+function resolveDoubaoIndexedDbRoot(env = process.env) {
+  const override = env && env.TOKENTRACKER_DOUBAO_INDEXEDDB;
+  if (typeof override === "string" && override.trim()) return override.trim();
+  const localAppData =
+    (env && typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim()) ||
+    (process.platform === "win32" ? path.join(os.homedir(), "AppData", "Local") : null);
+  if (!localAppData) return null;
+  return path.join(localAppData, "Doubao", "User Data", "Default", "IndexedDB");
+}
+
+function resolveDoubaoIdbStoreDirs(env = process.env) {
+  const root = resolveDoubaoIndexedDbRoot(env);
+  if (!root) return [];
+  const dirs = [];
+  for (const name of DOUBAO_IDB_STORE_NAMES) {
+    const dir = path.join(root, name);
+    try {
+      if (fs.statSync(dir).isDirectory()) dirs.push(dir);
+    } catch {}
+  }
+  return dirs;
+}
+
+function parseContextWindowUsage(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "object") {
+    const systemPrompt = Number(raw.system_prompt);
+    const messages = Number(raw.messages);
+    const skills = Number(raw.skills);
+    const tools = Number(raw.tools);
+    if (![systemPrompt, messages, skills, tools].every(Number.isFinite)) return null;
+    return { systemPrompt, messages, skills, tools };
+  }
+  try {
+    return parseContextWindowUsage(JSON.parse(String(raw)));
+  } catch {
+    return null;
+  }
+}
+
+// One event per (session, message, usage figure): the message's context
+// usage after one model call.
+function collectDoubaoUsageEvents(value, out) {
+  if (!value || typeof value !== "object") return;
+  const state = value.state;
+  const map = state && state.mainTaskDataMap;
+  if (!map || typeof map !== "object") return;
+  for (const [sessionId, task] of Object.entries(map)) {
+    if (!task || typeof task !== "object") continue;
+    const received = task.receivedMessages;
+    if (!received || typeof received !== "object") continue;
+    for (const [messageId, message] of Object.entries(received)) {
+      if (!message || typeof message !== "object") continue;
+      const extra = message.extra;
+      const ext = extra && extra.ext;
+      if (!ext || typeof ext !== "object") continue;
+      const usage = parseContextWindowUsage(ext.context_window_usage);
+      if (!usage) continue;
+      const localInfo = extra.local_info && typeof extra.local_info === "object" ? extra.local_info : {};
+      const round = Number(ext.user_question_round);
+      const createTime = Number(extra.create_time ?? localInfo.create_time ?? message.create_time);
+      out.push({
+        sessionId,
+        messageId,
+        conversationId:
+          (typeof message.conversationId === "string" && message.conversationId) ||
+          (typeof ext.conversation_id === "string" && ext.conversation_id) ||
+          null,
+        round: Number.isFinite(round) ? round : null,
+        createTimeMs: Number.isFinite(createTime) && createTime > 0 ? createTime : null,
+        agentName: typeof ext.agent_name === "string" ? ext.agent_name : null,
+        modelId: typeof ext.model_id === "string" ? ext.model_id : null,
+        usage,
+      });
+    }
+  }
+}
+
+// Decode one raw leveldb value — an IndexedDB record or an im-sdk journal
+// entry — into usage events. Non-decoding values (index records, metadata,
+// other databases) yield nothing.
+function doubaoValueUsageEvents(valueBuf, out) {
+  if (!valueBuf || valueBuf.length < 200) return;
+  let idbValue = valueBuf;
+  if (valueBuf[0] === 0x0a) {
+    const inner = imSdkJournalValue(valueBuf);
+    if (!inner) return;
+    idbValue = inner;
+  }
+  let decoded;
+  try {
+    decoded = decodeIdbValue(idbValue);
+  } catch {
+    return;
+  }
+  collectDoubaoUsageEvents(decoded, out);
+}
+
+function usageSignature(usage) {
+  return `${usage.systemPrompt},${usage.messages},${usage.skills},${usage.tools}`;
+}
+
+// Scan one store directory. `filesState` is the caller's cursor map (mutated
+// in place): .log files get a byte offset advanced past complete records; a
+// shrunk log means leveldb recycled it, so the cursor restarts at zero and
+// the caller's event-level dedup absorbs the replay. Immutable .ldb files
+// are scanned once per (file, size).
+function harvestDoubaoIdbStore(storeDir, filesState, nowMs) {
+  const events = [];
+  let names;
+  try {
+    names = fs.readdirSync(storeDir);
+  } catch {
+    return events;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".log") && !name.endsWith(".ldb")) continue;
+    const filePath = path.join(storeDir, name);
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+      if (!stat.isFile()) continue;
+    } catch {
+      continue;
+    }
+    const prev =
+      filesState[filePath] && typeof filesState[filePath] === "object" ? filesState[filePath] : null;
+    if (name.endsWith(".ldb")) {
+      if (prev && prev.size === stat.size) continue;
+      try {
+        const buf = fs.readFileSync(filePath);
+        for (const value of sstableValues(buf)) doubaoValueUsageEvents(value, events);
+        filesState[filePath] = { size: stat.size, lastSeenAt: nowMs };
+      } catch {}
+      continue;
+    }
+    let offset = prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
+    if (stat.size < offset) offset = 0;
+    if (stat.size <= offset) {
+      filesState[filePath] = { ...(prev || {}), offset, lastSeenAt: nowMs };
+      continue;
+    }
+    let fd;
+    try {
+      fd = fs.openSync(filePath, "r");
+      const length = stat.size - offset;
+      const buffer = Buffer.allocUnsafe(length);
+      const read = fs.readSync(fd, buffer, 0, length, offset);
+      const chunk = buffer.subarray(0, read);
+      const end = parseLevelDbLogChunk(chunk, (record) => {
+        for (const value of writeBatchValues(record)) doubaoValueUsageEvents(value, events);
+      });
+      filesState[filePath] = { ...(prev || {}), offset: offset + end, lastSeenAt: nowMs };
+    } catch {} finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+  return events;
+}
+
+module.exports = {
+  snappyUncompress,
+  parseLevelDbLogChunk,
+  writeBatchValues,
+  sstableValues,
+  imSdkJournalValue,
+  decodeIdbValue,
+  resolveDoubaoIndexedDbRoot,
+  resolveDoubaoIdbStoreDirs,
+  harvestDoubaoIdbStore,
+  collectDoubaoUsageEvents,
+  doubaoValueUsageEvents,
+  usageSignature,
+  parseContextWindowUsage,
+  DOUBAO_IDB_STORE_NAMES,
+};

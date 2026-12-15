@@ -10,11 +10,19 @@ const {
   estimateDoubaoTextTokens,
   estimateDoubaoSkillCatalogTokens,
   isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
   parseDoubaoIncremental,
+  parseDoubaoUsageIncremental,
   resolveDoubaoSessionFiles,
   resolveDoubaoSystemTokens,
   resolveDoubaoWorkspaceRoot,
 } = require("../src/lib/rollout");
+const {
+  decodeIdbValue,
+  doubaoValueUsageEvents,
+  harvestDoubaoIdbStore,
+  snappyUncompress,
+} = require("../src/lib/doubao-idb");
 
 function readRows(queuePath) {
   if (!fs.existsSync(queuePath)) return [];
@@ -388,5 +396,408 @@ test("a changed system overhead shifts the stored context instead of resetting i
     assert.equal(cursors.doubao.files[filePath].contextTokens, 2026);
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+// ── IndexedDB exact-usage fixtures ──────────────────────────────────────────
+
+function varint(n) {
+  const bytes = [];
+  let v = n;
+  for (;;) {
+    const b = v & 0x7f;
+    v = Math.floor(v / 128);
+    bytes.push(v > 0 ? b | 0x80 : b);
+    if (v === 0) break;
+  }
+  return Buffer.from(bytes);
+}
+
+// Minimal V8 ValueSerializer writer: exactly what the reader understands.
+function v8Str(s) {
+  const b = Buffer.from(s, "latin1");
+  return Buffer.concat([Buffer.from([0x22]), varint(b.length), b]);
+}
+function v8Obj(pairs) {
+  const parts = [Buffer.from([0x6f])];
+  for (const [k, v] of pairs) parts.push(v8Str(k), v);
+  parts.push(Buffer.from([0x7b]), varint(pairs.length));
+  return Buffer.concat(parts);
+}
+function v8Double(n) {
+  const b = Buffer.alloc(8);
+  b.writeDoubleLE(n, 0);
+  return Buffer.concat([Buffer.from([0x4e]), b]);
+}
+
+// A redux state value holding one usage message, padded past the 200-byte
+// minimum the harvester applies to leveldb values.
+function usageStateValue({ sessionId = "sid-1", messageId = "mid-1", conversationId, createTimeMs, usageJson }) {
+  const root = v8Obj([
+    ["state", v8Obj([
+      ["mainTaskDataMap", v8Obj([
+        [sessionId, v8Obj([
+          ["receivedMessages", v8Obj([
+            [messageId, v8Obj([
+              ["conversationId", v8Str(conversationId)],
+              ["extra", v8Obj([
+                ["create_time", v8Double(createTimeMs)],
+                ["ext", v8Obj([
+                  ["context_window_usage", v8Str(usageJson)],
+                  ["user_question_round", v8Str("1")],
+                  ["agent_name", v8Str("Agent-GeneralTask")],
+                ])],
+              ])],
+            ])],
+          ])],
+        ])],
+      ])],
+    ])],
+    ["pad", v8Str("x".repeat(400))],
+  ]);
+  return Buffer.concat([varint(1), Buffer.from([0xff]), varint(21), Buffer.from([0xff]), varint(15), root]);
+}
+
+// Wrap SSV bits in the Doubao fork's snappy compression header (ff 11 02)
+// using an all-literal snappy stream.
+function snappyLiteralStream(data) {
+  const l = data.length - 1;
+  if (l < 60) return Buffer.concat([Buffer.from([l << 2]), data]);
+  const bytesNeeded = l < 256 ? 1 : l < 65536 ? 2 : 3;
+  const lenBytes = Buffer.alloc(bytesNeeded);
+  lenBytes.writeUIntLE(l, 0, bytesNeeded);
+  return Buffer.concat([Buffer.from([(60 + bytesNeeded - 1) << 2]), lenBytes, data]);
+}
+function compressedUsageStateValue(opts) {
+  const plain = usageStateValue(opts);
+  // strip the leading version varint, wrap the SSV bits, restore the varint
+  let p = 0;
+  while (plain[p] & 0x80) p++;
+  p++;
+  const bits = plain.subarray(p);
+  return Buffer.concat([plain.subarray(0, p), Buffer.from([0xff, 0x11, 0x02]), varint(bits.length), snappyLiteralStream(bits)]);
+}
+
+// im-sdk journal entry: 0x0a + varint(len) + protobuf { 1: key, 2: idb value }
+function imSdkJournalValueWrap(idbValue) {
+  const keyField = Buffer.concat([Buffer.from([0x0a]), varint(5), Buffer.from([1, 2, 3, 4, 5])]);
+  const valueField = Buffer.concat([Buffer.from([0x12]), varint(idbValue.length), idbValue]);
+  const payload = Buffer.concat([keyField, valueField]);
+  return Buffer.concat([Buffer.from([0x0a]), varint(payload.length), payload]);
+}
+
+// Write batch: seq(8) + count(4) + kTypeValue entries (varint key + value).
+function writeBatch(values) {
+  const head = Buffer.alloc(12);
+  head.writeBigUInt64LE(1n, 0);
+  head.writeUInt32LE(values.length, 8);
+  const parts = [head];
+  for (const v of values) {
+    const key = Buffer.from("k", "latin1");
+    parts.push(Buffer.from([0x01]), varint(key.length), key, varint(v.length), v);
+  }
+  return Buffer.concat(parts);
+}
+
+// One full WAL record: crc(4, unchecked) + len(2) + type(1=full).
+function walRecord(payload) {
+  const header = Buffer.alloc(7);
+  header.writeUInt16LE(payload.length, 4);
+  header[6] = 1;
+  return Buffer.concat([header, payload]);
+}
+
+// Minimal uncompressed SSTable: one data block, one index entry, footer.
+function buildSstable(values) {
+  const entries = [];
+  values.forEach((value, i) => {
+    const key = Buffer.from(`key${i}`, "latin1");
+    entries.push(Buffer.concat([varint(0), varint(key.length), varint(value.length), key, value]));
+  });
+  const restarts = Buffer.alloc(8);
+  restarts.writeUInt32LE(0, 0);
+  restarts.writeUInt32LE(1, 4);
+  const dataBlock = Buffer.concat([...entries, restarts]);
+  const indexKey = Buffer.from("zz", "latin1");
+  const handle = Buffer.concat([varint(0), varint(dataBlock.length)]);
+  const indexEntry = Buffer.concat([varint(0), varint(indexKey.length), varint(handle.length), indexKey, handle]);
+  const indexRestarts = Buffer.alloc(8);
+  indexRestarts.writeUInt32LE(0, 0);
+  indexRestarts.writeUInt32LE(1, 4);
+  const indexBlock = Buffer.concat([indexEntry, indexRestarts]);
+  const metaHandle = Buffer.concat([varint(0), varint(0)]);
+  const indexHandle = Buffer.concat([varint(dataBlock.length), varint(indexBlock.length)]);
+  const magic = Buffer.alloc(8);
+  magic.writeBigUInt64LE(0xdb4775248b80fb57n, 0);
+  const footer = Buffer.concat([metaHandle, indexHandle, Buffer.alloc(48 - metaHandle.length - indexHandle.length - 8), magic]);
+  return Buffer.concat([dataBlock, indexBlock, footer]);
+}
+
+function usageJson(sp, ms, sk, tl) {
+  return JSON.stringify({ system_prompt: sp, messages: ms, skills: sk, tools: tl, total_window_size: 256000 });
+}
+
+function writeIdbStore(root, fileName, buffers) {
+  const storeDir = path.join(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+  fs.mkdirSync(storeDir, { recursive: true });
+  const filePath = path.join(storeDir, fileName);
+  fs.writeFileSync(filePath, Buffer.concat(buffers));
+  return filePath;
+}
+
+const FIXED_T = Date.parse("2026-12-01T10:05:00.000Z");
+
+test("snappyUncompress handles literals and copy elements", () => {
+  // stream: varint(9) + literal "abcde" + copy1(offset 5, len 4) -> "abcdeabcd"
+  const literal = Buffer.concat([Buffer.from([4 << 2]), Buffer.from("abcde", "latin1")]);
+  const copy1 = Buffer.from([0x01, 0x05], "latin1"); // tag: len 4+0, offset hi 0; offset lo 5
+  const stream = Buffer.concat([varint(9), literal, copy1]);
+  assert.equal(snappyUncompress(stream).toString("latin1"), "abcdeabcd");
+  // copy2: 6 bytes from offset 9 over "abcdeabcd" -> "abcde" + "abcdabc" wait:
+  // build output "abcdeabcd" then copy2(offset 9, len 6) appends "abcdea" -> 15
+  const copy2 = Buffer.concat([Buffer.from([((6 - 1) << 2) | 2]), Buffer.from([9, 0])]);
+  const stream2 = Buffer.concat([varint(15), literal, copy1, copy2]);
+  assert.equal(snappyUncompress(stream2).toString("latin1"), "abcdeabcd" + "abcdea");
+});
+
+test("isDoubaoExactEnabled defaults on and only 0/false disable it", () => {
+  assert.equal(isDoubaoExactEnabled({}), true);
+  assert.equal(isDoubaoExactEnabled({ TOKENTRACKER_DOUBAO_EXACT: "0" }), false);
+  assert.equal(isDoubaoExactEnabled({ TOKENTRACKER_DOUBAO_EXACT: "false" }), false);
+  assert.equal(isDoubaoExactEnabled({ TOKENTRACKER_DOUBAO_EXACT: "1" }), true);
+});
+
+test("decodeIdbValue reads plain SSV values and the snappy wrapper", () => {
+  const opts = { conversationId: "conv-1", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) };
+  const plain = usageStateValue(opts);
+  const eventsPlain = [];
+  doubaoValueUsageEvents(plain, eventsPlain);
+  assert.equal(eventsPlain.length, 1);
+  assert.equal(eventsPlain[0].conversationId, "conv-1");
+  assert.equal(eventsPlain[0].createTimeMs, FIXED_T);
+  assert.deepEqual(eventsPlain[0].usage, { systemPrompt: 100, messages: 200, skills: 30, tools: 50 });
+
+  const compressed = compressedUsageStateValue(opts);
+  const eventsCompressed = [];
+  doubaoValueUsageEvents(compressed, eventsCompressed);
+  assert.equal(eventsCompressed.length, 1);
+  assert.deepEqual(eventsCompressed[0].usage, { systemPrompt: 100, messages: 200, skills: 30, tools: 50 });
+
+  // and through the im-sdk journal wrapper
+  const journaled = imSdkJournalValueWrap(plain);
+  const eventsJournal = [];
+  doubaoValueUsageEvents(journaled, eventsJournal);
+  assert.equal(eventsJournal.length, 1);
+  assert.deepEqual(eventsJournal[0].usage, { systemPrompt: 100, messages: 200, skills: 30, tools: 50 });
+});
+
+test("harvestDoubaoIdbStore reads WAL batches and SSTables once per size", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-idb-"));
+  try {
+    const opts = { conversationId: "conv-1", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) };
+    const logPath = writeIdbStore(root, "000001.log", [walRecord(writeBatch([usageStateValue(opts)]))]);
+    const files = {};
+    const events = harvestDoubaoIdbStore(path.dirname(logPath), files, Date.now());
+    assert.equal(events.length, 1);
+    assert.ok(files[logPath].offset > 0);
+    assert.ok(files[logPath].offset < fs.statSync(logPath).size + 1);
+
+    // nothing new: same bytes harvest nothing more
+    const again = harvestDoubaoIdbStore(path.dirname(logPath), files, Date.now());
+    assert.equal(again.length, 0);
+
+    // appended batch yields only the new snapshot
+    const opts2 = { ...opts, usageJson: usageJson(110, 210, 35, 55) };
+    fs.appendFileSync(logPath, walRecord(writeBatch([usageStateValue(opts2)])));
+    const third = harvestDoubaoIdbStore(path.dirname(logPath), files, Date.now());
+    assert.equal(third.length, 1);
+    assert.equal(third[0].usage.messages, 210);
+
+    // SSTable values are harvested once per (file, size)
+    const ldbValue = usageStateValue({ ...opts, conversationId: "conv-ldb", usageJson: usageJson(1, 2, 3, 4) });
+    const ldbPath = writeIdbStore(root, "000002.ldb", [buildSstable([ldbValue])]);
+    const fromLdb = harvestDoubaoIdbStore(path.dirname(ldbPath), files, Date.now());
+    assert.equal(fromLdb.filter((e) => e.conversationId === "conv-ldb").length, 1);
+    assert.ok(files[ldbPath].size === fs.statSync(ldbPath).size);
+    const fromLdbAgain = harvestDoubaoIdbStore(path.dirname(ldbPath), files, Date.now());
+    assert.equal(fromLdbAgain.filter((e) => e.conversationId === "conv-ldb").length, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("parseDoubaoUsageIncremental bills exact input once per model call", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-exact-"));
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = { TOKENTRACKER_DOUBAO_INDEXEDDB: root };
+  try {
+    // same message: two distinct usage figures = two model calls; one figure
+    // repeated (snapshot rewrite) collapses to a single call.
+    const base = { conversationId: "conv-1", createTimeMs: FIXED_T };
+    const v1 = usageStateValue({ ...base, usageJson: usageJson(100, 200, 30, 50) });
+    const v1again = usageStateValue({ ...base, usageJson: usageJson(100, 200, 30, 50) });
+    const v2 = usageStateValue({ ...base, usageJson: usageJson(110, 210, 35, 55) });
+    const journaled = imSdkJournalValueWrap(v2);
+    writeIdbStore(root, "000001.log", [walRecord(writeBatch([v1, v1again])), walRecord(writeBatch([journaled]))]);
+
+    const result = await parseDoubaoUsageIncremental({ sessionFiles: [], cursors, queuePath, env });
+    assert.equal(result.eventsAggregated, 2);
+    assert.equal(result.recordsProcessed, 1);
+
+    const row = readRows(queuePath).find((r) => r.source === "doubao");
+    assert.equal(row.input_tokens, 380 + 410);
+    assert.equal(row.output_tokens, 0);
+    assert.equal(row.conversation_count, 1);
+    assert.equal(row.usage_precision, "reported");
+
+    // Re-running harvests nothing new (byte cursor + event dedup).
+    const again = await parseDoubaoUsageIncremental({ sessionFiles: [], cursors, queuePath, env });
+    assert.equal(again.eventsAggregated, 0);
+    const rows = readRows(queuePath).filter((r) => r.source === "doubao");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].input_tokens, 380 + 410);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a recycled WAL replays safely: event dedup absorbs the re-harvest", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-recycle-"));
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = { TOKENTRACKER_DOUBAO_INDEXEDDB: root };
+  try {
+    const value = usageStateValue({ conversationId: "conv-1", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) });
+    const logPath = writeIdbStore(root, "000001.log", [walRecord(writeBatch([value])), walRecord(writeBatch([value]))]);
+    await parseDoubaoUsageIncremental({ sessionFiles: [], cursors, queuePath, env });
+    assert.equal(readRows(queuePath).filter((r) => r.source === "doubao").length, 1);
+
+    // leveldb recycles the log: the file shrinks under the cursor.
+    fs.writeFileSync(logPath, walRecord(writeBatch([value])));
+    const again = await parseDoubaoUsageIncremental({ sessionFiles: [], cursors, queuePath, env });
+    assert.equal(again.eventsAggregated, 0);
+    const rows = readRows(queuePath).filter((r) => r.source === "doubao");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("exact usage wins for live conversations; the transcript bills output only", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-live-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = { TOKENTRACKER_DOUBAO_INDEXEDDB: root, TOKENTRACKER_DOUBAO_HOME: workspace, TOKENTRACKER_DOUBAO_SYSTEM_TOKENS: "1000" };
+  try {
+    const trajPath = writeTrajectory(workspace, "conv-9", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    // Keep the transcript's mtime bucket aligned with the exact event.
+    const trajTime = new Date(FIXED_T + 60_000);
+    fs.utimesSync(trajPath, trajTime, trajTime);
+
+    const value = usageStateValue({ conversationId: "conv-9", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) });
+    writeIdbStore(root, "000001.log", [walRecord(writeBatch([value]))]);
+
+    // 1. exact reader holds the event back (a transcript exists, no verdict yet)
+    const held = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(held.eventsAggregated, 0);
+    assert.equal(readRows(queuePath).filter((r) => r.source === "doubao").length, 0);
+
+    // 2. the estimate reader decides: 2 turns vs 1 exact event -> exact wins,
+    //    and it bills output only (input_tokens 0 from the transcript).
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    const afterEstimate = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(afterEstimate.input_tokens, 0);
+    assert.equal(afterEstimate.conversation_count, 0);
+    assert.equal(afterEstimate.usage_precision, "estimated");
+
+    // 3. the exact reader flushes the held event into the same bucket
+    const flushed = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(flushed.eventsAggregated, 1);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+    assert.equal(row.conversation_count, 1);
+    assert.equal(row.usage_precision, "mixed");
+    // authority is locked: another estimate pass stays output-only
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    const rows = readRows(queuePath).filter((r) => r.source === "doubao");
+    assert.equal(rows.at(-1).input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("backfilled transcripts stay estimated when they cover far more calls", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-backfill-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = { TOKENTRACKER_DOUBAO_INDEXEDDB: root, TOKENTRACKER_DOUBAO_HOME: workspace, TOKENTRACKER_DOUBAO_SYSTEM_TOKENS: "1000" };
+  try {
+    const messages = [];
+    for (let i = 0; i < 5; i++) {
+      messages.push({ role: "user", content: "xxxxx" });
+      messages.push({ role: "assistant", content: "" });
+    }
+    const trajPath = writeTrajectory(workspace, "conv-10", "agent-a", messages);
+    const trajTime = new Date(FIXED_T + 60_000);
+    fs.utimesSync(trajPath, trajTime, trajTime);
+
+    const value = usageStateValue({ conversationId: "conv-10", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) });
+    writeIdbStore(root, "000001.log", [walRecord(writeBatch([value]))]);
+
+    await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    const dropped = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    assert.equal(dropped.eventsAggregated, 0);
+
+    const row = readRows(queuePath).find((r) => r.source === "doubao");
+    // transcript estimate: turn prompts 1007 + 1020 + 1033 + 1046 + 1059
+    assert.equal(row.input_tokens, 1007 + 1020 + 1033 + 1046 + 1059);
+    assert.equal(row.conversation_count, 1);
+    assert.equal(row.usage_precision, "estimated");
+    // the held exact event was dropped, not billed
+    const rows = readRows(queuePath).filter((r) => r.source === "doubao");
+    assert.equal(rows.at(-1).input_tokens, 1007 + 1020 + 1033 + 1046 + 1059);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a conversation billed exactly before its transcript appears stays exact", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-late-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = { TOKENTRACKER_DOUBAO_INDEXEDDB: root, TOKENTRACKER_DOUBAO_HOME: workspace, TOKENTRACKER_DOUBAO_SYSTEM_TOKENS: "1000" };
+  try {
+    const value = usageStateValue({ conversationId: "conv-11", createTimeMs: FIXED_T, usageJson: usageJson(100, 200, 30, 50) });
+    writeIdbStore(root, "000001.log", [walRecord(writeBatch([value]))]);
+
+    // no transcript yet: the event bills immediately
+    await parseDoubaoUsageIncremental({ sessionFiles: [], cursors, queuePath, env });
+    const row = readRows(queuePath).find((r) => r.source === "doubao");
+    assert.equal(row.input_tokens, 380);
+
+    // the transcript shows up later: the estimate contributes output only
+    const trajPath = writeTrajectory(workspace, "conv-11", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    const trajTime = new Date(FIXED_T + 60_000);
+    fs.utimesSync(trajPath, trajTime, trajTime);
+    await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
+    const rows = readRows(queuePath).filter((r) => r.source === "doubao");
+    assert.equal(rows.at(-1).input_tokens, 380);
+    assert.equal(rows.at(-1).usage_precision, "mixed");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

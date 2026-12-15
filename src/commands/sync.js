@@ -111,8 +111,10 @@ const {
   resolveCraftSessionFiles,
   parseCraftIncremental,
   isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
   resolveDoubaoSessionFiles,
   parseDoubaoIncremental,
+  parseDoubaoUsageIncremental,
   resolveReasonixTelemetryFiles,
   parseReasonixIncremental,
   resolveMuseSessionFiles,
@@ -3087,10 +3089,12 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    // ── Doubao desktop work-task agent — session-transcript ESTIMATE ──
-    // The app keeps no token ledger (see docs/doubao-agent-estimate.md), so
-    // this reader rebuilds per-turn prompt/output counts from the agent
-    // transcripts. Opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1.
+    // ── Doubao desktop work-task agent — exact usage + transcript estimate ──
+    // The app keeps no output ledger (see docs/doubao-agent-estimate.md), but
+    // its IndexedDB journals the client-reported context bill for every
+    // model call (exact input), and the agent transcripts let us estimate
+    // output and any conversation the IndexedDB no longer retains.
+    // Opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1.
     let doubaoResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (
       !isBackgroundLightweightSync &&
@@ -3098,12 +3102,41 @@ async function cmdSync(argv, context = {}) {
       sourceAllowed("doubao")
     ) {
       const doubaoFiles = resolveDoubaoSessionFiles(process.env);
+      // Exact input figures first: the estimate reader keys off the exact
+      // reader's cursor state (authority decisions, held-back events).
+      if (isDoubaoExactEnabled(process.env)) {
+        if (progress?.enabled) {
+          progress.start(`Parsing Doubao usage ${renderBar(0)} | buckets 0`);
+        }
+        try {
+          const exactResult = await parseDoubaoUsageIncremental({
+            sessionFiles: doubaoFiles,
+            cursors,
+            queuePath,
+            env: process.env,
+            onProgress: (p) => {
+              if (!progress?.enabled) return;
+              const pct = p.total > 0 ? p.index / p.total : 1;
+              progress.update(
+                `Parsing Doubao usage ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(p.total)} stores | buckets ${formatNumber(p.bucketsQueued)}`,
+              );
+            },
+          });
+          doubaoResult = {
+            recordsProcessed: doubaoResult.recordsProcessed + exactResult.recordsProcessed,
+            eventsAggregated: doubaoResult.eventsAggregated + exactResult.eventsAggregated,
+            bucketsQueued: doubaoResult.bucketsQueued + exactResult.bucketsQueued,
+          };
+        } catch (err) {
+          warnProviderParseFailure("Doubao", err, opts);
+        }
+      }
       if (doubaoFiles.length > 0) {
         if (progress?.enabled) {
           progress.start(`Parsing Doubao ${renderBar(0)} | buckets 0`);
         }
         try {
-          doubaoResult = await parseDoubaoIncremental({
+          const estimateResult = await parseDoubaoIncremental({
             sessionFiles: doubaoFiles,
             cursors,
             queuePath,
@@ -3116,6 +3149,11 @@ async function cmdSync(argv, context = {}) {
               );
             },
           });
+          doubaoResult = {
+            recordsProcessed: doubaoResult.recordsProcessed + estimateResult.recordsProcessed,
+            eventsAggregated: doubaoResult.eventsAggregated + estimateResult.eventsAggregated,
+            bucketsQueued: doubaoResult.bucketsQueued + estimateResult.bucketsQueued,
+          };
         } catch (err) {
           warnProviderParseFailure("Doubao", err, opts);
         }
