@@ -229,8 +229,7 @@ export function parseGitHubReleaseBody(rawBody) {
   }
 
   const userFacing = rawBullets.filter((b) => !isNoiseBullet(b));
-  const pool = userFacing.length > 0 ? userFacing : rawBullets;
-  const parsed = pool.map(parseBulletItem).filter(Boolean);
+  const parsed = userFacing.map(parseBulletItem).filter(Boolean);
   const items = parsed.slice(0, MAX_ITEMS_PER_RELEASE);
 
   return {
@@ -341,6 +340,8 @@ async function fetchDirectGitHubReleases(currentVersion, locale, fetchImpl) {
       totalMatching: entries.length,
       fetchError: false,
       stale: false,
+      incomplete: false,
+      remoteIncomplete: false,
     };
   } catch {
     return {
@@ -353,6 +354,8 @@ async function fetchDirectGitHubReleases(currentVersion, locale, fetchImpl) {
       totalMatching: bundled.length,
       fetchError: bundled.length === 0,
       stale: false,
+      incomplete: true,
+      remoteIncomplete: true,
     };
   }
 }
@@ -397,6 +400,7 @@ export async function fetchWhatsNew({
                 ? selectBundledSince(effectiveSeen, effectiveCurrent, locale)
                 : [];
           const merged = mergeWhatsNewEntries(bundled, data.entries);
+          const remoteIncomplete = Boolean(data.fetchError || data.incomplete);
           return {
             currentVersion: effectiveCurrent,
             seenVersion: effectiveSeen,
@@ -410,8 +414,25 @@ export async function fetchWhatsNew({
             totalMatching: merged.length,
             fetchError: Boolean(data.fetchError) && merged.length === 0,
             stale: Boolean(data.stale),
+            incomplete: remoteIncomplete,
+            remoteIncomplete,
           };
         }
+      }
+      if (normalizedMode !== "all") {
+        return {
+          currentVersion: normCurrent,
+          seenVersion: readLocalSeenVersion() || null,
+          shouldPrompt: false,
+          isFreshInstall: false,
+          releasesUrl: RELEASES_PAGE_URL,
+          entries: [],
+          totalMatching: 0,
+          fetchError: true,
+          stale: false,
+          incomplete: true,
+          remoteIncomplete: true,
+        };
       }
     } catch {
       if (normalizedMode !== "all") {
@@ -425,6 +446,8 @@ export async function fetchWhatsNew({
           totalMatching: 0,
           fetchError: true,
           stale: false,
+          incomplete: true,
+          remoteIncomplete: true,
         };
       }
     }
@@ -444,6 +467,8 @@ export async function fetchWhatsNew({
     totalMatching: 0,
     fetchError: false,
     stale: false,
+    incomplete: false,
+    remoteIncomplete: false,
   };
 }
 

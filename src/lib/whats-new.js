@@ -13,7 +13,20 @@ const MISSING_VERSION_REFRESH_COOLDOWN_MS = 60 * 1000; // 1 minute
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_ITEMS_PER_RELEASE = 4;
 const DEFAULT_MAX_COMPARE_LOOKUPS = 5;
-const SAFE_TAG_RE = /^[A-Za-z0-9._-]+$/;
+
+function buildSafeCompareTag(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  const match = /^(v?)(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return "";
+  const prefix = match[1] === "v" ? "v" : "";
+  const major = Number.parseInt(match[2], 10);
+  const minor = Number.parseInt(match[3], 10);
+  const patch = Number.parseInt(match[4], 10);
+  const extra = match[5] !== undefined ? `.${Number.parseInt(match[5], 10)}` : "";
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) return "";
+  return `${prefix}${major}.${minor}.${patch}${extra}`;
+}
 
 /**
  * Normalize a version string into dotted numeric parts (e.g. "v1.5.56+abc" -> "1.5.56").
@@ -159,9 +172,9 @@ function extractCompareRange(rawBody) {
     /https?:\/\/github\.com\/xiufengsun\/TokenTracker\/compare\/([A-Za-z0-9._-]+)\.\.\.([A-Za-z0-9._-]+)/i,
   );
   if (!match) return null;
-  const base = match[1].trim();
-  const head = match[2].trim();
-  if (!SAFE_TAG_RE.test(base) || !SAFE_TAG_RE.test(head) || base === head) return null;
+  const base = buildSafeCompareTag(match[1]);
+  const head = buildSafeCompareTag(match[2]);
+  if (!base || !head || base === head) return null;
   return { base, head, key: `${base}...${head}` };
 }
 
@@ -269,8 +282,7 @@ function parseReleaseBody(rawBody) {
   }
 
   const userFacing = rawBullets.filter((b) => !isNoiseBullet(b));
-  const selectedPool = userFacing.length > 0 ? userFacing : rawBullets;
-  const parsed = selectedPool.map(parseBulletItem).filter(Boolean);
+  const parsed = userFacing.map(parseBulletItem).filter(Boolean);
 
   const items = parsed.slice(0, MAX_ITEMS_PER_RELEASE);
   const moreItemsCount = Math.max(0, parsed.length - items.length);
@@ -467,10 +479,15 @@ function createWhatsNewService({
       inFlight = (async () => {
         try {
           const releases = await fetchFromGitHub();
+          const latest = loadCache();
           const snapshot = {
             fetchedAt: now(),
             releases,
-            compareCache: cached?.compareCache || {},
+            compareCache: {
+              ...(latest?.compareCache && typeof latest.compareCache === "object"
+                ? latest.compareCache
+                : {}),
+            },
           };
           memoryCache = snapshot;
           writeDiskCache(cachePath, snapshot);
@@ -500,14 +517,16 @@ function createWhatsNewService({
   ) {
     if (!Array.isArray(entries) || entries.length === 0) return [];
     const doFetch = fetchImpl || globalThis.fetch;
-    const cache = loadCache() || { fetchedAt: 0, releases: [], compareCache: {} };
-    if (!cache.compareCache || typeof cache.compareCache !== "object") {
-      cache.compareCache = {};
-    }
+    const initialCache = loadCache();
+    const existingCompareCache =
+      initialCache?.compareCache && typeof initialCache.compareCache === "object"
+        ? initialCache.compareCache
+        : {};
 
     let lookups = 0;
     let rateLimited = false;
     let cacheDirty = false;
+    const newCompareEntries = {};
     const enriched = [];
 
     for (const entry of entries) {
@@ -522,8 +541,15 @@ function createWhatsNewService({
         continue;
       }
 
-      const { base, head, key } = entry.compareRange;
-      const cachedResult = cache.compareCache[key];
+      const safeBase = buildSafeCompareTag(entry.compareRange.base);
+      const safeHead = buildSafeCompareTag(entry.compareRange.head);
+      if (!safeBase || !safeHead || safeBase === safeHead) {
+        enriched.push(entry);
+        continue;
+      }
+
+      const safeKey = `${safeBase}...${safeHead}`;
+      const cachedResult = newCompareEntries[safeKey] || existingCompareCache[safeKey];
       if (cachedResult && Array.isArray(cachedResult.items)) {
         enriched.push({
           ...entry,
@@ -535,13 +561,13 @@ function createWhatsNewService({
       }
 
       if (rateLimited || lookups >= maxLookups || typeof doFetch !== "function") {
-        enriched.push(entry);
+        enriched.push({ ...entry, compareIncomplete: true });
         continue;
       }
 
       lookups += 1;
       try {
-        const compareUrl = `${compareApiBaseUrl}/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+        const compareUrl = `${compareApiBaseUrl}/${safeBase}...${safeHead}`;
         const response = await doFetch(compareUrl, {
           method: "GET",
           headers: {
@@ -552,16 +578,16 @@ function createWhatsNewService({
         });
         if (response.status === 403 || response.status === 429) {
           rateLimited = true;
-          enriched.push(entry);
+          enriched.push({ ...entry, compareIncomplete: true });
           continue;
         }
         if (!response.ok) {
-          enriched.push(entry);
+          enriched.push({ ...entry, compareIncomplete: true });
           continue;
         }
         const payload = await response.json();
         const parsed = parseCompareCommits(payload?.commits);
-        cache.compareCache[key] = parsed;
+        newCompareEntries[safeKey] = parsed;
         cacheDirty = true;
         enriched.push({
           ...entry,
@@ -570,13 +596,24 @@ function createWhatsNewService({
           hasNotes: parsed.hasNotes,
         });
       } catch {
-        enriched.push(entry);
+        enriched.push({ ...entry, compareIncomplete: true });
       }
     }
 
     if (cacheDirty) {
-      memoryCache = cache;
-      writeDiskCache(cachePath, cache);
+      const latest = loadCache() || { fetchedAt: 0, releases: [], compareCache: {} };
+      const mergedSnapshot = {
+        fetchedAt: Number.isFinite(latest.fetchedAt) ? latest.fetchedAt : 0,
+        releases: Array.isArray(latest.releases) ? latest.releases : [],
+        compareCache: {
+          ...(latest.compareCache && typeof latest.compareCache === "object"
+            ? latest.compareCache
+            : {}),
+          ...newCompareEntries,
+        },
+      };
+      memoryCache = mergedSnapshot;
+      writeDiskCache(cachePath, mergedSnapshot);
     }
 
     return enriched;

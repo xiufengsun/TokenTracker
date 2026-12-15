@@ -28,9 +28,12 @@ function useRecentUpdatesModal(currentVersion) {
   const [releasesUrl, setReleasesUrl] = React.useState(RELEASES_LIST_URL);
   const [fetchError, setFetchError] = React.useState(false);
   const loadedRef = React.useRef(false);
+  const requestSeqRef = React.useRef(0);
 
   const load = React.useCallback(
     async ({ refresh = false } = {}) => {
+      const seq = requestSeqRef.current + 1;
+      requestSeqRef.current = seq;
       const bundledNow = selectBundledUpTo(currentVersion, resolvedLocale);
       if (bundledNow.length === 0 || refresh) {
         setLoading(true);
@@ -43,12 +46,17 @@ function useRecentUpdatesModal(currentVersion) {
           locale: resolvedLocale,
           refresh,
         });
+        if (seq !== requestSeqRef.current) return;
         setEntries(data.entries);
         setReleasesUrl(data.releasesUrl || RELEASES_LIST_URL);
         setFetchError(Boolean(data.fetchError));
-        if (!data.fetchError) loadedRef.current = true;
+        if (!data.fetchError && !data.remoteIncomplete) {
+          loadedRef.current = true;
+        }
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [currentVersion, resolvedLocale],

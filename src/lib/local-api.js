@@ -4395,13 +4395,27 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (p === "/functions/tokentracker-whats-new" || p === "/functions/tokentracker-whats-new/ack") {
       const { writeFileAtomic, chmod600IfPossible } = require("./fs");
       const configPath = path.join(path.dirname(qp), "config.json");
-      const readConfig = () => {
+      const readConfigSafe = () => {
         try {
           const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
           return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
         } catch {
           return {};
         }
+      };
+      const readConfigStrict = () => {
+        let raw;
+        try {
+          raw = fs.readFileSync(configPath, "utf8");
+        } catch (err) {
+          if (err && err.code === "ENOENT") return {};
+          throw err;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("config.json does not contain a JSON object");
+        }
+        return parsed;
       };
       const writeConfig = async (next) => {
         await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -4443,7 +4457,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         let seenVersion = "";
         try {
           await withConfigLock(async () => {
-            const current = readConfig();
+            const current = readConfigStrict();
             seenVersion = markWhatsNewSeenVersion(current.whatsNewSeenVersion, targetVersion);
             current.whatsNewSeenVersion = seenVersion;
             await writeConfig(current);
@@ -4478,20 +4492,36 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         normalizeWhatsNewVersion(normalizedServerVersion) ||
         normalizeWhatsNewVersion(resolvePackageVersion());
 
-      const config = readConfig();
+      const config = readConfigSafe();
       const seenVersion = normalizeWhatsNewVersion(config.whatsNewSeenVersion) || null;
-      const isFreshInstall = !seenVersion && !config.machineId && !fs.existsSync(qp);
+      const isFreshInstall = !seenVersion && !fs.existsSync(qp);
       const newer = isNewerWhatsNewVersion(currentVersion, seenVersion);
       const shouldPrompt = mode === "since" && Boolean(currentVersion) && newer && (!isFreshInstall || forcePrompt);
 
-      // When bundled static summaries already cover the entire `(seenVersion, currentVersion]`
-      // range, skip external GitHub API calls completely for instant offline rendering.
+      // Skip external GitHub API calls only when bundled summaries cover every
+      // version in `(seenVersion, currentVersion]` without gaps (same major.minor
+      // contiguous patches, or first-time single currentVersion when seenVersion is absent).
+      const hasContiguousBundledCoverage = () => {
+        if (!currentVersion || !bundledVersions.has(currentVersion)) return false;
+        if (!seenVersion) return true;
+        const seenParts = seenVersion.split(".").map((n) => Number.parseInt(n, 10));
+        const curParts = currentVersion.split(".").map((n) => Number.parseInt(n, 10));
+        if (seenParts.length !== 3 || curParts.length !== 3) return false;
+        if (seenParts[0] !== curParts[0] || seenParts[1] !== curParts[1]) return false;
+        const gap = curParts[2] - seenParts[2];
+        if (gap <= 0 || gap > 20) return false;
+        for (let patch = seenParts[2] + 1; patch <= curParts[2]; patch += 1) {
+          if (!bundledVersions.has(`${curParts[0]}.${curParts[1]}.${patch}`)) {
+            return false;
+          }
+        }
+        return true;
+      };
       const coveredByBundled =
         mode === "since" &&
         !forceRefresh &&
-        Boolean(currentVersion) &&
-        bundledVersions.has(currentVersion) &&
-        (!seenVersion || (Boolean(minBundledVersion) && compareWhatsNewVersions(seenVersion, minBundledVersion) >= 0));
+        Boolean(minBundledVersion) &&
+        hasContiguousBundledCoverage();
 
       if ((mode === "since" && !shouldPrompt) || (mode === "since" && (skipRemote || coveredByBundled))) {
         json(res, {
@@ -4503,6 +4533,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           entries: [],
           totalMatching: 0,
           fetchError: false,
+          incomplete: false,
         });
         return true;
       }
@@ -4515,9 +4546,15 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const enriched = await whatsNew.enrichEmptyReleases(candidates, {
         skipVersions: bundledVersions,
       });
+      const compareIncomplete = enriched.some((entry) => Boolean(entry?.compareIncomplete));
+      const currentCovered =
+        !currentVersion ||
+        bundledVersions.has(currentVersion) ||
+        releases.some((r) => compareWhatsNewVersions(r?.version, currentVersion) === 0);
+      const incomplete = Boolean(fetchError || compareIncomplete || (stale && !currentCovered));
       const entries = enriched
         .filter((entry) => entry && entry.hasNotes)
-        .map(({ compareRange: _omitCompare, ...rest }) => rest);
+        .map(({ compareRange: _omitCompare, compareIncomplete: _omitIncomplete, ...rest }) => rest);
 
       json(res, {
         currentVersion,
@@ -4529,6 +4566,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         totalMatching: entries.length,
         fetchError: Boolean(fetchError),
         stale: Boolean(stale),
+        incomplete,
       });
       return true;
     }

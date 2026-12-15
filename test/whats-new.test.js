@@ -500,3 +500,200 @@ test("local API skips remote GitHub fetches when bundled versions cover the upgr
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("parseReleaseBody drops pure-noise releases while retaining compareRange for enrichment", () => {
+  const ciOnlyBody = [
+    "## What's Changed",
+    "* ci: rebuild Windows installers by @bot in https://github.com/xiufengsun/TokenTracker/pull/1300",
+    "* test: stabilize timing flake by @alice in https://github.com/xiufengsun/TokenTracker/pull/1301",
+    "",
+    "**Full Changelog**: https://github.com/xiufengsun/TokenTracker/compare/v1.5.55...v1.5.56",
+  ].join("\n");
+  const parsed = parseReleaseBody(ciOnlyBody);
+  assert.equal(parsed.hasNotes, false);
+  assert.deepEqual(parsed.items, []);
+  assert.deepEqual(parsed.compareRange, {
+    base: "v1.5.55",
+    head: "v1.5.56",
+    key: "v1.5.55...v1.5.56",
+  });
+});
+
+test("enrichEmptyReleases merges compare results into concurrently refreshed release snapshots", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-whats-new-race-"));
+  const cachePath = path.join(tmpDir, "releases-cache.json");
+  let clock = 1_000_000;
+  let releaseCall = 0;
+  let releaseCompare;
+  const compareReady = new Promise((resolve) => {
+    releaseCompare = resolve;
+  });
+  let compareStarted;
+  const waitCompareStarted = new Promise((resolve) => {
+    compareStarted = resolve;
+  });
+
+  const service = createWhatsNewService({
+    cachePath,
+    now: () => clock,
+    fetchImpl: async (url) => {
+      if (String(url).includes("/compare/")) {
+        compareStarted();
+        await compareReady;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            commits: [{ commit: { message: "fix(sync): flush queue on wake" } }],
+          }),
+        };
+      }
+      releaseCall += 1;
+      const list =
+        releaseCall === 1
+          ? [
+              {
+                tag_name: "v1.5.51",
+                body: "**Full Changelog**: https://github.com/xiufengsun/TokenTracker/compare/v1.5.50...v1.5.51",
+              },
+            ]
+          : [
+              { tag_name: "v1.5.57", body: "Refreshed latest release." },
+              {
+                tag_name: "v1.5.51",
+                body: "**Full Changelog**: https://github.com/xiufengsun/TokenTracker/compare/v1.5.50...v1.5.51",
+              },
+            ];
+      return { ok: true, status: 200, json: async () => list };
+    },
+  });
+
+  try {
+    const initial = await service.getReleases({ currentVersion: "1.5.51" });
+    const enrichPromise = service.enrichEmptyReleases(initial.releases);
+    await waitCompareStarted;
+
+    // Concurrent release refresh completes while compare is still in flight.
+    clock += 10_000;
+    const refreshed = await service.getReleases({
+      currentVersion: "1.5.57",
+      forceRefresh: true,
+    });
+    assert.equal(refreshed.releases[0].version, "1.5.57");
+
+    releaseCompare();
+    const enriched = await enrichPromise;
+    assert.equal(enriched[0].hasNotes, true);
+
+    // Next cache hit must keep the refreshed 1.5.57 list AND the persisted compare cache.
+    const cachedAfter = await service.getReleases({ currentVersion: "1.5.57" });
+    assert.equal(cachedAfter.releases[0].version, "1.5.57");
+    const disk = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    assert.equal(disk.releases[0].version, "1.5.57");
+    assert.ok(disk.compareCache["v1.5.50...v1.5.51"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("local API guards corrupted config.json, ignores machineId-only fresh installs, detects bundle gaps, and flags incomplete lookups", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-whats-new-hardening-"));
+  const queuePath = path.join(tmpDir, "queue.jsonl");
+  const configPath = path.join(tmpDir, "config.json");
+  const cachePath = path.join(tmpDir, "releases-cache.json");
+
+  let releaseFetches = 0;
+  let compareStatus = 403;
+  let releasesFail = false;
+
+  const service = createWhatsNewService({
+    cachePath,
+    fetchImpl: async (url) => {
+      if (String(url).includes("/compare/")) {
+        if (compareStatus !== 200) {
+          return { ok: false, status: compareStatus, json: async () => ({}) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            commits: [{ commit: { message: "feat(dashboard): gap version commit" } }],
+          }),
+        };
+      }
+      releaseFetches += 1;
+      if (releasesFail) {
+        return { ok: false, status: 503, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          { tag_name: "v1.5.58", body: "Latest bundled release." },
+          {
+            tag_name: "v1.5.57",
+            body: "**Full Changelog**: https://github.com/xiufengsun/TokenTracker/compare/v1.5.56...v1.5.57",
+          },
+        ],
+      };
+    },
+  });
+
+  const srv = await startTestServer({
+    queuePath,
+    trackerDataDir: tmpDir,
+    serverVersion: "1.5.58",
+    whatsNewService: service,
+  });
+
+  try {
+    // 1. Fresh install with machineId written by startup heartbeat but no queue.jsonl stays fresh.
+    fs.writeFileSync(configPath, JSON.stringify({ machineId: "heartbeat-id" }, null, 2));
+    const freshWithMachineId = await fetch(
+      `${srv.baseUrl}/functions/tokentracker-whats-new?mode=since&bundled=1.5.58`,
+    );
+    const freshBody = await freshWithMachineId.json();
+    assert.equal(freshBody.isFreshInstall, true);
+    assert.equal(freshBody.shouldPrompt, false);
+    assert.equal(releaseFetches, 0);
+
+    // 2. Malformed config.json must NOT be overwritten by POST /ack.
+    const authRes = await fetch(`${srv.baseUrl}/api/local-auth`);
+    const { token } = await authRes.json();
+    const corruptRaw = '{"deviceToken":"keep-me", broken';
+    fs.writeFileSync(configPath, corruptRaw, "utf8");
+    const corruptAck = await fetch(`${srv.baseUrl}/functions/tokentracker-whats-new/ack`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: srv.baseUrl,
+        "x-tokentracker-local-auth": token,
+      },
+      body: JSON.stringify({ version: "1.5.58" }),
+    });
+    assert.equal(corruptAck.status, 500);
+    assert.equal(fs.readFileSync(configPath, "utf8"), corruptRaw);
+
+    // 3. Gap in bundled versions (1.5.56 -> 1.5.58 missing 1.5.57) must NOT skip remote fetch,
+    //    and a 403 Compare lookup on 1.5.57 marks response incomplete=true.
+    fs.writeFileSync(configPath, JSON.stringify({ whatsNewSeenVersion: "1.5.56" }, null, 2));
+    const gapRes = await fetch(
+      `${srv.baseUrl}/functions/tokentracker-whats-new?mode=since&bundled=1.5.58,1.5.56`,
+    );
+    const gapBody = await gapRes.json();
+    assert.equal(releaseFetches, 1);
+    assert.equal(gapBody.incomplete, true);
+
+    // 4. Stale cache that misses an unbundled currentVersion (1.5.59) marks incomplete=true.
+    releasesFail = true;
+    const staleMissRes = await fetch(
+      `${srv.baseUrl}/functions/tokentracker-whats-new?mode=since&current=1.5.59&refresh=1&bundled=1.5.58,1.5.56`,
+    );
+    const staleMissBody = await staleMissRes.json();
+    assert.equal(staleMissBody.stale, true);
+    assert.equal(staleMissBody.incomplete, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -59,6 +59,7 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
 
     checkedRef.current = true;
     let cancelled = false;
+    let completed = false;
 
     (async () => {
       const data = await fetchWhatsNew({
@@ -69,6 +70,7 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
         useLocalApi: true,
       });
       if (cancelled) return;
+      completed = true;
 
       const effectiveVersion = data.currentVersion || resolvedVersion;
       if (!effectiveVersion) return;
@@ -80,15 +82,15 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
 
       if (!data.shouldPrompt) return;
 
-      // Avoid repeating inside the same origin if the user already dismissed locally
-      // while a backend write failed transiently.
+      // Avoid repeating inside the same origin after dismissal even if a backend
+      // ack failed transiently or the native host keeps `launchedAfterUpdate` set.
       const localSeen = readLocalSeenVersion();
-      if (!launchedAfterUpdate && localSeen && !isNewerVersion(effectiveVersion, localSeen)) {
+      if (localSeen && !isNewerVersion(effectiveVersion, localSeen)) {
         return;
       }
 
       if (data.entries.length === 0 && !launchedAfterUpdate) {
-        if (!data.fetchError) {
+        if (!data.fetchError && !data.incomplete) {
           void ackWhatsNew(effectiveVersion, { useLocalApi: true });
         }
         return;
@@ -106,6 +108,9 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
 
     return () => {
       cancelled = true;
+      if (!completed) {
+        checkedRef.current = false;
+      }
     };
   }, [publicMode, nativeSettled, resolvedVersion, launchedAfterUpdate]);
 
@@ -133,6 +138,7 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
           ? {
               ...prev,
               entries: data.entries,
+              since: !data.fetchError && data.seenVersion ? data.seenVersion : prev.since,
               releasesUrl: data.releasesUrl || prev.releasesUrl,
               fetchError: data.fetchError,
             }

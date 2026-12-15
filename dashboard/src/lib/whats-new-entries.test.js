@@ -136,3 +136,48 @@ describe("bundled whats-new JSON entries", () => {
     expect(empty?.items).toEqual([]);
   });
 });
+
+describe("fetchWhatsNew error and parser hardening", () => {
+  it("reports fetchError=true and incomplete=true when local API returns non-OK in since mode", async () => {
+    const { fetchWhatsNew } = await import("./whats-new.js");
+    const result = await fetchWhatsNew({
+      mode: "since",
+      currentVersion: "1.5.56",
+      locale: "zh",
+      useLocalApi: true,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: "unavailable" }),
+      }),
+    });
+    expect(result.fetchError).toBe(true);
+    expect(result.incomplete).toBe(true);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("keeps bundled notes visible while flagging remoteIncomplete when all-mode remote fails", async () => {
+    const { fetchWhatsNew } = await import("./whats-new.js");
+    const result = await fetchWhatsNew({
+      mode: "all",
+      currentVersion: "1.5.56",
+      locale: "zh",
+      useLocalApi: false,
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(result.entries.length).toBeGreaterThanOrEqual(8);
+    expect(result.fetchError).toBe(false);
+    expect(result.remoteIncomplete).toBe(true);
+  });
+
+  it("drops pure-noise bullets in parseGitHubReleaseBody instead of restoring CI lines", async () => {
+    const { parseGitHubReleaseBody } = await import("./whats-new.js");
+    const parsed = parseGitHubReleaseBody(
+      "## What's Changed\n* ci: rebuild installers by @bot in https://github.com/xiufengsun/TokenTracker/pull/1\n",
+    );
+    expect(parsed.hasNotes).toBe(false);
+    expect(parsed.items).toEqual([]);
+  });
+});
