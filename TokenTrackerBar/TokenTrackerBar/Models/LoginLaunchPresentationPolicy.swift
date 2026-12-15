@@ -14,9 +14,15 @@ enum LoginLaunchPresentationPolicy {
         launchAppleEventPresent: Bool,
         launchedAsLoginItem: Bool,
         loginItemRegistered: Bool,
-        launchedWithStartupArgument: Bool = false
+        launchedWithStartupArgument: Bool = false,
+        launchedAfterUpdate: Bool = false
     ) -> Bool {
-        // Auto-update relaunch passes --startup so it stays quiet like a login
+        // User-confirmed interactive updates pass `--updated` so the relaunched
+        // app surfaces the dashboard and post-update release notes.
+        if launchedAfterUpdate {
+            return true
+        }
+        // Silent auto-update relaunch passes --startup so it stays quiet like a login
         // start, even though `open -n` still delivers a regular launch Apple Event
         // (#1096). Finder/Dock launches do not include that argument.
         if launchedWithStartupArgument || launchedAsLoginItem {

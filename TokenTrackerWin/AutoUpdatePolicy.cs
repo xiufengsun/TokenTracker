@@ -11,6 +11,7 @@ namespace TokenTrackerWin;
 internal static class AutoUpdatePolicy
 {
     public const string EnabledKey = "UpdateChecker.autoUpdateEnabled";
+    public const string OpenAfterUpdateKey = "UpdateChecker.openAfterUpdate";
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -33,6 +34,40 @@ internal static class AutoUpdatePolicy
         }
 
         return true;
+    }
+
+    public static bool IsOpenAfterUpdateEnabled() => ResolveOpenAfterUpdate(ReadSettings());
+
+    /// <summary>
+    /// Resolve whether the dashboard should open automatically after an update
+    /// relaunch. Defaults to false to keep relaunches quiet in the tray (#1096)
+    /// unless the user opts in via Settings.
+    /// </summary>
+    internal static bool ResolveOpenAfterUpdate(JsonObject? settings)
+    {
+        if (settings?[OpenAfterUpdateKey] is JsonValue value
+            && value.TryGetValue<bool>(out var enabled))
+        {
+            return enabled;
+        }
+
+        return false;
+    }
+
+    public static void SetOpenAfterUpdateEnabled(bool enabled)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            var settings = ReadSettings();
+            settings[OpenAfterUpdateKey] = enabled;
+            File.WriteAllText(SettingsPath, settings.ToJsonString());
+        }
+        catch
+        {
+            // Preferences are best effort. A failed write leaves the default-off
+            // behaviour intact for the next launch.
+        }
     }
 
     public static void SetEnabled(bool enabled)

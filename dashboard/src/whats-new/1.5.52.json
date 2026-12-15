@@ -1,0 +1,18 @@
+{
+  "version": "1.5.52",
+  "publishedAt": "2026-12-14T04:29:43Z",
+  "items": [
+    {
+      "type": "improve",
+      "en": "Refine Liquid Glass controls, fix clipped tabs and filters, and restore horizontal leaderboard scrolling",
+      "zh": "优化液态玻璃控件细节，修复标签与筛选栏裁切并恢复排行榜横向滚动",
+      "zh-TW": "最佳化液態玻璃控制項細節，修復分頁與篩選列裁切並恢復排行榜橫向捲動"
+    },
+    {
+      "type": "new",
+      "en": "Add official pricing for GPT-6.1 Terra and GPT-6 Luna Healthcare and allow sign-in from the free plan",
+      "zh": "新增 GPT-6.1 Terra 与 GPT-6 Luna Healthcare 官方定价，并支持从免费方案直接打开登录",
+      "zh-TW": "新增 GPT-6.1 Terra 與 GPT-6 Luna Healthcare 官方定價，並支援從免費方案直接開啟登入"
+    }
+  ]
+}

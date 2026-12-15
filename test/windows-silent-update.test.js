@@ -8,19 +8,28 @@ const read = (...parts) => fs.readFileSync(path.join(__dirname, "..", ...parts),
 test("silent Windows upgrade relaunches only after a successful install", () => {
   const source = read("TokenTrackerWin", "UpdateChecker.cs");
   const method = source.indexOf("internal static string BuildSilentInstallerArguments");
+  const nextMethod = source.indexOf("internal static bool HasPostUpdateArgument", method);
   const launch = source.indexOf("private static void LaunchSilentInstaller");
-  assert.ok(method >= 0 && launch > method, "LaunchSilentInstaller must use the extracted argument builder");
+  assert.ok(method >= 0 && nextMethod > method && launch > nextMethod, "LaunchSilentInstaller must use the extracted argument builder");
 
-  const builder = source.slice(method, launch);
+  const builder = source.slice(method, nextMethod);
   assert.match(builder, /\/FORCECLOSEAPPLICATIONS/);
   assert.match(builder, /&& start \\\"\\\"/);
   assert.doesNotMatch(builder, /[^&]& start /);
   assert.match(builder, /--startup/);
+  assert.match(builder, /openDashboardAfterUpdate = false/);
+  assert.match(builder, /PostUpdateArgument/);
   assert.match(
     source.slice(launch, source.indexOf("ProcessStartInfo", launch)),
-    /BuildSilentInstallerArguments\(setupPath,\s*appExe\)/,
+    /BuildSilentInstallerArguments\(setupPath,\s*appExe,\s*openDashboardAfterUpdate\)/,
     "the detached cmd must be built by BuildSilentInstallerArguments",
   );
+});
+
+test("post-update Windows relaunch opens the dashboard while boot startup stays quiet", () => {
+  const program = read("TokenTrackerWin", "Program.cs");
+  assert.match(program, /UpdateChecker\.HasPostUpdateArgument\(args\)/);
+  assert.match(program, /UpdateChecker\.ShouldOpenDashboardOnLaunch\(/);
 });
 
 test("silent Windows upgrade work does not resume on the WinForms synchronization context", () => {

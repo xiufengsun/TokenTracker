@@ -32,6 +32,14 @@ internal sealed class UpdateChecker
     // the publish job lists that exact name in SHA256SUMS.
     private const string SetupAssetName = UpdateReleaseClient.SetupAssetName;
 
+    /// <summary>
+    /// Passed on the relaunch command line after a user-confirmed Windows update
+    /// finishes installing so the new process opens the dashboard (even when
+    /// Silent Start is enabled) and shows what changed in the update.
+    /// Distinct from <c>--startup</c>, which remains dedicated to quiet boot-time starts.
+    /// </summary>
+    internal const string PostUpdateArgument = "--updated";
+
     // External host (github.com): keep the DEFAULT proxy behaviour so CN proxy/VPN
     // users can reach it. The long timeout covers the installer download; the quick
     // API check wraps its own short cancellation token instead.
@@ -154,6 +162,16 @@ internal sealed class UpdateChecker
     }
 
     /// <summary>
+    /// Whether the app should automatically open the dashboard window after an
+    /// update finishes installing and relaunches. Off by default (#1096).
+    /// </summary>
+    public bool OpenAfterUpdateEnabled
+    {
+        get => AutoUpdatePolicy.IsOpenAfterUpdateEnabled();
+        set => AutoUpdatePolicy.SetOpenAfterUpdateEnabled(value);
+    }
+
+    /// <summary>
     /// Download the prepared setup asset and launch it silently, then ask the tray to
     /// quit so the installer can overwrite the running files and relaunch us. Must be
     /// called only after a check left <see cref="State"/> == <see cref="UpdateState.UpdateAvailable"/>.
@@ -195,7 +213,7 @@ internal sealed class UpdateChecker
         SetState(UpdateState.Installing);
         try
         {
-            LaunchSilentInstaller(setupPath);
+            LaunchSilentInstaller(setupPath, OpenAfterUpdateEnabled);
         }
         catch (Exception ex)
         {
@@ -346,14 +364,43 @@ internal sealed class UpdateChecker
     /// <c>&amp;&amp;</c> relaunches only if the installer exits 0, so a failed
     /// upgrade does not start the old exe and loop (#1115). <c>/FORCECLOSEAPPLICATIONS</c>
     /// asks Inno to kill a still-running host or EmbeddedServer\node.exe that
-    /// holds file locks. <c>--startup</c> keeps the relaunch in the tray (#1096).
+    /// holds file locks. By default (<paramref name="openDashboardAfterUpdate"/> = false)
+    /// relaunch passes <c>--startup</c> to stay quiet in the tray (#1096); when the
+    /// user opts in via Settings, pass <see cref="PostUpdateArgument"/> (<c>--updated</c>)
+    /// so the relaunched app opens the dashboard and surfaces the post-update changelog.
     /// The leading-quote shape matches the argument this method has always
     /// passed to <c>cmd /c</c>; only the operator and flags change.
     /// Use the <c>--startup</c> literal (same value as LaunchAtStartup.StartupArgument)
     /// because TokenTrackerWin.Tests compiles this file without LaunchAtStartup.cs.
     /// </summary>
-    internal static string BuildSilentInstallerArguments(string setupPath, string appExe)
-        => $"/c \"\"{setupPath}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS && start \"\" \"{appExe}\" --startup\"";
+    internal static string BuildSilentInstallerArguments(
+        string setupPath,
+        string appExe,
+        bool openDashboardAfterUpdate = false)
+    {
+        var relaunchArg = openDashboardAfterUpdate ? PostUpdateArgument : "--startup";
+        return $"/c \"\"{setupPath}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS && start \"\" \"{appExe}\" {relaunchArg}\"";
+    }
+
+    internal static bool HasPostUpdateArgument(IEnumerable<string> args)
+        => args.Any(a => string.Equals(a, PostUpdateArgument, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Decide whether a primary Windows process launch should open the dashboard.
+    /// Deep links handle their own navigation; explicit post-update relaunches
+    /// (<c>--updated</c>) always open the dashboard so the user sees confirmation
+    /// and release notes; boot-time <c>--startup</c> and Silent Start stay quiet.
+    /// </summary>
+    internal static bool ShouldOpenDashboardOnLaunch(
+        bool hasDeepLink,
+        bool launchedAtStartup,
+        bool silentStartEnabled,
+        bool launchedAfterUpdate)
+    {
+        if (hasDeepLink) return false;
+        if (launchedAfterUpdate) return true;
+        return !launchedAtStartup && !silentStartEnabled;
+    }
 
     /// <summary>
     /// Run the installer fully silently and restart this exe once it finishes. The
@@ -363,12 +410,12 @@ internal sealed class UpdateChecker
     /// are the backstop for any instance still holding a file lock. We restart via
     /// the current exe path so an in-place upgrade relaunches the same install location.
     /// </summary>
-    private static void LaunchSilentInstaller(string setupPath)
+    private static void LaunchSilentInstaller(string setupPath, bool openDashboardAfterUpdate)
     {
         var appExe = Environment.ProcessPath
                      ?? Path.Combine(AppContext.BaseDirectory, "TokenTracker.exe");
 
-        var arguments = BuildSilentInstallerArguments(setupPath, appExe);
+        var arguments = BuildSilentInstallerArguments(setupPath, appExe, openDashboardAfterUpdate);
 
         var psi = new ProcessStartInfo
         {

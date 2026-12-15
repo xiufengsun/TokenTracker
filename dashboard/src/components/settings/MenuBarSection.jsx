@@ -1,19 +1,106 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { Activity, ArrowUpRight, Download, RefreshCw } from "lucide-react";
+import { Activity, ArrowUpRight, Download, RefreshCw, Sparkles } from "lucide-react";
 import { useNativeSettings } from "../../hooks/use-native-settings.js";
 import { useLocale } from "../../hooks/useLocale.js";
-import { ConfirmModal } from "../../ui/components";
+import { ConfirmModal, WhatsNewModal } from "../../ui/components";
 import { showToast } from "../../ui/components/Toast.jsx";
-import { STATUSPAGE_URL } from "../../lib/config";
+import { RELEASES_LIST_URL, STATUSPAGE_URL } from "../../lib/config";
 import { copy } from "../../lib/copy";
 import { cn } from "../../lib/cn";
 import { isNativeWindowsApp } from "../../lib/native-bridge.js";
+import {
+  fetchWhatsNew,
+  normalizeVersion,
+  relocalizeWhatsNewEntries,
+  selectBundledUpTo,
+} from "../../lib/whats-new.js";
 import { SectionCard, SettingsRow, ToggleSwitch } from "./Controls.jsx";
 import { Button } from "../../ui/components/Button.jsx";
 
+function useRecentUpdatesModal(currentVersion) {
+  const { resolvedLocale } = useLocale();
+  const [open, setOpen] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [entries, setEntries] = React.useState(() =>
+    selectBundledUpTo(currentVersion, resolvedLocale),
+  );
+  const [releasesUrl, setReleasesUrl] = React.useState(RELEASES_LIST_URL);
+  const [fetchError, setFetchError] = React.useState(false);
+  const loadedRef = React.useRef(false);
+  const requestSeqRef = React.useRef(0);
+
+  const load = React.useCallback(
+    async ({ refresh = false } = {}) => {
+      const seq = requestSeqRef.current + 1;
+      requestSeqRef.current = seq;
+      const bundledNow = selectBundledUpTo(currentVersion, resolvedLocale);
+      if (bundledNow.length === 0 || refresh) {
+        setLoading(true);
+      }
+      setFetchError(false);
+      try {
+        const data = await fetchWhatsNew({
+          mode: "all",
+          currentVersion,
+          locale: resolvedLocale,
+          refresh,
+        });
+        if (seq !== requestSeqRef.current) return;
+        setEntries(data.entries);
+        setReleasesUrl(data.releasesUrl || RELEASES_LIST_URL);
+        setFetchError(Boolean(data.fetchError));
+        if (!data.fetchError && !data.remoteIncomplete) {
+          loadedRef.current = true;
+        }
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [currentVersion, resolvedLocale],
+  );
+
+  const openModal = React.useCallback(() => {
+    const bundledNow = selectBundledUpTo(currentVersion, resolvedLocale);
+    if (!loadedRef.current && bundledNow.length > 0) {
+      setEntries(bundledNow);
+    }
+    setOpen(true);
+    if (!loadedRef.current) {
+      void load({ refresh: false });
+    }
+  }, [currentVersion, resolvedLocale, load]);
+
+  const closeModal = React.useCallback(() => setOpen(false), []);
+  const retry = React.useCallback(() => {
+    void load({ refresh: true });
+  }, [load]);
+
+  const localizedEntries = React.useMemo(
+    () => relocalizeWhatsNewEntries(entries, resolvedLocale),
+    [entries, resolvedLocale],
+  );
+
+  return {
+    open,
+    loading,
+    entries: localizedEntries,
+    releasesUrl,
+    fetchError,
+    openModal,
+    closeModal,
+    retry,
+  };
+}
+
 export function MenuBarSection() {
   const { available, settings, setSetting, runAction } = useNativeSettings();
+  const resolvedVersion = normalizeVersion(
+    settings?.version || import.meta.env.VITE_APP_VERSION || "",
+  );
+  const recentUpdates = useRecentUpdatesModal(resolvedVersion);
   if (!available) return null;
   const isWindows = isNativeWindowsApp();
 
@@ -27,6 +114,8 @@ export function MenuBarSection() {
   const launchAtLoginSupported = settings?.launchAtLoginSupported !== false;
   const launchSilentlySupported = settings?.launchSilentlySupported !== false;
   const autoUpdateEnabled = settings?.autoUpdateEnabled !== false;
+  const openAfterUpdate = Boolean(settings?.openAfterUpdate);
+  const openAfterUpdateSupported = settings?.openAfterUpdateSupported === true;
   const updateStatus = settings?.updateStatus || null;
   const updateBusy = Boolean(settings?.updateBusy);
   const isSyncing = Boolean(settings?.isSyncing);
@@ -134,6 +223,19 @@ export function MenuBarSection() {
           />
         }
       />
+      {openAfterUpdateSupported ? (
+        <SettingsRow
+          label={copy("settings.menubar.openAfterUpdate")}
+          hint={copy("settings.menubar.openAfterUpdateHint")}
+          control={
+            <ToggleSwitch
+              checked={openAfterUpdate}
+              onChange={() => setSetting("openAfterUpdate", !openAfterUpdate)}
+              ariaLabel={copy("settings.menubar.openAfterUpdate")}
+            />
+          }
+        />
+      ) : null}
       <SettingsRow
         label={copy("settings.menubar.updates")}
         hint={updateStatus || undefined}
@@ -149,6 +251,31 @@ export function MenuBarSection() {
             <span>{copy("settings.menubar.checkUpdates")}</span>
           </Button>
         }
+      />
+      <SettingsRow
+        label={copy("settings.menubar.releaseNotes")}
+        hint={copy("settings.menubar.releaseNotesHint")}
+        control={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={recentUpdates.openModal}
+            className="gap-1.5"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            <span>{copy("settings.menubar.recentUpdates")}</span>
+          </Button>
+        }
+      />
+      <WhatsNewModal
+        open={recentUpdates.open}
+        onClose={recentUpdates.closeModal}
+        entries={recentUpdates.entries}
+        currentVersion={resolvedVersion}
+        releasesUrl={recentUpdates.releasesUrl}
+        loading={recentUpdates.loading}
+        fetchError={recentUpdates.fetchError}
+        onRetry={recentUpdates.retry}
       />
     </SectionCard>
   );
@@ -181,6 +308,10 @@ export function NativeAppFooter() {
   });
   const { resolvedLocale } = useLocale();
   const currentVersion = import.meta.env.VITE_APP_VERSION || "0.64.2";
+  const resolvedVersion = normalizeVersion(
+    (showNativeInfo ? settings.version : currentVersion) || currentVersion,
+  );
+  const recentUpdates = useRecentUpdatesModal(resolvedVersion);
 
   const handleCheckUpdates = async () => {
     setChecking(true);
@@ -240,10 +371,26 @@ export function NativeAppFooter() {
               GitHub
             </button>
             <span aria-hidden>·</span>
+            <button
+              type="button"
+              onClick={recentUpdates.openModal}
+              className="underline-offset-2 transition-colors hover:text-oai-gray-700 hover:underline dark:hover:text-oai-gray-300"
+            >
+              {copy("settings.menubar.recentUpdates")}
+            </button>
+            <span aria-hidden>·</span>
           </>
         ) : (
           <>
             <span>{copy("settings.menubar.updates.footerCore", { version: currentVersion })}</span>
+            <span aria-hidden>·</span>
+            <button
+              type="button"
+              onClick={recentUpdates.openModal}
+              className="underline-offset-2 transition-colors hover:text-oai-gray-700 hover:underline dark:hover:text-oai-gray-300"
+            >
+              {copy("settings.menubar.recentUpdates")}
+            </button>
             <span aria-hidden>·</span>
             <button
               type="button"
@@ -266,6 +413,17 @@ export function NativeAppFooter() {
           {copy("settings.footer.statusPage")}
         </a>
       </div>
+
+      <WhatsNewModal
+        open={recentUpdates.open}
+        onClose={recentUpdates.closeModal}
+        entries={recentUpdates.entries}
+        currentVersion={resolvedVersion}
+        releasesUrl={recentUpdates.releasesUrl}
+        loading={recentUpdates.loading}
+        fetchError={recentUpdates.fetchError}
+        onRetry={recentUpdates.retry}
+      />
 
       <ConfirmModal
         open={updateModal.open}
