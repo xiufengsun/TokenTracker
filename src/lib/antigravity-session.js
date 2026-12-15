@@ -20,6 +20,19 @@ function identity(file) {
   return { variant: match[1], id: match[2] || match[3] };
 }
 
+function antigravityPerSessionDependencies(file, fallbackDeps = []) {
+  const db = resolveAntigravityDbPath(file);
+  const root = db && path.dirname(path.dirname(db));
+  const deps = [file, db, db && `${db}-wal`];
+  if (Array.isArray(fallbackDeps) && root) {
+    if (fallbackDeps.includes("settings")) deps.push(path.join(root, "settings.json"));
+    if (fallbackDeps.includes("cli_last_conversations") && path.basename(root) === "antigravity-cli") {
+      deps.push(path.join(root, "cache", "last_conversations.json"));
+    }
+  }
+  return [...new Set(deps.filter(Boolean))];
+}
+
 function antigravitySessionDependencies(files) {
   return [...new Set(files.flatMap((file) => {
     const db = resolveAntigravityDbPath(file);
@@ -67,11 +80,18 @@ async function discoverAntigravitySessions(roots, incomplete, knownFiles = null)
   return [...new Set(found)].sort();
 }
 
-async function readAntigravitySessions(files, { requiredDatabases = [] } = {}) {
+async function readAntigravitySessions(files, { requiredDatabases = [], yieldEvery = 8 } = {}) {
   const rows = [];
   const seen = new Set();
   const required = new Set(requiredDatabases);
+  const defaultModelCache = new Map();
+  const cliLastConversationsCache = new Map();
+  let processed = 0;
   for (const file of [...new Set(files)]) {
+    if (yieldEvery > 0 && processed > 0 && processed % yieldEvery === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    processed += 1;
     const { variant, id } = identity(file);
     const key = `${variant}:${id}`;
     if (seen.has(key)) continue;
@@ -83,40 +103,48 @@ async function readAntigravitySessions(files, { requiredDatabases = [] } = {}) {
     const native = db && fs.existsSync(db) ? await readAntigravityNativeSession(db) : null;
     const events = [];
     const transcript = file.endsWith(".db") ? null : await fs.promises.readFile(file);
-    const result = await parseAntigravityFile({ filePath: file, rawBuffer: transcript,
-      applyBuckets: false, source: "antigravity", onUsage: (event) => events.push(event) });
+    const result = await parseAntigravityFile({
+      filePath: file,
+      rawBuffer: transcript,
+      applyBuckets: false,
+      source: "antigravity",
+      preloadedNative: native,
+      defaultModelCache,
+      onUsage: (event) => events.push(event),
+    });
     // A database read failure must retain the previous complete sidecar, rather
     // than replacing reported usage with a text-length estimate.
     if (db && (native || (required.has(db) || required.has(antigravityDependencyKey(db))) || fs.existsSync(db)) && !result.dbReadOk) throw new Error("Antigravity database is unavailable");
+    const fallbackDeps = [];
+    if (result.usedSettingsDefaultModel) fallbackDeps.push("settings");
     let cwd = native?.cwd || null;
     if (!cwd && variant === "antigravity-cli") {
+      fallbackDeps.push("cli_last_conversations");
       const cliRoot = path.dirname(path.dirname(db));
       const cachePath = path.join(cliRoot, "cache", "last_conversations.json");
-      try {
-        const cache = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
-        if (cache && typeof cache === "object" && !Array.isArray(cache)) {
-          cwd = Object.keys(cache).find((directory) =>
-            (path.posix.isAbsolute(directory) || path.win32.isAbsolute(directory)) && cache[directory] === id) || null;
+      let cache = cliLastConversationsCache.get(cachePath);
+      if (cache === undefined) {
+        try {
+          const parsed = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
+          cache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+        } catch {
+          // This optional index only supplies a display path. Its absence,
+          // permissions or partial write do not invalidate native token counters.
+          cache = null;
         }
-      } catch {
-        // This optional index only supplies a display path. Its absence,
-        // permissions or partial write do not invalidate native token counters.
+        cliLastConversationsCache.set(cachePath, cache);
+      }
+      if (cache) {
+        cwd = Object.keys(cache).find((directory) =>
+          (path.posix.isAbsolute(directory) || path.win32.isAbsolute(directory)) && cache[directory] === id) || null;
       }
     }
     const times = events.map((event) => Date.parse(event.timestamp)).filter(Number.isFinite);
     let turns = 0;
-    if (transcript) {
-      for (const line of transcript.toString("utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
-        let event;
-        try { event = JSON.parse(line); } catch {
-          // Match the Usage parser's readable prefix. An active writer may
-          // finish this record later; a changed file will invalidate the cache.
-          break;
-        }
-        const at = Date.parse(event.created_at);
-        if (Number.isFinite(at)) times.push(at);
-        if (event.type === "USER_INPUT") turns++;
-      }
+    if (transcript && result.transcriptStats) {
+      turns = result.transcriptStats.turns || 0;
+      if (Number.isFinite(result.transcriptStats.minAtMs)) times.push(result.transcriptStats.minAtMs);
+      if (Number.isFinite(result.transcriptStats.maxAtMs)) times.push(result.transcriptStats.maxAtMs);
     }
     if (!times.length) times.push(Date.parse(native?.createdAt) || fs.statSync(file).mtimeMs);
     let startedAt = times[0], endedAt = times[0];
@@ -136,7 +164,7 @@ async function readAntigravitySessions(files, { requiredDatabases = [] } = {}) {
       add(bucket, event); buckets.set(bucketKey, bucket);
     }
     const reported = events.length > 0 && events.every((event) => event.usage_precision === "reported");
-    rows.push({
+    const row = {
       identity: key, files: [...new Set([file, db, db && `${db}-wal`].filter(Boolean))],
       session_id: id, antigravity_variant: variant,
       title: null, project_ref: cwd, tokens, model_usage: [...models.values()],
@@ -151,9 +179,12 @@ async function readAntigravitySessions(files, { requiredDatabases = [] } = {}) {
       usage_is_incomplete: !reported, cost_source: "model_pricing",
       provenance: { source: "local-session-metadata", confidence: reported ? "observed" : "partial",
         content_retained: false, retry_confidence: "unavailable", timing: native?.timestampEstimated ? "estimated" : "observed" },
-    });
+    };
+    Object.defineProperty(row, "_source_file", { value: file, enumerable: false });
+    Object.defineProperty(row, "_fallback_deps", { value: fallbackDeps, enumerable: false });
+    rows.push(row);
   }
   return rows;
 }
 
-module.exports = { antigravityDependencyKey, antigravityDirectoryKey, discoverAntigravitySessions, antigravitySessionDependencies, readAntigravitySessions };
+module.exports = { antigravityDependencyKey, antigravityDirectoryKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions };

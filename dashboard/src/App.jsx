@@ -219,10 +219,14 @@ export default function App() {
     if (!dashboardResourcePreloadStartedRef.current) {
       dashboardResourcePreloadStartedRef.current = true;
       void preloadDashboardPageResources();
+      if (isLocalMode) {
+        void import("./pages/SessionsPage.jsx").catch(() => {});
+      }
     }
     tryPreloadLeaderboardDefaultState();
   }, [
     isDashboardDefaultPath,
+    isLocalMode,
     tryPreloadLeaderboardDefaultState,
   ]);
 
