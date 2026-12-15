@@ -44,7 +44,7 @@ export function DownloadButtons({ copy, githubLabel }) {
         </Control>
         <div className="mt-3 flex gap-3">
           {secondaryLinks.map((link) => (
-            <Control as="a"
+            <Control as="a" material="clear"
               key={link.key}
               href={link.href}
               target="_blank"

@@ -12,6 +12,22 @@ html[data-appearance="glass"].dark {
   --tt-control-focus: var(--brand-400);
 }
 
+/* Unified tinted surface for neutral glass controls over flat panels —
+   matches GLASS_GROUP_TINT, GlassTabs highlight, and NavigationPill in both
+   themes. Keep declarations un-important so GLASS_CSS's `[data-glass-ready]`
+   transparent override still exposes the WebGL canvas once painted. */
+html[data-appearance="glass"] .tt-glass-surface {
+  background-color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.08), inset 0 0 0 1px rgb(15 23 42 / 0.08);
+}
+
+html[data-appearance="glass"].dark .tt-glass-surface {
+  background-color: #404040;
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), inset 0 0 0 1px rgb(255 255 255 / 0.12);
+}
+
 html[data-appearance="glass"] .tt-glass-tabs {
   border: 0;
   border-radius: var(--radius-full);

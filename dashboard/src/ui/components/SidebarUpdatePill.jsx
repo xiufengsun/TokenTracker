@@ -52,6 +52,7 @@ export function SidebarUpdatePill({ collapsed = false }) {
   return (
     <div className={cn("px-2 pb-1", collapsed && "flex justify-center")}>
       <Control
+        material="tinted"
         type="button"
         disabled={isBusy}
         onClick={() => setConfirmOpen(true)}

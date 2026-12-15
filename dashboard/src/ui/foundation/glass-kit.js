@@ -11,5 +11,14 @@ export { GlassLayer, followGlass } from "@/components/liquid-glass/glass-layer";
 export { GlassInput } from "@/components/liquid-glass/glass-input";
 export { useGlassPopup, GlassPopupAnchor, GlassPopupSurface } from "@/components/liquid-glass/glass-popup";
 export { GlassSelect } from "@/components/liquid-glass/glass-select";
+export {
+  Select as GlassSelectRoot,
+  SelectContent as GlassSelectContent,
+  SelectItem as GlassSelectItem,
+  SelectLabel as GlassSelectLabel,
+  SelectList as GlassSelectList,
+  SelectTrigger as GlassSelectTrigger,
+  SelectValue as GlassSelectValue,
+} from "@ui-sdk/react/select";
 export { Switch } from "@/components/liquid-glass/controls/Switch";
 export { Checkbox } from "@/components/liquid-glass/controls/Checkbox";

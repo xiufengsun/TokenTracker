@@ -407,6 +407,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
         </span>
         <Control
           type="button"
+          material={selectedModel === "all" ? "tinted" : undefined}
           aria-pressed={selectedModel === "all"}
           onClick={() => onSelect("all")}
           className={buttonClass(selectedModel === "all")}
@@ -420,6 +421,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
           <Control
             key={group.model}
             type="button"
+            material={selectedModel === group.model ? "tinted" : undefined}
             aria-pressed={selectedModel === group.model}
             onClick={() => onSelect(group.model)}
             className={buttonClass(selectedModel === group.model)}
@@ -796,8 +798,8 @@ export function SessionsPage() {
             </div>
               <Select ariaLabel={copy("sessions.filter.source_aria")} options={sourceOptions} value={sourceFilter} onValueChange={setSourceFilter} className="sessions-filter-trigger h-11 min-w-0 px-3 text-sm sm:h-9" matchTriggerWidth />
               <Select ariaLabel={copy("sessions.filter.range_aria")} options={rangeOptions} value={rangeFilter} onValueChange={setDateRange} leadingIcon={<Calendar className="h-3.5 w-3.5 shrink-0 text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />} className="sessions-filter-trigger h-11 min-w-0 px-3 text-sm sm:h-9" matchTriggerWidth />
-              <SearchableSelect options={projectOptions} value={projectFilter} onChange={setProjectFilter} allLabel={copy("sessions.filter.project_all")} searchPlaceholder={copy("sessions.filter.project_search")} emptyLabel={copy("sessions.filter.project_empty")} ariaLabel={copy("sessions.filter.project_aria")} className="sessions-filter-trigger !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 !bg-white !text-oai-black dark:!bg-oai-gray-900 dark:!text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
-              <SearchableSelect options={modelOptions} value={modelFilter} onChange={setModelFilter} allLabel={copy("sessions.filter.model_all")} searchPlaceholder={copy("sessions.filter.model_search")} emptyLabel={copy("sessions.filter.model_empty")} ariaLabel={copy("sessions.filter.model_aria")} className="sessions-filter-trigger sessions-model-filter !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 !bg-white !text-oai-black dark:!bg-oai-gray-900 dark:!text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
+              <SearchableSelect options={projectOptions} value={projectFilter} onChange={setProjectFilter} allLabel={copy("sessions.filter.project_all")} searchPlaceholder={copy("sessions.filter.project_search")} emptyLabel={copy("sessions.filter.project_empty")} ariaLabel={copy("sessions.filter.project_aria")} className="sessions-filter-trigger !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 bg-white text-oai-black dark:bg-oai-gray-900 dark:text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
+              <SearchableSelect options={modelOptions} value={modelFilter} onChange={setModelFilter} allLabel={copy("sessions.filter.model_all")} searchPlaceholder={copy("sessions.filter.model_search")} emptyLabel={copy("sessions.filter.model_empty")} ariaLabel={copy("sessions.filter.model_aria")} className="sessions-filter-trigger sessions-model-filter !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 bg-white text-oai-black dark:bg-oai-gray-900 dark:text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
             </div>
             {rangeFilter === "custom" ? (
               <div className="grid max-w-lg grid-cols-2 gap-3">

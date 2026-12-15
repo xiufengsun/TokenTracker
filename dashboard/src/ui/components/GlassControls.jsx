@@ -11,6 +11,8 @@ export function Control({ as: Host = "button", material, onIntent = false, tile 
   // Only allocate a lens for a repeated list action when it has focus or hover.
   const [engaged, setEngaged] = useState(false);
   const active = kit && (!onIntent || engaged);
+  const neutral = Boolean(active && !tile && material === undefined);
+  const resolvedMaterial = material ?? (kit ? "tinted" : undefined);
   const intent = onIntent && kit ? {
     onPointerEnter: (event) => { props.onPointerEnter?.(event); setEngaged(true); },
     onPointerLeave: (event) => { props.onPointerLeave?.(event); setEngaged(false); },
@@ -22,9 +24,11 @@ export function Control({ as: Host = "button", material, onIntent = false, tile 
       {...props}
       {...intent}
       data-glass-host={active ? "" : undefined}
-      className={kit && !tile ? cn(props.className, "tt-glass-control rounded-full") : props.className}
+      className={kit && !tile
+        ? cn(props.className, "tt-glass-control rounded-full", neutral && "tt-glass-surface")
+        : props.className}
     >
-      {active ? <kit.GlassLayer material={material} swell={!tile} pull={!tile} /> : null}
+      {active ? <kit.GlassLayer material={resolvedMaterial} swell={!tile} pull={!tile} /> : null}
       {children}
     </Host>
   );
@@ -82,6 +86,14 @@ export function useCanvasControls() {
   return ready && available ? kit : null;
 }
 
+// A tinted GlassButtonGroup without its own `bg-*` is white in both themes.
+// Its glass and any menu anchored to it take this fill, so give dark mode
+// the same surface as the selected tab and navigation pill. Never spell a
+// kit text class (its neutral 900) anywhere in src: the app's Tailwind 3
+// would emit an unlayered copy that overrides the kit's tone-based text
+// colour in every popup.
+export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-700 dark:text-white";
+
 export function GlassTextField({
   className, onValueChange, clearable = false, clearLabel, start, inputClassName,
   glassClassName = "w-full", ...props
@@ -94,23 +106,16 @@ export function GlassTextField({
     <kit.GlassInput
       {...props}
       size="sm"
+      material="tinted"
       start={start}
       inputClassName={inputClassName}
-      className={cn("tt-glass-field min-w-0", glassClassName)}
+      className={cn("tt-glass-field tt-glass-surface min-w-0", GLASS_GROUP_TINT, glassClassName)}
       onValueChange={onValueChange}
       clearable={clearable}
       clearLabel={clearLabel || copy("shared.input.clear")}
     />
   );
 }
-
-// A tinted GlassButtonGroup without its own `bg-*` is white in both themes.
-// Its glass and any menu anchored to it take this fill, so give dark mode
-// the same surface as the selected tab and navigation pill. Never spell a
-// kit text class (its neutral 900) anywhere in src: the app's Tailwind 3
-// would emit an unlayered copy that overrides the kit's tone-based text
-// colour in every popup.
-export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-700 dark:text-white";
 
 // One keyboard toolbar. Each action has its own body so the kit can join
 // their edges at rest, separate on hover, and stretch independently on drag.
@@ -313,7 +318,8 @@ export function DownloadAction({ onDownload, disabled, resetKey, children }) {
   return (
     <Action
       size="sm"
-      className="w-full [&_.box-content]:box-content"
+      material="tinted"
+      className={cn("w-full [&_.box-content]:box-content", GLASS_GROUP_TINT)}
       resetKey={resetKey}
       resetAfter={2200}
       disabled={disabled}

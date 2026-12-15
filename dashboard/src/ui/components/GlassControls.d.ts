@@ -13,6 +13,8 @@ export function GlassTextField(props: InputHTMLAttributes<HTMLInputElement> & {
   start?: ReactNode;
 }): ReactElement;
 
+export const GLASS_GROUP_TINT: string;
+
 export function DownloadAction(props: {
   children: ReactNode;
   onDownload: () => Promise<boolean>;

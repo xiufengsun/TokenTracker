@@ -2,10 +2,11 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Check, ChevronDown, Folder, Search as SearchIcon } from "lucide-react";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { GLASS_GROUP_TINT } from "./GlassControls.jsx";
 import { cn } from "../../lib/cn";
 
 const ITEM_CLASS =
-  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-oai-black outline-none hover:bg-oai-gray-100 dark:text-white dark:hover:bg-oai-gray-800";
+  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-oai-black outline-none dark:text-white";
 
 /**
  * SearchableSelect — a dropdown that lets you search a long list and pick one
@@ -123,6 +124,7 @@ function SearchableList({
     >
       <Popover.Trigger
         data-glass-host={kit ? "" : undefined}
+        data-glass-fill={kit ? "" : undefined}
         disabled={disabled}
         aria-label={ariaLabel}
         className={cn(
@@ -131,7 +133,7 @@ function SearchableList({
             ? "text-oai-black dark:text-white"
             : "text-oai-gray-700 dark:text-oai-gray-200",
           className,
-          kit && "tt-glass-control rounded-full",
+          kit && cn("tt-glass-control tt-glass-surface rounded-full", GLASS_GROUP_TINT),
         )}
       >
         {kit && <kit.GlassPopupAnchor popup={popup} />}
@@ -183,7 +185,8 @@ function SearchableList({
                   onClick={() => select(option.value)}
                   className={cn(
                     ITEM_CLASS,
-                    value === option.value && "bg-oai-gray-100 dark:bg-oai-gray-800",
+                    kit ? "hover:bg-black/[0.08] dark:hover:bg-white/[0.12]" : "hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800",
+                    value === option.value && (kit ? "bg-black/[0.08] dark:bg-white/[0.12]" : "bg-oai-gray-100 dark:bg-oai-gray-800"),
                     index === activeIndex && "ring-1 ring-inset ring-oai-gray-300 dark:ring-oai-gray-600",
                   )}
                 >

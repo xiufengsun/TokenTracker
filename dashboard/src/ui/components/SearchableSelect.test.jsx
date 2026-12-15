@@ -1,6 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { SearchableSelect } from "./SearchableSelect.jsx";
+
+const mockUseGlass = vi.fn(() => null);
+vi.mock("../foundation/AppearanceProvider.jsx", () => ({
+  useGlass: () => mockUseGlass(),
+}));
+
+afterEach(() => {
+  cleanup();
+  mockUseGlass.mockReturnValue(null);
+});
 
 it("filters options and selects the matching project", () => {
   const onChange = vi.fn();
@@ -72,4 +82,32 @@ it("still commits the top match when Enter follows a search", () => {
   fireEvent.change(input, { target: { value: "luma" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(onChange).toHaveBeenCalledWith("lumaradio");
+});
+
+it("applies data-glass-fill and unified tinted surface classes in glass mode", () => {
+  mockUseGlass.mockReturnValue({
+    useGlassPopup: () => ({}),
+    GlassPopupAnchor: () => null,
+    GlassPopupSurface: () => null,
+  });
+
+  render(
+    <SearchableSelect
+      options={[
+        { value: "tokentracker", label: "tokentracker" },
+        { value: "lumaradio", label: "lumaradio" },
+      ]}
+      value="all"
+      onChange={vi.fn()}
+      allLabel="All projects"
+      searchPlaceholder="Search projects"
+      emptyLabel="No matching projects"
+      ariaLabel="Filter by project"
+    />,
+  );
+
+  const trigger = screen.getByRole("button", { name: "Filter by project" });
+  expect(trigger).toHaveAttribute("data-glass-host", "");
+  expect(trigger).toHaveAttribute("data-glass-fill", "");
+  expect(trigger).toHaveClass("tt-glass-control", "tt-glass-surface", "bg-white", "dark:bg-neutral-700");
 });

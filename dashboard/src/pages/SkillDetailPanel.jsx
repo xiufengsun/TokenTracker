@@ -228,6 +228,7 @@ function SkillDetailPanelInner({
                 {copy("skills.update.available")}
               </span>
               <Control
+                material="tinted"
                 type="button"
                 onClick={() => onUpdate?.(skill)}
                 disabled={updating || Boolean(busyKey)}
