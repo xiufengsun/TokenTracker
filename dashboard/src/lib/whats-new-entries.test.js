@@ -59,7 +59,7 @@ describe("bundled whats-new JSON entries", () => {
 
   it("loads bundled entries ordered from newest to oldest", () => {
     expect(BUNDLED_WHATS_NEW_ENTRIES.length).toBeGreaterThanOrEqual(8);
-    expect(BUNDLED_WHATS_NEW_ENTRIES[0].version).toBe("1.5.56");
+    expect(BUNDLED_WHATS_NEW_ENTRIES[0].version).toBe("1.5.57");
     expect(BUNDLED_WHATS_NEW_ENTRIES.some((e) => e.version === "1.5.51")).toBe(true);
     expect(BUNDLED_WHATS_NEW_ENTRIES.some((e) => e.version === "1.5.49")).toBe(true);
   });
