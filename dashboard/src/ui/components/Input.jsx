@@ -1,4 +1,7 @@
 import React, { useId } from "react";
+import { Search } from "lucide-react";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { GlassTextField } from "./GlassControls.jsx";
 
 /**
  * Input - OpenAI 风格的输入框组件
@@ -18,6 +21,8 @@ export function Input({
   id,
   value,
   onChange,
+  onValueChange,
+  clearLabel,
   placeholder,
   disabled = false,
   type = "text",
@@ -26,6 +31,7 @@ export function Input({
   className = "",
   ...props
 }) {
+  const kit = useGlass();
   const generatedId = useId();
   const inputId = id || generatedId;
   const errorId = error ? `${inputId}-error` : undefined;
@@ -53,18 +59,35 @@ export function Input({
           {label}
         </label>
       )}
-      <input
-        id={inputId}
-        type={type}
-        value={value}
-        onChange={onChange}
-        placeholder={placeholder}
-        disabled={disabled}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={errorId}
-        className={mergedClassName}
-        {...props}
-      />
+      {kit && onValueChange ? (
+        <GlassTextField
+          id={inputId}
+          type={type}
+          value={value}
+          onValueChange={onValueChange}
+          start={type === "search" ? <Search aria-hidden /> : null}
+          clearable={type === "search"}
+          clearLabel={clearLabel}
+          placeholder={placeholder}
+          disabled={disabled}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
+          {...props}
+        />
+      ) : (
+        <input
+          id={inputId}
+          type={type}
+          value={value}
+          onChange={onChange || ((event) => onValueChange?.(event.target.value))}
+          placeholder={placeholder}
+          disabled={disabled}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
+          className={mergedClassName}
+          {...props}
+        />
+      )}
       {error && (
         <p id={errorId} className="mt-1.5 text-sm text-oai-error">
           {error}

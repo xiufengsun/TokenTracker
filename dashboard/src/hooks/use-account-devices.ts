@@ -14,6 +14,7 @@ export function useAccountDevices({
   to,
   timeZone,
   tzOffsetMinutes,
+  timeWindow,
   accountView = false,
   accountAccessToken = null,
   accountRevision = 0,
@@ -21,7 +22,7 @@ export function useAccountDevices({
 }: any = {}) {
   const local = localView && !accountView && isLocalDashboardHost();
   const enabled = Boolean(local || (accountView && accountAccessToken));
-  const localScope = local ? JSON.stringify([from, to, timeZone, tzOffsetMinutes]) : null;
+  const localScope = local ? JSON.stringify([from, to, timeZone, tzOffsetMinutes, timeWindow]) : null;
   const [verifiedLocalScope, setVerifiedLocalScope] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [devices, setDevices] = useState<any[]>([]);
@@ -38,6 +39,7 @@ export function useAccountDevices({
     to,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     accountAccessToken,
     accountRevision,
   ]);
@@ -58,7 +60,7 @@ export function useAccountDevices({
       const token = local ? null : await resolveAuthAccessToken(accountAccessToken);
       if (!isCurrent()) return;
       const res = local
-        ? await readLocalUsageDevices({ from, to, timeZone, tzOffsetMinutes })
+        ? await readLocalUsageDevices({ from, to, timeZone, tzOffsetMinutes, ...(timeWindow ? { timeWindow } : {}) })
         : await fetchAccountDevices({ from, to, timeZone, tzOffsetMinutes, accessToken: token });
       if (!isCurrent()) return;
       setDevices(Array.isArray(res?.devices) ? res.devices : []);
@@ -73,7 +75,7 @@ export function useAccountDevices({
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [enabled, local, localScope, accountAccessToken, from, to, timeZone, tzOffsetMinutes, accountRevision, beginRequest]);
+  }, [enabled, local, localScope, accountAccessToken, from, to, timeZone, tzOffsetMinutes, timeWindow, accountRevision, beginRequest]);
 
   useEffect(() => {
     if (!local) return;

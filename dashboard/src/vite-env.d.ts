@@ -32,18 +32,3 @@ declare module "virtual:tokentracker-copy-registry" {
   const registry: Record<string, string>;
   export default registry;
 }
-
-declare module "react" {
-  export type Dispatch<T> = (value: T) => void;
-  export type SetStateAction<T> = T | ((prev: T) => T);
-  export type DependencyList = ReadonlyArray<unknown>;
-  export function useState<T>(initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>];
-  export function useEffect(effect: () => void | (() => void), deps?: DependencyList): void;
-  export function useLayoutEffect(effect: () => void | (() => void), deps?: DependencyList): void;
-  export function useMemo<T>(factory: () => T, deps: DependencyList): T;
-  export function useCallback<T extends (...args: any[]) => any>(
-    callback: T,
-    deps: DependencyList,
-  ): T;
-  export function useRef<T>(value: T): { current: T };
-}

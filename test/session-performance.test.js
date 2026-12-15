@@ -313,3 +313,20 @@ test("ZCode collector converts per-request durations and first-token samples", (
   assert.equal(byModel.get("GLM-5.3").estimated_request_count, 2);
   assert.equal(byModel.get("GLM-5.3").estimated_tokens_per_second, 30);
 });
+
+test("model speed scopes timed requests by completion and combines their durations (#1073)", async t => {
+  const { modelTimings } = require("../src/lib/session-performance");
+  const { file } = fixture(t, [claudeUser("a", 1), claudeAssistant("m1", "a", 6, 400),
+    claudeUser("b", 10, "m1"), claudeAssistant("m2", "b", 25, 600),
+    claudeUser("c", 1795, "m2"), claudeAssistant("m3", "c", 1805, 1200)]);
+  const row = await scanClaudeSession(file);
+  assert.equal(row.performance_windows.length, 2);
+  const first = modelTimings([row], bucket => bucket.hour_start === ts(0));
+  assert.deepEqual(first, [{ model: "claude-sonnet-4-5", output_tokens: 1000, duration_ms: 20000, requests: 2 }]);
+  const second = modelTimings([row], bucket => bucket.hour_start === ts(1800));
+  assert.equal(second[0].output_tokens, 1200);
+  const combined = modelTimings([row], () => true)[0];
+  assert.equal(combined.output_tokens / (combined.duration_ms / 1000), row.performance.estimated_tokens_per_second);
+  assert.deepEqual(modelTimings([{ performance: row.performance }], () => true), []);
+  assert.ok(!JSON.stringify(first).includes("PRIVATE-CONTENT"));
+});

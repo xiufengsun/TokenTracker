@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useState } from "react";
 import { copy } from "../lib/copy";
 import { isProductionHost } from "../lib/host-mode";
@@ -13,9 +14,9 @@ function Command({ label, command }) {
       <p className="mb-1">{label}</p>
       <div className="flex flex-wrap items-center gap-2">
         <code className="select-all break-all font-mono">{command}</code>
-        <button type="button" onClick={handleCopy} className="rounded px-2 py-1 text-xs font-medium underline">
+        <Control type="button" onClick={handleCopy} className="rounded px-2 py-1 text-xs font-medium underline">
           {copy("cli_upgrade.copy")}
-        </button>
+        </Control>
       </div>
       <span role="status" className="text-xs">
         {feedback === "copied" && copy("cli_upgrade.copied")}

@@ -3,10 +3,15 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ProfileContent, ProfileSkeleton } from "./LeaderboardProfileModal.jsx";
+import { isNativeApp } from "../../lib/native-bridge.js";
 
 vi.mock("../../contexts/InsforgeAuthContext.jsx", () => ({ useInsforgeAuth: () => ({ signedIn: true, user: { id: "another-user" } }) }));
 vi.mock("../../ui/dashboard/components/LikeButton.jsx", () => ({ LikeButton: () => null }));
 vi.mock("../../ui/dashboard/components/TrendMonitorZoomModal", () => ({ TrendMonitorZoomModal: () => null }));
+vi.mock("../../lib/native-bridge.js", async importOriginal => ({
+  ...await importOriginal(),
+  isNativeApp: vi.fn(() => false),
+}));
 
 const profile = {
   user: { user_id: "profile-user", display_name: "Dana Doe", github_url: "https://github.com/dana", rank: 2 },
@@ -37,6 +42,26 @@ describe("Pro identity in shared public profile content", () => {
 });
 
 describe("profile totals and activity windows", () => {
+  it.each([
+    ["week", "?period=week"],
+    ["month", "?period=month"],
+    ["total", ""],
+    [undefined, ""],
+    ["other&ref=unknown", ""],
+  ])("keeps the %s window when opening a full profile on web and desktop", (kind, query) => {
+    const view = () => <MemoryRouter>
+      <ProfileContent data={{ ...profile, period: { kind } }} currency="USD" rate={1} onClose={() => {}} />
+    </MemoryRouter>;
+    const { container, rerender } = render(view());
+    const path = "/u/profile-user" + query;
+    expect(container.querySelector('a[href^="/u/"]')).toHaveAttribute("href", path);
+    vi.mocked(isNativeApp).mockReturnValueOnce(true);
+    rerender(view());
+    const external = container.querySelector('a[href^="https://www.tokentracker.cc/u/"]');
+    expect(external).toHaveAttribute("href", "https://www.tokentracker.cc" + path);
+    expect(external).toHaveAttribute("target", "_blank");
+  });
+
   it.each(["modal", "page"])("identifies lifetime totals separately from activity in the %s profile", (variant) => {
     render(<MemoryRouter><ProfileContent data={{ ...profile,
       period: { kind: "total", from: "2025-10-29", to: "2026-10-28" },

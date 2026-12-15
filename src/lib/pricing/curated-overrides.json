@@ -250,6 +250,22 @@
       "cache_write": 0.125,
       "note": "Dotted alias for claude-haiku-5-5. Same short-context rates."
     },
+    "gpt-6.1-terra-healthcare": {
+      "input": 1,
+      "output": 5,
+      "cache_read": 0.05,
+      "cache_write": 1.25,
+      "priority_multiplier": 2,
+      "note": "Official specialist Healthcare model configuration Standard USD/MTok, verified 2026-12-13 17:00 Asia/Singapore at https://developers.openai.com/api/docs/pricing#healthcare-model-configurations (OpenAI changelog Dec 11, 2026). Short 1/0.05/1.25/5 input/cache-read/30m-write/output; long 2/0.1/2.5/7.5 above 272K input. 12h write 2.5 short / 5 long is not distinguishable in current rows. Official Fast table is exactly 2x Standard (2/0.1/10 short; 4/0.2/15 long), priority_multiplier 2. No Ultrafast price is published for this specialist ID. Official promotional Standard pricing is available at least through December 31, 2026; the catalog stores the current official Standard rates. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-6-luna-healthcare": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_read": 0.01,
+      "cache_write": 0.125,
+      "priority_multiplier": 2,
+      "note": "Official specialist Healthcare model configuration Standard USD/MTok, verified 2026-12-13 17:00 Asia/Singapore at https://developers.openai.com/api/docs/pricing#healthcare-model-configurations (OpenAI changelog Dec 11, 2026). Short 0.1/0.01/0.125/0.5 input/cache-read/30m-write/output; long 0.2/0.02/0.25/0.75. 12h write 0.25 short / 0.5 long is not distinguishable in current rows. Official Fast table is exactly 2x Standard (0.2/0.02/1 short; 0.4/0.04/1.5 long), priority_multiplier 2. No Ultrafast price is published for this specialist ID. Official promotional Standard pricing is available at least through December 31, 2026; the catalog stores the current official Standard rates. The local row tier logic applies the long-context premium to this Healthcare configuration (base gpt-6-luna behaviour unchanged). Cloud aggregates remain Standard short-context estimates."
+    },
     "gpt-6.3-astra": {
       "input": 8,
       "output": 40,
@@ -611,6 +627,12 @@
       "output": 3.1,
       "cache_read": 0.05,
       "cache_write": 0.8
+    },
+    "MiniMax-M4-Highspeed": {
+      "input": 1.6,
+      "output": 6.2,
+      "cache_read": 0.1,
+      "cache_write": 1.6
     },
     "MiniMax-M3.1-Flash": {
       "input": 0.15,
@@ -1246,6 +1268,10 @@
     {
       "match": "minimax-m3-1-flash",
       "ref": "MiniMax-M3.1-Flash"
+    },
+    {
+      "match": "minimax-m4-highspeed",
+      "ref": "MiniMax-M4-Highspeed"
     },
     {
       "match": "minimax-m4",

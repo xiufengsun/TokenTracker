@@ -181,12 +181,44 @@ function resolveCursorRedirect(location, baseUrl) {
   return url.toString();
 }
 
-/**
- * Fetch full usage CSV from Cursor API.
- * Returns raw CSV string or throws on error.
- */
-function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
-  return fetchImpl(CURSOR_CSV_URL, {
+// Full-history exports can keep delivering rows for several minutes. Stop
+// a stalled transfer after the usual timeout, never accept a partial CSV,
+// and keep an absolute ceiling on a sync that holds the local writer lock.
+function csvTransfer(timeoutMs) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const idle = setTimeout(abort, timeoutMs);
+  const deadline = setTimeout(abort, 10 * 60_000);
+  idle.unref();
+  deadline.unref();
+  return {
+    signal: controller.signal,
+    async read(res) {
+      if (!res.body?.[Symbol.asyncIterator]) return res.text();
+      const decoder = new TextDecoder();
+      const parts = [];
+      for await (const chunk of res.body) {
+        controller.signal.throwIfAborted();
+        if (!chunk.length) continue;
+        idle.refresh();
+        parts.push(decoder.decode(chunk, { stream: true }));
+      }
+      controller.signal.throwIfAborted();
+      parts.push(decoder.decode());
+      return parts.join("");
+    },
+    close() { clearTimeout(idle); clearTimeout(deadline); },
+  };
+}
+
+function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch, sinceMs, untilMs }) {
+  const transfer = csvTransfer(timeoutMs);
+  const url = new URL(CURSOR_CSV_URL);
+  if (Number.isSafeInteger(sinceMs) && Number.isSafeInteger(untilMs) && sinceMs < untilMs) {
+    url.searchParams.set("startDate", String(sinceMs));
+    url.searchParams.set("endDate", String(untilMs));
+  }
+  return fetchImpl(url.toString(), {
     method: "GET",
     headers: {
       Accept: "*/*",
@@ -196,7 +228,7 @@ function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     },
     redirect: "manual",
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: transfer.signal,
   }).then(async (res) => {
     if (res.status === 401 || res.status === 403) {
       throw new Error("Cursor session expired — re-login in Cursor to refresh");
@@ -212,8 +244,8 @@ function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch }) {
     if (res.status !== 200) {
       throw new Error(`Cursor API returned ${res.status}`);
     }
-    return res.text();
-  }).catch(remapCursorFetchTimeout);
+    return transfer.read(res);
+  }).catch(remapCursorFetchTimeout).finally(transfer.close);
 }
 
 /**
@@ -279,6 +311,7 @@ async function fetchCursorGrokBotUsage({
     throw new Error("Invalid Cursor account membership");
   }
   const records = [];
+  const seenEventIds = new Set();
   const pageSize = 1000;
   for (const teamId of [null, ...new Set(teams.map(team => team.id))]) {
     const scope = teamId === null ? {} : { teamId, userId };
@@ -295,8 +328,6 @@ async function fetchCursorGrokBotUsage({
           events.length !== Math.min(pageSize, total - (number - 1) * pageSize)) {
         throw new Error("Incomplete Cursor usage event pages");
       }
-      // A repeated billable event can be real. Only complete, stable page sets
-      // are accepted, and all occurrences in them contribute to the total.
       for (const event of events) {
         if (!isCursorGrokBot(event?.model)) continue;
         const timestamp = Number(event.timestamp);
@@ -309,6 +340,13 @@ async function fetchCursorGrokBotUsage({
         if (counts.some(n => !Number.isSafeInteger(n) || n < 0) ||
             (cents !== undefined && (!Number.isFinite(cents) || cents < 0))) {
           throw new Error("Invalid Cursor Grok Bot usage totals");
+        }
+        // The personal and team feeds can return the same billable event.
+        // Equal timestamps and token counts alone do not identify a request.
+        const eventId = typeof event.usageEventId === "string" ? event.usageEventId.trim() : "";
+        if (eventId) {
+          if (seenEventIds.has(eventId)) continue;
+          seenEventIds.add(eventId);
         }
         const [inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens] = counts;
         records.push({
@@ -428,6 +466,8 @@ async function fetchCursorGrokBotBillingItems({
   if (!cookie) throw new Error("Cursor billing items need a Cursor web session");
   if (!Number.isFinite(sinceMs) || !Number.isFinite(untilMs) || sinceMs >= untilMs) return [];
 
+  // Counts pages already accepted in this fetch, across windows.
+  let pagesRead = 0;
   async function requestPage(startMs, endMs, pageCursor) {
     const url = new URL(CURSOR_BILLING_ITEMS_URL);
     url.searchParams.set("scope", "user");
@@ -490,10 +530,26 @@ async function fetchCursorGrokBotBillingItems({
         throw new Error("Invalid Cursor billing items response");
       }
       const pagination = body?.pagination;
+      // An individual account without a team gets HTTP 200 and
+      // `{"availability":"missing_team_id"}` instead of a page (#1279). That is
+      // "billing items are not offered to this account", not a broken answer:
+      // report it as unavailable so sync can leave Grok Bot to the older
+      // sources without calling the response invalid. Only that observed
+      // answer, and only as the very first response of the fetch, qualifies:
+      // any other availability value, or one that interrupts a range whose
+      // earlier pages were read, stays an invalid response.
+      if (body && typeof body === "object" && !Array.isArray(body) &&
+          body.availability === "missing_team_id" && pagesRead === 0 &&
+          body.data === undefined && pagination === undefined) {
+        const error = new Error(`Cursor billing items are not available for this account (${body.availability})`);
+        error.code = "CURSOR_BILLING_UNAVAILABLE";
+        throw error;
+      }
       if (!body || !Array.isArray(body.data) || !pagination || typeof pagination.hasMore !== "boolean" ||
           (pagination.hasMore && (typeof pagination.nextCursor !== "string" || !pagination.nextCursor))) {
         throw new Error("Invalid Cursor billing items response");
       }
+      pagesRead += 1;
       return body;
     }
   }
@@ -695,6 +751,7 @@ async function fetchCursorSandUsageStatus({ accessToken, timeoutMs, fetchImpl = 
 }
 
 function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
+  const transfer = csvTransfer(timeoutMs);
   return fetchImpl(urlStr, {
     method: "GET",
     headers: {
@@ -708,13 +765,13 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
     // redirect:"follow" would turn a second 301/302/308 into a silent
     // success and may drop the explicit Cookie on a cross-host hop.
     redirect: "manual",
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: transfer.signal,
   }).then(async (res) => {
     if (res.status !== 200) {
       throw new Error(`Cursor API returned ${res.status} after redirect`);
     }
-    return res.text();
-  }).catch(remapCursorFetchTimeout);
+    return transfer.read(res);
+  }).catch(remapCursorFetchTimeout).finally(transfer.close);
 }
 
 // ── CSV parsing ──

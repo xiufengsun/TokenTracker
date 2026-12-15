@@ -8,6 +8,8 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import os from "node:os";
 import { copyRegistryPlugin } from "./scripts/copy-registry-plugin.mjs";
+import { addLeaderboardPreloads, leaderboardModules, profileDocument } from "./scripts/leaderboard-preload.mjs";
+import { glassShaderSources } from "./scripts/glass-shader-sources.mjs";
 import { validateInsforgeBuildEnv } from "./src/lib/insforge-deployment-config.mjs";
 
 const COPY_REQUIRED_KEYS = [
@@ -377,11 +379,22 @@ const ROUTE_SEO_PAGES = [
 ];
 
 function routeSeoPagesPlugin() {
+  let basePath;
+  let distDir;
+  let modules = [];
+  let profileModules = [];
   return {
     name: "tokentracker-route-seo-pages",
     apply: "build",
+    configResolved(config) {
+      basePath = config.base;
+      distDir = path.resolve(config.root, config.build.outDir);
+    },
+    generateBundle(_options, bundle) {
+      modules = leaderboardModules(bundle, basePath);
+      profileModules = leaderboardModules(bundle, basePath, "LeaderboardProfilePage");
+    },
     closeBundle() {
-      const distDir = path.resolve(ROOT_DIR, "dist");
       const indexPath = path.join(distDir, "index.html");
       let base;
       try {
@@ -390,6 +403,9 @@ function routeSeoPagesPlugin() {
         console.warn("[tokentracker] route SEO: dist/index.html not found, skipping.", error.message);
         return;
       }
+      // A single static shell for /u/:id. No identifier or response is
+      // embedded here. The existing client still resolves access per visit.
+      fs.writeFileSync(path.join(distDir, "profile.html"), profileDocument(base, profileModules), "utf8");
       for (const route of ROUTE_SEO_PAGES) {
         let html = base;
         const title = escapeHtml(route.title);
@@ -408,6 +424,7 @@ function routeSeoPagesPlugin() {
           const ldMarkup = `<script type="application/ld+json">\n${JSON.stringify(route.jsonld, null, 2)}\n    </script>`;
           html = html.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, () => ldMarkup);
         }
+        if (route.file === "leaderboard.html") html = addLeaderboardPreloads(html, modules);
         fs.writeFileSync(path.join(distDir, route.file), html, "utf8");
         console.log(`[tokentracker] route SEO page emitted: dist/${route.file}`);
       }
@@ -1327,7 +1344,14 @@ export default defineConfig(({ mode, command }) => {
   }
 
   return {
+    resolve: {
+      alias: {
+        "@/components/liquid-glass": path.join(ROOT_DIR, "vendor/components/liquid-glass"),
+        "@": path.join(ROOT_DIR, "src"),
+      },
+    },
     plugins: [
+      glassShaderSources(),
       copyRegistryPlugin(),
       {
         name: "tokentracker-third-party-notices",

@@ -38,7 +38,7 @@ export function formatDateShort(dateStr, locale) {
  * Calendar-based date range picker content.
  * Renders two months side-by-side with range selection.
  */
-export function DateRangePopover({ from, to, onApply, onCancel, numberOfMonths = 2 }) {
+export function DateRangePopover({ from, to, onApply, onCancel, numberOfMonths = 2, allowTimes = false, times }) {
   const initialRange = useMemo(() => {
     const result = { from: undefined, to: undefined };
     if (from) {
@@ -54,19 +54,26 @@ export function DateRangePopover({ from, to, onApply, onCancel, numberOfMonths =
 
   const [range, setRange] = useState(initialRange);
 
+  const [start, setStart] = useState(times?.start || "00:00");
+  const [end, setEnd] = useState(times?.end || "24:00");
+  const timed = allowTimes && (start !== "00:00" || end !== "24:00");
+  const invalid = timed && range?.from && start >= end &&
+    (!range.to || range.to.getTime() === range.from.getTime());
   const dateLocale = getDateFnsLocale(getCopyLocale());
 
   const handleApply = () => {
     if (!range?.from) return;
     const fromStr = format(range.from, "yyyy-MM-dd");
     const toStr = range.to ? format(range.to, "yyyy-MM-dd") : fromStr;
-    onApply?.(fromStr, toStr);
+    if (invalid) return;
+    if (timed) onApply?.(fromStr, toStr, { start, end });
+    else onApply?.(fromStr, toStr);
   };
 
   const hasSelection = !!range?.from;
 
   return (
-    <div className="p-4">
+    <div className={allowTimes ? "max-h-[min(85dvh,var(--available-height,85dvh))] overflow-y-auto p-4" : "p-4"}>
       <DayPicker
         mode="range"
         locale={dateLocale}
@@ -104,6 +111,17 @@ export function DateRangePopover({ from, to, onApply, onCancel, numberOfMonths =
           months: { position: "relative" },
         }}
       />
+      {allowTimes && (
+        <div className="mt-3 space-y-2 border-t border-oai-gray-200 pt-3 dark:border-oai-gray-700">
+          <div className="grid grid-cols-2 gap-3">
+            <TimeField label={copy("usage.time.start")} value={start} setValue={setStart} />
+            <TimeField label={copy("usage.time.end")} value={end} setValue={setEnd} end />
+          </div>
+          <p className={invalid ? "text-xs text-red-500" : "text-xs text-oai-gray-500"} role="status">
+            {copy(invalid ? "usage.time.invalid" : "usage.time.hint")}
+          </p>
+        </div>
+      )}
       <div className="flex items-center justify-end gap-2 mt-4 pt-3 border-t border-oai-gray-200 dark:border-oai-gray-700">
         {hasSelection && range.from && (
           <span className="text-xs text-oai-gray-500 dark:text-oai-gray-400 mr-auto">
@@ -116,10 +134,26 @@ export function DateRangePopover({ from, to, onApply, onCancel, numberOfMonths =
         <Button variant="secondary" size="sm" onClick={onCancel}>
           {copy("shared.action.cancel")}
         </Button>
-        <Button variant="primary" size="sm" onClick={handleApply} disabled={!hasSelection}>
+        <Button variant="primary" size="sm" onClick={handleApply} disabled={!hasSelection || Boolean(invalid)}>
           {copy("shared.action.apply")}
         </Button>
       </div>
     </div>
+  );
+}
+
+
+const timesOfDay = Array.from({ length: 49 }, (_, i) =>
+  String(Math.floor(i / 2)).padStart(2, "0") + (i % 2 ? ":30" : ":00"));
+
+function TimeField({ label, value, setValue, end = false }) {
+  return (
+    <label className="min-w-0 text-xs text-oai-gray-500 dark:text-oai-gray-400">
+      <span>{label}</span>
+      <select value={value} onChange={(e) => setValue(e.target.value)}
+        className="mt-1 w-full cursor-pointer rounded-lg border border-oai-gray-200 bg-transparent px-2 py-1.5 text-sm tabular-nums text-oai-black focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-700 dark:text-oai-white">
+        {(end ? timesOfDay : timesOfDay.slice(0, -1)).map(time => <option key={time}>{time}</option>)}
+      </select>
+    </label>
   );
 }

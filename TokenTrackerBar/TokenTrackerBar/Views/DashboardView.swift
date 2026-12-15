@@ -21,6 +21,19 @@ struct DashboardView: View {
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(spacing: 16) {
+                            if viewModel.syncWarnings.contains("qoder_unreadable") {
+                                syncNotice(Strings.qoderUnreadable)
+                            }
+                            if viewModel.syncWarnings.contains("cursor_export_failed") {
+                                syncNotice(Strings.cursorExportFailed)
+                            }
+                            if let until = viewModel.cloudUploadPausedUntil {
+                                TimelineView(.periodic(from: .now, by: 15)) { context in
+                                    if until > context.date {
+                                        syncNotice(Strings.cloudUploadPaused(until.formatted(date: .omitted, time: .standard)))
+                                    }
+                                }
+                            }
                             SummaryCardsView(
                                 todayTokens: viewModel.todayTokens,
                                 todayCost: viewModel.todayCost,
@@ -68,6 +81,14 @@ struct DashboardView: View {
         }
         .modifier(PopoverSurfaceBackground())
         .id(localization.revision)
+    }
+
+    private func syncNotice(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
     }
 
     private var syncingView: some View {

@@ -1,3 +1,4 @@
+import { useGlass } from "../../foundation/AppearanceProvider.jsx";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronRight, Info } from "lucide-react";
@@ -515,6 +516,7 @@ function Row({
 // `source === "claude"` so the user doesn't see five "0"s for every row.
 function ExecDrillDown({ execDetails, source = "claude" }) {
   const { formatTokens } = useTokenFormat();
+  const kit = useGlass();
   const [activeTab, setActiveTab] = useState("by_type");
   const rows = normalizeExecRows(selectedExecRows(execDetails, activeTab));
   const showRuntime = source === "codex" || source === "grok";
@@ -525,23 +527,34 @@ function ExecDrillDown({ execDetails, source = "claude" }) {
   return (
     <div className="mt-2 ml-4">
       {/* Tab strip */}
-      <div className="flex flex-wrap items-center gap-1 rounded-md bg-oai-gray-100 dark:bg-oai-gray-900 p-1 w-fit max-w-full">
-        {EXEC_DETAIL_TABS.map(([key, labelKey]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setActiveTab(key)}
-            className={
-              "h-7 px-2 rounded-md text-[10px] font-medium transition-colors " +
-              (activeTab === key
-                ? "bg-oai-white dark:bg-oai-gray-800 text-oai-black dark:text-oai-white shadow-sm"
-                : "text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-white/70 dark:hover:bg-oai-gray-800/70")
-            }
-          >
-            {copy(labelKey)}
-          </button>
-        ))}
-      </div>
+      {kit ? (
+        <kit.GlassTabs
+          size="sm"
+          aria-label={copy("dashboard.context_breakdown.exec_details.title")}
+          value={activeTab}
+          onValueChange={setActiveTab}
+          className="tt-glass-segments"
+          options={EXEC_DETAIL_TABS.map(([value, key]) => ({ value, label: copy(key) }))}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center gap-1 rounded-md bg-oai-gray-100 dark:bg-oai-gray-900 p-1 w-fit max-w-full">
+          {EXEC_DETAIL_TABS.map(([key, labelKey]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveTab(key)}
+              className={
+                "h-7 px-2 rounded-md text-[10px] font-medium transition-colors " +
+                (activeTab === key
+                  ? "bg-oai-white dark:bg-oai-gray-800 text-oai-black dark:text-oai-white shadow-sm"
+                  : "text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-white/70 dark:hover:bg-oai-gray-800/70")
+              }
+            >
+              {copy(labelKey)}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Table */}
       {rows.length === 0 ? (

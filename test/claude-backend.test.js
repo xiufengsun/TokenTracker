@@ -509,3 +509,32 @@ test("mergeBackendUsage keeps router shares apart by source, and apart from Clau
   assert.deepEqual(routedBackendParts(claude), []);
   assert.deepEqual(routedBackendParts({}), []);
 });
+
+test("only the four Claude pet activity commands run asynchronously, including repaired hooks (#1278)", async (t) => {
+  const { upsertClaudeUsageHooks, areClaudeUsageHooksConfigured, buildClaudeHookCommand } = require("../src/lib/claude-config");
+  const settingsPath = path.join(fixture(t).home, "settings.json");
+  const hookCommand = buildClaudeHookCommand("C:/Users/A/.tokentracker/bin/notify.cjs", {
+    platform: "win32", execPath: "C:/Program Files/TokenTracker/node.exe",
+  });
+  const options = { settingsPath, hookCommand };
+  const activity = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification"];
+  const foreign = { type: "command", command: "echo external", async: false };
+  await upsertClaudeUsageHooks(options);
+  const installed = JSON.parse(fs.readFileSync(settingsPath)).hooks;
+  for (const event of activity) assert.equal(installed[event][0].hooks[0].async, true, event);
+  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+    assert.equal(installed[event][0].hooks[0].async, undefined, event);
+  }
+  delete installed.PreToolUse[0].hooks[0].async;
+  installed.PreToolUse[0].hooks.push(foreign);
+  installed.PostToolUse = [{ command: hookCommand, type: "command", async: false, timeout: 4 }];
+  fs.writeFileSync(settingsPath, JSON.stringify({ hooks: installed }));
+  assert.equal(await areClaudeUsageHooksConfigured(options), false);
+  assert.equal((await upsertClaudeUsageHooks(options)).changed, true);
+  const repaired = JSON.parse(fs.readFileSync(settingsPath)).hooks;
+  assert.equal(repaired.PreToolUse[0].hooks[0].async, true);
+  assert.deepEqual(repaired.PreToolUse[0].hooks[1], foreign);
+  assert.deepEqual(repaired.PostToolUse, [{ command: hookCommand, type: "command", async: true, timeout: 4 }]);
+  assert.equal(await areClaudeUsageHooksConfigured(options), true);
+  assert.equal((await upsertClaudeUsageHooks(options)).changed, false);
+});

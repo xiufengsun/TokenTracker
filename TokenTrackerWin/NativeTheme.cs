@@ -18,6 +18,18 @@ internal static class NativeTheme
 
     public static string CurrentPreference => ReadStoredPreference() ?? DarkPreference;
 
+    // WebView2 storage is scoped to the loopback port. Mirror the preference
+    // here so a new port and the tray see the same controls on a cold launch.
+    public static string Appearance { get; private set; } =
+        ReadSettingsObject()["Appearance"]?.ToString() == "classic" ? "classic" : "glass";
+
+    public static void StoreAppearance(string value)
+    {
+        if (value is not ("classic" or "glass")) return;
+        Appearance = value;
+        Store("Appearance", value);
+    }
+
     public static string NormalizePreference(string? value)
     {
         var raw = (value ?? "").Trim().ToLowerInvariant();
@@ -42,12 +54,16 @@ internal static class NativeTheme
 
     public static void StorePreference(string? value)
     {
-        var normalized = NormalizePreference(value);
+        Store("Theme", NormalizePreference(value));
+    }
+
+    private static void Store(string key, string value)
+    {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
             var settings = ReadSettingsObject();
-            settings["Theme"] = normalized;
+            settings[key] = value;
             File.WriteAllText(SettingsPath, settings.ToJsonString());
         }
         catch { /* best-effort native preference cache */ }

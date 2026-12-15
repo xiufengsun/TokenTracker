@@ -1,3 +1,4 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React from "react";
 import { Download, ArrowUpRight } from "lucide-react";
 import { copy } from "../lib/copy";
@@ -32,15 +33,15 @@ export function LocalOnlyNotice() {
           {copy("local_only.body")}
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <button
+          <Control material="tinted"
             type="button"
             onClick={openInApp}
             className="inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-sm font-medium bg-oai-gray-900 text-white hover:bg-oai-gray-800 dark:bg-white dark:text-oai-gray-900 dark:hover:bg-oai-gray-100 transition-colors"
           >
             <span>{copy("local_only.open_app")}</span>
             <ArrowUpRight size={14} strokeWidth={2} aria-hidden />
-          </button>
-          <a
+          </Control>
+          <Control as="a"
             href={RELEASES_URL}
             target="_blank"
             rel="noopener noreferrer"
@@ -48,7 +49,7 @@ export function LocalOnlyNotice() {
           >
             <Download size={14} strokeWidth={2} aria-hidden />
             <span>{copy("local_only.download")}</span>
-          </a>
+          </Control>
         </div>
       </div>
     </div>

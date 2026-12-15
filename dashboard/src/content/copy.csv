@@ -300,7 +300,6 @@ limits.zcode.region.bigmodel,dashboard,LimitsPage,UsageLimitsPanel,label,"BigMod
 limits.zcode.other_region.title,dashboard,LimitsPage,UsageLimitsPanel,label,"{{region}} · {{plan}}",,active
 limits.zcode.other_region.snapshot,dashboard,LimitsPage,UsageLimitsPanel,detail,"Snapshot from the ZCode log, {{time}}",,active
 leaderboard.range,dashboard,LeaderboardPage,LeaderboardPage,range,"UTC {{period}} · {{from}} – {{to}}",,active
-leaderboard.range_loading,dashboard,LeaderboardPage,LeaderboardPage,range_loading,"UTC {{period}} · …",,active
 leaderboard.range.total,dashboard,LeaderboardPage,LeaderboardPage,range_total,"All time",,active
 leaderboard.generated_at,dashboard,LeaderboardPage,LeaderboardPage,generated_at,"Updated {{ts}}",,active
 leaderboard.period.week,dashboard,LeaderboardPage,LeaderboardPage,period_week,"Week",,active
@@ -311,12 +310,53 @@ leaderboard.anon_label,dashboard,LeaderboardPage,LeaderboardPage,anon_label,"Ano
 leaderboard.error.unknown,dashboard,LeaderboardPage,LeaderboardPage,error_unknown,"Unknown error",,active
 leaderboard.loading,dashboard,LeaderboardPage,LeaderboardPage,state_loading,"Loading…",,active
 leaderboard.empty,dashboard,LeaderboardPage,LeaderboardPage,state_empty,"No data",,active
+leaderboard.join.title,dashboard,LeaderboardPage,LeaderboardPage,join_title,"Join leaderboard",,active
+leaderboard.join.guest,dashboard,LeaderboardPage,LeaderboardJoin,join_guest,"Sign in to see how your tool usage compares with other developers.",,active
+leaderboard.join.sign_in,dashboard,LeaderboardPage,LeaderboardJoin,join_sign_in,"Sign in to continue",,active
+leaderboard.join.sync_info,dashboard,LeaderboardPage,LeaderboardPage,join_sync_info,"Sync this device’s usage and publicly display your name, avatar and tool usage. Chats stay on this device.",,active
+leaderboard.join.info,dashboard,LeaderboardPage,LeaderboardPage,join_info,"Your name, avatar and synced tool usage will be public.",,active
+leaderboard.join.web,dashboard,LeaderboardPage,LeaderboardPage,join_web,"Publish your name, avatar and synced usage. Start syncing in the app or local dashboard.",,active
+leaderboard.join.start,dashboard,LeaderboardPage,LeaderboardPage,join_start,"Start sync and join publicly",,active
+leaderboard.join.later,dashboard,LeaderboardPage,LeaderboardPage,join_later,"Maybe later",,active
+leaderboard.join.retry,dashboard,LeaderboardPage,LeaderboardPage,join_retry,"Try again",,active
+leaderboard.join.demo,dashboard,LeaderboardPage,LeaderboardPage,join_demo,"Preview only. No data will be uploaded.",,active
+leaderboard.join.error,dashboard,LeaderboardPage,LeaderboardPage,join_error,"Couldn’t access leaderboard settings. Try again.",,active
+leaderboard.join.upload_error,dashboard,LeaderboardPage,LeaderboardPage,join_upload_error,"Leaderboard enabled. Upload failed. Retry or manage sync in Settings.",,active
+leaderboard.display.close,dashboard,LeaderboardPage,LeaderboardPage,display_close,"Exit presentation",,active
+leaderboard.display.stale,dashboard,LeaderboardPage,LeaderboardPage,display_stale,"Refresh failed. Retrying automatically.",,active
+leaderboard.join.publish,dashboard,LeaderboardPage,LeaderboardPage,join_publish,"Join publicly",,active
+leaderboard.join.resume,dashboard,LeaderboardPage,LeaderboardPage,join_resume,"Start syncing",,active
+leaderboard.join.resume_info,dashboard,LeaderboardPage,LeaderboardPage,join_resume_info,"Sync usage from this device with your existing visibility settings. Chats stay on this device.",,active
+leaderboard.tools.title,dashboard,LeaderboardPage,LeaderboardTools,tools_title,"Tool rankings",,active
+leaderboard.tools.users,dashboard,LeaderboardPage,LeaderboardTools,tools_users,"Users",,active
+leaderboard.tools.tokens,dashboard,LeaderboardPage,LeaderboardTools,tools_tokens,"Tokens",,active
+leaderboard.tools.browse,dashboard,LeaderboardPage,LeaderboardTools,tools_browse,"All {{count}}",,active
+leaderboard.tools.members,dashboard,LeaderboardPage,LeaderboardTools,tools_members,"Developers",,active
+leaderboard.tools.columns,dashboard,LeaderboardPage,LeaderboardTools,tools_columns,"Columns",,active
+leaderboard.tools.reset,dashboard,LeaderboardPage,LeaderboardTools,tools_reset,"Restore top {{count}}",,active
+leaderboard.tools.columns_hint,dashboard,LeaderboardPage,LeaderboardTools,tools_columns_hint,"The top {{count}} tools update automatically. Choose your own columns to keep them across periods.",,active
+leaderboard.tools.inactive,dashboard,LeaderboardPage,LeaderboardTools,tools_inactive,"No usage this period",,active
+leaderboard.tools.active,dashboard,LeaderboardPage,LeaderboardTools,tools_active,"Used this period",,active
+leaderboard.tools.collapse,dashboard,LeaderboardPage,LeaderboardTools,tools_collapse,"Collapse",,active
+leaderboard.tools.count,dashboard,LeaderboardPage,LeaderboardTools,tools_count,"{{users}} users",,active
+leaderboard.tools.volume,dashboard,LeaderboardPage,LeaderboardTools,tools_volume,"{{tokens}} tokens",,active
+leaderboard.tools.stats,dashboard,LeaderboardPage,LeaderboardTools,tools_stats,"{{tokens}} tokens · {{users}} users",,active
+leaderboard.tools.filter,dashboard,LeaderboardPage,LeaderboardTools,tools_filter,"Rank developers by {{tool}} usage",,active
+leaderboard.tools.clear,dashboard,LeaderboardPage,LeaderboardTools,tools_clear,"Show all developers",,active
+leaderboard.tools.search,dashboard,LeaderboardPage,LeaderboardTools,tools_search,"Search tools",,active
+leaderboard.tools.no_results,dashboard,LeaderboardPage,LeaderboardTools,tools_no_results,"No matching tools",,active
+leaderboard.tools.apply,dashboard,LeaderboardPage,LeaderboardTools,tools_apply,"Apply ({{count}})",,active
+leaderboard.tools.drag,dashboard,LeaderboardPage,LeaderboardTools,tools_drag,"Reorder {{tool}} column",,active
+leaderboard.tools.overall,dashboard,LeaderboardPage,LeaderboardTools,tools_overall,"All tools",,active
+leaderboard.tools.estimate,dashboard,LeaderboardPage,LeaderboardTools,tools_estimate,"Estimated API cost, which may differ from actual charges",,active
+leaderboard.tools.unavailable,dashboard,LeaderboardPage,LeaderboardTools,tools_unavailable,"Tool rankings are unavailable on this server.",,active
+leaderboard.tools.empty,dashboard,LeaderboardPage,LeaderboardTools,tools_empty,"No ranked {{tool}} users in this period.",,active
 leaderboard.column.rank,dashboard,LeaderboardPage,LeaderboardPage,column_rank,"Rank",,active
 leaderboard.column.user,dashboard,LeaderboardPage,LeaderboardPage,column_user,"User",,active
 leaderboard.column.total,dashboard,LeaderboardPage,LeaderboardPage,column_total,"Total",,active
 leaderboard.column.codex,dashboard,LeaderboardPage,LeaderboardPage,column_codex,"Codex",,active
 leaderboard.column.claude,dashboard,LeaderboardPage,LeaderboardPage,column_claude,"Claude",,active
-leaderboard.column.gemini,dashboard,LeaderboardPage,LeaderboardPage,column_gemini,"Gemini",,active
+leaderboard.column.gemini,dashboard,LeaderboardPage,LeaderboardPage,column_gemini,"Gemini CLI",,active
 leaderboard.column.cursor,dashboard,LeaderboardPage,LeaderboardPage,column_cursor,"Cursor",,active
 leaderboard.column.opencode,dashboard,LeaderboardPage,LeaderboardPage,column_opencode,"OpenCode",,active
 leaderboard.column.openclaw,dashboard,LeaderboardPage,LeaderboardPage,column_openclaw,"OpenClaw",,active
@@ -330,7 +370,6 @@ limits.copilot.otelHint.title,dashboard,LimitsPage,LimitsPage,otel_hint_title,"T
 limits.copilot.otelHint.body,dashboard,LimitsPage,LimitsPage,otel_hint_body,"Limits load via your GitHub OAuth token. To also record per-token usage, enable Copilot's OpenTelemetry export and add these lines to your shell profile (~/.zshrc or ~/.bashrc):",,active
 limits.copilot.otelHint.copy,dashboard,LimitsPage,LimitsPage,otel_hint_copy,"Copy",,active
 limits.copilot.otelHint.copied,dashboard,LimitsPage,LimitsPage,otel_hint_copied,"Copied",,active
-leaderboard.column.supplemental,dashboard,LeaderboardPage,LeaderboardPage,column_supplemental,"Supplemental",,active
 leaderboard.pagination.prev,dashboard,LeaderboardPage,LeaderboardPage,pagination_prev,"Previous",,active
 leaderboard.pagination.next,dashboard,LeaderboardPage,LeaderboardPage,pagination_next,"Next",,active
 leaderboard.pagination.ellipsis,dashboard,LeaderboardPage,LeaderboardPage,pagination_ellipsis,"…",,active
@@ -347,6 +386,23 @@ dashboard.install.link_code.loading,dashboard,DashboardPage,AsciiBox,install_sta
 dashboard.install.link_code.failed,dashboard,DashboardPage,AsciiBox,install_status,"Private code unavailable",,active
 dashboard.install.cmd.sync,dashboard,DashboardPage,AsciiBox,install_cmd,"npx --yes tokentracker-cli sync",,active
 dashboard.daily.title,dashboard,DashboardPage,AsciiBox,title,"Daily Breakdown",,active
+usage.time.start,ui,DashboardPage,DataDetails,start,"Start time",,active
+usage.time.end,ui,DashboardPage,DataDetails,end,"End time",,active
+usage.time.hint,ui,DashboardPage,DataDetails,hint,"Local time, in 30-minute steps. The end time is excluded.",,active
+usage.time.invalid,ui,DashboardPage,DataDetails,invalid,"Choose an end time after the start.",,active
+usage.analysis.tab,ui,DashboardPage,DataDetails,tab,"Analysis",,active
+usage.analysis.tool,ui,DashboardPage,DataDetails,tool,"By tool",,active
+usage.analysis.model,ui,DashboardPage,DataDetails,model,"By model",,active
+usage.analysis.cache,ui,DashboardPage,DataDetails,cache,"Cache hit rate",,active
+usage.analysis.cache_toggle,ui,DashboardPage,DataDetails,cache_toggle,"Show cache hit rate",,active
+usage.analysis.csv,ui,DashboardPage,DataDetails,csv,"View CSV",,active
+usage.analysis.speed,ui,DashboardPage,DataDetails,speed,"Est. speed",,active
+usage.analysis.no_sample,ui,DashboardPage,DataDetails,no_sample,"No samples",,active
+usage.analysis.speed_hint,ui,DashboardPage,DataDetails,speed_hint,"Speed uses timed local requests only. It divides their output tokens by their combined duration.",,active
+usage.analysis.tps,ui,DashboardPage,DataDetails,tps,"{{value}} tok/s",,active
+usage.analysis.empty,ui,DashboardPage,DataDetails,empty,"No usage for this selection.",,active
+usage.analysis.speed_failed,ui,DashboardPage,DataDetails,speed_failed,"Could not read timing samples.",,active
+usage.analysis.cost,ui,DashboardPage,DataDetails,cost,"Estimated cost",,active
 dashboard.daily.empty,dashboard,DashboardPage,AsciiBox,empty_state,"No data yet. Use your AI CLI then run {{cmd}}.",,active
 dashboard.identity.title,dashboard,DashboardPage,IdentityCard,title,"Your Profile",,active
 dashboard.identity.subtitle,dashboard,DashboardPage,IdentityCard,subtitle,"Track your coding journey",,active
@@ -516,6 +572,39 @@ settings.labs.sessions.hint,ui,SettingsPage,LabsSection,sessions_hint,"Analyze m
 settings.labs.sessions.aria,ui,SettingsPage,LabsSection,sessions_aria,"Toggle session efficiency analysis",,active
 settings.section.labs,ui,SettingsPage,LabsSection,sec_labs,"Labs",,active
 settings.section.labs.description,ui,SettingsPage,LabsSection,sec_labs_description,"Try experimental insights before they become standard features.",,active
+settings.instance.title,ui,SettingsPage,InstanceSectionCard,inst_title,"Server",,active
+settings.instance.subtitle,ui,SettingsPage,InstanceSectionCard,inst_subtitle,"Point this client at the official cloud or your own self-hosted instance.",,active
+settings.instance.official,ui,SettingsPage,InstanceSectionCard,inst_official,"Official cloud",,active
+settings.instance.badge.official,ui,SettingsPage,InstanceSectionCard,inst_badge_official,"Official",,active
+settings.instance.badge.selfHosted,ui,SettingsPage,InstanceSectionCard,inst_badge_selfhosted,"Self-hosted",,active
+settings.instance.action.useSelfHosted,ui,SettingsPage,InstanceSectionCard,inst_action_use_selfhosted,"Use self-hosted server",,active
+settings.instance.action.edit,ui,SettingsPage,InstanceSectionCard,inst_action_edit,"Change server",,active
+settings.instance.action.save,ui,SettingsPage,InstanceSectionCard,inst_action_save,"Save and reconnect",,active
+settings.instance.action.restoreOfficial,ui,SettingsPage,InstanceSectionCard,inst_action_restore,"Restore official cloud",,active
+settings.instance.field.url,ui,SettingsPage,InstanceSectionCard,inst_field_url,"Server address",,active
+settings.instance.field.anonKey,ui,SettingsPage,InstanceSectionCard,inst_field_key,"Anon key",,active
+settings.instance.field.anonKeyHint,ui,SettingsPage,InstanceSectionCard,inst_field_key_hint,"Required for a custom server: the public anon key of your InsForge deployment (role=anon, provided by your instance operator).",,active
+settings.instance.applying,ui,SettingsPage,InstanceSectionCard,inst_applying,"Applying…",,active
+settings.instance.applied,ui,SettingsPage,InstanceSectionCard,inst_applied,"Saved. Reloading the dashboard with the new server…",,active
+settings.instance.loading,ui,SettingsPage,InstanceSectionCard,inst_loading,"Loading server settings…",,active
+settings.instance.error.url,ui,SettingsPage,InstanceSectionCard,inst_error_url,"Enter a valid server address (https://, or http:// on localhost).",,active
+settings.instance.error.keyRequired,ui,SettingsPage,InstanceSectionCard,inst_error_key_required,"A custom server also needs its anon key.",,active
+settings.instance.error.keyInvalid,ui,SettingsPage,InstanceSectionCard,inst_error_key_invalid,"This key is not a valid anon key for a custom server.",,active
+settings.instance.error.generic,ui,SettingsPage,InstanceSectionCard,inst_error_generic,"Could not save the server configuration.",,active
+settings.instance.error.cleanup,ui,SettingsPage,InstanceSectionCard,inst_error_cleanup,"Server saved, but the previous session could not be cleared. Check local file permissions and save again.",,active
+settings.instance.error.invalidConfig,ui,SettingsPage,InstanceSectionCard,inst_error_invalid_config,"The saved server configuration is invalid — set it again below.",,active
+settings.instance.field.anonKeyPlaceholder,ui,SettingsPage,InstanceSectionCard,inst_field_key_placeholder,"eyJhbGciOi…",,active
+settings.instance.action.test,ui,SettingsPage,InstanceSectionCard,inst_action_test,"Test in browser",,active
+settings.instance.testing,ui,SettingsPage,InstanceSectionCard,inst_testing,"Testing…",,active
+settings.instance.test.ok,ui,SettingsPage,InstanceSectionCard,inst_test_ok,"Server reachable (HTTP {{status}}).",,active
+settings.instance.test.unreachable,ui,SettingsPage,InstanceSectionCard,inst_test_unreachable,"The browser could not reach this address. The CLI proxy was not tested.",,active
+settings.instance.test.replied,ui,SettingsPage,InstanceSectionCard,inst_test_replied,"Server responded. Sign-in and sync were not tested.",,active
+settings.instance.confirm.title,ui,SettingsPage,InstanceSectionCard,inst_confirm_title,"Switch server?",,active
+settings.instance.confirm.description,ui,SettingsPage,InstanceSectionCard,inst_confirm_description,"Switching servers signs you out: every server keeps its own accounts, so you'll sign in again on the new server.",,active
+settings.instance.confirm.confirm,ui,SettingsPage,InstanceSectionCard,inst_confirm_confirm,"Switch and reconnect",,active
+settings.instance.guide,ui,SettingsPage,InstanceSectionCard,inst_guide,"Self-hosting guide",,active
+settings.instance.health.ok,ui,SettingsPage,InstanceSectionCard,inst_health_ok,"Browser connected",,active
+settings.instance.health.unreachable,ui,SettingsPage,InstanceSectionCard,inst_health_down,"No browser response",,active
 qpd.card.title,ui,DashboardView,QualityPerDollarCard,title,"Quality & Avg Cost/PR",,active
 qpd.card.badge,ui,DashboardView,QualityPerDollarCard,badge,"BETA",,active
 qpd.card.subtitle,ui,DashboardView,QualityPerDollarCard,subtitle,"Avg token cost per delivery, from merged PRs and AI-attributed commits.",,active
@@ -532,6 +621,9 @@ qpd.card.et,ui,DashboardView,QualityPerDollarCard,et,"Effective: {{tokens}} ({{r
 qpd.card.et_tooltip,ui,DashboardView,QualityPerDollarCard,et_tooltip,"Effective Tokens — the share of tokens that produced accepted work vs rework",,active
 qpd.card.sparse_notice,ui,DashboardView,QualityPerDollarCard,sparse_notice,"Tip: Sparse outcomes dataset might skew ratios. For precise metrics, select a narrower time window.",,active
 settings.appearance.theme.label,ui,SettingsPage,SettingsPage,theme_label,"Theme",,active
+settings.appearance.glass.label,ui,SettingsPage,AppearanceSection,glass_label,"Liquid Glass",,active
+settings.appearance.glass.hint,ui,SettingsPage,AppearanceSection,glass_hint,"Turn off to use classic controls and reduce GPU usage.",,active
+shared.input.clear,shared,*,Input,clear,"Clear input",,active
 settings.appearance.theme.hint,ui,SettingsPage,SettingsPage,theme_hint,"Choose how Token Tracker looks across the dashboard.",,active
 settings.appearance.theme.light,ui,SettingsPage,SettingsPage,theme_light,"Light",,active
 settings.appearance.theme.dark,ui,SettingsPage,SettingsPage,theme_dark,"Dark",,active
@@ -595,11 +687,6 @@ stats.period.last_30d,ui,DashboardPage,StatsPanel,period_last_30d,"30d",,active
 stats.period.avg,ui,DashboardPage,StatsPanel,period_avg,"avg",,active
 stats.period.convs,ui,DashboardPage,StatsPanel,period_convs,"convs",,active
 leaderboard.column.est_cost,ui,LeaderboardPage,LeaderboardPage,column_est_cost,"Est. Cost",,active
-leaderboard.signin_prompt,ui,LeaderboardPage,LeaderboardPage,signin_prompt,"Sign in to join the leaderboard",,active
-leaderboard.signin_button,ui,LeaderboardPage,LeaderboardPage,signin_button,"Sign In",,active
-leaderboard.sync_prompt,ui,LeaderboardPage,LeaderboardPage,sync_prompt,"Enable free community sync to appear in rankings.",,active
-leaderboard.sync_button.idle,ui,LeaderboardPage,LeaderboardPage,sync_button_idle,"Enable free sync",,active
-leaderboard.sync_button.busy,ui,LeaderboardPage,LeaderboardPage,sync_button_busy,"Syncing...",,active
 leaderboard.pagination.page_size_label,ui,LeaderboardPage,LeaderboardPage,page_size_label,"Rows per page",,active
 leaderboard.github.tooltipAction,ui,LeaderboardPage,LeaderboardPage,github_tooltip_action,"Click to open GitHub profile",,active
 leaderboard.github.tooltipPrefix,ui,LeaderboardPage,LeaderboardPage,github_tooltip_prefix,"Set yours in",,active
@@ -1300,6 +1387,8 @@ skills.inventory.read_only_remote,ui,SkillsPage,SkillDetailPanel,inventory_read_
 skills.inventory.read_only_managed,ui,SkillsPage,SkillDetailPanel,inventory_read_only_managed,"This plugin skill is managed by its tool and cannot be changed or removed from Token Tracker.",,active
 skills.inventory.source,ui,SkillsPage,SkillDetailPanel,inventory_source,"Source: {{source}}",,active
 skills.inventory.devices_title,ui,SkillsPage,SkillDetailPanel,inventory_devices_title,"Installed on other devices",,active
+dashboard.sync.qoder_unreadable,ui,DashboardPage,DashboardPage,sync_qoder_unreadable,"Some Qoder sessions could not be read. Check file access and refresh.",,active
+dashboard.sync.cursor_export_failed,ui,DashboardPage,DashboardPage,sync_cursor_export_failed,"Cursor could not export usage. Check your Cursor connection and try again.",,active
 dashboard.device_filter.all,dashboard,DashboardPage,UsageOverview,option_all,"All devices",,active
 dashboard.device_filter.aria,dashboard,DashboardPage,UsageOverview,select_aria,"Filter by device",,active
 dashboard.profile_filter.all,dashboard,DashboardPage,UsageOverview,profile_option_all,"All profiles",,active
@@ -1657,6 +1746,23 @@ limits.page.refreshed_at,ui,LimitsPage,LimitsPage,refreshed_at,"Limits updated {
 limits.page.refresh_failed,ui,LimitsPage,LimitsPage,refresh_failed,"Couldn't refresh limits.",,active
 limits.page.refresh_partial,ui,LimitsPage,LimitsPage,refresh_partial,"Limits refreshed {{time}}, but some data still comes from cache or failed to update.",,active
 limits.page.refresh_stale,ui,LimitsPage,LimitsPage,refresh_stale,"Refresh finished, but every provider still reports cached or failed data.",,active
+limits.profiles.title,ui,LimitsPage,LocalLimitProfiles,title,"Accounts on this device",,active
+limits.profiles.add,ui,LimitsPage,LocalLimitProfiles,add,"Add account",,active
+limits.profiles.name,ui,LimitsPage,LocalLimitProfiles,name,"Nickname",,active
+limits.profiles.directory,ui,LimitsPage,LocalLimitProfiles,directory,"CLI configuration folder",,active
+limits.profiles.consent,ui,LimitsPage,LocalLimitProfiles,consent,"Choose a signed-in CLI folder. While Limits is open, the app checks that login’s quota with its provider. Qoder credit history stays on this device. Removing a profile clears its history and keeps your CLI signed in.",,active
+limits.profiles.signin,ui,LimitsPage,LocalLimitProfiles,signin,"Sign in again using the CLI or app for this account, then refresh.",,active
+limits.profiles.error,ui,LimitsPage,LocalLimitProfiles,error,"Check the folder and nickname, then try again.",,active
+limits.profiles.duplicate,ui,LimitsPage,LocalLimitProfiles,duplicate,"This folder is already listed.",,active
+limits.profiles.history,ui,LimitsPage,LocalLimitProfiles,history,"Recent credit changes",,active
+limits.profiles.trae,ui,LimitsPage,LocalLimitProfiles,trae,"TRAE CN quotas",,active
+limits.profiles.grants,ui,LimitsPage,LocalLimitProfiles,grants,"Credit expirations",,active
+limits.profiles.left,ui,LimitsPage,LocalLimitProfiles,left,"{{count}} credits left",,active
+limits.profiles.invalid_response,ui,LimitsPage,LocalLimitProfiles,invalid_response,"The provider returned no usable quota data.",,active
+limits.profiles.load_failed,ui,LimitsPage,LocalLimitProfiles,load_failed,"Could not load this device’s accounts.",,active
+limits.profiles.remove_history,ui,LimitsPage,LocalLimitProfiles,remove_history,"Remove this profile and delete its local credit history?",,active
+limits.profiles.remove,ui,LimitsPage,LocalLimitProfiles,remove,"Remove this profile? Your CLI stays signed in.",,active
+limits.profiles.tool,ui,LimitsPage,LocalLimitProfiles,tool,"Tool",,active
 limits.provider.ark_coding_plan,ui,LimitsPage,UsageLimitsPanel,provider_ark_coding_plan,"Ark Coding Plan",,active
 limits.label.ark_coding_plan_5h,ui,LimitsPage,UsageLimitsPanel,ark_coding_plan_5h,"5h",,active
 limits.label.ark_coding_plan_weekly,ui,LimitsPage,UsageLimitsPanel,ark_coding_plan_weekly,"Weekly",,active
@@ -2250,6 +2356,14 @@ cloud.order_cancel.unverified,dashboard,Cloud,CancelPendingOrder,unverified,This
 cloud.order_cancel.pending_label,dashboard,Cloud,CancelPendingOrder,pending_label,Cancellation processing,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unverified_label,dashboard,Cloud,CancelPendingOrder,unverified_label,Verification required,Unconfirmed request is not proof of accepted cancellation,active
 cloud.order_cancel.unknown,dashboard,Cloud,CancelPendingOrder,unknown,Cancellation status is unconfirmed. Do not pay through old links or create another order. Check cancellation status again; code redemption may remain unavailable until verified.,Unconfirmed request is not proof of accepted cancellation,active
+limits.provider.muse,ui,LimitsPage,UsageLimitsPanel,provider_muse,"Muse Code",,active
+limits.label.muse_5h,ui,LimitsPage,UsageLimitsPanel,muse_5h,"5h",,active
+limits.label.muse_weekly,ui,LimitsPage,UsageLimitsPanel,muse_weekly,"Weekly",,active
+limits.muse.setupHint.title,ui,LimitsPage,UsageLimitsPanel,muse_hint_title,"Connect Muse Code",,active
+limits.muse.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,muse_hint_subtitle,"Reads your Muse Code subscription quota from the official Muse CLI on this machine.",,active
+limits.muse.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,muse_hint_step1,"Install Muse Code and sign in with the command below — TokenTracker picks it up with no restart.",,active
+limits.muse.setupHint.note,ui,LimitsPage,UsageLimitsPanel,muse_hint_note,"Click ""Refresh limits"" above after signing in. TokenTracker reads quota windows locally via muse usage --json.",,active
+limits.muse.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,muse_hint_snippet_login,"muse login",,active
 usage.evidence.title,ui,UsageDataDetails,UsageEvidence,title,Data coverage and calculation details,Coverage and cost provenance disclosure,active
 usage.evidence.unknown,ui,UsageDataDetails,UsageEvidence,unknown,Unknown,Coverage and cost provenance disclosure,active
 usage.evidence.scope,ui,UsageDataDetails,UsageEvidence,scope,"This view contains local session logs supported by the session scanner, not all provider usage.",Coverage and cost provenance disclosure,active

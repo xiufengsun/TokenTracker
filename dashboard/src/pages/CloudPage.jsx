@@ -1,3 +1,4 @@
+import { useCanvasControls } from "../ui/components/GlassControls.jsx";
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { CloudElectricLogo } from "../components/cloud/CloudElectricLogo.jsx";
 import { ArrowRight, Check, ChevronDown, Cloud, Monitor, Server, ShieldCheck } from "lucide-react";
@@ -47,6 +48,29 @@ function PlanFeatures({ items }) {
   );
 }
 
+function FreePlanAction({ pending, signedIn, status }) {
+  const { openLoginModal } = useLoginModal();
+  if (pending) {
+    return <div aria-hidden className="min-h-11" />;
+  }
+  if (!signedIn) {
+    return (
+      <Button type="button" glass={false} variant="secondary" className="w-full" onClick={() => openLoginModal({ nextPath: "/cloud" })}>
+        {copy("cloud.free.cta")}
+      </Button>
+    );
+  }
+  if (status === "free") {
+    return (
+      <p className="flex min-h-11 items-center justify-center gap-2 text-sm font-medium text-oai-gray-600 dark:text-oai-gray-300">
+        <Check size={16} aria-hidden />
+        {copy("cloud.notice.free.title")}
+      </p>
+    );
+  }
+  return <Button as={Link} to="/dashboard" glass={false} variant="secondary" className="w-full no-underline">{copy("cloud.action.open_dashboard")}</Button>;
+}
+
 export function CloudPage() {
   const catalogState = useCloudCatalog();
   const accountState = useCloudAccount();
@@ -56,6 +80,7 @@ export function CloudPage() {
 }
 
 export function CloudPlanView({ catalogState, accountState, initialSelection, selection, restoreFocus = false }) {
+  const controls = useCanvasControls();
   const pageRef = useRef(null);
   const proActionsRef = useRef(null);
   const restoredFocus = useRef(false);
@@ -139,7 +164,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
 
   return (
     <div ref={pageRef} className="tt-cloud-theme flex flex-1 flex-col font-oai text-oai-black dark:text-oai-white">
-      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 sm:py-10">
+      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-5xl overflow-x-clip px-4 py-8 sm:px-6 sm:py-10">
         <div className="tt-cloud-art" aria-hidden="true">
           <CloudElectricLogo />
         </div>
@@ -167,7 +192,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
               copy("cloud.free.exports"), copy("cloud.plan.local_community"),
             ]} />
             <div aria-hidden className="border-t border-oai-gray-200 pt-4 dark:border-oai-gray-800" />
-            <Button as={Link} to={auth?.signedIn ? "/dashboard" : "/landing#download"} variant="secondary" className="w-full no-underline">{copy(auth?.signedIn ? "cloud.action.open_dashboard" : "cloud.free.cta")}</Button>
+            <FreePlanAction pending={accountPending} signedIn={auth?.signedIn} status={membership?.status} />
             <div aria-hidden />
           </Card>
           <Card className="tt-plan-card border-oai-gray-300 dark:border-oai-gray-600" bodyClassName="tt-plan-body" onPointerMove={followPlanPointer}>
@@ -175,7 +200,7 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
               <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h2 className="flex items-center gap-2.5 text-lg font-semibold"><Cloud size={19} className="text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />{copy("cloud.plan.title")}</h2>
                 <div role="group" aria-label={copy("cloud.selector.term")} className="tt-pro-period-control shrink-0">
-                  <SegmentedControl options={[
+                  <SegmentedControl ariaLabel={copy("cloud.selector.term")} options={[
                     { value: 1, label: copy("cloud.term.monthly") }, { value: 12, label: copy("cloud.term.yearly") },
                   ]} value={term} onChange={setTerm} />
                 </div>
@@ -227,14 +252,31 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
                 </p>
               ) : null}
               {!offersTrial && !extendsCurrentTerm && !managesCurrentPlan ? <div className="flex items-center justify-between gap-3">
-                <label htmlFor="pro-renewal-toggle" className="cursor-pointer text-sm font-medium">{copy("cloud.billing_mode.recurring")}<span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span></label>
-                <button id="pro-renewal-toggle" type="button" role="switch" aria-checked={billingMode === "recurring"} aria-label={copy("cloud.billing_mode.recurring")}
-                  onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md">
-                  <span aria-hidden className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${billingMode === "recurring" ? "bg-oai-gray-900 dark:bg-oai-gray-100" : "bg-oai-gray-300 dark:bg-oai-gray-700"}`}>
-                    <span className={`h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${billingMode === "recurring" ? "translate-x-[19px] bg-white dark:bg-oai-gray-900" : "translate-x-[3px] bg-white"}`} />
-                  </span>
-                </button>
+                {controls ? (
+                  <>
+                    <button type="button" className="text-left text-sm font-medium"
+                      onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}>
+                      {copy("cloud.billing_mode.recurring")}
+                      <span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span>
+                    </button>
+                    <span className="tt-glass-switch inline-flex min-h-11 items-center">
+                      <controls.Switch size="sm" label={copy("cloud.billing_mode.recurring")}
+                        checked={billingMode === "recurring"}
+                        onChange={(next) => setBillingMode(next ? "recurring" : "fixed")} />
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor="pro-renewal-toggle" className="cursor-pointer text-sm font-medium">{copy("cloud.billing_mode.recurring")}<span className="ml-2 text-xs font-normal text-oai-gray-500 dark:text-oai-gray-400">{copy(billingMode === "recurring" ? "cloud.plan.renewal_hint" : "cloud.plan.renewal_off")}</span></label>
+                    <button id="pro-renewal-toggle" type="button" role="switch" aria-checked={billingMode === "recurring"} aria-label={copy("cloud.billing_mode.recurring")}
+                      onClick={() => setBillingMode((value) => value === "recurring" ? "fixed" : "recurring")}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md">
+                      <span aria-hidden className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${billingMode === "recurring" ? "bg-oai-gray-900 dark:bg-oai-gray-100" : "bg-oai-gray-300 dark:bg-oai-gray-700"}`}>
+                        <span className={`h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${billingMode === "recurring" ? "translate-x-[19px] bg-white dark:bg-oai-gray-900" : "translate-x-[3px] bg-white"}`} />
+                      </span>
+                    </button>
+                  </>
+                )}
               </div> : null}
             </div>
             <div ref={proActionsRef}>

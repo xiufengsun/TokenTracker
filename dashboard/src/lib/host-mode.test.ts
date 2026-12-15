@@ -26,6 +26,16 @@ afterEach(() => {
 });
 
 describe("normalizeLocalHostname", () => {
+  it("rejects every ASCII control before trimming in both web and runtime helpers", () => {
+    for (const code of [...Array(32).keys(), 0x7f]) {
+      const c = String.fromCharCode(code);
+      for (const name of [c + "localhost", "local" + c + "host", "localhost" + c]) {
+        expect(normalizeLocalHostname(name)).toBeNull();
+        expect(hostModeMjs.normalizeLocalHostname(name)).toBeNull();
+      }
+    }
+  });
+
   it("normalizes case, whitespace, bracketed IPv6 loopback, and a single trailing dot", () => {
     expect(normalizeLocalHostname("localhost")).toBe("localhost");
     expect(normalizeLocalHostname("  LOCALHOST.  ")).toBe("localhost");

@@ -49,6 +49,11 @@ async function sourceFetch(req) {
     assert.equal(req.headers.get("x-tokentracker-mirror-secret"), secret);
     if (failMirror) return new Response(null, { status: 503 });
     const data = await req.json();
+    if (data.action === "report_access") {
+      assert.ok([account, secondAccount].includes(data.user_id));
+      assert.equal(data.environment, "sandbox");
+      return Response.json({ environment: "sandbox", status: "active", phase: "preview", can_read_cloud: true });
+    }
     if (data.action === "pending") {
       if (replay) return Response.json({ authorized: true, events: replay });
       let machines = [];
@@ -102,11 +107,12 @@ async function putUsage(hour, count, owner = account, machine = device) {
 async function installD1(db) {
   for (const name of [
     "0002_hourly.sql", "0003_account_auth.sql", "0010_devices.sql", "0011_device_resets.sql",
-    "0020_billing.sql", "0030_public_reports.sql", "0032_report_rollup.sql",
+    "0020_billing.sql", "0030_public_reports.sql", "0031_social_telemetry.sql", "0032_report_rollup.sql",
     "0042_device_activity.sql", "0043_usage_cost_coverage.sql", "0044_insforge_usage_mirror.sql",
+    "0059_account_deletion.sql", "0075_device_usage_separation.sql",
   ]) {
     const sql = (await read("cloudflare/migrations/" + name)).replace(/^--.*$/gm, "");
-    const match = name === "0032_report_rollup.sql"
+    const match = name === "0032_report_rollup.sql" || name === "0059_account_deletion.sql"
       ? /;\s*(?=CREATE |INSERT INTO report_dirty_days |$)/
       : /;/;
     for (const stmt of sql.split(match).filter((value) => value.trim())) {
@@ -309,6 +315,10 @@ try {
   assert.equal((await scheduled()).outcome, "ok");
   assert.equal(await db.prepare("SELECT name_customized FROM tokentracker_devices WHERE id=?").bind(addedDevice).first("name_customized"), 1);
   assert.equal(await db.prepare("SELECT machine_cluster_id FROM tokentracker_device_machine WHERE device_id=?").bind(addedDevice).first("machine_cluster_id"), "qa-cluster");
+  await db.prepare("UPDATE tokentracker_device_machine SET usage_separate_from=? WHERE device_id=?").bind(newer, addedDevice).run();
+  await source.query("UPDATE tokentracker_device_machine SET machine_cluster_id=$1 WHERE device_id=$2", ["qa-cluster", addedDevice]);
+  assert.equal((await scheduled()).outcome, "ok");
+  assert.equal(await db.prepare("SELECT usage_separate_from FROM tokentracker_device_machine WHERE device_id=?").bind(addedDevice).first("usage_separate_from"), newer);
   await source.query("UPDATE tokentracker_device_tokens SET revoked_at=$2 WHERE id=$1", [addedToken, newer]);
   assert.equal((await scheduled()).outcome, "ok");
   assert.equal(await db.prepare("SELECT revoked_at FROM tokentracker_device_tokens WHERE id=?").bind(addedToken).first("revoked_at"), newer);

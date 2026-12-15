@@ -1,8 +1,9 @@
 name: Labeler
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
 
 permissions:
   contents: read
@@ -10,9 +11,29 @@ permissions:
 
 jobs:
   label:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
+      # Fork runs can have an empty pull_requests array. Match the current
+      # open PR using GitHub metadata only. Never check out the PR or use
+      # artifacts from the triggering run in this write-enabled job.
+      - id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          number=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+            jq -r --slurpfile event "$GITHUB_EVENT_PATH" '
+              $event[0].workflow_run as $run | .[] |
+              select(.head.repo.id != null and .head.repo.id == $run.head_repository.id and
+                     .head.ref == $run.head_branch and .head.sha == $run.head_sha) |
+              .number | numbers')
+          if [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "number=$number" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/labeler@v7
+        if: steps.target.outputs.number
         with:
+          pr-number: ${{ steps.target.outputs.number }}
           configuration-path: .github/labeler.yml
           sync-labels: false

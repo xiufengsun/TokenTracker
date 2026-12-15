@@ -296,6 +296,11 @@ actor APIClient {
             ? syncSession
             : session
         let (data, response) = try await requestSession.data(for: request)
+        if path == "/functions/tokentracker-local-sync",
+           let http = response as? HTTPURLResponse,
+           let pause = CloudUploadPause.decode(status: http.statusCode, body: data) {
+            throw pause
+        }
         try validateResponse(response)
         return try decoder.decode(T.self, from: data)
     }

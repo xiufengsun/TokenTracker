@@ -9,7 +9,8 @@ const {
   ensureDir,
   writeFileAtomic,
   readJson,
-  writeJson,
+  readJsonStrict,
+  withJsonFileLock,
   chmod600IfPossible,
   openLock,
 } = require("../lib/fs");
@@ -184,13 +185,7 @@ async function cmdInit(argv, options = {}) {
   const notifyOriginalPath = path.join(trackerDir, "codex_notify_original.json");
   const linkCodeStatePath = path.join(trackerDir, "link_code_state.json");
 
-  const existingConfig = await readJson(configPath);
-  const runtime = resolveRuntimeConfig({
-    cli: { baseUrl: opts.baseUrl, dashboardUrl: opts.dashboardUrl, anonKey: opts.anonKey },
-    config: existingConfig || {},
-    env: process.env,
-  });
-  assertInsforgeRuntime(runtime);
+  const { runtime } = await readInitSettings(configPath, opts);
   const notifyPath = path.join(binDir, "notify.cjs");
   const appDir = path.join(trackerDir, "app");
   const trackerBinPath = path.join(appDir, "bin", "tracker.js");
@@ -244,8 +239,6 @@ async function cmdInit(argv, options = {}) {
       notifyPath,
       appDir,
       trackerBinPath,
-      runtime,
-      existingConfig,
     });
   } catch (err) {
     spinner.stop();
@@ -358,33 +351,28 @@ async function buildDryRunSummary({ opts, home, trackerDir, notifyPath, runtime 
   return { summary, pendingBrowserAuth, deviceToken };
 }
 
-async function runSetup({
-  opts,
-  home,
-  trackerDir,
-  binDir,
-  configPath,
-  notifyOriginalPath,
-  linkCodeStatePath,
-  notifyPath,
-  appDir,
-  trackerBinPath,
-  runtime,
-  existingConfig,
-}) {
-  await ensureDir(trackerDir);
-  await ensureDir(binDir);
-  let deviceToken = runtime?.deviceToken || null;
-  let deviceId = existingConfig?.deviceId || null;
-  const installedAt = existingConfig?.installedAt || new Date().toISOString();
-  let pendingBrowserAuth = false;
+async function readInitSettings(configPath, opts) {
+  const result = await readJsonStrict(configPath);
+  if (result.status === "error") throw result.error;
+  const config = result.status === "missing" ? {} : result.value;
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("invalid_local_config");
+  }
+  const runtime = resolveRuntimeConfig({
+    cli: { baseUrl: opts.baseUrl, dashboardUrl: opts.dashboardUrl, anonKey: opts.anonKey },
+    config,
+    env: process.env,
+  });
+  assertInsforgeRuntime(runtime);
+  return { config, runtime };
+}
 
-  await installLocalTrackerApp({ appDir });
+async function saveInitSettings({ configPath, opts, trackerDir }) {
+  const { config: existingPlainConfig, runtime } = await readInitSettings(configPath, opts);
+  let deviceToken = runtime.deviceToken || null;
+  let deviceId = existingPlainConfig.deviceId || null;
+  const installedAt = existingPlainConfig.installedAt || new Date().toISOString();
 
-  const existingPlainConfig =
-    existingConfig && typeof existingConfig === "object" && !Array.isArray(existingConfig)
-      ? existingConfig
-      : {};
   const previousRuntime = resolveRuntimeConfig({ config: existingPlainConfig, env: {} });
   const configuredBase = runtime.sessionMigrationFrom || runtime.baseUrl;
   const changedInstance = normalizeInstanceBaseUrl(previousRuntime.baseUrl) !== configuredBase ||
@@ -410,8 +398,33 @@ async function runSetup({
     config.dashboardUrl = runtime.dashboardUrl;
   }
 
-  await writeJson(configPath, config);
+  await writeFileAtomic(configPath, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
   await chmod600IfPossible(configPath);
+  return { deviceToken, deviceId, installedAt };
+}
+
+async function runSetup({
+  opts,
+  home,
+  trackerDir,
+  binDir,
+  configPath,
+  notifyOriginalPath,
+  linkCodeStatePath,
+  notifyPath,
+  appDir,
+  trackerBinPath,
+}) {
+  await ensureDir(trackerDir);
+  await ensureDir(binDir);
+  await installLocalTrackerApp({ appDir });
+
+  // serve binds before setup. Resolve the latest selection inside the same
+  // short lock as dashboard saves, never replaying the pre-install snapshot.
+  const { deviceToken, deviceId, installedAt } = await withJsonFileLock(
+    configPath,
+    () => saveInitSettings({ configPath, opts, trackerDir }),
+  );
 
   await writeNotifyHandler({ trackerDir, notifyPath });
 
@@ -425,7 +438,7 @@ async function runSetup({
 
   return {
     summary,
-    pendingBrowserAuth,
+    pendingBrowserAuth: false,
     deviceToken,
     deviceId,
     installedAt,

@@ -1,3 +1,4 @@
+import { Control } from "./GlassControls.jsx";
 import React, { useEffect, useState } from "react";
 import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { useAppUpdate } from "../../hooks/use-app-update.js";
@@ -50,7 +51,7 @@ export function SidebarUpdatePill({ collapsed = false }) {
 
   return (
     <div className={cn("px-2 pb-1", collapsed && "flex justify-center")}>
-      <button
+      <Control
         type="button"
         disabled={isBusy}
         onClick={() => setConfirmOpen(true)}
@@ -100,7 +101,7 @@ export function SidebarUpdatePill({ collapsed = false }) {
             )}
           </>
         )}
-      </button>
+      </Control>
 
       <ConfirmModal
         open={confirmOpen && !updateInProgress}

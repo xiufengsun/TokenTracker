@@ -201,7 +201,7 @@ export function parseSessionFilters(search) {
   const to = dateValue("to");
   const sort = params.get("sort");
   return {
-    source: ["claude", "codex", "grok", "zcode", "opencode", "kimi", "omp", "dsh", "pi"].includes(source) ? source : "all",
+    source: ["claude", "codex", "grok", "zcode", "opencode", "kimi", "omp", "dsh", "pi", "antigravity"].includes(source) ? source : "all",
     model: params.get("model") || "all",
     from,
     to,

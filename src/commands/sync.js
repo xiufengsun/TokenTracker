@@ -21,6 +21,11 @@ const {
   mergeAntigravityInventories,
 } = require("../lib/antigravity-discovery");
 const {
+  resolveOpencodeNativeRoots,
+  resolveOpencodeDbCursorKey,
+  dedupeOpencodeDbMessagesAcrossRoots,
+} = require("../lib/opencode-discovery");
+const {
   ensureDir,
   readJson,
   writeJson,
@@ -42,6 +47,8 @@ const {
   listOpencodeMessageFiles,
   readOpencodeDbMessages,
   readOpencodeDbMessagesIncremental,
+  opencodeDbIdentity,
+  sameOpencodeDbIdentity,
   readMimoDbMessages,
   readZcodeDbMessages,
   hasZcodeNativeUsageSchema,
@@ -433,6 +440,10 @@ const AUTO_SYNC_SOURCES = new Set([
 // How far back the first read of Cursor's Grok Bot billing items reaches.
 // Grok Bot usage before then stays as the older sources recorded it.
 const CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS = 90;
+// A slow full export previously failed every time at 90s. Reconcile the
+// entire ledger on manual sync and at least daily. In between, request the
+// tail from a complete half-hour boundary, including two hours of overlap.
+const CURSOR_SLOW_EXPORT_MS = 90000;
 const BACKGROUND_AUTO_SYNC_SOURCES = new Set([
   // Keep unscoped native 5-minute syncs bounded to dated local session trees.
   "acode",
@@ -845,6 +856,164 @@ async function cmdSync(argv, context = {}) {
       if (autoSourceScope) return sources.includes(autoSourceScope);
       return true;
     };
+    let codexAuditPending = false;
+    // ── Cursor (API-based) ──
+    // One-time migration: earlier CLI versions mis-parsed the Cursor CSV after
+    // Cursor inserted new "Cloud Agent ID"/"Automation ID" columns, writing
+    // cursor records under model="unknown". Purge those local buckets, emit
+    // zero retractions so the cloud upserts overwrite them to zero, and reset
+    // the incremental cursor so the fixed parser re-fetches all affected rows.
+    if (isFullSourceScan) {
+      await migrateCursorUnknownBuckets({ cursors, queuePath });
+    }
+
+    let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    // A successful empty RPC or billing read still moves its checkpoint. The
+    // no-op commit gate below must not drop it.
+    let cursorApiCheckpointAdvanced = false;
+    const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
+    const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
+    const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
+    if (sourceAllowed("cursor") && cursorInstalled({ home, trackerDir })) {
+      const cursorAuth = cursorAuthExtractor({ home, trackerDir });
+      if (cursorAuth) {
+        try {
+          if (progress?.enabled) {
+            progress.start(`Fetching Cursor usage...`);
+          }
+          const untilMs = Date.now();
+          const hourMs = 60 * 60 * 1000;
+          // A first sync or a long interruption can predate the last week.
+          // Keep the RPC fallback within a single monthly window.
+          const oldest = untilMs - 30 * 24 * hourMs;
+          const priorFetch = cursors.cursorApi?.grokBotSyncedThrough || 0;
+          const sinceMs = Math.floor(Math.max(oldest, priorFetch - 2 * hourMs) / hourMs) * hourMs;
+          const grokBotFetcher = cursorSyncDeps.fetchGrokBotUsage || fetchCursorGrokBotUsage;
+          // Grok Bot tokens now come from Cursor's billing items (see
+          // fetchCursorGrokBotBillingItems). The first fetch reaches back a
+          // bounded CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS; later ones resume
+          // from the checkpoint with the same two-hour overlap as above. Once
+          // billing items own Grok Bot, the usage-event RPC has nothing left
+          // to add and is no longer called.
+          const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
+          const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
+          const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
+          const halfHourMs = 30 * 60 * 1000;
+          const billingSinceMs = Math.floor(Math.max(
+            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
+            billingChecked ? billingChecked - 2 * hourMs : 0,
+            Number.isFinite(billingFrom) ? billingFrom : 0,
+          ) / halfHourMs) * halfHourMs;
+          const csvAccount = cursorAuth.userId
+            ? require("node:crypto").createHash("sha256").update(cursorAuth.userId).digest("hex") : null;
+          const baseline = cursors.cursorApi?.slowCsvBaseline;
+          const recent = opts.auto && csvAccount && baseline?.account === csvAccount &&
+            Number.isSafeInteger(baseline.at) && baseline.at <= untilMs && untilMs - baseline.at < 24 * hourMs;
+          const csvOptions = { cookie: cursorAuth.cookie };
+          if (recent) {
+            csvOptions.sinceMs = Math.floor((baseline.at - 2 * hourMs) / halfHourMs) * halfHourMs;
+            csvOptions.untilMs = untilMs;
+          }
+          let slowExport = false;
+          const [csv, bots, billing] = await Promise.allSettled([
+            Promise.resolve().then(() => cursorUsageFetcher(csvOptions)).then(text => {
+              slowExport = Date.now() - untilMs >= CURSOR_SLOW_EXPORT_MS;
+              return text;
+            }),
+            cursorAuth.accessToken && !Number.isFinite(billingFrom)
+              ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
+              : null,
+            billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
+          ]);
+          if (billing.status === "rejected") {
+            // Once billing items own Grok Bot nothing else reports it, so a
+            // failure is said in the desktop apps' automatic refresh too.
+            // An account Cursor does not offer billing items to is not a
+            // failure while the export and the RPC still report Grok Bot; once
+            // billing items have taken over, say it like any other failure.
+            const billingUnavailable = billing.reason?.code === "CURSOR_BILLING_UNAVAILABLE" &&
+              !Number.isFinite(billingFrom);
+            if (!billingUnavailable) {
+              warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
+            }
+          }
+          const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
+            ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
+            : null;
+          // An export that could not be fetched, or that has rows this parser
+          // cannot read, is said so either way — in the desktop apps' automatic
+          // refresh too, since that is where #1128 was reported from and its
+          // server log keeps stderr. It used to be passed over in silence
+          // whenever the Bot RPC delivered rows, and Cursor then looked like it
+          // tracked nothing on the Tokens tab while its Bot usage did show.
+          let records = [];
+          if (csv.status === "fulfilled") {
+            try {
+              records = parseCursorCsv(csv.value);
+            } catch (err) {
+              warnProviderParseFailure("Cursor", err, opts, { force: true });
+            }
+          } else {
+            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
+          }
+          const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
+          if (records.length || grokBotRecords.length || grokBotBilling) {
+            if (progress?.enabled) {
+              progress.start(
+                `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
+              );
+            }
+            cursorResult = await parseCursorApiIncremental({
+              records,
+              grokBotRecords,
+              grokBotBilling,
+              cursors,
+              queuePath,
+              onProgress: (p) => {
+                if (!progress?.enabled) return;
+                const pct = p.total > 0 ? p.index / p.total : 1;
+                progress.update(
+                  `Parsing Cursor ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(
+                    p.total,
+                  )} records | buckets ${formatNumber(p.bucketsQueued)}`,
+                );
+              },
+              source: "cursor",
+            });
+          }
+          if (!recent && records.length && csvAccount) {
+            if (slowExport) {
+              cursors.cursorApi.slowCsvBaseline = { account: csvAccount, at: untilMs };
+              cursorApiCheckpointAdvanced = true;
+            } else if (baseline) {
+              delete cursors.cursorApi.slowCsvBaseline;
+              cursorApiCheckpointAdvanced = true;
+            }
+          }
+          if (bots.status === "fulfilled" && bots.value) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.grokBotSyncedThrough = untilMs;
+            cursorApiCheckpointAdvanced = true;
+          }
+          if (grokBotBilling) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
+            cursorApiCheckpointAdvanced = true;
+          }
+        } catch (err) {
+          if (!opts.auto) {
+            process.stderr.write(`Cursor sync: ${err.message}\n`);
+          }
+        }
+      }
+    }
+
+    // Commit a rebuilt Cursor export before directory discovery can run out
+    // of memory. No Codex files have been opened or audited at this point.
+    if (reset && (cursorApiCheckpointAdvanced || cursorResult.bucketsQueued > 0)) {
+      await checkpointCursors();
+    }
+
     // Desktop refreshes are deliberately lightweight, but that also means a
     // migration wired only to full sync would never repair an existing native
     // install. Escalate exactly the first eligible background run: fresh
@@ -1201,13 +1370,30 @@ async function cmdSync(argv, context = {}) {
         warnProviderParseFailure("Codex", err, opts);
       }
     }
-    const codexAuditRecorded = codexColdSkipEnabled && codexParseSucceeded;
-    if (codexAuditRecorded) {
+    codexAuditPending = codexColdSkipEnabled && codexParseSucceeded;
+    if (codexAuditPending) {
       recordCodexColdScanAudit(cursors, {
         fullAudit: codexColdAuditDue || codexFallbackRetryRan,
         skipped: codexColdFilter.skipped,
         deferredSyncs: deferredCodexAuditSyncs,
       });
+    }
+
+    async function checkpointCursors() {
+      cursors.updatedAt = new Date().toISOString();
+      await cursorStore.commit(cursors);
+      if (codexAuditPending) {
+        // This generation already includes the deferred scans. Acknowledge
+        // them now, even if a later provider prevents the final checkpoint.
+        await cursorStore.clearDeferredCodexAuditSyncs();
+        codexAuditPending = false;
+      }
+      if (syncDiagnostics) {
+        const cursorStat = await fs.stat(cursorStore.currentCorePath);
+        syncDiagnostics.cursor_commits = Number(syncDiagnostics.cursor_commits || 0) + 1;
+        syncDiagnostics.cursor_bytes = Number(syncDiagnostics.cursor_bytes || 0) + cursorStat.size;
+        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
+      }
     }
 
     let openclawResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
@@ -1604,26 +1790,39 @@ async function cmdSync(argv, context = {}) {
 
     let opencodeResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("opencode")) {
-      const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeStorageDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
+      let opencodeWatermarkChanged = false;
+      const nativeOpencode = resolveOpencodeNativeRoots({
+        home,
+        env: process.env,
+        platform: process.platform,
+      });
+      const wslOpencodeDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
         ? wsl.discoverWslHome(".local/share/opencode")
         : null;
-      const storagePaths = resolveInstallPaths({
-        nativeValue: opencodeStorageNativeValue,
-        wslValue: wslOpencodeStorageDir,
+      const resolvedPaths = resolveInstallPaths({
+        nativeValue: nativeOpencode.primary,
+        wslValue: wslOpencodeDir,
       });
 
-      const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-      const wslOpencodeDbDir = process.platform === "win32" && wsl.shouldProbeWsl(process.env)
-        ? wsl.discoverWslHome(".local/share/opencode")
+      const probeNative = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+      const rootsByInstall = {};
+      if (probeNative) {
+        const nativeRoots = appendUniqueDirs(
+          resolvedPaths.native ? [resolvedPaths.native] : [],
+          nativeOpencode.extra,
+        );
+        if (nativeRoots.length > 0) rootsByInstall.native = nativeRoots;
+      }
+      if (resolvedPaths.wsl) {
+        rootsByInstall.wsl = [resolvedPaths.wsl];
+      }
+
+      const primaryDbKey = nativeOpencode.primary
+        ? resolveOpencodeDbCursorKey(path.join(nativeOpencode.primary, "opencode.db"))
         : null;
-      const dbPaths = resolveInstallPaths({
-        nativeValue: opencodeDbNativeValue,
-        wslValue: wslOpencodeDbDir,
-      });
 
       const parseOpencodeForInstall = async (options) => {
-        const { dbDir, cursors, messageFiles } = options;
+        const { roots, installKey, cursors, messageFiles } = options;
         let filesResult = { filesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
         if (messageFiles.length > 0) {
           filesResult = await parseOpencodeIncremental({
@@ -1632,43 +1831,90 @@ async function cmdSync(argv, context = {}) {
           });
         }
 
-        let dbResult = { messagesProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-        if (dbDir) {
-          const dbPath = path.join(dbDir, "opencode.db");
+        const reads = [];
+        for (const root of Array.isArray(roots) ? roots : []) {
+          const dbPath = path.join(root, "opencode.db");
+          if (!fssync.existsSync(dbPath)) continue;
+          const cursorKey = resolveOpencodeDbCursorKey(dbPath);
+          const dbCursorsMap =
+            cursors?.opencode?.dbCursors && typeof cursors.opencode.dbCursors === "object"
+              ? cursors.opencode.dbCursors
+              : null;
+          const legacyCursor = cursors?.opencode?.dbCursor || null;
+          const identity = opencodeDbIdentity(dbPath);
+          const prevCursor =
+            dbCursorsMap?.[cursorKey] ||
+            (sameOpencodeDbIdentity(legacyCursor?.identity, identity) ? legacyCursor : null);
           const dbRead = readOpencodeDbMessagesIncremental(
             dbPath,
-            cursors?.opencode?.dbCursor,
+            prevCursor,
             {},
             { usageOnly: true },
           );
-          if (dbRead.messages.length > 0 || dbRead.cursor) {
-            dbResult = await parseOpencodeDbIncremental({
-              ...options,
-              dbMessages: dbRead.messages,
-              dbCursor: dbRead.cursor,
-              dbPath,
-              opencodeCursorStore: cursorStore,
-            });
+          const cursorChanged = Boolean(
+            dbRead.cursor &&
+              JSON.stringify(dbRead.cursor) !== JSON.stringify(dbCursorsMap?.[cursorKey] || null),
+          );
+          const isPrimary = installKey === "wsl" || (primaryDbKey !== null && cursorKey === primaryDbKey);
+          reads.push({
+            dbPath,
+            cursorKey,
+            isPrimary,
+            dbRead,
+            cursorChanged,
+          });
+        }
+
+        const dedupedReads = dedupeOpencodeDbMessagesAcrossRoots(reads);
+        let dbMessagesProcessed = 0;
+        let dbEventsAggregated = 0;
+        let dbBucketsQueued = 0;
+        for (const entry of dedupedReads) {
+          if (entry.dbRead.messages.length === 0 && !entry.dbRead.cursor) continue;
+          const dbResult = await parseOpencodeDbIncremental({
+            ...options,
+            dbMessages: entry.dbRead.messages,
+            dbCursor: entry.dbRead.cursor,
+            dbPath: entry.dbPath,
+            dbCursorKey: entry.cursorKey,
+            updateLegacyDbCursor: entry.isPrimary,
+            opencodeCursorStore: cursorStore,
+          });
+          if (entry.cursorChanged) {
+            cursorStore.requiresCommit = true;
+            opencodeWatermarkChanged = true;
           }
+          dbMessagesProcessed += dbResult.messagesProcessed || 0;
+          dbEventsAggregated += dbResult.eventsAggregated || 0;
+          dbBucketsQueued += dbResult.bucketsQueued || 0;
         }
 
         return {
-          recordsProcessed: filesResult.filesProcessed + dbResult.messagesProcessed,
-          eventsAggregated: filesResult.eventsAggregated + dbResult.eventsAggregated,
-          bucketsQueued: filesResult.bucketsQueued + dbResult.bucketsQueued,
+          recordsProcessed: filesResult.filesProcessed + dbMessagesProcessed,
+          eventsAggregated: filesResult.eventsAggregated + dbEventsAggregated,
+          bucketsQueued: filesResult.bucketsQueued + dbBucketsQueued,
         };
       };
 
       const opencodePaths = {
-        native: storagePaths.native || dbPaths.native,
-        wsl: storagePaths.wsl || dbPaths.wsl,
+        native: rootsByInstall.native?.[0] || null,
+        wsl: rootsByInstall.wsl?.[0] || null,
       };
       const installKeys = Object.keys(opencodePaths).filter((key) => opencodePaths[key]);
       const messageFilesByInstall = {};
       for (const key of installKeys) {
-        messageFilesByInstall[key] = storagePaths[key]
-          ? await listOpencodeMessageFiles(path.join(storagePaths[key], "storage"))
-          : [];
+        const files = [];
+        const seenFiles = new Set();
+        for (const root of rootsByInstall[key] || []) {
+          const storageDir = path.join(root, "storage");
+          for (const filePath of await listOpencodeMessageFiles(storageDir)) {
+            if (seenFiles.has(filePath)) continue;
+            seenFiles.add(filePath);
+            files.push(filePath);
+          }
+        }
+        files.sort((a, b) => a.localeCompare(b));
+        messageFilesByInstall[key] = files;
       }
       const storedOpencode = cursors.opencode;
       const storedNamespaced = Boolean(
@@ -1683,38 +1929,46 @@ async function cmdSync(argv, context = {}) {
         await cursorStore.materializeAllOpencodeState();
       }
 
-      let multiResult;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          multiResult = await multiInstallParse({
-            paths: opencodePaths,
-            parserFn: parseOpencodeForInstall,
-            providerName: "opencode",
-            cursors,
-            queuePath,
-            projectQueuePath,
-            getParams: (_p, key) => ({
-              dbDir: dbPaths[key],
-              messageFiles: messageFilesByInstall[key] || [],
-              opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
-            }),
-            onProgress: (p) => {
-              if (!progress?.enabled) return;
-              const pct = p.total > 0 ? p.index / p.total : 1;
-              progress.update(
-                `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
-                  p.index,
-                )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
-              );
-            },
-            source: "opencode",
-          });
-          break;
-        } catch (error) {
-          if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+      let multiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+      if (installKeys.length > 0) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            multiResult = await multiInstallParse({
+              paths: opencodePaths,
+              parserFn: parseOpencodeForInstall,
+              providerName: "opencode",
+              cursors,
+              queuePath,
+              projectQueuePath,
+              getParams: (_p, key) => ({
+                roots: rootsByInstall[key] || [],
+                installKey: key,
+                messageFiles: messageFilesByInstall[key] || [],
+                opencodeCursorNamespace: installKeys.length > 1 ? key : "flat",
+              }),
+              onProgress: (p) => {
+                if (!progress?.enabled) return;
+                const pct = p.total > 0 ? p.index / p.total : 1;
+                progress.update(
+                  `Parsing Opencode (${p.install || "default"}) ${renderBar(pct)} ${formatNumber(
+                    p.index,
+                  )}/${formatNumber(p.total)} | buckets ${formatNumber(p.bucketsQueued)}`,
+                );
+              },
+              source: "opencode",
+            });
+            break;
+          } catch (error) {
+            if (!isCursorStoreRetry(error) || attempt > 0) throw error;
+          }
         }
       }
 
+      // A rebuilding desktop can hit memory pressure in a later provider.
+      // Save only after all roots, deduplication and both queue writes finish:
+      // the watermark and the messages it covers must be published together.
+      // Normal refreshes and unchanged databases keep the single final commit.
+      if (reset && opencodeWatermarkChanged) await checkpointCursors();
       opencodeResult = {
         filesProcessed: multiResult.recordsProcessed,
         eventsAggregated: multiResult.eventsAggregated,
@@ -2499,124 +2753,6 @@ async function cmdSync(argv, context = {}) {
         });
       } catch (err) {
         warnProviderParseFailure("Cline", err, opts);
-      }
-    }
-
-    // ── Cursor (API-based) ──
-    // One-time migration: earlier CLI versions mis-parsed the Cursor CSV after
-    // Cursor inserted new "Cloud Agent ID"/"Automation ID" columns, writing
-    // cursor records under model="unknown". Purge those local buckets, emit
-    // zero retractions so the cloud upserts overwrite them to zero, and reset
-    // the incremental cursor so the fixed parser re-fetches all affected rows.
-    if (isFullSourceScan) {
-      await migrateCursorUnknownBuckets({ cursors, queuePath });
-    }
-
-    let cursorResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
-    // A billing read that found nothing still moves its checkpoint, which the
-    // no-op commit gate below must not drop.
-    let cursorBillingCheckpointAdvanced = false;
-    const cursorInstalled = cursorSyncDeps.isInstalled || isCursorInstalled;
-    const cursorAuthExtractor = cursorSyncDeps.extractAuth || extractCursorAuth;
-    const cursorUsageFetcher = cursorSyncDeps.fetchUsageCsv || fetchCursorUsageCsv;
-    if (sourceAllowed("cursor") && cursorInstalled({ home, trackerDir })) {
-      const cursorAuth = cursorAuthExtractor({ home, trackerDir });
-      if (cursorAuth) {
-        try {
-          if (progress?.enabled) {
-            progress.start(`Fetching Cursor usage...`);
-          }
-          const untilMs = Date.now();
-          const hourMs = 60 * 60 * 1000;
-          const oldest = untilMs - 7 * 24 * hourMs;
-          const priorFetch = cursors.cursorApi?.grokBotSyncedThrough || 0;
-          const sinceMs = Math.floor(Math.max(oldest, priorFetch - 2 * hourMs) / hourMs) * hourMs;
-          const grokBotFetcher = cursorSyncDeps.fetchGrokBotUsage || fetchCursorGrokBotUsage;
-          // Grok Bot tokens now come from Cursor's billing items (see
-          // fetchCursorGrokBotBillingItems). The first fetch reaches back a
-          // bounded CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS; later ones resume
-          // from the checkpoint with the same two-hour overlap as above. Once
-          // billing items own Grok Bot, the usage-event RPC has nothing left
-          // to add and is no longer called.
-          const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
-          const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
-          const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
-          const halfHourMs = 30 * 60 * 1000;
-          const billingSinceMs = Math.floor(Math.max(
-            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
-            billingChecked ? billingChecked - 2 * hourMs : 0,
-            Number.isFinite(billingFrom) ? billingFrom : 0,
-          ) / halfHourMs) * halfHourMs;
-          const [csv, bots, billing] = await Promise.allSettled([
-            cursorUsageFetcher({ cookie: cursorAuth.cookie }),
-            cursorAuth.accessToken && !Number.isFinite(billingFrom)
-              ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
-              : null,
-            billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
-          ]);
-          if (billing.status === "rejected") {
-            // Once billing items own Grok Bot nothing else reports it, so a
-            // failure is said in the desktop apps' automatic refresh too.
-            warnProviderParseFailure("Cursor Grok Bot", billing.reason, opts, { force: true });
-          }
-          const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
-            ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
-            : null;
-          // An export that could not be fetched, or that has rows this parser
-          // cannot read, is said so either way — in the desktop apps' automatic
-          // refresh too, since that is where #1128 was reported from and its
-          // server log keeps stderr. It used to be passed over in silence
-          // whenever the Bot RPC delivered rows, and Cursor then looked like it
-          // tracked nothing on the Tokens tab while its Bot usage did show.
-          let records = [];
-          if (csv.status === "fulfilled") {
-            try {
-              records = parseCursorCsv(csv.value);
-            } catch (err) {
-              warnProviderParseFailure("Cursor", err, opts, { force: true });
-            }
-          } else {
-            warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
-          }
-          const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
-          if (records.length || grokBotRecords.length || grokBotBilling) {
-            if (progress?.enabled) {
-              progress.start(
-                `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
-              );
-            }
-            cursorResult = await parseCursorApiIncremental({
-              records,
-              grokBotRecords,
-              grokBotBilling,
-              cursors,
-              queuePath,
-              onProgress: (p) => {
-                if (!progress?.enabled) return;
-                const pct = p.total > 0 ? p.index / p.total : 1;
-                progress.update(
-                  `Parsing Cursor ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(
-                    p.total,
-                  )} records | buckets ${formatNumber(p.bucketsQueued)}`,
-                );
-              },
-              source: "cursor",
-            });
-          }
-          if (bots.status === "fulfilled" && bots.value) {
-            if (!cursors.cursorApi) cursors.cursorApi = {};
-            cursors.cursorApi.grokBotSyncedThrough = untilMs;
-          }
-          if (grokBotBilling) {
-            if (!cursors.cursorApi) cursors.cursorApi = {};
-            cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
-            cursorBillingCheckpointAdvanced = true;
-          }
-        } catch (err) {
-          if (!opts.auto) {
-            process.stderr.write(`Cursor sync: ${err.message}\n`);
-          }
-        }
       }
     }
 
@@ -3936,7 +4072,7 @@ async function cmdSync(argv, context = {}) {
       !codexColdAuditDue &&
       !codexFallbackRetryRan &&
       !grokHookSignalConsumed &&
-      !cursorBillingCheckpointAdvanced &&
+      !cursorApiCheckpointAdvanced &&
       !cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction &&
       !opts.repairGrok;
 
@@ -3946,18 +4082,8 @@ async function cmdSync(argv, context = {}) {
       syncDiagnostics.cursor_path = cursorStore.currentCorePath;
     }
     if (!skipNoOpCursorCommit) {
-      cursors.updatedAt = new Date().toISOString();
-      await cursorStore.commit(cursors);
-      if (codexAuditRecorded) {
-        await cursorStore.clearDeferredCodexAuditSyncs();
-      }
-      if (syncDiagnostics) {
-        const cursorStat = await fs.stat(cursorStore.currentCorePath);
-        syncDiagnostics.cursor_commits += 1;
-        syncDiagnostics.cursor_bytes += cursorStat.size;
-        syncDiagnostics.cursor_path = cursorStore.currentCorePath;
-      }
-    } else if (codexAuditRecorded) {
+      await checkpointCursors();
+    } else if (codexAuditPending) {
       await cursorStore.writeDeferredCodexAuditSyncs(
         deferredCodexAuditSyncs + 1,
       );

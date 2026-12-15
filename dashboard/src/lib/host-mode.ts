@@ -8,7 +8,11 @@ export function isProductionHost(hostname: string): boolean {
 /** Normalize a hostname token for loopback / local-alias comparisons, returning null when malformed. */
 export function normalizeLocalHostname(hostname: string): string | null {
   if (typeof hostname !== "string") return null;
-  if (/[\u0000-\u001f\u007f]/.test(hostname)) return null;
+  // Reject ASCII controls before trim can hide a leading or trailing tab or newline.
+  for (let i = 0; i < hostname.length; i++) {
+    const code = hostname.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
   const raw = hostname.trim().toLowerCase();
   if (!raw || /[\s@/?#\\]/.test(raw)) return null;
   if (raw === "::1" || raw === "[::1]") return "::1";

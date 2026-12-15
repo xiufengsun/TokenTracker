@@ -285,3 +285,59 @@ test("a billing range that starts inside a bucket leaves that bucket alone", asy
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an availability answer without a page means billing items are not offered to the account (#1279)", async () => {
+  const args = {
+    cookie: "WorkosCursorSessionToken=fixture", sinceMs: Date.now() - DAY, untilMs: Date.now(),
+    sleep: async () => {},
+  };
+  await assert.rejects(
+    fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => Response.json({ availability: "missing_team_id" }) }),
+    (err) => err.code === "CURSOR_BILLING_UNAVAILABLE" && /missing_team_id/.test(err.message),
+  );
+  // Anything that is not exactly that shape stays an invalid response.
+  for (const body of [
+    { availability: "missing_team_id", data: [] },
+    { availability: "available" },
+    { availability: "MISSING_TEAM_ID" },
+    { availability: "" },
+    { availability: 1 },
+    { items: [] },
+  ]) {
+    await assert.rejects(
+      fetchCursorGrokBotBillingItems({ ...args, fetchImpl: async () => Response.json(body) }),
+      (err) => err.code !== "CURSOR_BILLING_UNAVAILABLE" && /Invalid Cursor billing items response/.test(err.message),
+      JSON.stringify(body),
+    );
+  }
+});
+
+test("missing_team_id after an earlier page is an interrupted read, not an unavailable account (#1279)", async () => {
+  const untilMs = Date.now();
+  const sinceMs = untilMs - 40 * DAY;
+  let calls = 0;
+  await assert.rejects(
+    fetchCursorGrokBotBillingItems({
+      cookie: "WorkosCursorSessionToken=fixture", sinceMs, untilMs, sleep: async () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        return calls === 1 ? page([], "next") : Response.json({ availability: "missing_team_id" });
+      },
+    }),
+    (err) => err.code !== "CURSOR_BILLING_UNAVAILABLE" && /Invalid Cursor billing items response/.test(err.message),
+  );
+  assert.equal(calls, 2);
+  // A later window of a multi-window backfill is not the first response either.
+  calls = 0;
+  await assert.rejects(
+    fetchCursorGrokBotBillingItems({
+      cookie: "WorkosCursorSessionToken=fixture", sinceMs: untilMs - 70 * DAY, untilMs, sleep: async () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        return calls === 1 ? page([]) : Response.json({ availability: "missing_team_id" });
+      },
+    }),
+    (err) => err.code !== "CURSOR_BILLING_UNAVAILABLE" && /Invalid Cursor billing items response/.test(err.message),
+  );
+  assert.equal(calls, 2);
+});

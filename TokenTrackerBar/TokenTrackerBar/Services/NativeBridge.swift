@@ -201,6 +201,7 @@ final class NativeBridge {
                 "dynamicIslandSupported": false, "hideMenuBarIcon": false, "isSyncing": false,
                 "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
                 "updateStatus": NSNull(), "updateBusy": false, "locale": NativeLocalization.currentPreference,
+                "appearance": defaults.string(forKey: "appearance") ?? "glass",
                 "currency": defaults.string(forKey: "currency") ?? "USD",
                 "currencySymbol": defaults.string(forKey: "currencySymbol") ?? "$",
                 "exchangeRate": defaults.object(forKey: "exchangeRate") ?? 1.0,
@@ -347,6 +348,7 @@ final class NativeBridge {
             "updateBusy": UpdateChecker.shared.isBusy,
             "isSyncing": viewModel?.isSyncing ?? false,
             "locale": NativeLocalization.currentPreference,
+            "appearance": UserDefaults.standard.string(forKey: "appearance") ?? "glass",
             "currency": UserDefaults.standard.string(forKey: "MenuBarCurrency") ?? "USD",
             "currencySymbol": UserDefaults.standard.string(forKey: "MenuBarCurrencySymbol") ?? "$",
             "exchangeRate": UserDefaults.standard.object(forKey: "MenuBarExchangeRate") as? Double ?? 1.0,
@@ -454,6 +456,10 @@ final class NativeBridge {
                 }
                 StatusBarController.setMenuBarIconHidden(bool)
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "appearance":
+            if let appearance = value as? String, ["classic", "glass"].contains(appearance) {
+                UserDefaults.standard.set(appearance, forKey: "appearance")
             }
         case "locale":
             LocalizationObserver.shared.storePreference(value)

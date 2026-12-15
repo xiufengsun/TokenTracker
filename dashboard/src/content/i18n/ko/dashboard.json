@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "일부 Qoder 세션을 읽지 못했습니다. 파일 접근 권한을 확인한 후 새로고침하세요.",
+  "dashboard.sync.cursor_export_failed": "Cursor 사용량 내보내기에 실패했습니다. Cursor 연결을 확인하고 다시 시도하세요.",
   "limits.antigravity.status.setup": "공식 CLI의 한도 표시",
   "limits.antigravity.status.disabled": "자동 한도 조회가 꺼져 있습니다. Antigravity CLI에서 /usage로 한도를 확인할 수 있습니다.",
   "limits.antigravity.status.not_installed": "Antigravity CLI가 설치되어 있지 않습니다.",
@@ -695,5 +697,22 @@
   "limits.customCredits.legend": "진한 막대는 집계값, 연한 막대는 모델별 청구량을 일별 토큰으로 배분한 추정값입니다. 빈 구간은 데이터가 없습니다.",
   "limits.customCredits.reference": "점선은 현재 일일 한도 {{amount}} 크레딧입니다.",
   "limits.customCredits.partialDay": "{{amount}} 크레딧 · 일부 모델 가격 미정",
-  "limits.customCredits.positive": "크레딧 한도를 하나 이상 입력하세요. 각 한도는 0보다 커야 합니다."
+  "limits.customCredits.positive": "크레딧 한도를 하나 이상 입력하세요. 각 한도는 0보다 커야 합니다.",
+  "usage.time.start": "시작 시간",
+  "usage.time.end": "종료 시간",
+  "usage.time.hint": "기기의 현지 시간 기준으로 30분 단위입니다. 종료 시간은 제외합니다.",
+  "usage.time.invalid": "종료 시간은 시작 시간보다 늦어야 합니다.",
+  "usage.analysis.tab": "분석",
+  "usage.analysis.tool": "도구별",
+  "usage.analysis.model": "모델별",
+  "usage.analysis.cache": "캐시 적중률",
+  "usage.analysis.cache_toggle": "캐시 적중률 표시",
+  "usage.analysis.csv": "CSV 보기",
+  "usage.analysis.speed": "예상 속도",
+  "usage.analysis.no_sample": "표본 없음",
+  "usage.analysis.speed_hint": "시간을 측정한 로컬 요청의 총 출력 토큰을 총 소요 시간으로 나눈 값입니다.",
+  "usage.analysis.tps": "{{value}} 토큰/초",
+  "usage.analysis.empty": "선택한 기간에 사용량이 없습니다.",
+  "usage.analysis.speed_failed": "측정 표본을 읽지 못했습니다.",
+  "usage.analysis.cost": "예상 비용"
 }

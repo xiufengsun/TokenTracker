@@ -33,6 +33,47 @@ test("sync lock records its live owner and releases its own lease", async () => 
   });
 });
 
+test("Windows retries transient EPERM on exclusive lock creation without stealing a live lease", async (t) => {
+  await withLockPath(async (lockPath) => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const open = fs.open;
+    let attempts = 0;
+    let failuresLeft = 1;
+    t.mock.method(fs, "open", async (file, flags, ...args) => {
+      if (file === lockPath && flags === "wx") {
+        attempts++;
+        if (failuresLeft-- > 0) throw Object.assign(new Error("delete pending"), { code: "EPERM" });
+      }
+      return open(file, flags, ...args);
+    });
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const owner = await openLock(lockPath, { quietIfLocked: true });
+      assert.ok(owner);
+      try {
+        assert.equal(attempts, 2);
+        const original = await fs.readFile(lockPath, "utf8");
+        failuresLeft = 1;
+        assert.equal(await openLock(lockPath, { quietIfLocked: true }), null);
+        assert.equal(await fs.readFile(lockPath, "utf8"), original);
+      } finally {
+        await owner.release();
+      }
+      attempts = 0;
+      failuresLeft = Infinity;
+      await assert.rejects(openLock(lockPath), { code: "EPERM" });
+      assert.ok(attempts > 1 && attempts <= 4);
+      await assert.rejects(fs.stat(lockPath), { code: "ENOENT" });
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      attempts = 0;
+      await assert.rejects(openLock(lockPath), { code: "EPERM" });
+      assert.equal(attempts, 1);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+});
+
 test("locked JSON updates serialize their read-modify-write transactions", async () => {
   await withLockPath(async (lockPath) => {
     const filePath = path.join(path.dirname(lockPath), "config.json");

@@ -128,7 +128,17 @@ async function startMockAuthUpstream(t) {
 
 async function startIsolatedServe(t, { extraArgs = [], upstreamBase = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-e2e-proxy-home-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let child;
+  t.after(async () => {
+    // The server installs helpers under this home during initialization.
+    // Wait until it closes before removing the tree, especially on Windows.
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise(resolve => child.once("close", resolve));
+      child.kill("SIGKILL");
+      await closed;
+    }
+    await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
 
   const trackerDir = path.join(home, ".tokentracker", "tracker");
   fs.mkdirSync(trackerDir, { recursive: true });
@@ -158,7 +168,7 @@ async function startIsolatedServe(t, { extraArgs = [], upstreamBase = null } = {
   };
   delete env.TOKENTRACKER_LOCAL_HOSTS;
 
-  const child = cp.spawn(
+  child = cp.spawn(
     process.execPath,
     [TRACKER_BIN, "serve", "--no-open", "--no-sync", "--no-replace", "--port", String(port), ...extraArgs],
     { env, stdio: ["ignore", "pipe", "pipe"] },
@@ -168,11 +178,6 @@ async function startIsolatedServe(t, { extraArgs = [], upstreamBase = null } = {
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  t.after(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
-  });
 
   const deadline = Date.now() + 15000;
   let healthy = false;
@@ -292,7 +297,13 @@ async function renderPageWithHeadlessChrome(targetUrl) {
   let ws = null;
   try {
     const wsUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Chrome DevTools did not start in time")), 10000);
+      // Cold starts on a shared runner can exceed 10 s. Allow a bounded
+      // startup budget, but report a real browser exit immediately.
+      const timer = setTimeout(() => reject(new Error("Chrome DevTools did not start in time")), 30000);
+      chrome.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error("Chrome exited before DevTools was ready: " + (signal || code)));
+      });
       let stderr = "";
       chrome.once("error", (err) => {
         clearTimeout(timer);
@@ -334,7 +345,7 @@ async function renderPageWithHeadlessChrome(targetUrl) {
         };
         const timer = setTimeout(() => {
           cleanup();
-          reject(new Error(`Chrome timed out during ${method}`));
+          reject(new Error(`Chrome timed out during ${method} on ${new URL(targetUrl).hostname}`));
         }, 10000);
         const onMessage = (event) => {
           const payload = JSON.parse(event.data);
