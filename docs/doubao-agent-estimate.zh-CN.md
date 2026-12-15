@@ -29,6 +29,7 @@
 - `%LOCALAPPDATA%\Doubao\User Data\Default\IndexedDB\chrome_doubao-general-agent-cot_0.indexeddb.leveldb`：工作任务 COT 记录
 - `chrome_doubao-launcher_0.indexeddb.leveldb`：启动器聊天
 - `chrome_doubao-text-picker_0.indexeddb.leveldb`：划词/文本选择
+- `chrome_doubao-chat_0.indexeddb.leveldb`：主聊天窗口（进行中的通用任务状态；压缩很勤，通常只剩最新快照）
 
 每个库的写前日志（`*.log`）和 SSTable（`*.ldb`）保存着渲染进程持久化的 redux 状态（`;im-sdk:user:<uid>:default-chat-im-protocol-store`），其中 `state.mainTaskDataMap[sessionId].receivedMessages[messageId].extra.ext` 里带着 `context_window_usage`（JSON 字符串）。一轮用户对话对应**很多次模型调用**（Agent 循环），数字随着上下文增长被一次次覆盖——但每个中间状态都留存了两份，完整采集下来能得到**每次调用**一个的精确输入：
 
@@ -61,7 +62,7 @@
 
 ### 审计
 
-`scripts/doubao-usage-audit.cjs` 是只读工具：用同一个模块解码三个库，按会话分组打印每次调用的数字、轮次、时间和合计。不打开数据库写、不碰运行中的客户端。
+`scripts/doubao-usage-audit.cjs` 是只读工具：用同一个模块解码上面列出的所有库，按会话分组打印每次调用的数字、轮次、时间和合计。不打开数据库写、不碰运行中的客户端。
 
 ## 会话轨迹：输出估算的原料
 
@@ -171,7 +172,7 @@ tokentracker sync
 `status` 的 Sources 段会显示：
 
 ```
-- Doubao work-task agent: passive reader (42 agent transcripts, 3 IndexedDB stores found, enabled, exact input usage + estimated output)
+- Doubao work-task agent: passive reader (42 agent transcripts, 4 IndexedDB stores found, enabled, exact input usage + estimated output)
 ```
 
 ## 精确数字在哪里（又不在哪里）
@@ -180,8 +181,7 @@ tokentracker sync
 
 - `User Data\sdk_storage\log\saman_*.log`、`agent_infra_*.log`：只有事件和路径，没有请求体或用量。
 - `User Data\Tea\tea.db`：埋点数据库，没有 token 字段。
-- `User Data\Default\IndexedDB\chrome_doubao-chat_*`：会话元数据，没有用量。
-- `chrome_doubao-general-agent-cot_0`、`chrome_doubao-launcher_0`、`chrome_doubao-text-picker_0`：收获所在——它们的 LevelDB 写前日志、SSTable 和 im-sdk 日志带着每次模型调用的 `context_window_usage`（见「磁盘上的精确输入用量」），可用 `scripts/doubao-usage-audit.cjs` 只读审计。
+- `chrome_doubao-general-agent-cot_0`、`chrome_doubao-launcher_0`、`chrome_doubao-text-picker_0`、`chrome_doubao-chat_0`：收获所在——它们的 LevelDB 写前日志、SSTable 和 im-sdk 日志带着每次模型调用的 `context_window_usage`（见「磁盘上的精确输入用量」），可用 `scripts/doubao-usage-audit.cjs` 只读审计。chat 库压缩得很勤，通常只保留每个任务的最新快照；另外三个库能保留逐次调用的完整历史。
 - `saman_shell_db_storage`、`saman_shell_persistent_storage_v1`：应用配置和缓存，没有用量。
 - `trajectory.jsonl`：完整对话，但没有时间戳和用量。
 

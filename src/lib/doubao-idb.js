@@ -457,6 +457,9 @@ const DOUBAO_IDB_STORE_NAMES = [
   "chrome_doubao-general-agent-cot_0.indexeddb.leveldb",
   "chrome_doubao-launcher_0.indexeddb.leveldb",
   "chrome_doubao-text-picker_0.indexeddb.leveldb",
+  // Main chat window's active general-task state. LevelDB compaction keeps
+  // only the latest snapshot per key here, so it mostly yields the live call.
+  "chrome_doubao-chat_0.indexeddb.leveldb",
 ];
 
 function resolveDoubaoIndexedDbRoot(env = process.env) {

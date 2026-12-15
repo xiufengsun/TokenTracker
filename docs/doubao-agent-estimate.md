@@ -44,6 +44,8 @@ The usage records live in the app's Chromium **IndexedDB LevelDB** stores under
 - `chrome_doubao-general-agent-cot_0.indexeddb.leveldb` — work-task COT records
 - `chrome_doubao-launcher_0.indexeddb.leveldb` — launcher chat
 - `chrome_doubao-text-picker_0.indexeddb.leveldb` — text picker
+- `chrome_doubao-chat_0.indexeddb.leveldb` — main chat window (active
+  general-task state; compacted aggressively, usually just the latest snapshot)
 
 Each store's write-ahead log (`*.log`) and SSTables (`*.ldb`) hold the renderer's
 persisted redux state (`;im-sdk:user:<uid>:default-chat-im-protocol-store`), where
@@ -114,9 +116,9 @@ example a conversation whose transcript was already deleted) are recovered as
 
 ### Audit
 
-`scripts/doubao-usage-audit.cjs` is a read-only helper that decodes all three
-stores with the same module and prints every distinct per-call figure grouped by
-conversation, with the round, timestamps and totals. It does not open any
+`scripts/doubao-usage-audit.cjs` is a read-only helper that decodes every
+store in the list above with the same module and prints every distinct per-call
+figure grouped by conversation, with the round, timestamps and totals. It does not open any
 database for writing and does not touch the running app.
 
 ## Session transcripts: the output estimate's raw material
@@ -279,7 +281,7 @@ tokentracker sync
 `status` shows a line such as:
 
 ```
-- Doubao work-task agent: passive reader (42 agent transcripts, 3 IndexedDB stores found, enabled, exact input usage + estimated output)
+- Doubao work-task agent: passive reader (42 agent transcripts, 4 IndexedDB stores found, enabled, exact input usage + estimated output)
 ```
 
 ## Where the exact numbers live (and where they don't)
@@ -289,12 +291,13 @@ Before writing the parser these locations were checked for token detail:
 - `User Data\sdk_storage\log\saman_*.log`, `agent_infra_*.log`: events and
   paths only, no request bodies or usage.
 - `User Data\Tea\tea.db`: telemetry database, no token fields.
-- `User Data\Default\IndexedDB\chrome_doubao-chat_*`: chat metadata, no usage.
-- `chrome_doubao-general-agent-cot_0`, `chrome_doubao-launcher_0` and
-  `chrome_doubao-text-picker_0`: the win — their LevelDB write-ahead logs,
-  SSTables and im-sdk journal carry `context_window_usage` for every model
-  call (see "Exact input usage on disk"), auditable with
-  `scripts/doubao-usage-audit.cjs`.
+- `chrome_doubao-general-agent-cot_0`, `chrome_doubao-launcher_0`,
+  `chrome_doubao-text-picker_0` and `chrome_doubao-chat_0`: the win — their
+  LevelDB write-ahead logs, SSTables and im-sdk journal carry
+  `context_window_usage` for every model call (see "Exact input usage on
+  disk"), auditable with `scripts/doubao-usage-audit.cjs`. The chat store is
+  compacted aggressively and usually holds only the latest snapshot per task;
+  the other three keep the full per-call history.
 - `saman_shell_db_storage`, `saman_shell_persistent_storage_v1`: app config and
   caches, no usage.
 - `trajectory.jsonl`: full conversation, no timestamps and no usage.
