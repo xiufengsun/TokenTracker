@@ -1,0 +1,24 @@
+{
+  "version": "1.5.53",
+  "publishedAt": "2026-12-14T08:06:51Z",
+  "items": [
+    {
+      "type": "new",
+      "en": "Add time-window filters and detailed usage analysis views",
+      "zh": "新增时段筛选与用量明细分析功能",
+      "zh-TW": "新增時段篩選與用量明細分析功能"
+    },
+    {
+      "type": "new",
+      "en": "Track Codex and Qoder account profiles alongside TRAE CN credits",
+      "zh": "支持追踪 Codex 与 Qoder 多账号以及 TRAE 国内版积分额度",
+      "zh-TW": "支援追蹤 Codex 與 Qoder 多帳號以及 TRAE 中國版點數額度"
+    },
+    {
+      "type": "improve",
+      "en": "Run Claude activity hooks in the background and improve Cursor imports and cloud rebuilds",
+      "zh": "Claude 活跃状态 Hook 改为后台运行，并优化 Cursor 导入与云端数据重建",
+      "zh-TW": "Claude 活躍狀態 Hook 改為背景執行，並最佳化 Cursor 匯入與雲端資料重建"
+    }
+  ]
+}

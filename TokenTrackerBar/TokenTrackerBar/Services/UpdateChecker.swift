@@ -40,6 +40,15 @@ final class UpdateChecker {
         set { UserDefaults.standard.set(newValue, forKey: AutoUpdatePolicy.enabledKey) }
     }
 
+    static let openAfterUpdateKey = "UpdateChecker.openAfterUpdate"
+
+    /// Whether an interactive update should automatically open the dashboard after
+    /// relaunching. Defaults to false so relaunches remain quiet in the menu bar (#1096).
+    var openAfterUpdateEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.openAfterUpdateKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.openAfterUpdateKey) }
+    }
+
     func check(silent: Bool = false) {
         guard !isBusy else { return }
 
@@ -349,7 +358,7 @@ final class UpdateChecker {
                 case .success(let dmgURL):
                     self.statusText = Strings.installing
                     self.progressPanel?.setIndeterminate(detail: Strings.installing)
-                    self.performInstallAsync(dmgURL, targetVersion: targetVersion)
+                    self.performInstallAsync(dmgURL, targetVersion: targetVersion, interactive: interactive)
                 case .failure(let error):
                     self.finishUpdate()
                     self.showAlert(
@@ -366,7 +375,7 @@ final class UpdateChecker {
         delegate.start(url: url)
     }
 
-    private func performInstallAsync(_ dmgURL: URL, targetVersion: String) {
+    private func performInstallAsync(_ dmgURL: URL, targetVersion: String, interactive: Bool) {
         let dmgPath = dmgURL.path
         Task.detached { [self] in
             let result: Result<URL, Error>
@@ -382,7 +391,7 @@ final class UpdateChecker {
                     self.recordInstalledVersion(targetVersion)
                     self.statusText = Strings.restarting
                     self.progressPanel?.setIndeterminate(detail: Strings.restarting)
-                    self.relaunch(appURL: appURL)
+                    self.relaunch(appURL: appURL, interactive: interactive)
                 case .failure(let error):
                     self.finishUpdate()
                     if FileManager.default.fileExists(atPath: dmgPath) {
@@ -516,13 +525,14 @@ final class UpdateChecker {
         return message
     }
 
-    private func relaunch(appURL: URL) {
+    private func relaunch(appURL: URL, interactive: Bool) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        // `--startup` keeps the relaunch in the menu bar. `open -n` still sends
-        // a regular launch Apple Event, which would otherwise open the Dashboard
-        // as if the user had clicked the app (#1096).
-        process.arguments = ["-n", appURL.path, "--args", "--startup"]
+        // Keep relaunches quiet in the menu bar by default (#1096). Only pass
+        // `--updated` when the update was user-confirmed AND the user opted in
+        // to opening the dashboard after updates in Settings.
+        let relaunchFlag = (interactive && openAfterUpdateEnabled) ? "--updated" : "--startup"
+        process.arguments = ["-n", appURL.path, "--args", relaunchFlag]
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         do {

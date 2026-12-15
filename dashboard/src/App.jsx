@@ -52,6 +52,11 @@ const CommandPalette = lazy(() =>
     .then((m) => ({ default: m.CommandPalette }))
     .catch(() => ({ default: nullComponent })),
 );
+const WhatsNewNotice = lazy(() =>
+  import("./components/WhatsNewNotice.jsx")
+    .then((m) => ({ default: m.WhatsNewNotice }))
+    .catch(() => ({ default: nullComponent })),
+);
 // NativeAuthCallbackPage must be eager-imported: its module-level code
 // captures the OAuth `insforge_code` query param synchronously at app
 // boot, BEFORE the InsForge SDK's detectAuthCallback() strips it. Lazy
@@ -413,6 +418,7 @@ export default function App() {
             )}
             <Suspense fallback={null}>
               {showSidebar ? <CommandPalette /> : null}
+              {showSidebar && !publicMode ? <WhatsNewNotice publicMode={publicMode} /> : null}
               <LoginModal />
               <Analytics />
               <SpeedInsights />

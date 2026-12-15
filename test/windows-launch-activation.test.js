@@ -22,8 +22,14 @@ test("Windows entrypoint opens the dashboard on a manual cold start", () => {
   );
   assert.match(
     launch,
-    /if\s*\(deepLink is not null\)\s*ctx\.HandleDeepLink\(deepLink\);\s*else if\s*\(!launchedAtStartup && !silentEffective\)\s*wpfApp\.Dispatcher\.BeginInvoke\(new Action\(ctx\.ActivateDashboard\)\);/,
-    "manual cold starts must schedule dashboard activation before the message pump, independently of the pet preference — unless Silent Start keeps the launch quiet",
+    /if\s*\(deepLink is not null\)\s*ctx\.HandleDeepLink\(deepLink\);\s*else if\s*\(UpdateChecker\.ShouldOpenDashboardOnLaunch\(\s*hasDeepLink:\s*false,\s*launchedAtStartup:\s*launchedAtStartup,\s*silentStartEnabled:\s*SilentStart\.Enabled,\s*launchedAfterUpdate:\s*launchedAfterUpdate\)\)\s*wpfApp\.Dispatcher\.BeginInvoke\(new Action\(ctx\.ActivateDashboard\)\);/,
+    "manual cold starts and --updated relaunches must route dashboard activation through UpdateChecker.ShouldOpenDashboardOnLaunch before the message pump",
+  );
+  const updateChecker = read("UpdateChecker.cs");
+  assert.match(
+    updateChecker,
+    /internal static bool ShouldOpenDashboardOnLaunch\([\s\S]*?if\s*\(hasDeepLink\)\s*return false;[\s\S]*?if\s*\(launchedAfterUpdate\)\s*return true;[\s\S]*?return !launchedAtStartup && !silentStartEnabled;/,
+    "ShouldOpenDashboardOnLaunch must keep deep links quiet, allow --updated, and gate normal cold starts on --startup and Silent Start",
   );
 });
 

@@ -15,9 +15,12 @@ internal static class Program
         var deepLink = NativeReturnUri.FindArgument(args);
         var launchedAtStartup = args.Any(a =>
             string.Equals(a, LaunchAtStartup.StartupArgument, StringComparison.OrdinalIgnoreCase));
+        var launchedAfterUpdate = UpdateChecker.HasPostUpdateArgument(args);
         // Silent Start (persisted toggle) OR the --startup tag: launches stay in the tray.
+        // A user-confirmed post-update relaunch (--updated) still opens the dashboard below
+        // while leaving the desktop pet governed by the user's silent-start preference.
         var silentEffective = SilentStart.Enabled || launchedAtStartup;
-        Diag.Log("program", $"Main argc={args.Length} deepLinkPresent={deepLink is not null} deepLinkLen={deepLink?.Length ?? 0} startup={launchedAtStartup} silent={silentEffective}");
+        Diag.Log("program", $"Main argc={args.Length} deepLinkPresent={deepLink is not null} deepLinkLen={deepLink?.Length ?? 0} startup={launchedAtStartup} updated={launchedAfterUpdate} silent={silentEffective}");
 
         using var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isNew);
         Diag.Log("program", $"mutex isNew={isNew}");
@@ -96,14 +99,20 @@ internal static class Program
         // on, a later manual (second) launch still surfaces the dashboard via the
         // ActivateMessage forward above.
         var showPetOnLaunch = deepLink is null && !launchedAtStartup;
-        var ctx = new TrayApplicationContext(showPetOnLaunch, silentEffective);
+        var ctx = new TrayApplicationContext(showPetOnLaunch, silentEffective, launchedAfterUpdate);
         trayContext = ctx;
 
         // Manual launches show the dashboard unless Silent Start keeps the launch
-        // quiet; startup and deep links keep their own behavior. Defer activation
-        // until the message pump is running.
+        // quiet; post-update relaunches (--updated) always surface the dashboard
+        // so the user sees the completed upgrade and release notes; startup and
+        // deep links keep their own behavior. Defer activation until the message
+        // pump is running.
         if (deepLink is not null) ctx.HandleDeepLink(deepLink);
-        else if (!launchedAtStartup && !silentEffective)
+        else if (UpdateChecker.ShouldOpenDashboardOnLaunch(
+            hasDeepLink: false,
+            launchedAtStartup: launchedAtStartup,
+            silentStartEnabled: SilentStart.Enabled,
+            launchedAfterUpdate: launchedAfterUpdate))
             wpfApp.Dispatcher.BeginInvoke(new Action(ctx.ActivateDashboard));
 
         Application.Run(ctx);

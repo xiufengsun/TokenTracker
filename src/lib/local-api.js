@@ -31,6 +31,15 @@ const { writeJsonAtomicSync } = require("./atomic-json");
 const { negotiateEncoding } = require("./accept-encoding");
 const { createLocalUsageTransfer, MAX_BYTES: LOCAL_USAGE_MAX_BYTES } = require("./local-usage-transfer");
 const { fetchProviderServiceStatus } = require("./provider-status");
+const {
+  RELEASES_PAGE_URL,
+  normalizeVersion: normalizeWhatsNewVersion,
+  compareVersions: compareWhatsNewVersions,
+  isNewerVersion: isNewerWhatsNewVersion,
+  markSeenVersion: markWhatsNewSeenVersion,
+  filterReleasesInRange,
+  createWhatsNewService,
+} = require("./whats-new");
 
 // How long a local-sync request waits for its sync child before answering.
 // Native clients give up at 130s (macOS) so the server must answer first.
@@ -1583,7 +1592,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
@@ -1621,6 +1630,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const { createLimitProfiles, ProfileError } = require("./limit-profiles");
   const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
   const cursorLogin = require("./cursor-login").createCursorLogin({ trackerDir: trackerDataDir });
+  const whatsNew = whatsNewService || createWhatsNewService({
+    cachePath: path.join(trackerDataDir, "releases-cache.json"),
+  });
   const cookiePath = path.join(trackerDataDir, "relay-cookies.json");
   const localSyncDeviceTokenStore = createCloudDeviceTokenStore(path.join(trackerDataDir, "cloud-device-token.json"));
   const localSyncDeviceTokenCache = new Map();
@@ -4374,6 +4386,150 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         config = {};
       }
       json(res, { disabled: isTelemetryDisabled({ env: process.env, config }) });
+      return true;
+    }
+
+    // --- post-update changelog & seen-version watermark ---
+    // Persisted in config.json next to the queue so dynamic Windows loopback
+    // ports never lose the seen-version watermark stored in browser localStorage.
+    if (p === "/functions/tokentracker-whats-new" || p === "/functions/tokentracker-whats-new/ack") {
+      const { writeFileAtomic, chmod600IfPossible } = require("./fs");
+      const configPath = path.join(path.dirname(qp), "config.json");
+      const readConfig = () => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+          return {};
+        }
+      };
+      const writeConfig = async (next) => {
+        await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await chmod600IfPossible(configPath);
+      };
+      const resolvePackageVersion = () => {
+        try {
+          return require("../../package.json").version || "";
+        } catch {
+          return "";
+        }
+      };
+      const method = String(req.method || "GET").toUpperCase();
+
+      if (p === "/functions/tokentracker-whats-new/ack") {
+        if (method !== "POST") {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const targetVersion =
+          normalizeWhatsNewVersion(body?.version) ||
+          normalizeWhatsNewVersion(normalizedServerVersion) ||
+          normalizeWhatsNewVersion(resolvePackageVersion());
+        if (!targetVersion) {
+          json(res, { ok: false, error: "invalid version" }, 400);
+          return true;
+        }
+        let seenVersion = "";
+        try {
+          await withConfigLock(async () => {
+            const current = readConfig();
+            seenVersion = markWhatsNewSeenVersion(current.whatsNewSeenVersion, targetVersion);
+            current.whatsNewSeenVersion = seenVersion;
+            await writeConfig(current);
+          });
+        } catch (error) {
+          json(res, { ok: false, error: error?.message || "failed to save whats-new state" }, 500);
+          return true;
+        }
+        json(res, { ok: true, seenVersion });
+        return true;
+      }
+
+      if (method !== "GET") {
+        json(res, { error: "Method Not Allowed" }, 405);
+        return true;
+      }
+
+      const mode = url.searchParams.get("mode") === "all" ? "all" : "since";
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      const forcePrompt = url.searchParams.get("force") === "1";
+      const skipRemote = url.searchParams.get("skip_remote") === "1";
+      const bundledParam = url.searchParams.get("bundled") || "";
+      const bundledList = bundledParam
+        .split(",")
+        .map((item) => normalizeWhatsNewVersion(item))
+        .filter(Boolean)
+        .sort((a, b) => compareWhatsNewVersions(a, b));
+      const bundledVersions = new Set(bundledList);
+      const minBundledVersion = bundledList[0] || "";
+      const currentVersion =
+        normalizeWhatsNewVersion(url.searchParams.get("current")) ||
+        normalizeWhatsNewVersion(normalizedServerVersion) ||
+        normalizeWhatsNewVersion(resolvePackageVersion());
+
+      const config = readConfig();
+      const seenVersion = normalizeWhatsNewVersion(config.whatsNewSeenVersion) || null;
+      const isFreshInstall = !seenVersion && !config.machineId && !fs.existsSync(qp);
+      const newer = isNewerWhatsNewVersion(currentVersion, seenVersion);
+      const shouldPrompt = mode === "since" && Boolean(currentVersion) && newer && (!isFreshInstall || forcePrompt);
+
+      // When bundled static summaries already cover the entire `(seenVersion, currentVersion]`
+      // range, skip external GitHub API calls completely for instant offline rendering.
+      const coveredByBundled =
+        mode === "since" &&
+        !forceRefresh &&
+        Boolean(currentVersion) &&
+        bundledVersions.has(currentVersion) &&
+        (!seenVersion || (Boolean(minBundledVersion) && compareWhatsNewVersions(seenVersion, minBundledVersion) >= 0));
+
+      if ((mode === "since" && !shouldPrompt) || (mode === "since" && (skipRemote || coveredByBundled))) {
+        json(res, {
+          currentVersion,
+          seenVersion,
+          shouldPrompt,
+          isFreshInstall,
+          releasesUrl: RELEASES_PAGE_URL,
+          entries: [],
+          totalMatching: 0,
+          fetchError: false,
+        });
+        return true;
+      }
+
+      const { releases, fetchError, stale } = await whatsNew.getReleases({
+        currentVersion,
+        forceRefresh,
+      });
+      const candidates = filterReleasesInRange(releases, seenVersion, currentVersion, { mode });
+      const enriched = await whatsNew.enrichEmptyReleases(candidates, {
+        skipVersions: bundledVersions,
+      });
+      const entries = enriched
+        .filter((entry) => entry && entry.hasNotes)
+        .map(({ compareRange: _omitCompare, ...rest }) => rest);
+
+      json(res, {
+        currentVersion,
+        seenVersion,
+        shouldPrompt,
+        isFreshInstall,
+        releasesUrl: RELEASES_PAGE_URL,
+        entries,
+        totalMatching: entries.length,
+        fetchError: Boolean(fetchError),
+        stale: Boolean(stale),
+      });
       return true;
     }
 

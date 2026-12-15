@@ -1,0 +1,18 @@
+{
+  "version": "1.5.50",
+  "publishedAt": "2026-12-13T17:31:59Z",
+  "items": [
+    {
+      "type": "new",
+      "en": "Add compact Liquid Glass controls with a Classic appearance switch in Settings",
+      "zh": "新增紧凑版液态玻璃控件，并在设置中提供「经典外观」切换开关",
+      "zh-TW": "新增精簡版液態玻璃控制項，並在設定中提供「經典外觀」切換開關"
+    },
+    {
+      "type": "improve",
+      "en": "Improve session filters, leaderboard loading speed, and smooth out the interactive 3D heatmap",
+      "zh": "优化会话筛选与排行榜加载体验，并提升 3D 交互热力图流畅度",
+      "zh-TW": "最佳化工作階段篩選與排行榜載入體驗，並提升 3D 互動熱力圖流暢度"
+    }
+  ]
+}
