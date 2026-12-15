@@ -192,3 +192,57 @@ test("a device uses its bound data endpoint, honors server cadence, and stops re
   await poll(1_700_000);
   assert.equal(post.mock.callCount(), 3);
 });
+
+test("reset banks carry only counts and live expiry instants, and drop credits that expire before upload", () => {
+  const soon = start + 60_000, later = start + 86_400_000;
+  const data = {
+    ...sample(start),
+    codex: { configured: true, primary_window: { used_percent: 12 },
+      reset_credits: { available_count: 2, total_earned_count: 5, credits: [
+        { status: "available", expires_at: iso(later), granted_at: iso(start - 1), reset_type: "codex_rate_limits", id: "private" },
+        { status: "available", expires_at: iso(soon) },
+      ] } },
+    zcode: { configured: true, primary_window: { used_percent: 30 },
+      reset_credits: { five_hour: [{ expires_at: iso(later) }, { expires_at: iso(start - 1) }], weekly: [] } },
+  };
+  const reading = cloudLimitsSnapshot(data, start);
+  assert.deepEqual(reading.body.reset_banks, [
+    { provider: "codex", group: "any", available_count: 2, expires_at: [iso(soon), iso(later)] },
+    { provider: "zcode", group: "five_hour", available_count: 1, expires_at: [iso(later)] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(reading.body), /private|granted_at|reset_type|total_earned/);
+
+  // Count-only Codex banks keep their count; an expired card lowers it.
+  const countOnly = { ...data, zcode: undefined,
+    codex: { ...data.codex, reset_credits: { available_count: 1, credits: [] } } };
+  assert.deepEqual(cloudLimitsSnapshot(countOnly, start).body.reset_banks,
+    [{ provider: "codex", group: "any", available_count: 1, expires_at: [] }]);
+  const after = cloudLimitsSnapshot(data, start + 120_000).body.reset_banks;
+  assert.deepEqual(after[0], { provider: "codex", group: "any", available_count: 1, expires_at: [iso(later)] });
+  const huge = { ...countOnly, codex: { ...data.codex, reset_credits: { available_count: 5000, credits: [] } } };
+  assert.equal(cloudLimitsSnapshot(huge, start).body.reset_banks[0].available_count, 1000);
+});
+
+test("empty, failed or unreviewed reset credits never add a reset_banks key", () => {
+  for (const reset_credits of [null, { available_count: 0, credits: [] }, { error: "offline" },
+    { five_hour: [], weekly: [] }]) {
+    const data = { ...sample(start), codex: { ...sample(start).codex, reset_credits },
+      zcode: { configured: true, primary_window: { used_percent: 1 }, reset_credits } };
+    assert.deepEqual(Object.keys(cloudLimitsSnapshot(data, start).body), ["captured_at", "windows"]);
+  }
+  const qoder = { ...sample(start), qoder: { configured: true, primary_window: { used_percent: 1 },
+    reset_credits: { available_count: 3, credits: [] } } };
+  assert.equal(cloudLimitsSnapshot(qoder, start).body.reset_banks, undefined);
+  const stale = { ...sample(start), codex: { ...sample(start).codex, stale: true,
+    reset_credits: { available_count: 3, credits: [] } } };
+  assert.equal(cloudLimitsSnapshot(stale, start), null);
+});
+
+test("a bank whose provider has no live window stays on the desktop so the Worker never rejects the upload", () => {
+  const data = { ...sample(start),
+    zcode: { configured: true, primary_window: { used_percent: 5, observed_at: iso(start - 610_000) },
+      reset_credits: { five_hour: [{ expires_at: iso(start + 3_600_000) }], weekly: [] } } };
+  const { body } = cloudLimitsSnapshot(data, start);
+  assert.deepEqual(body.windows.map(w => w.provider), ["codex"]);
+  assert.equal(body.reset_banks, undefined);
+});

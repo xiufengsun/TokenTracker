@@ -8,6 +8,7 @@ import billing from "../../migrations/0020_billing.sql?raw";
 import rollup from "../../migrations/0032_report_rollup.sql?raw";
 import cost from "../../migrations/0043_usage_cost_coverage.sql?raw";
 import limits from "../../migrations/0058_device_limits.sql?raw";
+import resetBanks from "../../migrations/0076_device_limit_reset_banks.sql?raw";
 import usageSeparation from "../../migrations/0075_device_usage_separation.sql?raw";
 import { issueSession, nonce } from "../src/auth";
 import { dispatchBillingDevices } from "../src/devices";
@@ -27,7 +28,7 @@ const at = day + "T00:00:00.000000Z";
 const sql = (query: string, ...args: (number | string)[]) => db.prepare(query).bind(...args);
 
 beforeAll(async () => {
-  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, usageSeparation]) {
+  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation]) {
     const source = schema.replace(/^--.*$/gm, "");
     const parts = schema === rollup ? source.split(/;\n+(?=CREATE |INSERT |$)/) : source.split(";");
     for (const statement of parts.filter((s) => s.trim())) await db.prepare(statement).run();
