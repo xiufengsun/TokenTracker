@@ -18,8 +18,8 @@ import {
  *
  * Two host modes:
  *   - localhost dashboard: signed-in user can opt in via Settings →
- *     Account → Cloud sync toggle. The Mac app opens on local usage unless
- *     the user last selected the account view.
+ *     Account → Cloud sync toggle. The Mac app opens on the account view unless
+ *     the user last selected this device.
  *   - non-localhost (e.g. www.tokentracker.cc): the local CLI endpoints
  *     are unreachable, so signed-in users are pinned to cloud reads. A
  *     signed-out visitor on the public host has nothing to render — the
@@ -49,12 +49,14 @@ export function AccountViewProvider({ children }) {
   const [cloudUsageReady, setCloudUsageReady] = useState(() => getCloudUsageReady());
   const [revision, setRevision] = useState(0);
   const macDashboard = localHost && isNativeEmbed();
+  // Default to the account view. Only an explicit saved "local" choice
+  // reopens the Mac dashboard on this device.
   const [scopeOverride, setScopeOverride] = useState(() => {
     if (!macDashboard) return null;
     try {
-      return localStorage.getItem(MAC_USAGE_SCOPE_KEY) === "account" ? null : "local";
+      return localStorage.getItem(MAC_USAGE_SCOPE_KEY) === "local" ? "local" : null;
     } catch {
-      return "local";
+      return null;
     }
   });
   const cloudUsageReadyRef = React.useRef(cloudUsageReady);
