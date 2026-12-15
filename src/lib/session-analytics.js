@@ -2438,20 +2438,29 @@ function warnIncompleteDiscovery(incomplete) {
   }
 }
 
-function filesSignature(files) {
+function snapshotFileStatLine(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    // An empty 0-byte SQLite -wal file holds zero frames and is semantically
+    // identical to a missing -wal; readers/checkpoints on Windows can refresh
+    // a 0-byte -wal's mtime/ctime without writing any data.
+    if (filePath.endsWith("-wal") && stat.size === 0) return null;
+    // Keep this in sync with sessionFileStatKey(): a size+mtime-only hash
+    // misses rewrites that preserve both (backup restore, mtime-preserving
+    // editors, atomic replace with identical size), while ctime changes.
+    return `${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\n`;
+  } catch {
+    return null;
+  }
+}
+
+function filesSignature(files, statSnapshot = null) {
   const hash = crypto.createHash("sha256");
   for (const filePath of files) {
-    try {
-      const stat = fs.statSync(filePath);
-      // An empty 0-byte SQLite -wal file holds zero frames and is semantically
-      // identical to a missing -wal; readers/checkpoints on Windows can refresh
-      // a 0-byte -wal's mtime/ctime without writing any data.
-      if (filePath.endsWith("-wal") && stat.size === 0) continue;
-      // Keep this in sync with sessionFileStatKey(): a size+mtime-only hash
-      // misses rewrites that preserve both (backup restore, mtime-preserving
-      // editors, atomic replace with identical size), while ctime changes.
-      hash.update(`${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\n`);
-    } catch { /* vanished during discovery */ }
+    const line = statSnapshot
+      ? (statSnapshot.get(filePath) || null)
+      : snapshotFileStatLine(filePath);
+    if (line) hash.update(line);
   }
   return hash.digest("hex");
 }
@@ -2529,9 +2538,10 @@ function loadCodexTitleIndex(filePath) {
 // visible after the next refresh instead of leaving a stale title indefinitely.
 // Grok titles live in sibling summary.json (and signals can change without
 // touching updates.jsonl on some partial flushes).
-function antigravityPerSessionStatKey(filePath, fallbackDeps = []) {
-  if (!sessionFileStatKey(filePath)) return null;
-  return `v${ANTIGRAVITY_SESSION_VERSION}:${filesSignature(antigravityPerSessionDependencies(filePath, fallbackDeps))}`;
+function antigravityPerSessionStatKey(filePath, fallbackDeps = [], statSnapshot = null) {
+  const hasPrimary = statSnapshot ? Boolean(statSnapshot.get(filePath)) : Boolean(sessionFileStatKey(filePath));
+  if (!hasPrimary) return null;
+  return `v${ANTIGRAVITY_SESSION_VERSION}:${filesSignature(antigravityPerSessionDependencies(filePath, fallbackDeps), statSnapshot)}`;
 }
 
 function analyticsEntryStatKey(source, filePath) {
@@ -2777,6 +2787,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteDshScan = false;
   let incompletePiScan = false;
   let incompleteAntigravityScan = false;
+  let unstableAntigravityFiles = false;
   let scannedEntriesSinceYield = 0;
   for (const entry of entries) {
     const health = sourceHealth[entry.source] ||= { status: "unknown", discovered_units: 0, failed_units: 0 };
@@ -2787,7 +2798,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     if (entry.source === "antigravity") {
       const antigravityFiles = Array.isArray(entry.filePath) ? entry.filePath : [entry.filePath];
       const needsTimings = TIMED_SOURCES.has("antigravity") && previousMeta?.performance_windows !== 1;
-      const canReusePerSession = !force && !needsTimings
+      const canReusePerSession = !force && !needsTimings && !retryAntigravityScan
         && previousMeta?.version === SIDECAR_VERSION
         && previousMeta?.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION;
       const requiredObsDbSet = new Set(provenanceMeta?.antigravity_observed_databases || []);
@@ -2829,7 +2840,11 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       }
       let scannedRows = [];
       let antigravityFailed = false;
+      const preScanStatSnapshot = new Map();
       if (changedFiles.length > 0) {
+        for (const depPath of antigravitySessionDependencies(changedFiles)) {
+          preScanStatSnapshot.set(depPath, snapshotFileStatLine(depPath));
+        }
         try {
           const scanned = await entry.scan(changedFiles, {
             trackerDir: path.dirname(sidecarPath),
@@ -2872,11 +2887,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
             : `${cacheKey}#${sessionHash("antigravity", row.session_id || row.session_hash)}`;
           row._cache_key = perFileCacheKey;
           if (sourceFile) {
-            const perStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps);
-            if (perStatKey) {
+            const preStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps, preScanStatSnapshot);
+            const postStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps);
+            if (preStatKey && postStatKey && preStatKey === postStatKey) {
               nextFiles[perFileCacheKey] = fallbackDeps.length
-                ? { stat_key: perStatKey, fallback_deps: fallbackDeps }
-                : { stat_key: perStatKey };
+                ? { stat_key: postStatKey, fallback_deps: fallbackDeps }
+                : { stat_key: postStatKey };
+            } else {
+              unstableAntigravityFiles = true;
             }
           }
           sessions.push(row);
@@ -3028,7 +3046,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         ...antigravitySessionDependencies(discovered.antigravity)
           .filter((file) => file.endsWith(".db") && fs.existsSync(file)).map(antigravityDependencyKey),
       ])],
-      signature,
+      signature: unstableAntigravityFiles ? "" : signature,
       generated_at: generatedAt,
       checked_at: generatedAt,
       skipped_files: skippedFiles,
@@ -3067,7 +3085,7 @@ const INCOMPLETE_MARKER_SUFFIXES = [
   ".antigravity-incomplete",
 ];
 
-function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_000 } = {}) {
+function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_000, includeRows = true } = {}) {
   const resolvedHome = path.resolve(String(home || os.homedir()));
   const sidecarPath = resolveSessionSidecarPath(resolvedHome);
   const metaPath = `${sidecarPath}.meta.json`;
@@ -3087,14 +3105,22 @@ function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_0
   ) {
     return null;
   }
-  const rows = readSidecarWithMeta(sidecarPath, meta);
-  if (rows.sidecarReadFailed) return null;
   const hasIncomplete = INCOMPLETE_MARKER_SUFFIXES.some((suffix) => fs.existsSync(`${metaPath}${suffix}`));
   const inflight = sessionAnalyticsBuilds.has(resolvedHome);
   const checkedAt = Date.parse(meta.checked_at || meta.generated_at || "");
   const ttlMs = Math.max(0, Number(cacheTtlMs) || 0);
   const expired = !Number.isFinite(checkedAt) || (Date.now() - checkedAt >= ttlMs);
   const stale = inflight || hasIncomplete || expired;
+  if (!includeRows) {
+    try {
+      if (!fs.statSync(sidecarPath).isFile()) return null;
+    } catch {
+      return null;
+    }
+    return { rows: null, stale, refreshing: stale };
+  }
+  const rows = readSidecarWithMeta(sidecarPath, meta);
+  if (rows.sidecarReadFailed) return null;
   return { rows, stale, refreshing: stale };
 }
 

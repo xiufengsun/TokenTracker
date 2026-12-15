@@ -122,11 +122,26 @@ test("SWR returns stale snapshot immediately and await_inflight joins single-fli
     assert.equal(freshResp.refreshing, undefined);
     assert.equal(freshResp.returned_count, 2);
 
-    // 3. Subsequent normal request hits clean fresh cache (never pinned to refreshing: true).
+    // 3. Subsequent normal request hits clean fresh cache (never pinned to refreshing: true)
+    //    and checks metadata freshness without opening/hydrating the sidecar JSONL.
+    assert.deepEqual(
+      sessionAnalytics.peekCachedSessionAnalytics({ home, includeRows: false }),
+      { rows: null, stale: false, refreshing: false },
+    );
+    let sidecarOpensOnCacheHit = 0;
+    const origOpenSync = fs.openSync;
+    const openMock = t.mock.method(fs, "openSync", (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(sidecarPath)) {
+        sidecarOpensOnCacheHit += 1;
+      }
+      return origOpenSync.call(fs, target, ...rest);
+    });
     const cachedResp = await callEndpoint(handler, endpoint);
+    openMock.mock.restore();
     assert.equal(cachedResp.stale, undefined);
     assert.equal(cachedResp.refreshing, undefined);
     assert.equal(cachedResp.returned_count, 2);
+    assert.equal(sidecarOpensOnCacheHit, 0);
 
     // 4. Expire TTL again with NO file changes and verify insights SWR also converges cleanly.
     const meta2 = JSON.parse(fs.readFileSync(metaPath, "utf8"));
@@ -167,11 +182,17 @@ test("Antigravity per-session incremental cache rescans only changed or settings
 
   // Track which transcript files are read during incremental rebuilds.
   const readTranscripts = [];
+  let onReadTranscript = null;
   const origReadFile = fs.promises.readFile;
   t.mock.method(fs.promises, "readFile", async (target, ...rest) => {
     const p = String(target);
-    if (p.endsWith("transcript.jsonl")) readTranscripts.push(path.resolve(p));
-    return origReadFile.call(fs.promises, target, ...rest);
+    const data = await origReadFile.call(fs.promises, target, ...rest);
+    if (p.endsWith("transcript.jsonl")) {
+      const resolved = path.resolve(p);
+      readTranscripts.push(resolved);
+      if (onReadTranscript) onReadTranscript(resolved);
+    }
+    return data;
   });
 
   // 1. Modify ONLY s1 transcript -> only s1 should be re-read.
@@ -226,6 +247,39 @@ test("Antigravity per-session incremental cache rescans only changed or settings
   const recovered = await sessionAnalytics.buildSessionAnalytics({ home, recheck: true });
   assert.equal(recovered.skippedFiles, 0);
   assert.equal(fs.existsSync(`${metaPath}.antigravity-incomplete`), false);
+
+  // 4. An existing .antigravity-incomplete marker must bypass per-session reuse
+  //    even when no files changed on disk.
+  fs.writeFileSync(`${metaPath}.antigravity-incomplete`, "1\n");
+  readTranscripts.length = 0;
+  const afterMarkerRetry = await sessionAnalytics.buildSessionAnalytics({ home, recheck: true });
+  assert.equal(afterMarkerRetry.length, 3);
+  assert.equal(readTranscripts.length, 3);
+  assert.equal(fs.existsSync(`${metaPath}.antigravity-incomplete`), false);
+
+  // 5. Concurrent append mid-scan must not stamp the stale row with the post-append stat_key.
+  fs.appendFileSync(s3.transcript, `${JSON.stringify({ type: "USER_INPUT", step_index: 2, created_at: AT_2, content: "turn two" })}\n`);
+  let appendedDuringScan = false;
+  onReadTranscript = (resolved) => {
+    if (!appendedDuringScan && resolved === path.resolve(s3.transcript)) {
+      appendedDuringScan = true;
+      fs.appendFileSync(s3.transcript, `${JSON.stringify({ type: "USER_INPUT", step_index: 3, created_at: AT_2, content: "turn three mid-scan" })}\n`);
+    }
+  };
+  readTranscripts.length = 0;
+  const duringConcurrentWrite = await sessionAnalytics.buildSessionAnalytics({ home, recheck: true });
+  onReadTranscript = null;
+  assert.equal(appendedDuringScan, true);
+  assert.deepEqual(readTranscripts, [path.resolve(s3.transcript)]);
+  assert.equal(duringConcurrentWrite.find((r) => r.session_id === "cccc3333-3333-4333-8333-333333333333").turns, 2);
+  const metaAfterConcurrent = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  assert.equal(metaAfterConcurrent.signature, "");
+
+  // Next recheck must re-read ONLY s3 and pick up turn three.
+  readTranscripts.length = 0;
+  const afterConcurrentRecheck = await sessionAnalytics.buildSessionAnalytics({ home, recheck: true });
+  assert.deepEqual(readTranscripts, [path.resolve(s3.transcript)]);
+  assert.equal(afterConcurrentRecheck.find((r) => r.session_id === "cccc3333-3333-4333-8333-333333333333").turns, 3);
 });
 
 test("ZCode SQL pushdown with usageOnly and beforeUpdatedAt matches full legacy read exactly", async (t) => {

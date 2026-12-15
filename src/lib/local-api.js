@@ -3560,11 +3560,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const beforeCacheKey = sessionsResponseCacheKey(cacheParams);
         const cacheKey = (!refresh && !awaitInflight) ? beforeCacheKey : null;
         const cached = cacheKey ? getCachedSessionsResponse(cacheKey) : null;
-        const peek = canUseSwr ? sessionAnalytics.peekCachedSessionAnalytics() : null;
-        if (cached && (!canUseSwr || (peek && !peek.stale))) {
-          await sendSessionsResponse(req, res, cached);
-          return true;
+        if (cached) {
+          const freshness = canUseSwr ? sessionAnalytics.peekCachedSessionAnalytics({ includeRows: false }) : null;
+          if (!canUseSwr || (freshness && !freshness.stale)) {
+            await sendSessionsResponse(req, res, cached);
+            return true;
+          }
         }
+        const peek = canUseSwr ? sessionAnalytics.peekCachedSessionAnalytics() : null;
         if (canUseSwr && peek) {
           if (peek.stale) {
             sessionAnalytics.buildSessionAnalytics().catch((err) => {

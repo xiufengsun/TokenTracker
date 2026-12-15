@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
+const cp = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const util = require("node:util");
 
 const {
   readSqliteFirstValue,
@@ -184,4 +186,78 @@ test("readSqliteFirstValue trims string values and closes node:sqlite DB", () =>
 
   assert.equal(value, "token");
   assert.equal(closed, true);
+});
+
+test("default sqlite3 CLI negative cache skips repeated spawns while node:sqlite works and recovers when fallback fails", async (t) => {
+  resetSqliteReaderWarningsForTests();
+  t.after(() => resetSqliteReaderWarningsForTests());
+  const dbPath = tempDbPath();
+
+  let syncCliAvailable = false;
+  let syncCliCalls = 0;
+  t.mock.method(cp, "execFileSync", () => {
+    syncCliCalls += 1;
+    if (!syncCliAvailable) {
+      throw Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT" });
+    }
+    return JSON.stringify([{ n: 7 }]);
+  });
+
+  const workingNodeSqlite = () => ({
+    DatabaseSync: class FakeDatabaseSync {
+      prepare() { return { all() { return [{ n: 4 }]; } }; }
+      close() {}
+    },
+  });
+  const missingNodeSqlite = () => {
+    throw new Error("No such built-in module: node:sqlite");
+  };
+
+  // While node:sqlite works, the second default read skips spawning sqlite3.
+  assert.deepEqual(readSqliteJsonRows(dbPath, "SELECT 4 AS n", { requireFn: workingNodeSqlite }), [{ n: 4 }]);
+  assert.deepEqual(readSqliteJsonRows(dbPath, "SELECT 4 AS n", { requireFn: workingNodeSqlite }), [{ n: 4 }]);
+  assert.equal(syncCliCalls, 1);
+
+  // If node:sqlite fails after sqlite3 is installed, default sync reader retries CLI and clears the negative cache.
+  syncCliAvailable = true;
+  assert.deepEqual(readSqliteJsonRows(dbPath, "SELECT 7 AS n", { requireFn: missingNodeSqlite }), [{ n: 7 }]);
+  assert.equal(syncCliCalls, 2);
+  // Negative cache is cleared, so subsequent reads use the CLI directly.
+  assert.deepEqual(readSqliteJsonRows(dbPath, "SELECT 7 AS n", { requireFn: workingNodeSqlite }), [{ n: 7 }]);
+  assert.equal(syncCliCalls, 3);
+
+  // Same recovery policy for the async default reader path.
+  resetSqliteReaderWarningsForTests();
+  let asyncCliAvailable = false;
+  let asyncCliCalls = 0;
+  const origExecFile = cp.execFile;
+  const fakeExecFile = (_cmd, _args, _opts, cb) => {
+    asyncCliCalls += 1;
+    if (!asyncCliAvailable) {
+      cb(Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT" }));
+      return;
+    }
+    cb(null, JSON.stringify([{ n: 8 }]), "");
+  };
+  fakeExecFile[util.promisify.custom] = async () => {
+    asyncCliCalls += 1;
+    if (!asyncCliAvailable) {
+      throw Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT" });
+    }
+    return { stdout: JSON.stringify([{ n: 8 }]), stderr: "" };
+  };
+  cp.execFile = fakeExecFile;
+  t.after(() => {
+    cp.execFile = origExecFile;
+  });
+
+  assert.deepEqual(await readSqliteJsonRowsAsync(dbPath, "SELECT 4 AS n", { requireFn: workingNodeSqlite }), [{ n: 4 }]);
+  assert.deepEqual(await readSqliteJsonRowsAsync(dbPath, "SELECT 4 AS n", { requireFn: workingNodeSqlite }), [{ n: 4 }]);
+  assert.equal(asyncCliCalls, 1);
+
+  asyncCliAvailable = true;
+  assert.deepEqual(await readSqliteJsonRowsAsync(dbPath, "SELECT 8 AS n", { requireFn: missingNodeSqlite }), [{ n: 8 }]);
+  assert.equal(asyncCliCalls, 2);
+  assert.deepEqual(await readSqliteJsonRowsAsync(dbPath, "SELECT 8 AS n", { requireFn: workingNodeSqlite }), [{ n: 8 }]);
+  assert.equal(asyncCliCalls, 3);
 });
