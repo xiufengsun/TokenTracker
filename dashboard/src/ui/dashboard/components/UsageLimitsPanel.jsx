@@ -1,3 +1,4 @@
+import { Control, GlassTextField } from "../../components/GlassControls.jsx";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, Gift, Globe, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
 import { FadeIn } from "../../foundation/FadeIn.jsx";
@@ -1012,6 +1013,28 @@ function ZcodeOtherRegionSection({ data, mode, now }) {
   );
 }
 
+export function LimitProfileWindows({ provider, data, mode }) {
+  const now = Date.now();
+  const windows = provider === "trae-cn"
+    ? [{ key: "credits", labelKey: "limits.label.qoder_credits", window: data.primary_window, showCreditDetail: true, creditPrecision: 2 }]
+    : PROVIDER_LIMIT_SPECS[provider].windows(data);
+  const rows = windows.filter(s => s.window).map(s => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <LimitWindowSection rows={rows} mode={mode} />
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
+        {rows.map(({ spec }) => {
+          const reset = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
+          const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
+          if (!reset && !quota) return null;
+          return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
+            reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
+        })}
+      </div>
+    </div>
+  );
+}
+
 function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, badge = null, subscription = null, now = Date.now(), onKeySaved = null) {
   const spec = PROVIDER_LIMIT_SPECS[id];
   if (!spec) return null;
@@ -1289,13 +1312,13 @@ function CopilotOtelHint({ defaultDir }) {
       <div className="font-medium text-oai-gray-700 dark:text-oai-gray-200">{copy("limits.copilot.otelHint.title")}</div>
       <div className="mt-0.5 leading-snug">{copy("limits.copilot.otelHint.body")}</div>
       <pre className="mt-1.5 overflow-x-auto rounded bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-tight whitespace-pre">{snippet}</pre>
-      <button
+      <Control
         type="button"
         onClick={onCopy}
         className="mt-1 inline-flex items-center gap-1 rounded border border-oai-gray-300 dark:border-oai-gray-700 px-1.5 py-0.5 text-[10.5px] text-oai-gray-700 dark:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
       >
         {copied ? copy("limits.copilot.otelHint.copied") : copy("limits.copilot.otelHint.copy")}
-      </button>
+      </Control>
     </div>
   );
 }
@@ -1352,11 +1375,11 @@ function ProviderKeyInput({ provider, onSaved }) {
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center gap-2">
-        <input
+        <GlassTextField glassClassName="w-full !shrink sm:flex-1"
           type="password"
           value={apiKey}
-          onChange={(e) => {
-            setApiKey(e.target.value);
+          onValueChange={(value) => {
+            setApiKey(value);
             setStatus("idle");
             setError(false);
           }}
@@ -1366,7 +1389,8 @@ function ProviderKeyInput({ provider, onSaved }) {
           spellCheck={false}
           className="min-w-0 flex-1 rounded-md border border-oai-gray-300 bg-white px-2 py-1 font-mono text-[11px] text-oai-gray-800 outline-none focus:border-oai-brand dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-gray-100"
         />
-        <button
+        <Control
+          material="tinted"
           type="submit"
           disabled={!apiKey.trim() || status === "saving"}
           className="shrink-0 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 disabled:opacity-50 transition-colors"
@@ -1376,7 +1400,7 @@ function ProviderKeyInput({ provider, onSaved }) {
             : status === "saved"
               ? copy("limits.apiKey.saved")
               : copy("limits.apiKey.save")}
-        </button>
+        </Control>
       </div>
       <div className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
         {error ? copy("limits.apiKey.save_failed") : copy("limits.apiKey.local_note")}
@@ -1428,7 +1452,7 @@ function CopyableSetupCommand({ label, command }) {
         <pre className="min-w-0 flex-1 select-all whitespace-pre-wrap break-words font-mono text-[10.5px] leading-6 text-oai-gray-800 dark:text-oai-gray-100">
           {command}
         </pre>
-        <button
+        <Control
           type="button"
           onClick={async (event) => {
             event.stopPropagation();
@@ -1438,7 +1462,7 @@ function CopyableSetupCommand({ label, command }) {
           className="h-6 w-12 shrink-0 rounded-md border border-oai-gray-300 bg-white px-1.5 text-[10.5px] text-oai-gray-700 transition-colors hover:bg-oai-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-oai-gray-200 dark:hover:bg-oai-gray-700"
         >
           {feedback === "copied" ? copy("limits.codingPlan.setupHint.copied") : copy("limits.codingPlan.setupHint.copy")}
-        </button>
+        </Control>
       </div>
       {feedback === "failed" ? <StatusLine><span role="status">{copy("cli_upgrade.manual_copy")}</span></StatusLine> : null}
     </div>
@@ -1473,7 +1497,8 @@ function OpenCodeGoSetupHint({ onSaved }) {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.opencodeGo.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://opencode.ai"
             target="_blank"
             rel="noreferrer"
@@ -1482,7 +1507,7 @@ function OpenCodeGoSetupHint({ onSaved }) {
           >
             {copy("limits.opencodeGo.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.opencodeGo.setupHint.step2")}</div>
@@ -1542,7 +1567,8 @@ function DeepseekSetupHint({ onSaved }) {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.deepseek.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://platform.deepseek.com"
             target="_blank"
             rel="noreferrer"
@@ -1551,7 +1577,7 @@ function DeepseekSetupHint({ onSaved }) {
           >
             {copy("limits.deepseek.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.deepseek.setupHint.step2")}</div>
@@ -1634,7 +1660,8 @@ function ArkCodingPlanSetupHint() {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.codingPlan.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1643,7 +1670,7 @@ function ArkCodingPlanSetupHint() {
           >
             {copy("limits.codingPlan.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.codingPlan.setupHint.step2")}</div>
@@ -1674,7 +1701,8 @@ function ArkAgentPlanSetupHint() {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.agentPlan.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1683,7 +1711,7 @@ function ArkAgentPlanSetupHint() {
           >
             {copy("limits.agentPlan.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.agentPlan.setupHint.step2")}</div>
@@ -1733,8 +1761,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);

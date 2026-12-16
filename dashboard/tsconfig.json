@@ -1,14 +1,18 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": {
+      "@/components/liquid-glass/*": ["./vendor/components/liquid-glass/*"],
+      "@/*": ["./src/*"]
+    },
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src"],
+  "include": ["src", "vendor/components/liquid-glass"],
   "exclude": ["src/**/__tests__/**", "src/test/**"]
 }

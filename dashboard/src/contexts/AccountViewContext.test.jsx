@@ -1,6 +1,7 @@
 import React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { syncCloudSyncPrefToLocalServer } from "../lib/cloud-sync-prefs";
 import { AccountViewProvider, useAccountView } from "./AccountViewContext.jsx";
 
 vi.mock("./InsforgeAuthContext.jsx", () => ({
@@ -27,15 +28,45 @@ describe("AccountViewProvider", () => {
     localStorage.clear();
   });
 
-  it("opens the Mac dashboard on local usage without waiting for sign-in or an upload", () => {
+  it("does not mirror the real sync preference from a mock preview", () => {
+    const previous = window.location.href;
+    try {
+      window.history.replaceState({}, "", "/leaderboard?mock=1");
+      syncCloudSyncPrefToLocalServer.mockClear();
+      const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
+      renderHook(() => useAccountView(), { wrapper });
+      expect(syncCloudSyncPrefToLocalServer).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, "", previous);
+    }
+  });
+
+  it("opens the Mac dashboard on the account view when no scope was saved", () => {
     Object.assign(prefState, { nativeMac: true, ready: true, loading: true });
     const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
     const { result, rerender } = renderHook(() => useAccountView(), { wrapper });
-    expect(result.current).toMatchObject({ accountView: false, resolving: false });
+    expect(result.current).toMatchObject({ accountView: false, resolving: true, scopeOverride: null });
     prefState.loading = false;
     rerender();
     act(() => window.dispatchEvent(new Event("tt.cloudUsageSynced")));
-    expect(result.current).toMatchObject({ accountView: false, scopeSwitchable: true });
+    expect(result.current).toMatchObject({ accountView: true, scopeSwitchable: true, scopeOverride: null });
+  });
+
+  it("keeps a saved This device choice when the Mac dashboard reopens", () => {
+    Object.assign(prefState, { nativeMac: true, ready: true });
+    localStorage.setItem("tokentracker.macos.usage-scope", "local");
+    const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
+    const { result } = renderHook(() => useAccountView(), { wrapper });
+    expect(result.current).toMatchObject({ accountView: false, scopeOverride: "local" });
+  });
+
+  it("keeps the Mac dashboard local until the first cloud upload completes", () => {
+    Object.assign(prefState, { nativeMac: true, ready: false });
+    const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
+    const { result } = renderHook(() => useAccountView(), { wrapper });
+    expect(result.current).toMatchObject({ accountView: false, scopeSwitchable: false });
+    act(() => window.dispatchEvent(new Event("tt.cloudUsageSynced")));
+    expect(result.current.accountView).toBe(true);
   });
 
   it("restores both explicit Mac scope choices after reopening", () => {
@@ -43,7 +74,7 @@ describe("AccountViewProvider", () => {
     const wrapper = ({ children }) => <AccountViewProvider>{children}</AccountViewProvider>;
     const open = () => renderHook(() => useAccountView(), { wrapper });
     let page = open();
-    expect(page.result.current.accountView).toBe(false);
+    expect(page.result.current.accountView).toBe(true);
     act(() => page.result.current.setScopeOverride(null));
     page.unmount();
     prefState.loading = true;

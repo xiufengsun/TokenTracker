@@ -31,6 +31,25 @@ test("Cursor reads personal and current-user team usage, preserving identical bi
       : fetchImpl(url, opts) }), /Incomplete Cursor usage event pages/);
 });
 
+test("Cursor counts a Grok Bot event once across personal and team pages, keeping distinct requests", async () => {
+  const shared = { ...record, usageEventId: "shared" };
+  const personal = { ...record, usageEventId: "personal" };
+  const team = { ...record, usageEventId: "team" };
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith("/GetTeams")) return Response.json({ teams: [{ id: 41 }] });
+    if (url.endsWith("/GetMe")) return Response.json({ userId: 13 });
+    const { teamId, page } = JSON.parse(options.body);
+    if (!teamId) return Response.json({ totalUsageEventsCount: 2, usageEventsDisplay: [shared, personal] });
+    const events = page === 1 ? [shared, ...Array(999).fill({ model: "other" })] : [shared, team];
+    return Response.json({ totalUsageEventsCount: 1002, usageEventsDisplay: events });
+  };
+  const rows = await fetchCursorGrokBotUsage({
+    accessToken: "fixture-token", sinceMs: timestamp - 1, untilMs: timestamp + 1, fetchImpl,
+  });
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map(r => r.tokenUsage.totalCents), [8.1732, 8.1732, 8.1732]);
+});
+
 test("Cursor Bot cost does not erase other models or disappear in a later CSV refresh", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-grok-reported-cost-"));
   try {

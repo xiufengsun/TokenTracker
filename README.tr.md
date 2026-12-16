@@ -289,6 +289,7 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 | **DeepSeek Harness** | ✅ Otomatik | Pasif oturum okuyucu (`~/.dsh/sessions/**/session[.vN].jsonl[.zstd]`; oturum başlığını ve asistan olaylarını ayrıştırır, çok çerçeveli zstd açmayı işler). Ayrıca Oturumlar tarayıcısını oturum başına bir satırla besler: alt ajan oturumları üst öğelerinin altında yuvalanır, tohumlanmış bir çatal bir dal olarak raporlanır ve yeniden oynatılan iletiler kendilerini oluşturan günlüğe atfedilir; böylece bir çatal Oturumlar tarayıcısında üst öğesinin token'larını asla iki kez faturalandırmaz |
 | **TRAE (uluslararası)** | ✅ Otomatik | Varsayılan olarak paylaşılan uygulama anahtarıyla yerel TRAE / TRAE SOLO SQLCipher kullanım meta verileri; isteğe bağlı `TOKENTRACKER_TRAE_SQLCIPHER_KEY` geçersiz kılması. Satıcı API çağrısı yok. Bkz. [kurulum ve sınırlamalar](docs/trae.md). |
 | **TRAE Work CN** | ✅ Otomatik | **Açık bir onay gerektirir: `TOKENTRACKER_TRAE_CN_USAGE=1` ayarlayın.** Kullanımı okumak, yerel olarak depolanan oturum açma yetkilendirmesini TRAE'nin dahili API'sine iletir; bu nedenle siz açana kadar hiçbir şey gönderilmez. Etkinleştirildiğinde: yerel TRAE Work CN kimlik doğrulaması mevcutken uygun arka plan dışı eşitleme sırasında yerel olarak oturum açılmış macOS / Windows uygulamasından oturum-token kullanımını okur; dahili API'si değişebilir |
+| **Doubao** (豆包 masaüstü) | ✅ Yalnızca limitler | Doubao masaüstü uygulamasının yerel oturumunu yeniden kullanır: Chromium çerez deposunun şifresini çözer (`~/Library/Application Support/Doubao/**/Cookies`, `Doubao Safe Storage` anahtar zinciri öğesiyle kilidi açılır — macOS bir kez yetki sorar) ve Doubao'nun kendi abonelik kota uç noktalarını çağırır. 5 saat / 7 gün / plan ayı kredi pencerelerini bildirir. Doubao hiçbir yerde token düzeyinde muhasebe yayınlamadığı için bu sağlayıcı token kullanımı üretmez. `DOUBAO_COOKIE` (elle çerez, öncelikli) veya `DOUBAO_HOME` (veri dizini) ile geçersiz kılınabilir. Bkz. [Doubao limitleri](docs/doubao-limits.md) |
 
 > **Herhangi bir eklentiyi veya kancayı manuel olarak kurmam gerekiyor mu?** Hayır. `tokentracker` (veya `tokentracker init`) ilk çalıştırmada her şeyi halleder:
 > - **Kanca tabanlı** araçlar (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) — aracın kendi yapılandırmasına bir SessionEnd kancası veya TOML notify girdisi yazarız.
@@ -319,7 +320,7 @@ Aracınız eksik mi? [Bir konu açın](https://github.com/xiufengsun/TokenTracke
 | **Yerel analiz** | ✅ | ✅ | ✅ |
 | **Yerel masaüstü uygulamaları** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **Masaüstü bileşenleri** | ✅ 4 bileşen | ❌ | ❌ |
-| **Hız limiti takibi** | ✅ 18 sağlayıcı | Sınırlı (Claude blokları) | Birden fazla sağlayıcı |
+| **Hız limiti takibi** | ✅ 19 sağlayıcı | Sınırlı (Claude blokları) | Birden fazla sağlayıcı |
 | **Terminal analitiği** | Temel CLI (`status`, `--json`) | Güçlü CLI raporlama | Etkileşimli TUI ve CLI |
 | **JSON dışa aktarma** | ✅ | ✅ | ✅ |
 | **Herkese açık liderlik tablosu** | İsteğe bağlı (katılım onaylı) | ❌ | İsteğe bağlı (`submit`) |

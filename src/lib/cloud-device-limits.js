@@ -15,9 +15,28 @@ const WINDOWS = [
   "spark_primary_window", "spark_secondary_window", "credit_window",
 ];
 const MAX_AGE_MS = 10 * 60_000; // Same freshness bar as providerProvenance.
+const MAX_BANK_EXPIRIES = 10;
+const MAX_BANK_COUNT = 1000; // The Worker rejects larger counts, which would drop the whole snapshot.
 
 function dateMs(value) {
   return typeof value === "string" ? Date.parse(value) : NaN;
+}
+
+// Unused reset credits: only a count and expiry instants leave the desktop,
+// never credit ids, grant times or reset types.
+function resetBanks(provider, row, now) {
+  const credits = row.reset_credits;
+  if (!credits || typeof credits !== "object" || credits.error) return [];
+  const bank = (group, count, cards) => {
+    const expires = (Array.isArray(cards) ? cards : [])
+      .map(card => dateMs(card?.expires_at)).filter(Number.isFinite).sort((a, b) => a - b);
+    const available = Math.min(MAX_BANK_COUNT, Number.isSafeInteger(count) && count >= 0 ? count : expires.length);
+    // Expired cards stay here so currentSnapshot can subtract them from the count.
+    return available > 0 ? [{ provider, group, available_count: available, expires }] : [];
+  };
+  if (provider === "codex") return bank("any", credits.available_count, credits.credits);
+  if (provider === "zcode") return [...bank("five_hour", null, credits.five_hour), ...bank("weekly", null, credits.weekly)];
+  return [];
 }
 
 function cloudLimitsSnapshot(data, now = Date.now(), notBefore = 0) {
@@ -26,12 +45,14 @@ function cloudLimitsSnapshot(data, now = Date.now(), notBefore = 0) {
   if (!fresh(fetched)) return null;
 
   const entries = [];
+  const banks = [];
   for (const provider of PROVIDERS) {
     const row = data[provider];
     if (row?.configured !== true || row.error || row.auth_action_required || row.stale ||
         row.provenance?.stale || row.provenance?.confidence === "inferred") continue;
     const captured = dateMs(row.provenance?.captured_at ?? row.cached_at ?? data.fetched_at);
     if (!fresh(captured)) continue;
+    banks.push(...resetBanks(provider, row, now));
 
     for (const window of WINDOWS) {
       let reading = row[window];
@@ -67,20 +88,31 @@ function cloudLimitsSnapshot(data, now = Date.now(), notBefore = 0) {
   // fallback is not proof that the user disconnected or hid every provider.
   if (!entries.length && !PROVIDERS.every(id => data[id]?.configured === false &&
       !data[id].error && data[id].limits_status !== "unavailable")) return null;
-  return currentSnapshot(fetched, entries, now);
+  return currentSnapshot(fetched, entries, now, banks);
 }
 
-function currentSnapshot(fetched, entries, now) {
+function currentSnapshot(fetched, entries, now, banks = []) {
   if (now - fetched >= MAX_AGE_MS) return null;
   const live = entries.filter(entry => entry.expires > now);
   if (entries.length && !live.length) return null;
   // Cloud stores one observation time per device. Only an explicit clear
   // has no observations and uses the poll time itself.
   const oldest = live.length ? Math.min(...live.map(entry => entry.stamp)) : fetched;
-  return {
-    fetched, entries: live,
-    body: { captured_at: new Date(oldest).toISOString(), windows: live.map(entry => entry.value) },
-  };
+  const body = { captured_at: new Date(oldest).toISOString(), windows: live.map(entry => entry.value) };
+  // A credit that expired while waiting for the upload gate is no longer available.
+  // The Worker only accepts a bank next to a live window of the same provider.
+  const liveProviders = new Set(live.map(entry => entry.value.provider));
+  const reset_banks = banks.filter(bank => liveProviders.has(bank.provider)).flatMap(({ expires, available_count, ...bank }) => {
+    const left = expires.filter(ms => ms > now);
+    const count = available_count - (expires.length - left.length);
+    return count > 0
+      ? [{ ...bank, available_count: count,
+        expires_at: left.slice(0, Math.min(count, MAX_BANK_EXPIRIES)).map(ms => new Date(ms).toISOString()) }]
+      : [];
+  });
+  // Omit the key when empty so a reading without credits stays a 2-key body.
+  if (reset_banks.length) body.reset_banks = reset_banks;
+  return { fetched, entries: live, banks, body };
 }
 
 // Per local server. A poll and the Cloud sign-in handshake may finish in
@@ -115,7 +147,7 @@ function createCloudLimitsPublisher({ getRuntime, enabled }) {
     // The Worker requires a strictly newer capture. Its 15-minute cooldown
     // outlasts the 10-minute cache, so recheck each window before sending:
     // one expired, unchanged reading must not discard newer observations.
-    const body = currentSnapshot(pending.fetched, pending.entries, Date.now())?.body;
+    const body = currentSnapshot(pending.fetched, pending.entries, Date.now(), pending.banks)?.body;
     if (!base || !body || body.captured_at <= lastSent) return;
     const target = binding;
     pending = null;
@@ -160,7 +192,7 @@ function createCloudLimitsPublisher({ getRuntime, enabled }) {
       const reading = cloudLimitsSnapshot(snapshot, Date.now(), notBefore);
       // A newer poll may add an older cached window, lowering captured_at.
       if (!reading || (pending && pending.fetched > reading.fetched)) return;
-      pending = { fetched: reading.fetched, entries: reading.entries, baseUrl };
+      pending = { fetched: reading.fetched, entries: reading.entries, banks: reading.banks, baseUrl };
       void flush();
     },
   };

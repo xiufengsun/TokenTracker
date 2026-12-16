@@ -1,3 +1,6 @@
+import { cn } from "../../../lib/cn";
+import { useGlass } from "../../foundation/AppearanceProvider.jsx";
+import { GLASS_GROUP_TINT, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useMemo, useRef, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { buildActivityHeatmap } from "../../../lib/activity-heatmap";
@@ -113,6 +116,7 @@ export function ActivityHeatmap({
   // 3D 弹窗与控制状态
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
+  const kit = useGlass();
   const [modalAutoRotate, setModalAutoRotate] = useState(false);
   const resetViewRef = useRef(null);
   const [activePalette, setActivePalette] = useState("emerald");
@@ -443,12 +447,12 @@ export function ActivityHeatmap({
         </h3>
         <div className="flex items-center gap-2">
           {/* View Tablist */}
-          <div
+          <TabList value={view}
             role="tablist"
             aria-label="Heatmap view"
             className="flex rounded-md border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 text-[10px]"
           >
-            <button
+            <Tab
               type="button"
               role="tab"
               aria-selected={view === "2d"}
@@ -460,8 +464,8 @@ export function ActivityHeatmap({
               }
             >
               {copy("heatmap.view.2d")}
-            </button>
-            <button
+            </Tab>
+            <Tab
               type="button"
               role="tab"
               aria-selected={view === "3d"}
@@ -473,8 +477,8 @@ export function ActivityHeatmap({
               }
             >
               {copy("heatmap.view.3d")}
-            </button>
-          </div>
+            </Tab>
+          </TabList>
 
 
 
@@ -605,6 +609,7 @@ export function ActivityHeatmap({
             <button
               type="button"
               onClick={handleCloseModal}
+              aria-label={copy("shared.dialog.close")}
               className="absolute top-4 right-4 z-50 p-2 rounded-full border border-oai-gray-200/60 dark:border-oai-gray-800/60 bg-white/50 dark:bg-oai-gray-900/50 text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-900 dark:hover:text-white hover:rotate-90 hover:scale-105 active:scale-95 transition-all duration-300"
             >
               <X size={16} />
@@ -810,37 +815,20 @@ export function ActivityHeatmap({
                 {/* Vertical Divider */}
                 <div className="w-[1px] h-4 bg-oai-gray-200 dark:bg-oai-gray-800" />
 
-                {/* 2. Controls */}
-                <div className="flex items-center gap-1 pr-1">
-                  {/* Auto Rotate Button */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !modalAutoRotate;
-                      setModalAutoRotate(next);
-                      if (resetViewRef.current) resetViewRef.current.toggleAutoRotate(next);
-                    }}
-                    title={modalAutoRotate ? copy("heatmap.3d.modal.control.pause") : copy("heatmap.3d.modal.control.play")}
-                    className={`p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 ${
-                      modalAutoRotate ? activeAccent.accentText : "text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250"
-                    }`}
-                  >
-                    {modalAutoRotate ? <Pause size={12} /> : <Play size={12} />}
-                  </button>
-
-                  {/* Reset View Button */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalAutoRotate(false);
-                      if (resetViewRef.current) resetViewRef.current.reset();
-                    }}
-                    title={copy("heatmap.3d.modal.control.reset")}
-                    className="p-1.5 rounded-full text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-all duration-200"
-                  >
-                    <RotateCcw size={12} />
-                  </button>
-                </div>
+                <HeatmapActions
+                  kit={kit}
+                  playing={modalAutoRotate}
+                  onPlay={() => {
+                    const next = !modalAutoRotate;
+                    setModalAutoRotate(next);
+                    resetViewRef.current?.toggleAutoRotate(next);
+                  }}
+                  onReset={() => {
+                    setModalAutoRotate(false);
+                    resetViewRef.current?.reset();
+                  }}
+                  accent={activeAccent.accentText}
+                />
               </div>
 
               <ActivityHeatmap3D
@@ -1026,6 +1014,44 @@ export function ActivityHeatmap({
           animation: tt-modal-exit 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
         }
       `}</style>
+    </div>
+  );
+}
+
+function HeatmapActions({ kit, playing, onPlay, onReset, accent }) {
+  const play = playing ? copy("heatmap.3d.modal.control.pause") : copy("heatmap.3d.modal.control.play");
+  const reset = copy("heatmap.3d.modal.control.reset");
+  const PlayIcon = playing ? Pause : Play;
+  if (kit) {
+    return (
+      <kit.GlassButtonGroup
+        aria-label={copy("heatmap.iso.aria")}
+        size="sm"
+        className={GLASS_GROUP_TINT}
+      >
+        <kit.GlassButtonGroupItem
+          aria-label={play} title={play} aria-pressed={playing} onClick={onPlay}
+          className={cn("w-7 !px-0", playing && accent)}
+        >
+          <PlayIcon aria-hidden />
+        </kit.GlassButtonGroupItem>
+        <kit.GlassButtonGroupSeparator />
+        <kit.GlassButtonGroupItem aria-label={reset} title={reset} onClick={onReset} className="w-7 !px-0">
+          <RotateCcw aria-hidden />
+        </kit.GlassButtonGroupItem>
+      </kit.GlassButtonGroup>
+    );
+  }
+  const button = "inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
+  const idle = "text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250";
+  return (
+    <div className="flex items-center gap-1 pr-1">
+      <button type="button" aria-label={play} title={play} onClick={onPlay} className={cn(button, playing ? accent : idle)}>
+        <PlayIcon size={12} />
+      </button>
+      <button type="button" aria-label={reset} title={reset} onClick={onReset} className={cn(button, idle)}>
+        <RotateCcw size={12} />
+      </button>
     </div>
   );
 }

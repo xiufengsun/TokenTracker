@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchCloudUsageSummary, fetchCloudUsageDaily, fetchCloudUsageHeatmap, getCommunityModels,
   getUsageHeatmap, getUsageLimits, getUserStatus, getUsageSummary, invalidateAccountResponseCache,
+  getLeaderboardProfile, getProfileLikes,
 } from "./api";
 import { clearLocalApiAuthToken } from "./local-api-auth";
 import { expandHeatmapCompact } from "./heatmap-compact";
@@ -46,6 +47,23 @@ it("reads the hosted community overview directly from Cloudflare without an InsF
   for (const [url, options] of fetch.mock.calls) {
     expect(new URL(url).href).toBe("https://api.tokentracker.cc/functions/tokentracker-community-models");
     expect(options.headers).toEqual({ Accept: "application/json" });
+  }
+});
+
+it("propagates profile cancellation to both the official read route and the existing likes endpoint", async () => {
+  vi.stubEnv("VITE_TOKENTRACKER_CLOUDFLARE_READS", "1");
+  const controller = new AbortController();
+  const fetch = vi.fn().mockResolvedValueOnce(json({ user: { user_id: "x" } })).mockResolvedValueOnce(json({ count: 0 }));
+  vi.stubGlobal("fetch", fetch);
+  await getLeaderboardProfile({ userId: "x", period: "week", signal: controller.signal });
+  await getProfileLikes({ userId: "x", signal: controller.signal });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(new URL(fetch.mock.calls[0][0]).origin).toBe("https://api.tokentracker.cc");
+  expect(new URL(fetch.mock.calls[1][0]).origin).toBe("https://srctyff5.function2.insforge.app");
+  controller.abort();
+  for (const [, options] of fetch.mock.calls) {
+    expect(options.signal).toBe(controller.signal);
+    expect(options.signal.aborted).toBe(true);
   }
 });
 
@@ -107,6 +125,42 @@ describe("account response cache", () => {
     await fetchCloudUsageSummary({ accessToken: valid });
     await expect(fetchCloudUsageSummary({ accessToken: jwt("one", 666) })).rejects.toMatchObject({ status: 401 });
     expect(await fetchCloudUsageSummary({ accessToken: valid })).toEqual({ value: 3 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("discards the whole account report cache on a membership denial without signing out", async () => {
+    const accessToken = jwt();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ value: "previous" }))
+      .mockResolvedValueOnce(json({ code: "cloud_membership_required" }, 402))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({ value: "restored" }));
+    vi.stubGlobal("fetch", fetch);
+    const args = { accessToken };
+    await fetchCloudUsageSummary(args);
+    await expect(fetchCloudUsageDaily(args)).rejects.toMatchObject({ status: 402 });
+    // A still-warm summary or a subsequent service failure must not expose
+    // the response that predates the denial. A fresh success can be reused.
+    await expect(fetchCloudUsageSummary(args)).rejects.toMatchObject({ status: 503 });
+    expect(await fetchCloudUsageSummary(args)).toEqual({ value: "restored" });
+    expect(await fetchCloudUsageSummary(args)).toEqual({ value: "restored" });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not refill the cache from a read that started before the hosted view received 402", async () => {
+    vi.stubGlobal("window", { location: { hostname: "www.tokentracker.cc", origin: "https://www.tokentracker.cc" } });
+    let finish!: (r: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(json({}, 402))
+      .mockResolvedValueOnce(json({ value: "current" }));
+    vi.stubGlobal("fetch", fetch);
+    const args = { accessToken: jwt() };
+    const before = fetchCloudUsageDaily(args);
+    await expect(getUsageSummary(args)).rejects.toMatchObject({ status: 402 });
+    finish(json({ value: "previous" }));
+    await before;
+    expect(await fetchCloudUsageDaily(args)).toEqual({ value: "current" });
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 

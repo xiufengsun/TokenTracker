@@ -3,12 +3,15 @@ import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
+import { useOverviewPeriodPref } from "../../hooks/use-overview-period-pref.js";
 import { useTokenFormat } from "../../hooks/useTokenFormat.js";
 import { DE_LOCALE, EN_LOCALE, FR_LOCALE, JA_LOCALE, KO_LOCALE, SYSTEM_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
 import { CURRENCY_USD, getSupportedCurrencies } from "../../lib/currency";
 import { copy } from "../../lib/copy";
+import { OVERVIEW_PERIODS } from "../../lib/overview-period-pref.js";
 import { Select } from "../../ui/components";
-import { SectionCard, SegmentedControl, SettingsRow } from "./Controls.jsx";
+import { SectionCard, SegmentedControl, SettingsRow, ToggleSwitch } from "./Controls.jsx";
+import { useAppearance } from "../../ui/foundation/AppearanceProvider.jsx";
 import { TOKEN_FORMAT_MODES, TOKEN_GROUPINGS, TOKEN_UNIT_SYSTEMS } from "../../lib/token-format.js";
 
 function buildThemeOptions() {
@@ -17,6 +20,13 @@ function buildThemeOptions() {
     { value: "dark", label: copy("settings.appearance.theme.dark"), Icon: Moon },
     { value: "system", label: copy("settings.appearance.theme.system"), Icon: Monitor },
   ];
+}
+
+function buildOverviewPeriodOptions() {
+  return OVERVIEW_PERIODS.map((period) => ({
+    value: period,
+    label: copy(`usage.period.${period}`),
+  }));
 }
 
 function buildLanguageOptions() {
@@ -56,6 +66,7 @@ function LanguageDropdown({ locale, setLocale }) {
   const options = buildLanguageOptions();
   return (
     <Select
+      compactWidth="!w-36"
       value={locale}
       onValueChange={setLocale}
       options={options}
@@ -78,6 +89,7 @@ function CurrencyDropdown({ currency, setCurrency }) {
   }));
   return (
     <Select
+      compactWidth="!w-36"
       value={currency}
       onValueChange={setCurrency}
       options={options}
@@ -108,6 +120,7 @@ function CurrencyHint({ currency, rate, rateSource, rateFetchedAt }) {
 }
 
 export function AppearanceSection() {
+  const controls = useAppearance();
   const { theme, setTheme } = useTheme();
   const { locale, setLocale } = useLocale();
   const { currency, rate, rateSource, rateFetchedAt, setCurrency } = useCurrency();
@@ -119,13 +132,39 @@ export function AppearanceSection() {
     grouping: tokenGrouping,
     setGrouping: setTokenGrouping,
   } = useTokenFormat();
+  const { period: overviewPeriod, setOverviewPeriod } = useOverviewPeriodPref();
 
   return (
     <SectionCard title={copy("settings.section.appearance")}>
       <SettingsRow
         label={copy("settings.appearance.theme.label")}
         hint={copy("settings.appearance.theme.hint")}
-        control={<SegmentedControl options={buildThemeOptions()} value={theme} onChange={setTheme} />}
+        control={<SegmentedControl ariaLabel={copy("settings.appearance.theme.label")} options={buildThemeOptions()} value={theme} onChange={setTheme} />}
+      />
+      {controls && (
+        <SettingsRow
+          label={copy("settings.appearance.glass.label")}
+          hint={copy("settings.appearance.glass.hint")}
+          control={
+            <ToggleSwitch
+              checked={controls.appearance === "glass"}
+              onChange={() => controls.setAppearance(controls.appearance === "glass" ? "classic" : "glass")}
+              ariaLabel={copy("settings.appearance.glass.label")}
+            />
+          }
+        />
+      )}
+      <SettingsRow
+        label={copy("settings.appearance.overview_period.label")}
+        hint={copy("settings.appearance.overview_period.hint")}
+        control={
+          <SegmentedControl
+            ariaLabel={copy("settings.appearance.overview_period.label")}
+            options={buildOverviewPeriodOptions()}
+            value={overviewPeriod}
+            onChange={setOverviewPeriod}
+          />
+        }
       />
       <SettingsRow
         label={copy("settings.appearance.language.label")}
@@ -149,6 +188,7 @@ export function AppearanceSection() {
         hint={copy("settings.appearance.token_format.hint")}
         control={
           <SegmentedControl
+            ariaLabel={copy("settings.appearance.token_format.label")}
             options={[
               {
                 value: TOKEN_FORMAT_MODES.COMPACT,
@@ -169,6 +209,7 @@ export function AppearanceSection() {
         hint={copy("settings.appearance.token_unit.hint")}
         control={
           <SegmentedControl
+            ariaLabel={copy("settings.appearance.token_unit.label")}
             disabled={tokenFormatMode !== TOKEN_FORMAT_MODES.COMPACT}
             options={[
               {
@@ -190,6 +231,7 @@ export function AppearanceSection() {
         hint={copy("settings.appearance.token_grouping.hint")}
         control={
           <SegmentedControl
+            ariaLabel={copy("settings.appearance.token_grouping.label")}
             options={[
               {
                 value: TOKEN_GROUPINGS.THOUSAND,

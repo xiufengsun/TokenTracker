@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React from "react";
 import { motion } from "motion/react";
 import { Check, Copy } from "lucide-react";
@@ -54,7 +55,8 @@ export function InstallCommand({ copy, installCommand, installCopied, onCopyInst
             </code>
           </div>
 
-          <button
+          <Control
+            material="tinted"
             type="button"
             onClick={onCopyInstallCommand}
             aria-label={
@@ -67,7 +69,7 @@ export function InstallCommand({ copy, installCommand, installCopied, onCopyInst
             ) : (
               <Copy className="h-4 w-4 opacity-70" aria-hidden />
             )}
-          </button>
+          </Control>
         </div>
       </motion.div>
       <span className="sr-only" aria-live="polite">

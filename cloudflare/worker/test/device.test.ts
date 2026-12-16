@@ -1,4 +1,5 @@
 import limitsSchema from "../../migrations/0058_device_limits.sql?raw";
+import resetBanks from "../../migrations/0076_device_limit_reset_banks.sql?raw";
 import { dispatchReports } from "../src/reports";
 import costSchema from "../../migrations/0043_usage_cost_coverage.sql?raw";
 import { env } from "cloudflare:workers";
@@ -6,6 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import hourly from "../../migrations/0002_hourly.sql?raw";
 import auth from "../../migrations/0003_account_auth.sql?raw";
 import schema from "../../migrations/0010_devices.sql?raw";
+import usageSeparation from "../../migrations/0075_device_usage_separation.sql?raw";
 import resets from "../../migrations/0011_device_resets.sql?raw";
 import rollups from "../../migrations/0032_report_rollup.sql?raw";
 import reports from "../../migrations/0030_public_reports.sql?raw";
@@ -76,7 +78,7 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema, resetBanks, usageSeparation]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")
@@ -698,6 +700,38 @@ describe("Worker device flow and ingest", () => {
       expect((await post("device-limits", { text: "x".repeat(65536) }, token)).status).toBe(413);
       expect(await db.prepare("SELECT count(*) AS n FROM tokentracker_device_limits WHERE user_id=?")
         .bind(uid).first("n")).toBe(0);
+    });
+
+    it("stores reviewed reset banks beside their windows and clears them with the next upload", async () => {
+      const uid = "limits-banks", jwt = await start(uid);
+      await trial(uid);
+      const { token, device_id } = await issue(jwt);
+      const codexRow = { ...row, provider: "codex", window: "primary_window" };
+      const zcodeRow = { ...row, provider: "zcode", window: "primary_window" };
+      const bank = { provider: "codex", group: "any", available_count: 2, expires_at: [time(3600), time(7200)] };
+      const payload = { captured_at: time(-120), windows: [codexRow, zcodeRow], reset_banks: [
+        bank, { provider: "zcode", group: "weekly", available_count: 1, expires_at: [] },
+      ] };
+      for (const reset_banks of [
+        [], null, "x", [bank, bank], [{ ...bank, secret: "x" }], [{ ...bank, provider: "claude" }],
+        [{ ...bank, group: "five_hour" }], [{ ...bank, available_count: 0 }], [{ ...bank, available_count: 1.5 }],
+        [{ ...bank, expires_at: [time(7200), time(3600)] }], [{ ...bank, available_count: 1 }],
+        [{ ...bank, expires_at: ["invalid"] }], [{ ...bank, expires_at: null }],
+      ]) {
+        const res = await post("device-limits", { ...payload, reset_banks }, token);
+        expect(res.status).toBe(400);
+      }
+      // A bank may not arrive without a live window of its own provider.
+      expect((await post("device-limits", { ...payload, windows: [codexRow] }, token)).status).toBe(400);
+      expect((await post("device-limits", payload, token)).status).toBe(200);
+      expect(await (await get(jwt)).json()).toEqual({ devices: [{
+        device_id, device_name: "Laptop", ...payload,
+        reset_banks: payload.reset_banks.map((b) => ({ ...b, expires_at: b.expires_at.map((t) => new Date(t).toISOString()) })),
+      }] });
+      await db.prepare("UPDATE tokentracker_device_limits SET received_at=? WHERE user_id=?").bind(time(-1000), uid).run();
+      const plain = { captured_at: time(-60), windows: [codexRow] };
+      expect((await post("device-limits", plain, token)).status).toBe(200);
+      expect(await (await get(jwt)).json()).toEqual({ devices: [{ device_id, device_name: "Laptop", ...plain }] });
     });
 
     it("serializes independent admissions, ignores stale uploads, and clears without resurrecting old data", async () => {

@@ -1,8 +1,10 @@
+import { Control, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState } from "react";
 import { Card, Select } from "../../components";
 import { toFiniteNumber } from "../../../lib/format";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { ProviderIcon } from "./ProviderIcon";
+import { UsageAnalysisTable } from "./UsageAnalysisTable.jsx";
 import { ProjectDetailModal } from "./ProjectDetailModal.jsx";
 import {
   ProjectAvatar,
@@ -91,6 +93,8 @@ export function DataDetails({
   // { from, to, timeZone, tzOffsetMinutes } — forwarded to the per-project
   // drill-down modal so it queries the same range the panel shows.
   projectDetailQuery = {},
+  fleetData = [],
+  canTimeModels = false,
   // Daily breakdown props
   copy,
   hasDetailsActual,
@@ -125,8 +129,8 @@ export function DataDetails({
     <Card>
       {/* Tab Switcher + Controls */}
       <div className={`flex items-center justify-between gap-3 ${activeTab === "projects" ? "mb-4" : "mb-0"}`}>
-        <div role="tablist" aria-label="Data view" className="flex gap-1">
-          <button
+        <TabList value={activeTab} role="tablist" aria-label="Data view" className="flex gap-1">
+          <Tab
             role="tab"
             aria-selected={activeTab === "daily"}
             type="button"
@@ -138,8 +142,8 @@ export function DataDetails({
             }`}
           >
             {copy("dashboard.daily.title")}
-          </button>
-          <button
+          </Tab>
+          <Tab
             role="tab"
             aria-selected={activeTab === "projects"}
             type="button"
@@ -151,8 +155,14 @@ export function DataDetails({
             }`}
           >
             {copy("dashboard.projects.title")}
-          </button>
-        </div>
+          </Tab>
+          <Tab role="tab" type="button" aria-selected={activeTab === "analysis"} onClick={() => setActiveTab("analysis")}
+            className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === "analysis"
+              ? "bg-oai-gray-100 text-oai-black dark:bg-oai-gray-800 dark:text-oai-white"
+              : "text-oai-gray-500 hover:bg-oai-gray-50 hover:text-oai-black dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 dark:hover:text-oai-white"}`}>
+            {copy("usage.analysis.tab")}
+          </Tab>
+        </TabList>
         {activeTab === "projects" && (
           <Select
             ariaLabel={copy("dashboard.projects.limit_aria")}
@@ -168,6 +178,10 @@ export function DataDetails({
           />
         )}
       </div>
+
+      {activeTab === "analysis" && (
+        <UsageAnalysisTable fleet={fleetData} query={projectDetailQuery} canTime={canTimeModels} />
+      )}
 
       {/* Projects Tab */}
       {activeTab === "projects" && (() => {
@@ -287,25 +301,25 @@ export function DataDetails({
           {/* Pagination - 使用 design system typography，Daily Breakdown 不需要分页 */}
           {activeTab !== "daily" && DETAILS_PAGED_PERIODS.has(period) && detailsPageCount > 1 ? (
             <div className="mt-3 flex items-center justify-between oai-text-caption">
-              <button
+              <Control
                 type="button"
                 onClick={() => setDetailsPage((prev) => Math.max(0, prev - 1))}
                 disabled={detailsPage === 0}
                 className="px-3 py-1.5 text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {copy("details.pagination.prev")}
-              </button>
+              </Control>
               <span className="oai-text-muted">
                 {detailsPage + 1} / {detailsPageCount}
               </span>
-              <button
+              <Control
                 type="button"
                 onClick={() => setDetailsPage((prev) => Math.min(detailsPageCount - 1, prev + 1))}
                 disabled={detailsPage + 1 >= detailsPageCount}
                 className="px-3 py-1.5 text-oai-gray-600 dark:text-oai-gray-300 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {copy("details.pagination.next")}
-              </button>
+              </Control>
             </div>
           ) : null}
         </div>

@@ -552,6 +552,22 @@ export function buildAllModels(fleetData: any) {
     });
 }
 
+// Match the All-models table's prefix rules. Pool the numerators and
+// denominators before dividing so a short sample cannot skew a long one.
+export function modelSpeeds(models: any[], samples: any[]) {
+  const names = buildBareModelNameIndex(models);
+  const sums = new Map<string, { tokens: number; ms: number }>();
+  for (const sample of samples) {
+    const id = resolveAggregateModelIdentity(sample?.model, names)?.key;
+    if (!id || !(sample.output_tokens > 0) || !(sample.duration_ms > 0)) continue;
+    const sum = sums.get(id) || { tokens: 0, ms: 0 };
+    sum.tokens += Number(sample.output_tokens);
+    sum.ms += Number(sample.duration_ms);
+    sums.set(id, sum);
+  }
+  return new Map([...sums].map(([id, sum]) => [id, 1000 * sum.tokens / sum.ms]));
+}
+
 export function buildTopModels(modelBreakdown: any, { limit = 3, copyFn }: AnyRecord = {}) {
   const safeCopy = typeof copyFn === "function" ? copyFn : (key: string) => key;
   const sources: any[] = Array.isArray(modelBreakdown?.sources) ? modelBreakdown.sources : [];

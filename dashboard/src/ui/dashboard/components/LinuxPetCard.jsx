@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React, { useCallback, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowUpRight } from "lucide-react";
@@ -91,7 +92,7 @@ export function LinuxPetCard({ enterDelay = 0 }) {
           </div>
 
           <div className="mt-3 flex items-center gap-3">
-            <motion.button
+            <Control as={motion.button} material="tinted"
               type="button"
               onClick={handleShow}
               whileHover={reduceMotion ? undefined : { scale: 1.03 }}
@@ -99,7 +100,7 @@ export function LinuxPetCard({ enterDelay = 0 }) {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-oai-gray-900 dark:bg-oai-white dark:text-oai-gray-900 rounded-md hover:opacity-90 transition-opacity"
             >
               {copy("dashboard.linux_pet.show")}
-            </motion.button>
+            </Control>
             <a
               href="/pet-settings"
               className="inline-flex items-center gap-0.5 text-xs font-medium text-oai-gray-500 hover:text-oai-gray-700 dark:text-oai-gray-400 dark:hover:text-oai-gray-200 transition-colors"

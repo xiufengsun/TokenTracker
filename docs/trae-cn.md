@@ -36,3 +36,9 @@ a discovery problem.
 Regression tests exercise discovery, auth reads, repeated sync, and privacy
 gating through links. They use real junctions on Windows and symlinks on POSIX;
 POSIX results do not substitute for testing the reporter's Windows installation.
+
+## Remaining credits
+
+With `TOKENTRACKER_TRAE_CN_USAGE=1`, the local Limits page can also show the remaining credit balance and per-grant expiration dates. It reads the two v2 entitlement endpoints on the existing `api.trae.cn` host. Redirects are disabled. The separate limits request runs while viewing the page and never enters a background token sync, the token queue or cloud quota snapshots. The feature is off by default.
+
+Only grants with a numeric credit limit and usage count towards the balance. Expired grants are excluded. Exhausted grants still count towards total usage. An empty or unrecognized response is reported separately from a rejected sign-in.

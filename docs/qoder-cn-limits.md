@@ -15,3 +15,7 @@ Qoder CN CLI 用户不需要启动桌面 App。TokenTracker 读取 `~/.qoder-cn/
 真实公网探测得到 `/api/v2/quota/usage` 未认证 HTTP 401、`TOKEN_INVALID`，PAT 交换无效值 HTTP 400，`qoder.cn` 网站用量入口未认证 HTTP 401。已有 Qoder 国际版回归测试和 CN CLI 凭据、PAT、额度、缓存、过期认证测试通过。
 
 本机没有 CN CLI 登录态；新版 CN App 0.4.11 的桌面日志已实测（见 [qoder-desktop-limits.md](qoder-desktop-limits.md)），真实登录账号的额度与官方 `/usage` 对账仍待验证。新版桌面 App 使用 Electron `safeStorage` 的 `auth.v1.dat`，当前不直接读取该文件；CLI 路径和桌面日志路径都不依赖它。TokenTracker 不刷新或改写 Qoder 的凭据，过期时沿用已有缓存或提示重新登录 CLI。
+
+## 本机多账号与积分历史
+
+在本地看板「限额」页点击添加账号，选择 Qoder CN 并填写已登录的 CLI 配置目录。打开限额页时，应用按配置目录和账号分别记录额度变化。点击「近期积分变化」可查看用量和余额。无法识别账号时不会写入历史。移除配置会删除该配置的本机历史，保留 CLI 登录。详见[额外账号说明](local-limit-profiles.md)。

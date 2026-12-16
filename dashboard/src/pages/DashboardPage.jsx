@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
-import { useActivityHeatmap } from "../hooks/use-activity-heatmap.js";
+import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
 import { useDashboardCardOrder } from "../hooks/use-dashboard-card-order.js";
 import { useProjectUsageSummary } from "../hooks/use-project-usage-summary";
-import { useTrendData } from "../hooks/use-trend-data.js";
-import { useUsageData } from "../hooks/use-usage-data.js";
-import { useUsageLimits } from "../hooks/use-usage-limits.js";
-import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown.js";
+import { useTrendData } from "../hooks/use-trend-data";
+import { useUsageData } from "../hooks/use-usage-data";
+import { useUsageLimits } from "../hooks/use-usage-limits";
+import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown";
 import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
   isAccessTokenReady,
@@ -21,6 +21,12 @@ import { useTokenFormat } from "../hooks/useTokenFormat.js";
 import { TOKEN_FORMAT_MODES } from "../lib/token-format.js";
 import { getDetailsSortColumns, sortDailyRows } from "../lib/daily";
 import { getRangeForPeriod } from "../lib/date-range";
+import {
+  DEFAULT_OVERVIEW_PERIOD,
+  OVERVIEW_PERIODS,
+  readOverviewPeriod,
+  resolveDashboardOpeningPeriods,
+} from "../lib/overview-period-pref.js";
 import { DETAILS_PAGE_SIZE, paginateRows, trimLeadingZeroMonths } from "../lib/details";
 import {
   toDisplayNumber,
@@ -52,7 +58,7 @@ import {
 } from "../lib/api";
 import { ActivityHeatmap } from "../ui/dashboard/components/ActivityHeatmap.jsx";
 import { DashboardView } from "../ui/dashboard/views/DashboardView.jsx";
-import { useAccountDevices } from "../hooks/use-account-devices.js";
+import { useAccountDevices } from "../hooks/use-account-devices";
 import { DeviceUsageCard } from "../ui/dashboard/components/DeviceUsageCard.jsx";
 import { formatDeviceLabel } from "../lib/device-label.js";
 import { localDeviceUsage } from "../lib/local-usage-transfer";
@@ -68,10 +74,11 @@ import { useShareCardData } from "../ui/share/use-share-card-data";
 import { runSingleFlight } from "../lib/single-flight";
 import {
   LOCAL_DASHBOARD_REFRESH_OPTIONS,
+  localSyncWarnings,
   refreshDashboardAggregates,
 } from "../lib/dashboard-refresh";
 
-const PERIODS = ["day", "week", "month", "total", "custom"];
+const PERIODS = [...OVERVIEW_PERIODS, "custom"];
 let trendReturnEntry = null;
 const DETAILS_DATE_KEYS = new Set(["day", "hour", "month"]);
 const DETAILS_PAGED_PERIODS = new Set(["day", "total", "custom"]);
@@ -163,6 +170,8 @@ export function DashboardPage({
   const [installCopied, setInstallCopied] = useState(false);
   const [sessionExpiredCopied, setSessionExpiredCopied] = useState(false);
   const [manualSyncLoading, setManualSyncLoading] = useState(false);
+  const [syncWarnings, setSyncWarnings] = useState([]);
+  const localScanGeneration = useRef(0);
   const [dashboardContentShown, setDashboardContentShown] = useState(false);
   const mainContentVisibleNotifiedRef = useRef(false);
   const mockEnabled = isMockEnabled();
@@ -364,9 +373,11 @@ export function DashboardPage({
   const location = useLocation();
   const navigationType = useNavigationType();
   const [trendReturn] = useState(() => navigationType === "POP" && trendReturnEntry?.key === location.key ? trendReturnEntry : null);
-  const [selectedPeriod, setSelectedPeriod] = useState(trendReturn?.period ?? "month");
+  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn }));
+  const [selectedPeriod, setSelectedPeriod] = useState(initialPeriods.selectedPeriod);
   const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
   const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
+  const [customTimes, setCustomTimes] = useState(trendReturn?.times ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const period = screenshotMode ? "total" : selectedPeriod;
   const range = useMemo(() => {
@@ -381,6 +392,9 @@ export function DashboardPage({
   }, [mockNow, period, timeZone, tzOffsetMinutes, customFrom, customTo]);
   const from = range.from;
   const to = range.to;
+  const allowTimes = isLocalMode && !accountView && !publicMode && !mockEnabled && !screenshotMode;
+  const timeWindow = allowTimes && period === "custom" && customTimes
+    ? `${from}T${customTimes.start}/${to}T${customTimes.end}` : "";
 
   const [storedDevice, setSelectedDevice] = useState(null);
   const selectedDevice = storedDevice && (storedDevice.startsWith("local:") !== accountView) ? storedDevice : null;
@@ -401,6 +415,7 @@ export function DashboardPage({
   }, []);
   const { devices: accountDevices, accountSources: accountDeviceSources, refresh: refreshAccountDevices,
     loading: devicesLoading, revision: localUsageRevision, localReady: localDevicesReady } = useAccountDevices({
+    timeWindow,
     from,
     to,
     timeZone,
@@ -529,6 +544,7 @@ export function DashboardPage({
     error: usageError,
     refresh: refreshUsage,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -551,6 +567,7 @@ export function DashboardPage({
     loading: dailyBreakdownLoading,
     refresh: refreshDailyBreakdown,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -580,6 +597,7 @@ export function DashboardPage({
     loading: modelBreakdownLoading,
     refresh: refreshModelBreakdown,
   } = useUsageModelBreakdown({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -612,6 +630,7 @@ export function DashboardPage({
     loading: projectUsageLoading,
     refresh: refreshProjectUsage,
   } = useProjectUsageSummary({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     from,
@@ -636,6 +655,7 @@ export function DashboardPage({
     loading: trendLoading,
     refresh: refreshTrend,
   } = useTrendData({
+    timeWindow,
     baseUrl,
     accessToken: usageAccessToken,
     guestAllowed,
@@ -668,6 +688,7 @@ export function DashboardPage({
       cacheKey,
       timeZone: trendTimeZone,
       tzOffsetMinutes: trendTzOffsetMinutes,
+      timeWindow,
       now: mockNow,
       // Carry the account (cross-device cloud) scope into the zoom modal so its
       // granularity drill-down reads the SAME source as the main trend chart —
@@ -680,7 +701,7 @@ export function DashboardPage({
       profile: selectedProfile,
     }),
     [
-      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, mockNow,
+      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, timeWindow, mockNow,
       accountView, accountAccessToken, accountRevision, accountViewResolving,
       selectedDevice, selectedProfile,
     ],
@@ -825,10 +846,10 @@ export function DashboardPage({
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const chart = event.currentTarget.closest("[data-trend-chart]");
     trendReturnEntry = {
-      key: location.key, period: selectedPeriod, from: customFrom, to: customTo,
+      key: location.key, period: selectedPeriod, from: customFrom, to: customTo, times: customTimes,
       y: chart?.getBoundingClientRect().top ?? 0,
     };
-  }, [location.key, selectedPeriod, customFrom, customTo]);
+  }, [location.key, selectedPeriod, customFrom, customTo, customTimes]);
 
   useEffect(() => {
     if (!trendReturn || trendReturnEntry !== trendReturn || trendLoading || !trendRowsForDisplay?.length) return;
@@ -935,11 +956,11 @@ export function DashboardPage({
     return count;
   }, [signedIn, mockEnabled, heatmap?.active_days, heatmap?.weeks, heatmapDaily]);
 
-  const [prevPeriod, setPrevPeriod] = useState("month");
+  const [prevPeriod, setPrevPeriod] = useState(initialPeriods.prevPeriod);
   const handlePeriodChange = useCallback((p) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
     if (p === "custom") {
-      setPrevPeriod((prev) => (prev === "custom" ? "month" : prev));
+      setPrevPeriod((prev) => (prev === "custom" ? (publicMode ? DEFAULT_OVERVIEW_PERIOD : readOverviewPeriod()) : prev));
       setSelectedPeriod((cur) => {
         // If already have custom dates, switch to custom immediately
         if (customFrom && customTo) return "custom";
@@ -953,8 +974,9 @@ export function DashboardPage({
     }
   }, [customFrom, customTo, accountView, publicMode, auth?.userId]);
 
-  const handleCustomRangeApply = useCallback((fromDate, toDate) => {
+  const handleCustomRangeApply = useCallback((fromDate, toDate, times = null) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
+    setCustomTimes(times);
     setCustomFrom(fromDate);
     setCustomTo(toDate);
     setSelectedPeriod("custom");
@@ -964,10 +986,10 @@ export function DashboardPage({
   const handleCustomRangeOpenChange = useCallback((open) => {
     setCustomRangeOpen(open);
     // If popover closed without applying and no custom dates exist, revert
-    if (!open && selectedPeriod === "custom" && !customFrom) {
+    if (!open && selectedPeriod === "custom" && (!customFrom || !customTo)) {
       setSelectedPeriod(prevPeriod);
     }
-  }, [selectedPeriod, customFrom, prevPeriod]);
+  }, [selectedPeriod, customFrom, customTo, prevPeriod]);
 
   // Refreshes can originate from the manual button, a visibility event, and
   // the local queue watcher at nearly the same time.  Keep one in-flight
@@ -1070,8 +1092,12 @@ export function DashboardPage({
       });
     }
     let active = true;
+    const scan = localScanGeneration.current;
     localReloadSyncPromiseRef.current
-      .then(() => {
+      .then((result) => {
+        if (active && scan === 0 && localScanGeneration.current === scan) {
+          setSyncWarnings((previous) => localSyncWarnings(result, previous));
+        }
         if (active) return refreshUsageStatsRef.current();
         return undefined;
       })
@@ -1101,7 +1127,9 @@ export function DashboardPage({
     setManualSyncLoading(true);
     try {
       if (isLocalMode) {
-        await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        const scan = ++localScanGeneration.current;
+        const result = await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        if (scan === localScanGeneration.current) setSyncWarnings((previous) => localSyncWarnings(result, previous));
       }
       await refreshAll();
     } catch (error) {
@@ -1422,7 +1450,15 @@ export function DashboardPage({
   return (
     <>
     <DashboardView
-      cloudNotice={cloudNotice}
+      cloudNotice={isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length ? (
+        <>
+          {cloudNotice}
+          <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+            {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
+            {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+          </div>
+        </>
+      ) : cloudNotice}
       copy={copy}
       accountView={accountView}
       accountScopeSwitchable={accountScopeSwitchable}
@@ -1438,7 +1474,8 @@ export function DashboardPage({
       projectUsageEntries={projectUsageEntries}
       projectUsageLimit={projectUsageLimit}
       setProjectUsageLimit={setProjectUsageLimit}
-      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes }}
+      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes, timeWindow }}
+      canTimeModels={canDrillIntoSessions && !selectedProfile}
       topModels={topModels}
       signedIn={signedIn}
       publicMode={publicMode}
@@ -1465,6 +1502,8 @@ export function DashboardPage({
       periodsForDisplay={periodsForDisplay}
       setSelectedPeriod={handlePeriodChange}
       customFrom={customFrom}
+      allowTimes={allowTimes}
+      customTimes={allowTimes ? customTimes : null}
       customTo={customTo}
       onCustomRangeApply={handleCustomRangeApply}
       customRangeOpen={customRangeOpen}

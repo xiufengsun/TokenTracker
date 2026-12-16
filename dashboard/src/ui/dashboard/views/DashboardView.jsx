@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React, { useCallback } from "react";
 import { motion } from "motion/react";
 import {
@@ -119,6 +120,7 @@ export function DashboardView(props) {
     projectUsageLimit,
     setProjectUsageLimit,
     projectDetailQuery,
+    canTimeModels,
     topModels,
     signedIn,
     publicMode,
@@ -144,6 +146,8 @@ export function DashboardView(props) {
     periodsForDisplay,
     setSelectedPeriod,
     customFrom,
+    allowTimes,
+    customTimes,
     customTo,
     onCustomRangeApply,
     customRangeOpen,
@@ -256,7 +260,7 @@ export function DashboardView(props) {
           <FadeIn delay={delay}>
             <div className="rounded-xl border border-oai-gray-200 dark:border-oai-gray-800 bg-white dark:bg-oai-gray-900 p-3">
               <div className="text-xs text-oai-gray-500 dark:text-oai-gray-300 mb-1.5">{installPrompt}</div>
-              <motion.button
+              <Control as={motion.button}
                 onClick={handleCopyInstall}
                 whileHover={{ scale: 1.01 }}
                 whileTap={{ scale: 0.99 }}
@@ -271,7 +275,7 @@ export function DashboardView(props) {
                 >
                   {installCopied ? "Copied ✓" : "Copy"}
                 </motion.span>
-              </motion.button>
+              </Control>
             </div>
           </FadeIn>
         );
@@ -343,6 +347,8 @@ export function DashboardView(props) {
               announceLoading={announceUsageLoading}
               onOpenShare={screenshotMode ? null : onOpenShare}
               customFrom={customFrom}
+              allowTimes={allowTimes}
+              customTimes={customTimes}
               customTo={customTo}
               onCustomRangeApply={onCustomRangeApply}
               customRangeOpen={customRangeOpen}
@@ -368,6 +374,8 @@ export function DashboardView(props) {
               projectLimit={projectUsageLimit}
               onProjectLimitChange={setProjectUsageLimit}
               projectDetailQuery={projectDetailQuery}
+              fleetData={selectedProfile ? (fleetData || []).filter(row => row.source === selectedProfile) : fleetData}
+              canTimeModels={canTimeModels}
               copy={copy}
               hasDetailsActual={hasDetailsActual}
               dailyEmptyPrefix={dailyEmptyPrefix}

@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext";
 import { getCloudSyncEnabled, getLastCloudSyncTs, isLocalDashboardHost } from "../lib/cloud-sync-prefs";
 import { runCloudUsageSyncIfDue } from "../lib/cloud-sync";
+import { isMockEnabled } from "../lib/mock-mode";
 
 function isSharePath(pathname: string): boolean {
   const p = pathname.replace(/\/+$/, "") || "/";
@@ -21,6 +22,7 @@ function isCloudSyncRoute(pathname: string): boolean {
  */
 export function useCloudUsageSync(): void {
   const location = useLocation();
+  const mockEnabled = isMockEnabled();
   const insforge = useInsforgeAuth();
   const runRef = useRef<symbol | null>(null);
   const [syncEnabled, setSyncEnabled] = useState(getCloudSyncEnabled);
@@ -32,7 +34,7 @@ export function useCloudUsageSync(): void {
   }, []);
 
   useEffect(() => {
-    if (!isLocalDashboardHost()) return;
+    if (mockEnabled || !isLocalDashboardHost()) return;
     if (!isCloudSyncRoute(location.pathname || "/")) return;
     if (!insforge.enabled || !insforge.signedIn || insforge.loading) return;
     if (!syncEnabled) return;
@@ -68,6 +70,7 @@ export function useCloudUsageSync(): void {
     };
   }, [
     location.pathname,
+    mockEnabled,
     syncEnabled,
     insforge.enabled,
     insforge.signedIn,

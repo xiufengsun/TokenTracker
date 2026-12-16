@@ -195,12 +195,14 @@ final class NativeBridge {
             let payload: [String: Any] = [
                 "showStats": false, "menuBarItems": [], "menuBarAvailableItems": [], "menuBarMaxItems": 3,
                 "menuBarIconStyle": "static", "animatedIcon": false, "toastOnReset": false,
-                "confettiOnReset": false, "autoUpdateEnabled": false, "launchAtLogin": false,
+                "confettiOnReset": false, "autoUpdateEnabled": false, "openAfterUpdate": false,
+                "openAfterUpdateSupported": false, "launchAtLogin": false,
                 "launchAtLoginSupported": false, "launchSilently": false,
                 "launchSilentlySupported": false, "dynamicIslandEnabled": false,
                 "dynamicIslandSupported": false, "hideMenuBarIcon": false, "isSyncing": false,
                 "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
                 "updateStatus": NSNull(), "updateBusy": false, "locale": NativeLocalization.currentPreference,
+                "appearance": defaults.string(forKey: "appearance") ?? "glass",
                 "currency": defaults.string(forKey: "currency") ?? "USD",
                 "currencySymbol": defaults.string(forKey: "currencySymbol") ?? "$",
                 "exchangeRate": defaults.object(forKey: "exchangeRate") ?? 1.0,
@@ -334,6 +336,8 @@ final class NativeBridge {
             "toastOnReset": WeeklyLimitResetDetector.toastEnabled(),
             "confettiOnReset": WeeklyLimitResetDetector.confettiEnabled(),
             "autoUpdateEnabled": UpdateChecker.shared.autoUpdateEnabled,
+            "openAfterUpdate": UpdateChecker.shared.openAfterUpdateEnabled,
+            "openAfterUpdateSupported": true,
             "launchAtLogin": launchAtLoginValue,
             "launchAtLoginSupported": launchAtLoginSupported,
             "launchSilently": UserDefaults.standard.bool(forKey: StatusBarController.launchSilentlyKey),
@@ -343,10 +347,12 @@ final class NativeBridge {
             // the dashboard can gate the Labs toggle on its presence.
             "dynamicIslandSupported": true,
             "version": UpdateChecker.shared.currentVersion(),
+            "launchedAfterUpdate": ProcessInfo.processInfo.arguments.contains("--updated"),
             "updateStatus": UpdateChecker.shared.statusText ?? NSNull(),
             "updateBusy": UpdateChecker.shared.isBusy,
             "isSyncing": viewModel?.isSyncing ?? false,
             "locale": NativeLocalization.currentPreference,
+            "appearance": UserDefaults.standard.string(forKey: "appearance") ?? "glass",
             "currency": UserDefaults.standard.string(forKey: "MenuBarCurrency") ?? "USD",
             "currencySymbol": UserDefaults.standard.string(forKey: "MenuBarCurrencySymbol") ?? "$",
             "exchangeRate": UserDefaults.standard.object(forKey: "MenuBarExchangeRate") as? Double ?? 1.0,
@@ -417,6 +423,11 @@ final class NativeBridge {
                 UpdateChecker.shared.autoUpdateEnabled = bool
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
             }
+        case "openAfterUpdate":
+            if let bool = value as? Bool {
+                UpdateChecker.shared.openAfterUpdateEnabled = bool
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
         case "launchAtLogin":
             if let bool = value as? Bool {
                 setLaunchAtLogin(bool)
@@ -454,6 +465,10 @@ final class NativeBridge {
                 }
                 StatusBarController.setMenuBarIconHidden(bool)
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "appearance":
+            if let appearance = value as? String, ["classic", "glass"].contains(appearance) {
+                UserDefaults.standard.set(appearance, forKey: "appearance")
             }
         case "locale":
             LocalizationObserver.shared.storePreference(value)

@@ -109,9 +109,20 @@ internal sealed class TrayMenuRenderer : ToolStripProfessionalRenderer
         if (color != _palette.MenuBackground)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var path = RoundedRectangle(bounds, ItemCornerRadius);
+            bool glass = NativeTheme.Appearance == "glass" && !SystemInformation.HighContrast;
+            using var path = RoundedRectangle(bounds, glass ? bounds.Height / 2 : ItemCornerRadius);
             using var brush = new SolidBrush(color);
             e.Graphics.FillPath(brush, path);
+            if (glass)
+            {
+                // WinForms menus have no WebView. Keep their original palette
+                // and paint the translucent highlight only on the active row.
+                using var light = new LinearGradientBrush(bounds, Color.FromArgb(30, Color.White),
+                    Color.FromArgb(10, Color.Black), LinearGradientMode.Vertical);
+                e.Graphics.FillPath(light, path);
+                using var rim = new Pen(Color.FromArgb(90, _palette.Border));
+                e.Graphics.DrawPath(rim, path);
+            }
         }
         else
         {

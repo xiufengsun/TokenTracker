@@ -44,6 +44,7 @@ enum LimitResetProviderIconCatalog {
         case "workbuddy": return "codebuddy.svg"
         case "workbuddyAi": return "codebuddy.svg"
         case "muse": return "muse.svg"
+        case "doubao": return "doubao.svg"
         default: return nil
         }
     }
@@ -333,6 +334,13 @@ extension UsageLimitsResponse {
             addGeneric("muse", muse.configured, muse.error, [
                 ("primary", "5h", muse.primaryWindow),
                 ("secondary", "Weekly", muse.secondaryWindow),
+            ])
+        }
+        if let doubao {
+            addGeneric("doubao", doubao.configured, doubao.error, [
+                ("primary", "5h", doubao.primaryWindow),
+                ("secondary", "7d", doubao.secondaryWindow),
+                ("tertiary", "Monthly", doubao.tertiaryWindow),
             ])
         }
 

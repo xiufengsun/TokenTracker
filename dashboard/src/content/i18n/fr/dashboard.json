@@ -1,4 +1,6 @@
 {
+  "dashboard.sync.qoder_unreadable": "Certaines sessions Qoder sont illisibles. Vérifiez les droits d’accès aux fichiers puis actualisez la page.",
+  "dashboard.sync.cursor_export_failed": "Impossible d’exporter les données d’utilisation de Cursor. Vérifiez la connexion à Cursor et réessayez.",
   "limits.antigravity.status.setup": "Afficher les quotas depuis le CLI officiel",
   "limits.antigravity.status.disabled": "La vérification automatique des quotas est désactivée. Utilisez /usage dans le CLI Antigravity pour voir vos limites.",
   "limits.antigravity.status.not_installed": "Le CLI Antigravity n'est pas installé.",
@@ -1127,5 +1129,22 @@
   "limits.customCredits.legend": "Les barres foncées indiquent les crédits facturés par la passerelle. Les barres claires répartissent les crédits facturés de chaque modèle selon l'utilisation quotidienne de tokens. Les trous correspondent à une absence de données.",
   "limits.customCredits.reference": "Ligne pointillée : limite quotidienne actuelle de {{amount}} crédits.",
   "limits.customCredits.partialDay": "{{amount}} crédits · certains modèles sans tarif",
-  "limits.customCredits.positive": "Saisissez au moins une limite de crédits. Chaque limite doit être supérieure à zéro."
+  "limits.customCredits.positive": "Saisissez au moins une limite de crédits. Chaque limite doit être supérieure à zéro.",
+  "usage.time.start": "Heure de début",
+  "usage.time.end": "Heure de fin",
+  "usage.time.hint": "Heure locale par tranches de 30 minutes. L’heure de fin est exclue.",
+  "usage.time.invalid": "La fin doit être postérieure au début.",
+  "usage.analysis.tab": "Analyse",
+  "usage.analysis.tool": "Par outil",
+  "usage.analysis.model": "Par modèle",
+  "usage.analysis.cache": "Taux de succès du cache",
+  "usage.analysis.cache_toggle": "Afficher le taux de succès du cache",
+  "usage.analysis.csv": "Afficher le CSV",
+  "usage.analysis.speed": "Vitesse estimée",
+  "usage.analysis.no_sample": "Aucun échantillon",
+  "usage.analysis.speed_hint": "Vitesse calculée en divisant les tokens de sortie des requêtes locales chronométrées par leur durée cumulée.",
+  "usage.analysis.tps": "{{value}} tokens/s",
+  "usage.analysis.empty": "Aucune utilisation pour cette sélection.",
+  "usage.analysis.speed_failed": "Impossible de lire les mesures de durée.",
+  "usage.analysis.cost": "Coût estimé"
 }

@@ -1,0 +1,18 @@
+{
+  "version": "1.5.55",
+  "publishedAt": "2026-12-14T14:15:30Z",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Fix white Liquid Glass buttons, menus, and loading screen in dark mode",
+      "zh": "修复深色模式下液态玻璃按钮、菜单和启动加载页发白的问题",
+      "zh-TW": "修復深色模式下液態玻璃按鈕、選單與啟動載入頁發白的問題"
+    },
+    {
+      "type": "fix",
+      "en": "Stop Liquid Glass dropdown options from wrapping onto multiple lines",
+      "zh": "修复液态玻璃下拉菜单选项意外换行的问题",
+      "zh-TW": "修復液態玻璃下拉選單選項意外換行的問題"
+    }
+  ]
+}

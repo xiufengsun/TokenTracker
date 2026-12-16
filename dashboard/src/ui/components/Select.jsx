@@ -1,6 +1,8 @@
 import React from "react";
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
+import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { Control, GLASS_GROUP_TINT } from "./GlassControls.jsx";
 import { cn } from "../../lib/cn";
 
 // Shared rounded dropdown built on @base-ui/react Select. Replaces native
@@ -15,6 +17,56 @@ const TRIGGER_BASE =
   "hover:border-oai-gray-300 focus:outline-none focus-visible:ring-2 " +
   "focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 " +
   "dark:bg-oai-gray-900 dark:text-white dark:hover:border-oai-gray-700";
+
+function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled, className = "" }) {
+  const popup = kit.useGlassPopup({ matchWidth: true });
+  return (
+    <kit.GlassSelectRoot
+      value={value}
+      onValueChange={(next) => onValueChange?.(next ?? null)}
+      disabled={disabled}
+    >
+      <div className={cn("flex w-64 flex-col gap-2", className)}>
+        <kit.GlassSelectLabel className="text-sm font-medium text-oai-black dark:text-white">{label}</kit.GlassSelectLabel>
+        <kit.GlassSelectTrigger
+          data-glass-host=""
+          data-glass-fill=""
+          className={cn(
+            "tt-glass-surface flex h-12 w-full cursor-pointer items-center justify-between rounded-full border border-black/10 pr-4 pl-5 text-[15px] font-medium outline-none select-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/15",
+            GLASS_GROUP_TINT,
+          )}
+        >
+          <kit.GlassPopupAnchor popup={popup} />
+          <kit.GlassSelectValue />
+          <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0 opacity-60">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </kit.GlassSelectTrigger>
+      </div>
+      <kit.GlassSelectContent
+        data-glass-popup=""
+        data-glass-skip=""
+        sideOffset={12}
+        className="rounded-3xl p-1.5 text-[15px] text-oai-black outline-none dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-oai-black"
+      >
+        <kit.GlassPopupSurface popup={popup} />
+        <kit.GlassSelectList className="max-h-72 overflow-y-auto rounded-[18px] outline-none">
+          {options.map((o, i) => (
+            <kit.GlassSelectItem
+              key={o.value}
+              value={o.value}
+              disabled={o.disabled}
+              style={{ "--glass-i": i }}
+              className="relative flex h-10 cursor-pointer items-center rounded-2xl px-3.5 font-medium outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 data-[highlighted]:bg-black/[0.08] data-[selected]:font-semibold dark:data-[highlighted]:bg-white/[0.12]"
+            >
+              {o.label}
+            </kit.GlassSelectItem>
+          ))}
+        </kit.GlassSelectList>
+      </kit.GlassSelectContent>
+    </kit.GlassSelectRoot>
+  );
+}
 
 /**
  * @param {object} props
@@ -42,7 +94,30 @@ export function Select({
   popupClassName = "",
   align = "start",
   matchTriggerWidth = false,
+  compactWidth,
 }) {
+  const kit = useGlass();
+  // The kit owns both the trigger and animated list. Convert option keys
+  // at the boundary so numeric form values retain their original type.
+  if (kit && ariaLabel && !id && typeof HTMLElement.prototype.showPopover === "function") {
+    const width = compactWidth || (className.includes("sessions-filter-trigger") || className.includes("w-full")
+      ? "!w-full" : "!w-auto min-w-28");
+    const selectProps = {
+      label: <span className="sr-only">{ariaLabel}</span>,
+      className: cn("tt-glass-select min-w-0 max-w-full !gap-0", width),
+      value: value == null ? null : String(value),
+      options: options.map((option) => ({ ...option, value: String(option.value) })),
+      disabled,
+      onValueChange: (next) => {
+        const selected = options.find((option) => String(option.value) === next);
+        if (selected && !disabled && !selected.disabled) onValueChange?.(selected.value);
+      },
+    };
+    if (kit.GlassSelectRoot) {
+      return <TintedGlassSelect kit={kit} {...selectProps} />;
+    }
+    return <kit.GlassSelect {...selectProps} />;
+  }
   const items = options.map((opt) => ({ value: opt.value, label: opt.label }));
 
   return (
@@ -55,6 +130,7 @@ export function Select({
       }}
     >
       <BaseSelect.Trigger
+        render={kit ? <Control /> : undefined}
         id={id}
         aria-label={ariaLabel}
         className={cn(

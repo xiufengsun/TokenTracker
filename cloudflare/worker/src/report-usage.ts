@@ -32,6 +32,13 @@ export const quantities = [
 ] as const;
 
 export const DAY = 86_400_000;
+
+// The sync slot and the pre-split history still use the legacy cluster.
+// Namespace a separated device even when its ID is the cluster's own ID.
+export const reportClusterKey = `CASE WHEN h.source='cursor' THEN ''
+  WHEN h.hour_start >= dm.usage_separate_from THEN 'device:' || h.device_id
+  ELSE COALESCE(dm.machine_cluster_id,h.device_id) END`;
+
 export function shiftDay(day: string, days: number) {
   return new Date(Date.parse(day + "T00:00:00Z") + days * DAY)
     .toISOString()
@@ -148,7 +155,7 @@ export async function accountUsage(
       ${allowedDevices ? "AND id IN (SELECT value FROM json_each(?6))" : ""}),
     selected AS (SELECT id FROM active WHERE id=?4 OR ${allowedDevices ? "?4 IS NULL" : "NOT EXISTS (SELECT 1 FROM active WHERE id=?4)"}),
     base AS NOT MATERIALIZED (
-      SELECT h.*, CASE WHEN h.source='cursor' THEN '' ELSE COALESCE(dm.machine_cluster_id, h.device_id) END AS cluster
+      SELECT h.*, ${reportClusterKey} AS cluster
       FROM tokentracker_hourly h
       LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id
       WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3

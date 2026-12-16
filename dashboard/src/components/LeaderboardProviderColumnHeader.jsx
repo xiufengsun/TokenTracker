@@ -1,4 +1,5 @@
 import React from "react";
+import { ProviderIcon } from "../ui/dashboard/components/ProviderIcon.jsx";
 
 /**
  * Brand SVGs that ship as solid black/dark glyphs (no built-in light variant).
@@ -15,9 +16,9 @@ const INVERT_IN_DARK = new Set([
 /**
  * Single provider column header: brand icon + label from copy registry.
  */
-export function LeaderboardProviderColumnHeader({ iconSrc, label }) {
+export function LeaderboardProviderColumnHeader({ iconSrc, label, source }) {
   return (
-    <span className="inline-flex items-center gap-3">
+    <span className="inline-flex items-center gap-1.5">
       {iconSrc ? (
         <img
           src={iconSrc}
@@ -29,7 +30,8 @@ export function LeaderboardProviderColumnHeader({ iconSrc, label }) {
           }`}
         />
       ) : null}
-      <span className="whitespace-nowrap">{label}</span>
+      {!iconSrc && source && <ProviderIcon provider={source} />}
+      <span className="max-w-36 truncate">{label}</span>
     </span>
   );
 }

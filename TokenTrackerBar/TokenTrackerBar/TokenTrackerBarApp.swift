@@ -238,12 +238,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let silentStart = UserDefaults.standard.bool(forKey: StatusBarController.launchSilentlyKey)
         let launchedWithStartupArgument = ProcessInfo.processInfo.arguments.contains("--startup")
-        if !silentStart && LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
+        let launchedAfterUpdate = ProcessInfo.processInfo.arguments.contains("--updated")
+        if launchedAfterUpdate || (!silentStart && LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
             launchAppleEventPresent: launchEvent != nil,
             launchedAsLoginItem: launchedAsLoginItem,
             loginItemRegistered: loginItemRegistered,
-            launchedWithStartupArgument: launchedWithStartupArgument
-        ) {
+            launchedWithStartupArgument: launchedWithStartupArgument,
+            launchedAfterUpdate: launchedAfterUpdate
+        )) {
             DashboardPresentationCoordinator.shared.showDashboard()
         }
 

@@ -1,0 +1,29 @@
+{
+  "version": "1.5.57",
+  "items": [
+    {
+      "type": "new",
+      "en": "Show Doubao subscription credit windows in the limits panel, and sync unused Codex and ZCode reset credits to Cloud",
+      "zh": "额度面板新增豆包订阅积分窗口，并将未使用的 Codex 与 ZCode 重置次数同步到云端",
+      "zh-TW": "額度面板新增 Doubao 訂閱點數額度視窗，並將未使用的 Codex 與 ZCode 重置次數同步到雲端"
+    },
+    {
+      "type": "new",
+      "en": "See what changed after an update in a changelog modal, review recent updates from Settings, and optionally open the dashboard after updates",
+      "zh": "更新后可通过更新日志弹窗查看变更内容，在设置中回顾近期更新，并可选择更新后自动打开仪表板",
+      "zh-TW": "更新後可透過更新日誌彈窗查看變更內容，在設定中回顧近期更新，並可選擇更新後自動開啟儀表板"
+    },
+    {
+      "type": "new",
+      "en": "Choose the usage range shown when the dashboard opens; the Mac dashboard now opens on the account-wide view unless you saved This device",
+      "zh": "可设置打开仪表盘时显示的用量范围；Mac 仪表盘在未保存「本机」选择时默认显示账号全部设备",
+      "zh-TW": "可設定開啟儀表板時顯示的用量範圍；Mac 儀表板在未儲存「本機」選擇時預設顯示帳號全部裝置"
+    },
+    {
+      "type": "fix",
+      "en": "Use one tinted gray for dark-mode Liquid Glass selects, inputs, secondary buttons, and the sidebar GitHub Star",
+      "zh": "深色模式下液态玻璃下拉框、输入框、次要按钮和侧边栏 GitHub Star 统一为同一种灰色",
+      "zh-TW": "深色模式下液態玻璃下拉選單、輸入框、次要按鈕與側邊欄 GitHub Star 統一為同一種灰色"
+    }
+  ]
+}

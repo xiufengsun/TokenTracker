@@ -45,6 +45,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _startupItem;
     private readonly ToolStripMenuItem _silentItem;
     private readonly bool _silentEffective;
+    private readonly bool _launchedAfterUpdate;
     private readonly ToolStripMenuItem _checkUpdatesItem;
 
     // Right-click-the-pet context menu (separate ToolStrip items — an item can't
@@ -101,9 +102,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private (string Symbol, decimal Rate) _summaryCurrency = Currency.ReadPersisted() ?? ("$", 1m);
     private int _currencyReadRevision;
 
-    public TrayApplicationContext(bool showPetOnLaunch = false, bool silentEffective = false)
+    public TrayApplicationContext(bool showPetOnLaunch = false, bool silentEffective = false, bool launchedAfterUpdate = false)
     {
         _silentEffective = silentEffective;
+        _launchedAfterUpdate = launchedAfterUpdate;
         _poller = new UsagePoller(() => _server.BaseUrl);
         SystemEvents.UserPreferenceChanged += OnSystemUserPreferenceChanged;
         _menuRenderer = new TrayMenuRenderer(_menuPalette);
@@ -792,7 +794,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _dashboard.PushNativeSettings(new
         {
             platform = "windows",
+            appearance = NativeTheme.Appearance,
             autoUpdateEnabled = _updateChecker.AutoUpdateEnabled,
+            openAfterUpdate = _updateChecker.OpenAfterUpdateEnabled,
+            openAfterUpdateSupported = true,
             launchAtLogin = LaunchAtStartup.IsEnabled,
             // Startup can still be toggled from the tray menu; keep the
             // macOS-specific settings row out of the Windows page.
@@ -812,6 +817,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 or UpdateChecker.UpdateState.Installing,
             isSyncing = _isSyncing,
             version = _updateChecker.CurrentVersion,
+            launchedAfterUpdate = _launchedAfterUpdate,
             // These capabilities are macOS-only. Omitting their controls keeps the
             // Windows settings page focused on features that are actually supported.
             dynamicIslandSupported = false,
@@ -823,8 +829,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         switch (key)
         {
+            case "appearance" when value is string appearance:
+                NativeTheme.StoreAppearance(appearance);
+                _menu.Invalidate();
+                _petMenu.Invalidate();
+                break;
             case "autoUpdateEnabled" when value is bool enabled:
                 _updateChecker.AutoUpdateEnabled = enabled;
+                break;
+            case "openAfterUpdate" when value is bool openAfterUpdate:
+                _updateChecker.OpenAfterUpdateEnabled = openAfterUpdate;
                 break;
             case "launchAtLogin" when value is bool launch:
                 if (launch) LaunchAtStartup.Enable();

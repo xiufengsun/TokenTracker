@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import auth from "../../migrations/0003_account_auth.sql?raw";
 import reports from "../../migrations/0030_public_reports.sql?raw";
+import tools from "../../migrations/0061_leaderboard_tools.sql?raw";
 import { leaderboard, snapshotBounds } from "../src/report-public";
 
 const db = env.DB;
@@ -13,7 +14,7 @@ const columns = [
 ];
 
 beforeAll(async () => {
-  for (const sql of [auth, reports]) {
+  for (const sql of [auth, reports, tools]) {
     const statements = sql.replace(/^--.*$/gm, "").split(";").filter(s => s.trim());
     await db.batch(statements.map(s => db.prepare(s)));
   }
@@ -43,6 +44,43 @@ beforeAll(async () => {
 function get(query: string) {
   return leaderboard(new Request("https://example.invalid/functions/tokentracker-leaderboard?period=week&" + query), db, blocked);
 }
+
+it("ranks new tools across the visible snapshot, independently of the page and active filter", async () => {
+  for (const [id, n] of Object.entries({ hidden: 950, blocked: 900, anon: 230, viewer: 90 })) {
+    await db.prepare("UPDATE tokentracker_leaderboard_snapshots SET tool_tokens=? WHERE user_id=?")
+      .bind(JSON.stringify({ antigravity: n, "next-tool": 5 }), id).run();
+  }
+  const tools = [
+    { source: "antigravity", tokens: 320, users: 2 },
+    { source: "next-tool", tokens: 10, users: 2 },
+  ];
+  expect(await (await get("tools=1&limit=1")).json()).toMatchObject({ tools, total_entries: 4 });
+  const page = await (await get("tools=1&agent=antigravity&limit=1&user_id=viewer")).json();
+  expect(page).toMatchObject({
+    tools, total_entries: 2, total_pages: 2,
+    entries: [{ user_id: null, rank: 1, total_tokens: 230, is_anonymous: true }],
+    me: { rank: 2, is_me: true, total_tokens: 90, all_tokens: 690, estimated_cost_usd: null,
+      tool_tokens: { antigravity: 90, "next-tool": 5 } },
+  });
+  expect(await (await get("tools=1&agent=next-tool&offset=1&user_id=anon")).json())
+    .toMatchObject({ tools, entries: [{ rank: 2, total_tokens: 5 }], me: null });
+  expect(await (await get("tools=1&agent=future-tool")).json())
+    .toMatchObject({ tools, entries: [], me: null, total_entries: 0 });
+  expect((await get("tools=1&agent=bad%22slug")).status).toBe(400);
+});
+
+it("keeps legacy agent rows compact even after tools have been populated", async () => {
+  const response = await get("agent=codex&user_id=viewer");
+  const body = await response.json<{entries: Record<string, unknown>[]; me: Record<string, unknown>}>();
+  expect(body).not.toHaveProperty("tools");
+  expect(body.me).toEqual({
+    rank: 3, user_id: "viewer", is_me: true, is_public: true, is_anonymous: false,
+    display_name: "viewer", avatar_url: null, badge_count: 0, pro_active: false,
+    total_tokens: 100, estimated_cost_usd: null,
+  });
+  expect(body.entries[2]).toEqual(body.me);
+  expect(Object.keys(body.entries[0]).sort()).toEqual(Object.keys(body.me).sort());
+});
 
 it("ranks positive agent totals across pages, including the off-page viewer", async () => {
   const first = await get("agent=codex&limit=1&user_id=viewer");

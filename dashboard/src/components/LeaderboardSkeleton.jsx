@@ -4,7 +4,8 @@ import { cn } from "../lib/cn";
 import {
   LB_STICKY_TH_RANK,
   LB_STICKY_TH_USER,
-  LEADERBOARD_TOKEN_COLUMNS,
+  DEFAULT_TOOL_COLUMN_COUNT,
+  TOOL_RANKING_PREVIEW_COUNT,
   lbStickyTdRank,
   lbStickyTdUser,
 } from "../lib/leaderboard-columns.js";
@@ -20,7 +21,37 @@ function Bone({ className }) {
   );
 }
 
-function SkeletonRow({ index }) {
+// Reserve the collapsed tool list and the heading above the member table.
+// Render no buttons or names before the current viewer is known.
+export function LeaderboardToolsSkeleton({ showHeading }) {
+  return (
+    <div aria-hidden="true" data-testid="leaderboard-tools-skeleton">
+      <div className="mb-6">
+        <div className="mb-3 flex h-10 items-center justify-between sm:h-8">
+          <Bone className="h-4 w-20" />
+          <Bone className="h-6 w-24 rounded-lg" />
+        </div>
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-5 xl:gap-3">
+          {Array.from({ length: TOOL_RANKING_PREVIEW_COUNT }, (_, i) => (
+            <div key={i} className="flex h-[49px] items-center justify-between gap-2 rounded-xl bg-black/[0.035] p-3 dark:bg-white/[0.055] md:h-[87px] md:flex-col md:items-start">
+              <Bone className="h-4 w-1/2" />
+              <Bone className="h-4 w-1/3" />
+              <Bone className="hidden h-[3px] w-full md:block" />
+            </div>
+          ))}
+        </div>
+      </div>
+      {showHeading && (
+        <div className="mb-2 flex h-10 items-center justify-between sm:mb-3 sm:h-8">
+          <Bone className="h-4 w-20" />
+          <Bone className="h-5 w-16" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SkeletonRow({ index, columns }) {
   // First 3 rows slightly wider to mimic top-ranked users with longer names/numbers
   const nameW = index < 3 ? "w-24" : index < 8 ? "w-20" : "w-16";
   const totalW = index < 3 ? "w-16" : "w-12";
@@ -58,8 +89,8 @@ function SkeletonRow({ index }) {
         <Bone className="h-4 w-12" />
       </td>
       {/* Provider columns */}
-      {LEADERBOARD_TOKEN_COLUMNS.map((col) => (
-        <td key={col.key} className="px-4 py-4 bg-white dark:bg-oai-gray-950">
+      {Array.from({ length: columns }, (_, col) => (
+        <td key={col} className="px-4 py-4 bg-white dark:bg-oai-gray-950">
           <Bone className={cn("h-4", cellW)} />
         </td>
       ))}
@@ -97,7 +128,7 @@ function MobileSkeletonRow({ index }) {
  * Skeleton loader that mirrors the leaderboard table structure.
  * Renders `rows` shimmer rows with the same sticky columns and cell layout.
  */
-export function LeaderboardSkeleton({ rows = 10 }) {
+export function LeaderboardSkeleton({ rows = 10, columns = DEFAULT_TOOL_COLUMN_COUNT }) {
   return (
     <>
     <LeaderboardTableScroll>
@@ -120,14 +151,14 @@ export function LeaderboardSkeleton({ rows = 10 }) {
             >
               <Bone className="h-3.5 w-12" />
             </th>
-            <th className="px-4 py-4">
+            <th className="min-w-24 px-4 py-4">
               <Bone className="h-3.5 w-10" />
             </th>
-            <th className="px-4 py-4">
+            <th className="min-w-28 px-4 py-4">
               <Bone className="h-3.5 w-14" />
             </th>
-            {LEADERBOARD_TOKEN_COLUMNS.map((col) => (
-              <th key={col.key} className="px-4 py-4">
+            {Array.from({ length: columns }, (_, col) => (
+              <th key={col} className="min-w-28 px-4 py-4">
                 <Bone className="h-3.5 w-12" />
               </th>
             ))}
@@ -135,7 +166,7 @@ export function LeaderboardSkeleton({ rows = 10 }) {
         </thead>
         <tbody className="divide-y divide-oai-gray-100 dark:divide-oai-gray-800/50">
           {Array.from({ length: rows }, (_, i) => (
-            <SkeletonRow key={i} index={i} />
+            <SkeletonRow key={i} index={i} columns={columns} />
           ))}
         </tbody>
       </table>

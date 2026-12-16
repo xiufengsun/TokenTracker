@@ -243,6 +243,11 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // Official GPT-6.3 Astra Standard short-context USD/MTok, verified 2026-12-13:
   // https://developers.openai.com/api/docs/models/gpt-6.3-astra and
   // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
+  // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna,
+  // Standard short-context USD/MTok, verified 2026-12-13:
+  // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  "gpt-6.1-terra-healthcare": { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
+  "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
   "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   // Official GPT-6.2 Standard short-context USD/MTok, verified 2026-11-18:
@@ -345,6 +350,11 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "MiniMax-M2.7-highspeed": { input: 0.6, output: 2.4, cache_read: 0.06, cache_write: 0.375 },
   "minimax-m3": { input: 0.3, output: 1.2, cache_read: 0.06, cache_write: 0 },
   "MiniMax-M4": { input: 0.8, output: 3.1, cache_read: 0.05, cache_write: 0.8 },
+  // MiniMax-M4-Highspeed (official id, ~2-3x output speed, pay-as-you-go only):
+  // $1.60 input / $6.20 output / $0.10 cache read per MTok; cache creation bills
+  // at the input rate (official MiniMax cost formula). Must precede the broad
+  // minimax-m4 matcher. https://platform.minimax.io/docs/guides/pricing
+  "MiniMax-M4-Highspeed": { input: 1.6, output: 6.2, cache_read: 0.1, cache_write: 1.6 },
   "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cache_read: 0.015, cache_write: 0.15 },
   "deepseek-v4-flash": { input: 0.44, output: 1.32, cache_read: 0.014, cache_write: 0.44 },
   "deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044, cache_write: 1.32 },
@@ -574,6 +584,21 @@ function getModelPricing(model: string, source = "") {
     const known = /^(astra-law|astra-healthcare|sol-healthcare|astra|sol)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt62[1] || "");
     return known ? MODEL_PRICING[`gpt-6.2-${known[1]}`] : ZERO_PRICING;
   }
+  // Official GPT-6.1 Terra / GPT-6 Luna Healthcare configurations. Same strict
+  // alias set as GPT-6.2/6.3 Healthcare. Must precede the broad
+  // includes("gpt-6.1-terra") matcher so unknown Healthcare suffixes (-pro,
+  // -preview, -latest, dated snapshots) do not inherit the base Terra rate.
+  const terraLunaHealthcare = lower
+    .trim()
+    .match(/(?:^|[^a-z0-9])(gpt-6[.-]1-terra-healthcare|gpt-6-luna-healthcare)(.*)$/);
+  if (terraLunaHealthcare) {
+    // Flattened Cline gateway ids (cline-free-..., cline-pass-...) bill nothing.
+    if (/(?:^|[^a-z0-9])cline-(?:free|pass)-/.test(lower.trim())) return ZERO_PRICING;
+    const suffix = terraLunaHealthcare[2];
+    const known = suffix === "" || /^-?(?:low|medium|high|xhigh|max)(?:-fast)?$|^-fast$/.test(suffix);
+    if (!known) return ZERO_PRICING;
+    return MODEL_PRICING[terraLunaHealthcare[1].includes("luna") ? "gpt-6-luna-healthcare" : "gpt-6.1-terra-healthcare"];
+  }
   // Fable 5.2 before the broad fable matcher, or claude-fable-5-2 bills at the
   // Fable 5 $10/$50 rate. Fast before 5.2 (the "fable-5.2" needle is a prefix
   // of "fable-5.2-fast"), and -latest never matches: it is a floating alias
@@ -655,6 +680,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("gemini-3")) return MODEL_PRICING["gemini-3-flash-preview"];
   if (lower.includes("gemini-2.5")) return MODEL_PRICING["gemini-2.5-pro"];
   if (lower.includes("minimax-m3.1-flash") || lower.includes("minimax-m3-1-flash")) return MODEL_PRICING["MiniMax-M3.1-Flash"];
+  if (lower.includes("minimax-m4-highspeed")) return MODEL_PRICING["MiniMax-M4-Highspeed"];
   if (lower.includes("minimax-m4")) return MODEL_PRICING["MiniMax-M4"];
   if (lower.includes("minimax-m3")) return MODEL_PRICING["minimax-m3"];
   if (lower.includes("minimax-m2.7-highspeed")) return MODEL_PRICING["MiniMax-M2.7-highspeed"];

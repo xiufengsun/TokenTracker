@@ -67,6 +67,7 @@ describe("leaderboard default state preload", () => {
     });
 
     expect(getLeaderboard).toHaveBeenCalledWith({
+      includeTools: true,
       baseUrl: "https://edge.example",
       userId: "user-1",
       period: "total",
@@ -99,6 +100,7 @@ describe("leaderboard default state preload", () => {
     });
 
     for (const variant of [
+      { agent: "antigravity" },
       { period: "week" },
       { pageSize: 50 },
       { offset: 20 },
@@ -150,6 +152,7 @@ describe("leaderboard default state preload", () => {
     ).resolves.toMatchObject({ status: "fulfilled" });
 
     expect(getLeaderboard).toHaveBeenCalledWith({
+      includeTools: true,
       baseUrl: "",
       userId: null,
       period: "total",
@@ -184,6 +187,7 @@ describe("leaderboard default state preload", () => {
     });
 
     expect(getLeaderboard).toHaveBeenCalledWith({
+      includeTools: true,
       baseUrl: "https://edge.example",
       userId: null,
       period: "total",

@@ -2130,3 +2130,114 @@ test("the plain background refresh still leaves Cursor alone, so it has nothing 
     assert.doesNotMatch(written.join(""), /Cursor sync/);
   });
 });
+
+test("Cursor billing items not offered to an individual account do not warn before the hand-over (#1279)", async () => {
+  const unavailable = () => {
+    const err = new Error("Cursor billing items are not available for this account (missing_team_id)");
+    err.code = "CURSOR_BILLING_UNAVAILABLE";
+    return Promise.reject(err);
+  };
+  const csvText = `Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+"2026-06-30T10:15:00.000Z","Included","grok-bot-automation","No","120","100","30","40","190","0.01"`;
+  const run = async (prepare, billingImpl) => {
+    const out = [];
+    await withTempSyncEnv(async (home) => {
+      if (prepare) await prepare(home);
+      const context = {
+        scanSources: ["cursor"],
+        cursorSyncDeps: {
+          isInstalled: () => true,
+          extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+          fetchUsageCsv: async () => csvText,
+          fetchGrokBotUsage: async () => [],
+          fetchGrokBotBillingItems: billingImpl,
+        },
+      };
+      const written = [];
+      const realWrite = process.stderr.write;
+      process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+      const perRun = [];
+      try {
+        for (const flags of [[], ["--auto"]]) {
+          written.length = 0;
+          await cmdSync(flags, context);
+          perRun.push(written.join(""));
+        }
+      } finally {
+        process.stderr.write = realWrite;
+      }
+      out.push({ runs: perRun, stderr: perRun.join(""), queue: await readQueue(home), cursors: await readCursors(home) });
+    });
+    return out[0];
+  };
+
+  const quiet = await run(null, unavailable);
+  for (const run of quiet.runs) assert.doesNotMatch(run, /Cursor Grok Bot sync/);
+  assert.equal(quiet.runs.length, 2);
+  assert.match(quiet.queue, /"model":"grok-bot-automation"/, "the export still reports Grok Bot");
+  assert.equal(quiet.cursors.cursorApi.grokBotBillingFrom, undefined, "no hand-over happened");
+  assert.equal(quiet.cursors.cursorApi.grokBotBillingSyncedThrough, undefined);
+
+  // Once billing items own Grok Bot, the same answer is a failure worth saying.
+  const owned = await run(async (home) => {
+    await cmdSync([], {
+      scanSources: ["cursor"],
+      cursorSyncDeps: {
+        isInstalled: () => true,
+        extractAuth: () => ({ cookie: "WorkosCursorSessionToken=test", userId: "user_test", accessToken: "token" }),
+        fetchUsageCsv: async () => "",
+        fetchGrokBotUsage: async () => [],
+        fetchGrokBotBillingItems: async () => [{
+          date: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(), model: "grok-bot-automation",
+          inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5, tokenUsage: { totalCents: 0 },
+        }],
+      },
+    });
+    const cursors = await readCursors(home);
+    assert.ok(cursors.cursorApi.grokBotBillingFrom, "fixture handed Grok Bot over");
+  }, unavailable);
+  // Both the manual sync and the desktop apps' --auto refresh say it.
+  for (const run of owned.runs) assert.match(run, /Cursor Grok Bot sync: Cursor billing items are not available/);
+
+  // Other billing failures are still reported.
+  const broken = await run(null, () => Promise.reject(new Error("Invalid Cursor billing items response")));
+  for (const run of broken.runs) assert.match(run, /Cursor Grok Bot sync: Invalid Cursor billing items response/);
+});
+
+test("slow Cursor exports resume on complete buckets without an account or timestamp leak (#1128)", async (t) => {
+  await withTempSyncEnv(async home => {
+    let now = Date.parse("2026-12-14T08:17:00Z");
+    t.mock.method(Date, "now", () => now);
+    let userId = "private-account-one";
+    const history = "2026-10-01T10:00:00Z,Included,composer,No,10,10,0,0,10,0.01";
+    const recent = "2026-12-14T08:05:00Z,Included,composer,No,30,30,0,0,30,0.02";
+    const calls = [];
+    const context = { scanSources: ["cursor"], cursorSyncDeps: {
+      isInstalled: () => true,
+      extractAuth: () => ({ cookie: "test", userId }),
+      fetchUsageCsv: async ({ sinceMs, untilMs }) => {
+        calls.push([sinceMs, untilMs]);
+        if (!sinceMs) now += 92000;
+        return ["Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost",
+          ...(!sinceMs ? [history] : []), recent].join("\n");
+      },
+      fetchGrokBotBillingItems: async () => [],
+    } };
+    const auto = ["--auto", "--background", "--all-local-sources"];
+    await cmdSync(auto, context);
+    const initial = await readQueue(home);
+    assert.ok(!JSON.stringify(await readCursors(home)).includes(userId));
+    const through = now;
+    await cmdSync(auto, context);
+    assert.deepEqual(calls, [[undefined, undefined], [Date.parse("2026-12-14T06:00Z"), through]]);
+    assert.equal(await readQueue(home), initial);
+    now += 86400000;
+    await cmdSync(auto, context);
+    assert.deepEqual(calls.at(-1), [undefined, undefined], "a full reconciliation runs the next day");
+    await cmdSync([], context);
+    assert.deepEqual(calls.at(-1), [undefined, undefined], "manual sync still reconciles all history");
+    userId = "private-account-two";
+    await cmdSync(auto, context);
+    assert.deepEqual(calls.at(-1), [undefined, undefined], "a different login never reuses a window");
+  });
+});

@@ -1,3 +1,4 @@
+import { Control } from "./GlassControls.jsx";
 import React from "react";
 import { useGithubStar } from "../../hooks/useGithubStar.js";
 import { copy } from "../../lib/copy";
@@ -21,7 +22,7 @@ export function HeaderGithubStar({ repo = "xiufengsun/TokenTracker" }) {
       : copy("shared.github.star_aria");
 
   return (
-    <a
+    <Control as="a"
       href={`https://github.com/${repo}`}
       target="_blank"
       rel="noopener noreferrer"
@@ -47,6 +48,6 @@ export function HeaderGithubStar({ repo = "xiufengsun/TokenTracker" }) {
           {stars}
         </span>
       )}
-    </a>
+    </Control>
   );
 }

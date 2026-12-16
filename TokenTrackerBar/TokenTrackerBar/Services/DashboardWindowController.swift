@@ -19,6 +19,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
 
     static let shared = DashboardWindowController()
 
+    /// The dashboard theme last reported by the page. The page is the only
+    /// owner of `tokentracker-theme`, but a new window must match a pinned
+    /// theme before the page has loaded and can report it.
+    private static let chromeThemeKey = "DashboardChromeTheme"
+
     private var window: NSWindow?
     /// True when `theme === "system"`: leave the window `appearance` nil to follow the system; otherwise pin light/dark.
     private var chromeFollowsSystem = false
@@ -104,6 +109,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         (function(){
           window.__TOKENTRACKER_CLOUD_EXPORT__ = true;
           window.__TOKENTRACKER_LOCAL_EXPORT__ = true;
+          window.__TOKENTRACKER_NATIVE_APPEARANCE__ = true;
           document.documentElement.classList.add('native-app');
           var s=document.createElement('style');
           s.textContent='html,html.dark{background:transparent!important}body{background:transparent!important}';
@@ -190,6 +196,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         window.backgroundColor = .clear
         // Dashboard is a primary work window: it can enter full screen, but must not attach to another app's full-screen Space.
         window.collectionBehavior = [.managed, .fullScreenPrimary]
+        // The loading overlay paints before the page can report its theme.
+        switch UserDefaults.standard.string(forKey: Self.chromeThemeKey) {
+        case "light": window.appearance = NSAppearance(named: .aqua)
+        case "dark": window.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
         self.window = window
 
         // Wire bridge so SettingsPage can read/write menu-bar prefs
@@ -242,6 +254,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// Match dashboard light/dark so native glass / `NSVisualEffectView` + window chrome follow the web theme.
     /// - `theme`: `"system"` | `"light"` | `"dark"` (matches `tokentracker-theme` in `localStorage`).
     func applyChromeAppearance(theme: String, resolvedIsDark: Bool) {
+        UserDefaults.standard.set(theme, forKey: Self.chromeThemeKey)
         switch theme {
         case "system":
             chromeFollowsSystem = true
@@ -341,8 +354,6 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
 
     private func makeLoadingOverlay() -> NSView {
         let overlay = PassthroughOverlayView()
-        overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 
         // Base size is about 60x64pt; scaling by 1.2x gives about 72x76.8.
         let hosting = NSHostingController(
@@ -419,11 +430,17 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
                 }
             )
         )
-        let overlay = hosting.view
-        overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let overlay = WindowBackgroundView()
         overlay.translatesAutoresizingMaskIntoConstraints = false
+        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(hosting.view)
         container.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            hosting.view.topAnchor.constraint(equalTo: overlay.topAnchor),
+            hosting.view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
+            hosting.view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            hosting.view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+        ])
         NSLayoutConstraint.activate([
             overlay.topAnchor.constraint(equalTo: container.topAnchor),
             overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -819,13 +836,39 @@ private final class TitlebarDragView: NSView {
     }
 }
 
+/// An opaque window-background sheet that follows light and dark. A `cgColor`
+/// read once keeps the appearance current at creation, so a window that
+/// switches to its pinned theme afterwards would keep a white sheet.
+private class WindowBackgroundView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 /// Visual-only overlay for the initial dashboard load.
 ///
 /// WKWebView navigation can swap from the dashboard to an auth callback page
 /// while this overlay is fading or waiting to be removed. Keeping it out of
 /// hit-testing prevents a transparent stale overlay from swallowing button
 /// clicks in the WebView.
-private final class PassthroughOverlayView: NSView {
+private final class PassthroughOverlayView: WindowBackgroundView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }

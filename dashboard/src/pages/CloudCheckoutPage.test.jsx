@@ -772,7 +772,13 @@ describe("Cloud pricing and checkout", () => {
     expect(trial).toHaveClass("bg-oai-black");
     expect(screen.queryByText("No card required. No automatic charge.")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Subscribe to Cloud" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: signedIn ? "Open dashboard" : "Use the free app" })).toHaveAttribute("href", signedIn ? "/dashboard" : "/landing#download");
+    if (signedIn) {
+      const current = screen.getByText(copy("cloud.notice.free.title"));
+      expect(current.closest("a, button, [role=button]")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Open dashboard" })).toBeNull();
+    } else {
+      expect(screen.getByRole("button", { name: "Use the free app" })).toBeEnabled();
+    }
     await click(trial);
     if (signedIn) {
       expect(screen.getByTestId("location")).toHaveTextContent("intent=trial");
@@ -786,6 +792,20 @@ describe("Cloud pricing and checkout", () => {
       expect(selection.searchParams.get("flow")).toMatch(/^[a-f\d-]{36}$/i);
     }
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("opens ordinary login on the free plan without creating a checkout or sending visitors to downloads", async () => {
+    mocks.signedIn = false;
+    show("/cloud", CloudPage);
+    await click(screen.getByRole("button", { name: "Use the free app" }));
+    expect(mocks.openLoginModal).toHaveBeenCalledWith({ nextPath: "/cloud" });
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/cloud$/);
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("keeps dashboard access for a Cloud member without marking Free as current", () => {
+    mocks.accountMembership = { status: "active" };
+    show("/cloud", CloudPage);
+    expect(screen.queryByText(copy("cloud.notice.free.title"))).toBeNull();
+    expect(screen.getByRole("link", { name: "Open dashboard" })).toHaveAttribute("href", "/dashboard");
   });
   it.each(["active", "past_due"])("offers management instead of a new purchase while an expired account has an open %s renewal contract", (status) => {
     mocks.accountMembership = { status: "expired", trial_available: false };

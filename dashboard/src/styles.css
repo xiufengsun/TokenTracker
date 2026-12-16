@@ -629,6 +629,50 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
   }
 }
 
+/* Visible thin scrollbar preserved inside native desktop webviews (e.g. What's New dialog) */
+.tt-visible-scrollbar {
+  scrollbar-gutter: stable;
+}
+
+@supports (-moz-appearance: none) {
+  .tt-visible-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: var(--oai-gray-300) transparent;
+  }
+
+  :root.dark .tt-visible-scrollbar {
+    scrollbar-color: var(--oai-gray-400) transparent;
+  }
+}
+
+.tt-visible-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.tt-visible-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tt-visible-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--oai-gray-300);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+}
+
+.tt-visible-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--oai-gray-400);
+}
+
+:root.dark .tt-visible-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--oai-gray-400);
+}
+
+:root.dark .tt-visible-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--oai-gray-500);
+}
+
 /* Heatmap: thin scrollbar that doesn't push content */
 .heatmap-scroll-thin {
   scrollbar-width: thin;
@@ -1287,7 +1331,7 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
   outline-offset: 3px;
 }
 
-.tt-cloud-theme button,
+.tt-cloud-theme button:where(:not([role="radio"])),
 .tt-cloud-theme a.inline-flex {
   min-height: 44px;
 }
@@ -1381,8 +1425,8 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
   --tt-period-selected: #404040;
 }
 
-.tt-pro-period-control > div,
-.dark .tt-pro-period-control > div {
+.tt-pro-period-control > div:not(.tt-glass-segments),
+.dark .tt-pro-period-control > div:not(.tt-glass-segments) {
   position: relative;
   isolation: isolate;
   gap: 0;
@@ -1391,7 +1435,7 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
   background: transparent;
 }
 
-.tt-pro-period-control > div::before {
+.tt-pro-period-control > div:not(.tt-glass-segments)::before {
   position: absolute;
   z-index: -1;
   inset: 6px 0;
@@ -1400,8 +1444,8 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
   content: "";
 }
 
-.tt-pro-period-control button,
-.dark .tt-pro-period-control button {
+.tt-pro-period-control button[aria-pressed],
+.dark .tt-pro-period-control button[aria-pressed] {
   position: relative;
   isolation: isolate;
   min-width: 44px;

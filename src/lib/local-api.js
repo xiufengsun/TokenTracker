@@ -31,6 +31,15 @@ const { writeJsonAtomicSync } = require("./atomic-json");
 const { negotiateEncoding } = require("./accept-encoding");
 const { createLocalUsageTransfer, MAX_BYTES: LOCAL_USAGE_MAX_BYTES } = require("./local-usage-transfer");
 const { fetchProviderServiceStatus } = require("./provider-status");
+const {
+  RELEASES_PAGE_URL,
+  normalizeVersion: normalizeWhatsNewVersion,
+  compareVersions: compareWhatsNewVersions,
+  isNewerVersion: isNewerWhatsNewVersion,
+  markSeenVersion: markWhatsNewSeenVersion,
+  filterReleasesInRange,
+  createWhatsNewService,
+} = require("./whats-new");
 const { createGithubStarService } = require("./github-star");
 
 // How long a local-sync request waits for its sync child before answering.
@@ -749,6 +758,29 @@ function formatPartsDayKey(parts) {
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
+// Compare local wall-clock labels. This keeps both occurrences of a repeated
+// DST hour and handles fractional offsets without inventing sub-bucket usage.
+function localTimeFilter(url) {
+  const raw = url.searchParams.get("time_window");
+  if (!raw) return null;
+  const [start, end, ...rest] = raw.split("/");
+  const valid = (value, allowMidnight) => {
+    if (!/^\d{4}-\d{2}-\d{2}T(?:(?:[01]\d|2[0-3]):(?:00|30)|24:00)$/.test(value)) return false;
+    if (!allowMidnight && value.endsWith("T24:00")) return false;
+    const date = value.slice(0, 10);
+    const ms = Date.parse(date + "T00:00:00Z");
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date;
+  };
+  if (rest.length || !valid(start, false) || !valid(end, true) || start >= end) return false;
+  const zone = getTimeZoneContext(url);
+  return row => {
+    const parts = getZonedParts(row.hour_start, zone);
+    if (!parts) return false;
+    const time = formatPartsDayKey(parts) + "T" + String(parts.hour).padStart(2, "0") + ":" + String(parts.minute).padStart(2, "0");
+    return time >= start && time < end;
+  };
+}
+
 async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
   const byHour = new Map();
   let processed = 0;
@@ -802,12 +834,13 @@ function withUsageScope(payload, scope, excludedSources) {
   return { ...payload, scope, excluded_sources: excludedSources };
 }
 
-async function buildUsageSummaryPayload(rows, url) {
+async function buildUsageSummaryPayload(rows, url, rollingRows = rows) {
   const from = url.searchParams.get("from") || "";
   const to = url.searchParams.get("to") || "";
   const timeZoneContext = getTimeZoneContext(url);
-  const allDaily = await aggregateByDay(rows, timeZoneContext);
-  const daily = allDaily.filter((d) => d.day >= from && d.day <= to);
+  const allDaily = await aggregateByDay(rollingRows, timeZoneContext);
+  const selected = rollingRows === rows ? allDaily : await aggregateByDay(rows, timeZoneContext);
+  const daily = selected.filter((d) => d.day >= from && d.day <= to);
   const totals = daily.reduce(
     (acc, r) => {
       acc.total_tokens += r.total_tokens;
@@ -1076,6 +1109,18 @@ const USAGE_PAYLOAD_BUILDERS = {
 // Sync helper
 // ---------------------------------------------------------------------------
 
+// Only send stable, allowlisted codes to native UI. Match before trimming
+// stderr: a later provider warning can push the first one out of the tail.
+function localSyncWarnings(stderr) {
+  const text = String(stderr || "");
+  const notices = [];
+  if (/^Qoder(?: CN)? \(new\) sync: \d+ session paths? could not be read\b/m.test(text)) {
+    notices.push("qoder_unreadable");
+  }
+  if (/^Cursor sync: /m.test(text)) notices.push("cursor_export_failed");
+  return notices;
+}
+
 function trimOutput(value, max = 4000) {
   const t = String(value || "");
   return t.length <= max ? t : t.slice(t.length - max);
@@ -1315,6 +1360,11 @@ function runSyncCommand(extraEnv = {}, opts = {}) {
       if (opts.signal?.aborted) { finish(reject, Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 })); return; }
       const r = { code: code ?? 1, stdout: trimOutput(stdout), stderr: trimOutput(stderr) };
       if (code === 0) {
+        // Lock contention exits zero without inspecting any provider.
+        // A skipped scan is not evidence that an earlier error has cleared.
+        if (/^Sync skipped: (?:lock_busy|lock_debris)\b/m.test(stderr)) r.sync_skipped = true;
+        const warnings = localSyncWarnings(stderr);
+        if (warnings.length) r.sync_warnings = warnings;
         finish(resolve, r);
         return;
       }
@@ -1543,13 +1593,13 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, githubStarService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
     identity: () => ({ id: getOrCreateMachineId(qp), name: getSystemDeviceName(), platform: process.platform }) });
-  async function scopedQueueRows(queuePath, url) {
+  async function scopedQueueRows(queuePath, url, inWindow) {
     const scope = getRequestedUsageScope(url);
     const ownRows = await readQueueData(queuePath);
     const selected = url.searchParams.get("device_id") || "";
@@ -1559,8 +1609,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const scoped = filterRowsByUsageScope(allRows, scope);
     // ?profile=claude@work (or ?profile=claude for the native ~/.claude)
     // narrows every usage endpoint to that one source.
-    const rows = filterRowsByProfile(scoped, url.searchParams.get("profile"));
-    return { scope, allRows, rows, excludedSources: listExcludedSources(allRows, scope) };
+    const rollingRows = filterRowsByProfile(scoped, url.searchParams.get("profile"));
+    let rows = rollingRows;
+    if (inWindow) {
+      rows = [];
+      for (let i = 0; i < rollingRows.length; i++) {
+        if (i && i % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
+        if (inWindow(rollingRows[i])) rows.push(rollingRows[i]);
+      }
+    }
+    return { scope, allRows, rows, rollingRows, excludedSources: listExcludedSources(allRows, scope) };
   }
   const normalizedServerVersion = typeof serverVersion === "string" ? serverVersion.trim() : "";
 
@@ -1571,7 +1629,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   let relayCookies = new Map();
   const localAuthToken = crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
+  const { createLimitProfiles, ProfileError } = require("./limit-profiles");
+  const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
   const cursorLogin = require("./cursor-login").createCursorLogin({ trackerDir: trackerDataDir });
+  const whatsNew = whatsNewService || createWhatsNewService({
+    cachePath: path.join(trackerDataDir, "releases-cache.json"),
+  });
   const cookiePath = path.join(trackerDataDir, "relay-cookies.json");
   const localSyncDeviceTokenStore = createCloudDeviceTokenStore(path.join(trackerDataDir, "cloud-device-token.json"));
   const localSyncDeviceTokenCache = new Map();
@@ -1628,7 +1691,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   const accountViewFailures = new Map();
   const accountViewInFlight = new Map();
   let accountUploadState = readAccountUploadState();
+  // First-run init, device login and sync may also publish settings while
+  // this listener is already accepting dashboard changes.
+  const { withJsonFileLock } = require("./fs");
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const withConfigLock = (task) => withJsonFileLock(runtimeConfigPath, task);
   const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
   const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
 
@@ -1658,7 +1725,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return crypto.createHash("sha256").update(`${runtime.baseUrl}\0${runtime.anonKey || ""}`).digest("hex");
   }
 
-  function getRuntime() {
+  function readRuntimeSnapshot() {
     let config = {};
     let invalid = false;
     try { config = JSON.parse(fs.readFileSync(runtimeConfigPath, "utf8")); }
@@ -1666,6 +1733,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     if (!config || typeof config !== "object" || Array.isArray(config)) { config = {}; invalid = true; }
     const runtime = resolveRuntimeConfig({ config: config || {}, env: process.env });
     if (invalid) runtime.configurationError = "invalid_local_config";
+    return { config, runtime };
+  }
+
+  function pendingInstanceRepair() {
+    // Do not expose credentials before the old instance state is cleared.
+    const { runtime } = readRuntimeSnapshot();
+    return { ...runtime, deviceToken: null, anonKey: null, configurationError: "instance_cleanup_failed" };
+  }
+
+  function getRuntime() {
+    let { config, runtime } = readRuntimeSnapshot();
     if (runtime.configurationError || (!fs.existsSync(runtimeConfigPath) && !fs.existsSync(qp))) return runtime;
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
@@ -2425,6 +2503,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
   async function handleLocalApi(req, res, url) {
     const p = url.pathname;
+    const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
+    if (inWindow === false || (inWindow && url.searchParams.get("account") === "1")) {
+      json(res, { code: "invalid_time_window" }, 400);
+      return true;
+    }
     if (p === "/api/deepseek-status") return relayProviderStatus("deepseek", "DeepSeek")(req, res);
     if (p === "/api/opencode-status") return relayProviderStatus("opencode", "OpenCode")(req, res);
     if (p === "/api/github-star") {
@@ -2457,7 +2540,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           const from = url.searchParams.get("from") || "";
           const to = url.searchParams.get("to") || "";
           const context = getTimeZoneContext(url);
-          const inRange = (row) => { const day = rowDayKey(row, context); return day && (!from || day >= from) && (!to || day <= to); };
+          const inRange = (row) => {
+            if (inWindow && !inWindow(row)) return false;
+            const day = rowDayKey(row, context);
+            return day && (!from || day >= from) && (!to || day <= to);
+          };
           json(res, await localUsage.devices(await readQueueData(qp), inRange));
         } else if (req.method === "POST") {
           const body = JSON.parse((await readBodyLimited(req, LOCAL_USAGE_MAX_BYTES + 4096)).toString("utf8"));
@@ -2493,7 +2580,18 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
     }
-    const selectedRuntime = getRuntime();
+    let selectedRuntime;
+    try {
+      selectedRuntime = getRuntime();
+    } catch (error) {
+      // Keep repair controls available if a previous save persisted the new
+      // target, but clearing old session state or saving its marker failed.
+      // Other handlers must not proceed with a partially switched backend.
+      if (!["/api/local-auth", "/api/runtime-config.js", "/functions/tokentracker-instance-config"].includes(p)) {
+        throw error;
+      }
+      selectedRuntime = pendingInstanceRepair();
+    }
     const callerInstance = req.headers?.["x-tokentracker-instance"];
     if (callerInstance && normalizeInstanceBaseUrl(callerInstance) !== selectedRuntime.baseUrl) {
       json(res, { code: "instance_changed", error: "The configured backend instance changed. Reload and sign in again." }, 409);
@@ -3345,14 +3443,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-summary ---
     if (p === "/functions/tokentracker-usage-summary") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
-      json(res, withUsageScope(await buildUsageSummaryPayload(rows, url), scope, excludedSources));
+      const { rows, rollingRows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
+      json(res, withUsageScope(await buildUsageSummaryPayload(rows, url, rollingRows), scope, excludedSources));
       return true;
     }
 
     // --- usage-daily ---
     if (p === "/functions/tokentracker-usage-daily") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageDailyPayload(rows, url), scope, excludedSources));
       return true;
     }
@@ -3401,6 +3499,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // Refresh means "re-walk the session files", not "re-parse everything":
         // recheck skips the TTL but keeps per-file stat reuse.
         const sessions = await buildSessionAnalytics({ recheck: refresh });
+        if (url.searchParams.get("by_model_speed") === "1") {
+          const zone = getTimeZoneContext(url);
+          const { modelTimings } = require("./session-performance");
+          const models = modelTimings(sessions, bucket => {
+            if (inWindow) return inWindow(bucket);
+            const day = rowDayKey(bucket, zone);
+            return day && (!from || day >= from) && (!to || day <= to);
+          });
+          json(res, { models });
+          return true;
+        }
         const wantsCsv = url.searchParams.get("format") === "csv";
         const includeSessions = wantsCsv || ["1", "true"].includes(url.searchParams.get("include_sessions"));
         const result = summarizeSessions(sessions, { from, to, includeSessions, ...getTimeZoneContext(url) });
@@ -3494,7 +3603,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-model-breakdown ---
     if (p === "/functions/tokentracker-usage-model-breakdown") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageModelBreakdownPayload(rows, url), scope, excludedSources));
       return true;
     }
@@ -3590,6 +3699,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         let processed = 0;
         for (const row of rows) {
           if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
+          if (inWindow && !inWindow(row)) continue;
           if (hasRange && !dayInRange(rowDayKey(row, timeZoneContext))) continue;
           const key = keyOf(row);
           if (!byKey.has(key)) {
@@ -3710,7 +3820,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       for (const row of projectRows) {
         if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
         const day = rowDayKey(row, timeZoneContext);
-        if (!dayInRange(day)) continue;
+        if (!dayInRange(day) || (inWindow && !inWindow(row))) continue;
         rangeTotalTokens += Number(row.total_tokens || 0);
         if (row.project_key !== projectKey) continue;
         if (!projectRef && row.project_ref) projectRef = row.project_ref;
@@ -3821,6 +3931,36 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, result);
       } catch {
         json(res, { error: "Could not update the Cursor connection" }, 500);
+      }
+      return true;
+    }
+
+    if (p === "/functions/tokentracker-limit-profiles") {
+      if (!isAuthorizedLocalMutation(req) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, { code: "unauthorized" }, 401);
+        return true;
+      }
+      try {
+        const profiles = () => ({
+          profiles: limitProfiles.list(),
+          traeCnEnabled: require("./trae-cn-config").isTraeCnUsageEnabled(process.env),
+        });
+        if (req.method === "GET") json(res, profiles());
+        else if (req.method === "POST") {
+          const input = await readJsonBody(req).catch(() => null);
+          if (input?.action === "refresh") {
+            const result = input.id === "trae-cn"
+              ? await require("./trae-cn-limits").fetchTraeCnLimits()
+              : await limitProfiles.refresh(input.id, input.force === true);
+            json(res, result);
+          } else if (["add", "remove", "rename"].includes(input?.action)) {
+            limitProfiles.change(input.action, input);
+            json(res, profiles());
+          } else json(res, { code: "invalid_action" }, 400);
+        } else json(res, { code: "method_not_allowed" }, 405);
+      } catch (error) {
+        if (error instanceof ProfileError) json(res, { code: error.message }, 400);
+        else json(res, { code: "profiles_unavailable" }, 500);
       }
       return true;
     }
@@ -4047,29 +4187,35 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { ok: false, error: parsed.error }, 400);
           return true;
         }
-        const current = readConfig();
-        const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
-          ? current.proxy
-          : {};
-        current.proxy = {
-          ...prevProxy,
-          mode: parsed.value.mode,
-          protocol: parsed.value.protocol,
-          host: parsed.value.host,
-          port: parsed.value.port,
-        };
+        let proxyConfig;
         try {
-          await writeConfig(current);
+          // Read-modify-write under the shared config lock so a concurrent
+          // instance save cannot interleave and silently revert either change.
+          await withConfigLock(async () => {
+            const current = readConfig();
+            const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
+              ? current.proxy
+              : {};
+            current.proxy = {
+              ...prevProxy,
+              mode: parsed.value.mode,
+              protocol: parsed.value.protocol,
+              host: parsed.value.host,
+              port: parsed.value.port,
+            };
+            await writeConfig(current);
+            proxyConfig = current.proxy;
+          });
         } catch (error) {
           json(res, { ok: false, error: error?.message || "failed to save proxy config" }, 500);
           return true;
         }
         invalidateSystemProxyCache();
-        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig: current.proxy });
+        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig });
         json(res, {
           ok: applyResult?.ok !== false,
           unprotected: applyResult?.unprotected === true,
-          ...toResponse(current),
+          ...toResponse({ proxy: proxyConfig }),
         });
         return true;
       }
@@ -4119,6 +4265,138 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- cloud instance target (official cloud vs self-hosted InsForge) ---
+    // Persisted on config.json next to the queue. GET is unauthenticated so the
+    // settings page can probe availability; POST requires local-auth. Saving
+    // only writes the config — the next getRuntime() call notices the changed
+    // fingerprint and performs the instance switch cleanup (relay cookies,
+    // device identity, account-view state) itself.
+    if (p === "/functions/tokentracker-instance-config") {
+      const {
+        DEFAULT_BASE_URL,
+        DEFAULT_ANON_KEY,
+        normalizeInstanceBaseUrl: normalizeInstance,
+        isPublicAnonKey,
+      } = require("./runtime-config");
+      const { writeFileAtomic, chmod600IfPossible } = require("./fs");
+      const configPath = path.join(path.dirname(qp), "config.json");
+      const readConfig = () => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("invalid_local_config");
+          }
+          return parsed;
+        } catch (error) {
+          if (error?.code === "ENOENT") return {};
+          // A damaged or unreadable file is not an empty configuration.
+          throw new Error("invalid_local_config");
+        }
+      };
+      const writeConfig = async (next) => {
+        // config.json carries the device token; keep the replacement private
+        // from creation instead of relying on the chmod below (a crash between
+        // write and chmod would otherwise leave it world-readable under a
+        // permissive umask).
+        await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await chmod600IfPossible(configPath);
+      };
+      const describe = (runtime) => {
+        const normalized = normalizeInstance(runtime.baseUrl) || "";
+        const officialBase = normalized === CLOUDFLARE_API_URL || process.env.TOKENTRACKER_SESSION_MIGRATION === "1"
+          ? CLOUDFLARE_API_URL : DEFAULT_BASE_URL;
+        return {
+          baseUrl: normalized,
+          officialUrl: officialBase,
+          custom: Boolean(normalized) && ![DEFAULT_BASE_URL, CLOUDFLARE_API_URL].includes(normalized),
+          dashboardUrl: normalizeInstance(runtime.dashboardUrl) || "",
+          anonKeySet: Boolean(runtime.anonKey),
+          configurationError: runtime.configurationError || null,
+        };
+      };
+      const method = String(req.method || "GET").toUpperCase();
+      if (method === "GET") {
+        json(res, describe(selectedRuntime));
+        return true;
+      }
+      if (method === "POST" || method === "PUT") {
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const requested = typeof body?.baseUrl === "string" ? normalizeInstance(body.baseUrl) : null;
+        if (!requested) {
+          json(res, { ok: false, error: "invalid_instance_url" }, 400);
+          return true;
+        }
+        const official = [DEFAULT_BASE_URL, CLOUDFLARE_API_URL].includes(requested);
+        if (!official) {
+          const anonKey = typeof body?.anonKey === "string" ? body.anonKey.trim() : "";
+          if (!anonKey) {
+            json(res, { ok: false, error: "instance_anon_key_required" }, 400);
+            return true;
+          }
+          if (!isPublicAnonKey(anonKey) || anonKey === DEFAULT_ANON_KEY) {
+            json(res, { ok: false, error: "invalid_instance_anon_key" }, 400);
+            return true;
+          }
+        }
+        // Read-modify-write under the shared config lock so a concurrent proxy
+        // save cannot interleave and silently revert either change. Write
+        // failures surface as a JSON 500 (same contract as proxy-config),
+        // not an unhandled rejection.
+        let saved = false;
+        let updated;
+        try {
+          await withConfigLock(async () => {
+            let current = readConfig();
+            const previous = resolveRuntimeConfig({ config: current, env: process.env });
+            const nextKey = official ? DEFAULT_ANON_KEY : body.anonKey.trim();
+            // The new server must never see credentials issued by an old
+            // instance, even in the interval before getRuntime() runs.
+            if (normalizeInstance(previous.baseUrl) !== requested || previous.anonKey !== nextKey) {
+              current = clearDeviceIdentity(current);
+            }
+            if (official) {
+              // Persist the official selection explicitly: merely deleting the
+              // override would let a custom TOKENTRACKER_INSFORGE_BASE_URL in the
+              // environment become active again while the UI reports success.
+              current.baseUrl = requested;
+              current.anonKey = DEFAULT_ANON_KEY;
+              delete current.dashboardUrl;
+            } else {
+              current.baseUrl = requested;
+              current.anonKey = nextKey;
+              current.dashboardUrl = requested;
+            }
+            await writeConfig(current);
+            saved = true;
+            updated = describe(getRuntime());
+          });
+        } catch (error) {
+          if (saved) {
+            const pending = describe(pendingInstanceRepair());
+            json(res, { ok: false, error: pending.configurationError, ...pending }, 503);
+            return true;
+          }
+          json(res, { ok: false, error: error?.message === "invalid_local_config"
+            ? "invalid_local_config" : "failed to save instance config" }, 500);
+          return true;
+        }
+        json(res, { ok: true, ...updated });
+        return true;
+      }
+      json(res, { error: "Method Not Allowed" }, 405);
+      return true;
+    }
+
     // --- telemetry preference (anonymous analytics opt-out mirror) ---
     // The dashboard's analytics init on localhost / native-app surfaces asks
     // this before sending anything, so TOKENTRACKER_NO_TELEMETRY /
@@ -4136,13 +4414,195 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- post-update changelog & seen-version watermark ---
+    // Persisted in config.json next to the queue so dynamic Windows loopback
+    // ports never lose the seen-version watermark stored in browser localStorage.
+    if (p === "/functions/tokentracker-whats-new" || p === "/functions/tokentracker-whats-new/ack") {
+      const { writeFileAtomic, chmod600IfPossible } = require("./fs");
+      const configPath = path.join(path.dirname(qp), "config.json");
+      const readConfigSafe = () => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+          return {};
+        }
+      };
+      const readConfigStrict = () => {
+        let raw;
+        try {
+          raw = fs.readFileSync(configPath, "utf8");
+        } catch (err) {
+          if (err && err.code === "ENOENT") return {};
+          throw err;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("config.json does not contain a JSON object");
+        }
+        return parsed;
+      };
+      const writeConfig = async (next) => {
+        await writeFileAtomic(configPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await chmod600IfPossible(configPath);
+      };
+      const resolvePackageVersion = () => {
+        try {
+          return require("../../package.json").version || "";
+        } catch {
+          return "";
+        }
+      };
+      const method = String(req.method || "GET").toUpperCase();
+
+      if (p === "/functions/tokentracker-whats-new/ack") {
+        if (method !== "POST") {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const targetVersion =
+          normalizeWhatsNewVersion(body?.version) ||
+          normalizeWhatsNewVersion(normalizedServerVersion) ||
+          normalizeWhatsNewVersion(resolvePackageVersion());
+        if (!targetVersion) {
+          json(res, { ok: false, error: "invalid version" }, 400);
+          return true;
+        }
+        let seenVersion = "";
+        try {
+          await withConfigLock(async () => {
+            const current = readConfigStrict();
+            seenVersion = markWhatsNewSeenVersion(current.whatsNewSeenVersion, targetVersion);
+            current.whatsNewSeenVersion = seenVersion;
+            await writeConfig(current);
+          });
+        } catch (error) {
+          json(res, { ok: false, error: error?.message || "failed to save whats-new state" }, 500);
+          return true;
+        }
+        json(res, { ok: true, seenVersion });
+        return true;
+      }
+
+      if (method !== "GET") {
+        json(res, { error: "Method Not Allowed" }, 405);
+        return true;
+      }
+
+      const mode = url.searchParams.get("mode") === "all" ? "all" : "since";
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      const forcePrompt = url.searchParams.get("force") === "1";
+      const skipRemote = url.searchParams.get("skip_remote") === "1";
+      const bundledParam = url.searchParams.get("bundled") || "";
+      const bundledList = bundledParam
+        .split(",")
+        .map((item) => normalizeWhatsNewVersion(item))
+        .filter(Boolean)
+        .sort((a, b) => compareWhatsNewVersions(a, b));
+      const bundledVersions = new Set(bundledList);
+      const minBundledVersion = bundledList[0] || "";
+      const currentVersion =
+        normalizeWhatsNewVersion(url.searchParams.get("current")) ||
+        normalizeWhatsNewVersion(normalizedServerVersion) ||
+        normalizeWhatsNewVersion(resolvePackageVersion());
+
+      const config = readConfigSafe();
+      const seenVersion = normalizeWhatsNewVersion(config.whatsNewSeenVersion) || null;
+      const isFreshInstall = !seenVersion && !fs.existsSync(qp);
+      const newer = isNewerWhatsNewVersion(currentVersion, seenVersion);
+      const shouldPrompt = mode === "since" && Boolean(currentVersion) && newer && (!isFreshInstall || forcePrompt);
+
+      // Skip external GitHub API calls only when bundled summaries cover every
+      // version in `(seenVersion, currentVersion]` without gaps (same major.minor
+      // contiguous patches, or first-time single currentVersion when seenVersion is absent).
+      const hasContiguousBundledCoverage = () => {
+        if (!currentVersion || !bundledVersions.has(currentVersion)) return false;
+        if (!seenVersion) return true;
+        const seenParts = seenVersion.split(".").map((n) => Number.parseInt(n, 10));
+        const curParts = currentVersion.split(".").map((n) => Number.parseInt(n, 10));
+        if (seenParts.length !== 3 || curParts.length !== 3) return false;
+        if (seenParts[0] !== curParts[0] || seenParts[1] !== curParts[1]) return false;
+        const gap = curParts[2] - seenParts[2];
+        if (gap <= 0 || gap > 20) return false;
+        for (let patch = seenParts[2] + 1; patch <= curParts[2]; patch += 1) {
+          if (!bundledVersions.has(`${curParts[0]}.${curParts[1]}.${patch}`)) {
+            return false;
+          }
+        }
+        return true;
+      };
+      const coveredByBundled =
+        mode === "since" &&
+        !forceRefresh &&
+        Boolean(minBundledVersion) &&
+        hasContiguousBundledCoverage();
+
+      if ((mode === "since" && !shouldPrompt) || (mode === "since" && (skipRemote || coveredByBundled))) {
+        json(res, {
+          currentVersion,
+          seenVersion,
+          shouldPrompt,
+          isFreshInstall,
+          releasesUrl: RELEASES_PAGE_URL,
+          entries: [],
+          totalMatching: 0,
+          fetchError: false,
+          incomplete: false,
+        });
+        return true;
+      }
+
+      const { releases, fetchError, stale } = await whatsNew.getReleases({
+        currentVersion,
+        forceRefresh,
+      });
+      const candidates = filterReleasesInRange(releases, seenVersion, currentVersion, { mode });
+      const enriched = await whatsNew.enrichEmptyReleases(candidates, {
+        skipVersions: bundledVersions,
+      });
+      const compareIncomplete = enriched.some((entry) => Boolean(entry?.compareIncomplete));
+      const currentCovered =
+        !currentVersion ||
+        bundledVersions.has(currentVersion) ||
+        releases.some((r) => compareWhatsNewVersions(r?.version, currentVersion) === 0);
+      const incomplete = Boolean(fetchError || compareIncomplete || (stale && !currentCovered));
+      const entries = enriched
+        .filter((entry) => entry && entry.hasNotes)
+        .map(({ compareRange: _omitCompare, compareIncomplete: _omitIncomplete, ...rest }) => rest);
+
+      json(res, {
+        currentVersion,
+        seenVersion,
+        shouldPrompt,
+        isFreshInstall,
+        releasesUrl: RELEASES_PAGE_URL,
+        entries,
+        totalMatching: entries.length,
+        fetchError: Boolean(fetchError),
+        stale: Boolean(stale),
+        incomplete,
+      });
+      return true;
+    }
+
     // --- machine-id (stable per-machine device identity for cloud sync) ---
     // The dashboard reads this before issuing a cloud device token so the
     // device_name keys on the MACHINE, not the browser — see
     // getOrCreateMachineId above and dashboard/src/lib/cloud-sync.ts.
     if (p === "/functions/tokentracker-machine-id") {
       json(res, {
-        machineId: getOrCreateMachineId(qp),
+        machineId: await withConfigLock(() => getOrCreateMachineId(qp)),
         deviceName: getSystemDeviceName(),
       });
       return true;
@@ -4150,14 +4610,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
     // --- usage-hourly (stub for day-view) ---
     if (p === "/functions/tokentracker-usage-hourly") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageHourlyPayload(rows, url), scope, excludedSources));
       return true;
     }
 
     // --- usage-monthly (stub for trend view) ---
     if (p === "/functions/tokentracker-usage-monthly") {
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url, inWindow);
       json(res, withUsageScope(await buildUsageMonthlyPayload(rows, url), scope, excludedSources));
       return true;
     }
@@ -4548,6 +5008,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
 module.exports = {
   createLocalApiHandler,
+  localSyncWarnings,
   normalizeLocalHostAlias,
   parseLocalHosts,
   isLoopbackHostname,

@@ -1,3 +1,4 @@
+import { GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Gift } from "lucide-react";
@@ -118,14 +119,14 @@ export function RedeemProCode({ account, auth, refresh, compact = false, panelCo
             <form onSubmit={(event) => { event.preventDefault(); void perform(true); }} aria-busy={busy}>
               <label htmlFor={inputId} className={settingsRow ? "sr-only" : "text-sm font-medium"}>{copy("cloud.gift.code_label")}</label>
               <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <input id={inputId} ref={inputRef} value={code} disabled={busy} maxLength={128}
+                <GlassTextField glassClassName="w-full !shrink sm:flex-1" id={inputId} ref={inputRef} value={code} disabled={busy} maxLength={128}
                   autoComplete="off" spellCheck={false} autoCapitalize="characters"
                   data-ph-no-capture="true"
                   aria-describedby={`${inputId}-detail${error ? ` ${inputId}-error` : ""}`}
                   aria-invalid={Boolean(error)}
-                  onChange={(event) => {
-                    if (normalizedCode(event.target.value) !== normalizedCode(code)) operation.current = null;
-                    setCode(event.target.value);
+                  onValueChange={(value) => {
+                    if (normalizedCode(value) !== normalizedCode(code)) operation.current = null;
+                    setCode(value);
                     setError(null);
                   }}
                   className="min-h-10 min-w-0 flex-1 rounded-md border border-oai-gray-300 bg-transparent px-3 font-mono text-sm outline-none focus:border-oai-brand focus:ring-2 focus:ring-inset focus:ring-oai-brand/30 dark:border-oai-gray-700" />

@@ -361,6 +361,7 @@ export function getLeaderboardPreloadContextKey(options = {}) {
   const mockEnabled = Boolean(options.mockEnabled);
   const baseUrl = options.baseUrl ?? "";
   return buildDashboardPreloadContextKey("leaderboard", {
+    ...(options.agent && { agent: options.agent }),
     accessMode: getLeaderboardPreloadAccessMode({ ...options, baseUrl, mockEnabled }),
     baseUrl,
     mockEnabled,
@@ -393,6 +394,7 @@ export function preloadLeaderboardDefaultState(options = {}) {
   const offset = options.offset ?? LEADERBOARD_DEFAULT_OFFSET;
   const userId = getLeaderboardPreloadUserId(options);
   const contextKey = getLeaderboardPreloadContextKey({
+    agent: options.agent,
     accessMode,
     baseUrl,
     mockEnabled,
@@ -435,6 +437,8 @@ export function preloadLeaderboardDefaultState(options = {}) {
   const promise = Promise.resolve()
     .then(() =>
       getLeaderboard({
+        includeTools: true,
+        ...(options.agent && { agent: options.agent }),
         baseUrl,
         userId,
         period,

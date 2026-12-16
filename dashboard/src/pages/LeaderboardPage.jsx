@@ -1,7 +1,9 @@
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { Select } from "../ui/components";
 import { motion } from "motion/react";
+import { ChartNoAxesCombined } from "lucide-react";
 import {
   DndContext,
   KeyboardSensor,
@@ -19,7 +21,8 @@ import {
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
 import { useLoginModal } from "../contexts/LoginModalContext.jsx";
 import { ProviderIcon } from "../ui/dashboard/components/ProviderIcon.jsx";
-import { isAccessTokenReady, resolveAuthAccessTokenWithRetry } from "../lib/auth-token";
+import { LeaderboardJoin } from "../components/leaderboard/LeaderboardJoin.jsx";
+import { LeaderboardDisplay } from "../components/leaderboard/LeaderboardDisplay.jsx";
 import { copy, getCopyLocale } from "../lib/copy";
 import { formatCompactNumber } from "../lib/format";
 import { cn } from "../lib/cn";
@@ -34,7 +37,6 @@ import {
   prependMeRowToPage,
 } from "../lib/leaderboard-ui";
 import { getLeaderboardBaseUrl } from "../lib/config";
-import { getDashboardEntryPath } from "../lib/host-mode";
 import { isMockEnabled } from "../lib/mock-data";
 import {
   getLeaderboard,
@@ -44,12 +46,7 @@ import {
   publishLeaderboardPreloadState,
   readLeaderboardPreloadState,
 } from "../lib/dashboard-preload.js";
-import {
-  CLOUD_LEADERBOARD_REFRESHED_EVENT,
-  getCloudSyncEnabled,
-  setCloudSyncEnabled,
-} from "../lib/cloud-sync-prefs";
-import { runCloudUsageSyncNow } from "../lib/cloud-sync";
+import { CLOUD_LEADERBOARD_REFRESHED_EVENT } from "../lib/cloud-sync-prefs";
 import { LeaderboardAvatar } from "../components/LeaderboardAvatar.jsx";
 import { LeaderboardProBadge } from "../components/LeaderboardProBadge.jsx";
 import { LeaderboardProviderColumnHeader } from "../components/LeaderboardProviderColumnHeader.jsx";
@@ -65,7 +62,8 @@ const CommunityStatsModal = lazy(() =>
     default: m.CommunityStatsModal,
   })),
 );
-import { LeaderboardSkeleton } from "../components/LeaderboardSkeleton.jsx";
+import { LeaderboardTools } from "../components/leaderboard/LeaderboardTools.jsx";
+import { LeaderboardSkeleton, LeaderboardToolsSkeleton } from "../components/LeaderboardSkeleton.jsx";
 import { LeaderboardTableScroll } from "../components/LeaderboardTableScroll.jsx";
 import { SortableColumnHeader } from "../components/SortableColumnHeader.jsx";
 import { useColumnOrder } from "../hooks/use-column-order.js";
@@ -74,7 +72,11 @@ import { useCommunityStats } from "../hooks/use-community-stats.js";
 import {
   LB_STICKY_TH_RANK,
   LB_STICKY_TH_USER,
-  LEADERBOARD_TOKEN_COLUMNS,
+  isToolSource,
+  legacySources,
+  rankTools,
+  toolColumn,
+  toolValue,
   lbStickyTdRank,
   lbStickyTdUser,
 } from "../lib/leaderboard-columns.js";
@@ -82,6 +84,15 @@ import {
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 const DEFAULT_PAGE_SIZE = 20;
 const PAGE_SIZE_STORAGE_KEY = "tokentracker:leaderboard:pageSize";
+const PREVIEW_JOINED_KEY = "tokentracker.leaderboard.preview.joined";
+
+function readPreviewJoined() {
+  try {
+    return window.sessionStorage.getItem(PREVIEW_JOINED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function readStoredPageSize() {
   if (typeof window === "undefined") return DEFAULT_PAGE_SIZE;
@@ -134,36 +145,30 @@ function CommunityStatsChip({ communityStats, onClick }) {
   if (communityStats.status !== "ready") return null;
 
   return (
-    <button 
+    <button
       type="button"
       onClick={onClick}
-      className="inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 whitespace-nowrap rounded-xl border border-oai-gray-200 bg-oai-gray-50/50 px-2.5 py-2 text-xs text-oai-gray-500 backdrop-blur-md transition-all duration-300 hover:border-oai-gray-400 hover:bg-oai-gray-100/40 active:scale-[0.97] dark:border-oai-gray-800 dark:bg-white/[0.02] dark:text-oai-gray-400 dark:hover:border-oai-gray-500/80 dark:hover:bg-oai-gray-900/20 sm:h-9 sm:flex-none sm:gap-2.5 sm:rounded-full sm:px-3.5 sm:py-0"
+      className="inline-flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1 text-xs text-oai-gray-500 transition-colors hover:bg-oai-gray-100 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 sm:gap-x-2.5"
       title={copy("leaderboard.community.view_stats")}
     >
-      <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-oai-gray-400/80 opacity-75 duration-1000" />
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-oai-gray-400 dark:bg-oai-gray-500" />
-      </span>
-      
       <span className="flex items-center gap-1">
+        <ChartNoAxesCombined size={14} aria-hidden className="mr-1" />
         <span className="font-semibold text-oai-black dark:text-white tabular-nums">
           <span title={formatTokensTooltip(communityStats.tokenFloor)}>
             {formatTokens(communityStats.tokenFloor)}
           </span>
         </span>
-        <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+        <span className="text-[11px]">
           {copy("leaderboard.community.tokens_chip")}
         </span>
       </span>
 
-      <span className="text-oai-gray-200 dark:text-oai-gray-800 select-none">·</span>
-
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-1 border-l border-oai-gray-200 pl-2 dark:border-oai-gray-700 sm:pl-2.5">
         <span className="font-semibold text-oai-black dark:text-white tabular-nums">
           <span className="sm:hidden">{formatCompactNumber(communityStats.totalEntries)}</span>
           <span className="hidden sm:inline">{(Number(communityStats.totalEntries) || 0).toLocaleString("en-US")}</span>
         </span>
-        <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+        <span className="text-[11px]">
           {copy("leaderboard.community.devs_chip")}
         </span>
       </span>
@@ -179,23 +184,21 @@ function LeaderboardTokenCells({ entry, isMe, orderedColumns }) {
   const cellBg = isMe
     ? "bg-oai-gray-50 dark:bg-oai-gray-900"
     : "bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900";
-  return orderedColumns.map((col) => (
-    <td
-      key={col.key}
-      data-column-key={col.key}
-      title={formatTokensTooltip(entry?.[col.key])}
-      className={cn("hidden sm:table-cell px-3 sm:px-4 py-4 whitespace-nowrap text-right tabular-nums", numCls, cellBg)}
-    >
-      {formatTokens(entry?.[col.key])}
-    </td>
-  ));
-}
-
-function providerNameFromColumn(column) {
-  if (column?.key === "gpt_tokens") return "CODEX";
-  if (column?.key === "claude_tokens") return "CLAUDE";
-  const fileName = column?.icon?.split("/").pop() || "";
-  return fileName.replace(/\.svg$/i, "").toUpperCase() || "OTHER";
+  return orderedColumns.map(col => {
+    const value = toolValue(entry, col);
+    return (
+      <td
+        key={col.key}
+        data-column-key={col.key}
+        title={formatTokensTooltip(value)}
+        className={cn("hidden sm:table-cell px-4 py-4 text-right whitespace-nowrap tabular-nums", numCls, cellBg)}
+      >
+        {value ? formatTokens(value) : (
+          <span className="text-oai-gray-300 dark:text-oai-gray-700">{copy("shared.placeholder.short")}</span>
+        )}
+      </td>
+    );
+  });
 }
 
 const RANK_MEDAL_GLOW = {
@@ -251,7 +254,7 @@ function MobileGithubBadge({ githubUrl }) {
 function MobileProviderStats({ entry, orderedColumns }) {
   const { formatTokens, formatTokensTooltip } = useTokenFormat();
   const activeColumns = orderedColumns.filter((column) => {
-    const value = Number(entry?.[column.key]);
+    const value = toolValue(entry, column);
     return Number.isFinite(value) && value > 0;
   });
 
@@ -260,20 +263,20 @@ function MobileProviderStats({ entry, orderedColumns }) {
   return (
     <div className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-2 border-t border-oai-gray-100/70 pt-3 dark:border-oai-gray-800/60">
       {activeColumns.map((column) => {
-        const label = copy(column.copyKey);
+        const label = column.label;
         return (
           <span
             key={column.key}
             title={label}
-            aria-label={`${label}: ${formatTokensTooltip(entry?.[column.key])}`}
+            aria-label={`${label}: ${formatTokensTooltip(toolValue(entry, column))}`}
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-oai-gray-50/80 dark:bg-oai-gray-900/60 px-2 py-0.5 border border-oai-gray-100/80 dark:border-oai-gray-800/40 text-[10px] font-medium text-oai-gray-600 dark:text-oai-gray-300 transition-colors"
           >
             <ProviderIcon
-              provider={providerNameFromColumn(column)}
+              provider={column.source}
               size={12}
               className="shrink-0 opacity-90"
             />
-            <span className="tabular-nums">{formatTokens(entry?.[column.key])}</span>
+            <span className="tabular-nums">{formatTokens(toolValue(entry, column))}</span>
           </span>
         );
       })}
@@ -289,6 +292,7 @@ function MobileLeaderboardRow({
   currency,
   rate,
   orderedColumns,
+  selectedTool,
   placeholder,
   onOpenProfile,
 }) {
@@ -368,15 +372,15 @@ function MobileLeaderboardRow({
             <BadgeMini badges={entry?.badges} className="shrink-0 scale-95" />
           </div>
           <div className="mt-1 text-[11px] text-oai-gray-400 dark:text-oai-gray-500">
-            <span>{copy("leaderboard.column.est_cost")}</span>
+            <span>{selectedTool ? copy("leaderboard.tools.overall") : copy("leaderboard.column.est_cost")}</span>
             <span className={cn("ml-1 tabular-nums font-medium", isAnon ? "text-oai-gray-400/80 dark:text-oai-gray-500/80" : "text-oai-gray-600 dark:text-oai-gray-300")}>
-              {formatCost(entry?.estimated_cost_usd, currency, rate)}
+              {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
             </span>
           </div>
         </div>
         <div className="shrink-0 text-right">
-          <div className="text-[9px] font-semibold uppercase tracking-[0.08em] text-oai-gray-400 dark:text-oai-gray-500">
-            {copy("leaderboard.column.total")}
+          <div className="max-w-28 truncate text-[10px] font-semibold text-oai-gray-400 dark:text-oai-gray-500">
+            {selectedTool?.label ?? copy("leaderboard.column.total")}
           </div>
           <div className={cn(
             "mt-0.5 text-sm font-semibold tabular-nums tracking-tight",
@@ -419,6 +423,7 @@ function normalizePeriod(value) {
 }
 
 function normalizeLeaderboardError(err) {
+  if (err?.code === "leaderboard_agent_unavailable") return copy("leaderboard.tools.unavailable");
   if (!err) return copy("shared.error.prefix", { error: copy("leaderboard.error.unknown") });
   const msg = err?.message || String(err);
   const safe = String(msg || "").trim() || copy("leaderboard.error.unknown");
@@ -480,11 +485,12 @@ export function LeaderboardPage({
   auth,
   signedIn,
   sessionSoftExpired,
+  publicMode,
 }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { openLoginModal } = useLoginModal();
-  const { signedIn: cloudSignedIn, loading: authLoading, user: cloudUser } = useInsforgeAuth();
+  const { openLoginModal, isOpen: loginOpen } = useLoginModal();
+  const { signedIn: cloudSignedIn, loading: authLoading, user: cloudUser, enabled: authEnabled } = useInsforgeAuth();
   const { currency, rate } = useCurrency();
   const leaderboardBaseUrl = useMemo(() => getLeaderboardBaseUrl(), []);
   const mockEnabled = isMockEnabled();
@@ -497,42 +503,19 @@ export function LeaderboardPage({
     return null;
   }, [auth, authTokenAllowed]);
   const effectiveAuthToken = authTokenAllowed ? authAccessToken : null;
-  const authTokenReady = authTokenAllowed && isAccessTokenReady(effectiveAuthToken);
 
   const placeholder = copy("shared.placeholder.short");
 
-  const defaultColumnKeys = useMemo(
-    () => LEADERBOARD_TOKEN_COLUMNS.map((c) => c.key),
-    [],
-  );
-  const { order: columnOrder, reorder: reorderColumns } = useColumnOrder(defaultColumnKeys);
-  const columnsByKey = useMemo(() => {
-    const map = new Map();
-    for (const c of LEADERBOARD_TOKEN_COLUMNS) map.set(c.key, c);
-    return map;
-  }, []);
-  const orderedColumns = useMemo(
-    () => columnOrder.map((k) => columnsByKey.get(k)).filter(Boolean),
-    [columnOrder, columnsByKey],
-  );
-
+  const [metric, setMetric] = useState("tokens");
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const handleDragEnd = useCallback(
-    (event) => {
-      const { active, over } = event;
-      if (!over || active.id === over.id) return;
-      reorderColumns(String(active.id), String(over.id));
-    },
-    [reorderColumns],
-  );
-
   const [listPage, setListPage] = useState(1);
   const [pageSize, setPageSizeState] = useState(readStoredPageSize);
   const [modalUserId, setModalUserId] = useState(null);
   const [isStatsModalOpen, setIsStatsModalOpen] = useState(false);
+  const [editingColumns, setEditingColumns] = useState(false);
   const openProfileModal = useCallback((userId) => {
     if (typeof userId === "string" && userId.trim()) setModalUserId(userId.trim());
   }, []);
@@ -550,8 +533,13 @@ export function LeaderboardPage({
   }, []);
   const [listReloadToken, setListReloadToken] = useState(0);
 
-  const [cloudSyncOn, setCloudSyncOn] = useState(() => getCloudSyncEnabled());
-  const [syncing, setSyncing] = useState(false);
+  const [demoJoined, setDemoJoined] = useState(readPreviewJoined);
+  const presenting = new URLSearchParams(location.search).get("display") === "1";
+  const closeDisplay = useCallback(() => {
+    const params = new URLSearchParams(location.search);
+    params.delete("display");
+    navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
@@ -569,6 +557,22 @@ export function LeaderboardPage({
     return normalizePeriod(params.get("period")) || "total";
   }, [location?.search]);
 
+  const source = new URLSearchParams(location.search).get("agent");
+  const agent = isToolSource(source) ? source : null;
+  const selectedTool = agent ? toolColumn(agent) : null;
+  const loginToJoin = () => {
+    const params = new URLSearchParams({ period });
+    if (agent) params.set("agent", agent);
+    openLoginModal({ nextPath: `/leaderboard?${params}` });
+  };
+  const handleAgentChange = (next) => {
+    const params = new URLSearchParams(location.search);
+    if (next && next !== agent) params.set("agent", next);
+    else params.delete("agent");
+    setListPage(1);
+    navigate({ pathname: location.pathname, search: params.toString() });
+  };
+
   const handlePeriodChange = (nextPeriod) => {
     const normalized = normalizePeriod(nextPeriod);
     if (!normalized) return;
@@ -579,17 +583,10 @@ export function LeaderboardPage({
     navigate(`${location?.pathname || "/leaderboard"}?${params.toString()}`, { replace: true });
   };
 
-  useEffect(() => {
-    if (authLoading) return;
-    if (mockEnabled) return;
-    if (!cloudSignedIn) {
-      openLoginModal();
-    }
-  }, [cloudSignedIn, authLoading, mockEnabled, openLoginModal]);
 
   useEffect(() => {
     setListPage(1);
-  }, [period]);
+  }, [period, agent]);
 
   const listOffset = useMemo(() => {
     const safePage = clampInt(listPage, { min: 1, max: 1_000_000, fallback: 1 });
@@ -607,6 +604,7 @@ export function LeaderboardPage({
   const leaderboardPreloadContextKey = useMemo(
     () =>
       getLeaderboardPreloadContextKey({
+        agent,
         accessMode: leaderboardAccessMode,
         baseUrl: leaderboardBaseUrl,
         mockEnabled,
@@ -615,7 +613,7 @@ export function LeaderboardPage({
         pageSize,
         offset: listOffset,
       }),
-    [cloudUser?.id, leaderboardAccessMode, leaderboardBaseUrl, listOffset, mockEnabled, pageSize, period],
+    [agent, cloudUser?.id, leaderboardAccessMode, leaderboardBaseUrl, listOffset, mockEnabled, pageSize, period],
   );
 
   const [listState, setListState] = useState(() => {
@@ -651,15 +649,17 @@ export function LeaderboardPage({
         contextKey: leaderboardPreloadContextKey,
       });
     } else {
-      setListState({
+      setListState(prev => prev.contextKey === leaderboardPreloadContextKey && prev.data ? prev : ({
         loading: true,
         error: null,
         data: null,
         contextKey: null,
-      });
+      }));
     }
     (async () => {
       const data = await getLeaderboard({
+        includeTools: true,
+        ...(agent && { agent }),
         baseUrl: leaderboardBaseUrl,
         userId: cloudUser?.id || null,
         period,
@@ -692,6 +692,7 @@ export function LeaderboardPage({
       active = false;
     };
   }, [
+    agent,
     leaderboardBaseUrl,
     leaderboardAccessMode,
     cloudUser?.id,
@@ -732,6 +733,20 @@ export function LeaderboardPage({
     renderCachedState,
   ]);
   const listData = currentListState.data;
+  // Keep the period's tool strip in place during paging and single-tool reads.
+  const [lastTools, setLastTools] = useState(null);
+  useEffect(() => {
+    if (listData) setLastTools({ period, base: leaderboardBaseUrl, tools: listData.tools });
+  }, [listData, period, leaderboardBaseUrl]);
+  const catalog = listData ? listData.tools :
+    lastTools?.period === period && lastTools.base === leaderboardBaseUrl ? lastTools.tools : null;
+  const tools = useMemo(() => rankTools(catalog, metric), [catalog, metric]);
+  const legacy = !Array.isArray(catalog) || (!catalog.length && listData?.entries?.some(row => row.tool_tokens == null));
+  const columns = useColumnOrder(legacy ? legacySources().filter(s => s !== "gemini") : tools.map(t => t.source));
+  const orderedColumns = columns.order.filter(s => s !== agent).map(toolColumn);
+  function handleDragEnd({ active, over }) {
+    if (over) columns.reorder(active.id, over.id);
+  }
 
   const totalPages = listData?.total_pages ?? null;
   const totalEntries = listData?.total_entries ?? 0;
@@ -745,19 +760,31 @@ export function LeaderboardPage({
   const generatedAt = listData?.generated_at || null;
   const generatedAtTime = formatLeaderboardUpdatedAt(generatedAt);
 
-  const communityStats = useCommunityStats();
-  const me = listData?.me || null;
+  const canReuseBoardCount = period === "total" && !agent;
+  const awaitingBoard = !listData && !currentListState.error && (authLoading || currentListState.loading);
+  const communityStats = useCommunityStats({
+    enabled: !canReuseBoardCount || !awaitingBoard,
+    boardCount: canReuseBoardCount ? listData?.total_entries : null,
+  });
+  const me = mockEnabled && !demoJoined ? null : listData?.me || null;
+  const entries = useMemo(() => {
+    const rows = Array.isArray(listData?.entries) ? listData.entries : [];
+    if (!mockEnabled || demoJoined) return rows;
+    return rows.map(row => row.is_me
+      ? { ...row, is_me: false }
+      : row);
+  }, [listData?.entries, mockEnabled, demoJoined]);
   const meLabel = copy("leaderboard.me_label");
   const anonLabel = copy("leaderboard.anon_label");
+  const kit = useGlass();
   const weekLabel = copy("leaderboard.period.week");
   const monthLabel = copy("leaderboard.period.month");
   const totalLabel = copy("leaderboard.period.total");
   const periodLabel = period === "month" ? monthLabel : period === "total" ? totalLabel : weekLabel;
 
   const displayEntries = useMemo(() => {
-    const rows = Array.isArray(listData?.entries) ? listData.entries : [];
-    return prependMeRowToPage({ entries: rows, me, meLabel });
-  }, [listData?.entries, me, meLabel]);
+    return prependMeRowToPage({ entries, me, meLabel });
+  }, [entries, me, meLabel]);
 
   const myPage = useMemo(
     () => pageContainingRank(me?.rank, pageSize),
@@ -768,25 +795,12 @@ export function LeaderboardPage({
     if (myPage != null) setListPage(myPage);
   }, [myPage]);
 
-  const handleEnableSync = async () => {
-    setSyncing(true);
-    try {
-      setCloudSyncEnabled(true);
-      setCloudSyncOn(true);
-      await runCloudUsageSyncNow(() => resolveAuthAccessTokenWithRetry(effectiveAuthToken));
-    } catch (e) {
-      console.warn("[tokentracker] sync:", e);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const { canPrev, canNext } = getPaginationFlags({ page: currentPage, totalPages });
 
   const hasEntries = Array.isArray(displayEntries) && displayEntries.length !== 0;
   let listBody = null;
-  if (currentListState.loading && !hasEntries) {
-    listBody = <LeaderboardSkeleton rows={pageSize} />;
+  if (awaitingBoard && !hasEntries) {
+    listBody = <LeaderboardSkeleton rows={pageSize} columns={orderedColumns.length} />;
   } else if (currentListState.error && !hasEntries) {
     listBody = (
       <div className="px-6 py-12 text-center">
@@ -802,7 +816,7 @@ export function LeaderboardPage({
         onDragEnd={handleDragEnd}
       >
       <LeaderboardTableScroll>
-        <table className="min-w-full w-full text-left text-sm sm:min-w-max">
+        <table className="min-w-max w-full text-left text-sm">
           <thead className="border-b border-oai-gray-200 dark:border-oai-gray-800">
             <tr>
               <th className={cn(LB_STICKY_TH_RANK, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500")}>
@@ -811,20 +825,31 @@ export function LeaderboardPage({
               <th className={cn(LB_STICKY_TH_USER, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500")}>
                 {copy("leaderboard.column.user")}
               </th>
-              <th className="px-3 sm:px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle">
-                {copy("leaderboard.column.total")}
+              <th aria-sort="descending"
+                className="min-w-24 px-4 py-4 text-xs font-semibold text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right align-middle">
+                {selectedTool ? (
+                  <LeaderboardProviderColumnHeader iconSrc={selectedTool.icon} source={agent} label={selectedTool.label} />
+                ) : copy("leaderboard.column.total")}
               </th>
-              <th className="hidden sm:table-cell px-3 sm:px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle" title="Based on estimated API pricing, not actual billing">
-                {copy("leaderboard.column.est_cost")}
+              <th className="hidden sm:table-cell min-w-28 px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+                {selectedTool ? copy("leaderboard.tools.overall") : copy("leaderboard.column.est_cost")}
               </th>
-              <SortableContext items={columnOrder} strategy={horizontalListSortingStrategy}>
+              <SortableContext items={orderedColumns.map(col => col.source)} strategy={horizontalListSortingStrategy}>
                 {orderedColumns.map((col) => (
                   <SortableColumnHeader
                     key={col.key}
-                    id={col.key}
-                    thClassName="hidden sm:table-cell px-3 sm:px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap align-middle"
+                    id={col.source}
+                    columnKey={col.key}
+                    dragLabel={copy("leaderboard.tools.drag", { tool: col.label })}
+                    thClassName="hidden sm:table-cell min-w-28 px-4 py-2 text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 whitespace-nowrap align-middle"
                   >
-                    <LeaderboardProviderColumnHeader iconSrc={col.icon} label={copy(col.copyKey)} />
+                    <button type="button" className="inline-flex min-h-10 items-center justify-center hover:text-oai-black dark:hover:text-oai-white"
+                      aria-label={copy("leaderboard.tools.filter", { tool: col.label })}
+                      title={copy("leaderboard.tools.filter", { tool: col.label })}
+                      disabled={legacy}
+                      onClick={() => handleAgentChange(col.source)}>
+                      <LeaderboardProviderColumnHeader iconSrc={col.icon} source={col.source} label={col.label} />
+                    </button>
                   </SortableColumnHeader>
                 ))}
               </SortableContext>
@@ -921,11 +946,11 @@ export function LeaderboardPage({
                         <BadgeMini badges={entry?.badges} className="hidden sm:inline-flex" />
                       </div>
                     </td>
-                    <td className="px-3 sm:px-4 py-4 font-medium text-oai-black dark:text-oai-white whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900">
+                    <td className="px-4 py-4 font-medium text-oai-black dark:text-oai-white whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900">
                       <TotalTokens value={entry?.total_tokens} />
                     </td>
-                    <td className="hidden sm:table-cell px-3 sm:px-4 py-4 font-medium text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900" title="Based on estimated API pricing, not actual billing">
-                      {formatCost(entry?.estimated_cost_usd, currency, rate)}
+                    <td className="hidden sm:table-cell px-4 py-4 font-medium text-oai-gray-700 dark:text-oai-gray-300 whitespace-nowrap text-right tabular-nums bg-oai-gray-50 dark:bg-oai-gray-900" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+                      {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
                     </td>
                     <LeaderboardTokenCells entry={entry} isMe orderedColumns={orderedColumns} />
                   </tr>
@@ -972,11 +997,11 @@ export function LeaderboardPage({
                       <BadgeMini badges={entry?.badges} className="hidden sm:inline-flex" />
                     </div>
                   </td>
-                  <td className="px-3 sm:px-4 py-4 font-semibold text-oai-gray-800 dark:text-oai-gray-200 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60">
+                  <td className="px-4 py-4 font-semibold text-oai-gray-800 dark:text-oai-gray-200 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60">
                     <TotalTokens value={entry?.total_tokens} />
                   </td>
-                  <td className="hidden sm:table-cell px-3 sm:px-4 py-4 text-oai-gray-500 dark:text-oai-gray-400 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60" title="Based on estimated API pricing, not actual billing">
-                    {formatCost(entry?.estimated_cost_usd, currency, rate)}
+                  <td className="hidden sm:table-cell px-4 py-4 text-oai-gray-500 dark:text-oai-gray-400 whitespace-nowrap text-right tabular-nums bg-white dark:bg-oai-gray-950 group-hover:bg-oai-gray-50 dark:group-hover:bg-oai-gray-900/60" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+                    {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
                   </td>
                   <LeaderboardTokenCells entry={entry} isMe={false} orderedColumns={orderedColumns} />
                 </tr>
@@ -998,6 +1023,7 @@ export function LeaderboardPage({
               meLabel={meLabel}
               currency={currency}
               rate={rate}
+              selectedTool={selectedTool}
               orderedColumns={orderedColumns}
               placeholder={placeholder}
               onOpenProfile={openProfileModal}
@@ -1010,7 +1036,7 @@ export function LeaderboardPage({
   } else {
     listBody = (
       <div className="px-6 py-12 text-center">
-        <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400">{copy("leaderboard.empty")}</p>
+        <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400">{selectedTool ? copy("leaderboard.tools.empty", { tool: selectedTool.label }) : copy("leaderboard.empty")}</p>
       </div>
     );
   }
@@ -1029,7 +1055,7 @@ export function LeaderboardPage({
         );
       }
       return (
-        <button
+        <button type="button"
           key={`page-${p}`}
           className={cn(
             "flex h-8 w-8 items-center justify-center rounded-md text-sm font-medium transition-colors",
@@ -1054,59 +1080,96 @@ export function LeaderboardPage({
 
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
-      <main className="flex-1 pt-8 sm:pt-10 pb-12 sm:pb-16">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3.5 sm:mb-8 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4">
-            <h1 className="col-start-1 row-start-1 min-w-0 whitespace-nowrap text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:col-span-2 sm:row-start-1 sm:text-4xl">
-              {copy("leaderboard.title")}
-            </h1>
-            <p className="col-span-2 row-start-2 hidden text-sm text-oai-gray-500 dark:text-oai-gray-400 sm:block sm:row-start-2 sm:text-base">
-              {period === "total"
-                ? copy("leaderboard.range.total")
-                : from && to
-                  ? copy("leaderboard.range", { period: periodLabel, from, to })
-                  : copy("leaderboard.range_loading", { period: periodLabel })}
+      <main className="flex-1 pt-6 pb-12 sm:pt-8 sm:pb-16">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="mb-4 flex items-center justify-between gap-2 sm:mb-5">
+            <div className="flex min-w-0 items-baseline gap-4">
+              <h1 className="min-w-0 truncate text-2xl font-semibold tracking-tight sm:text-3xl">
+                {copy("leaderboard.title")}
+              </h1>
               {generatedAtTime && (
-                <time
-                  dateTime={generatedAtTime.dateTime}
-                  title={copy("leaderboard.generated_at", { ts: generatedAtTime.exact })}
-                  className="ml-2 hidden border-l border-oai-gray-200 pl-2 text-xs text-oai-gray-500 dark:border-oai-gray-800 dark:text-oai-gray-400 sm:inline-block"
-                >
+                <time dateTime={generatedAtTime.dateTime}
+                  title={from && to && period !== "total"
+                    ? copy("leaderboard.range", { period: periodLabel, from, to })
+                    : copy("leaderboard.generated_at", { ts: generatedAtTime.exact })}
+                  className="hidden text-xs text-oai-gray-500 dark:text-oai-gray-400 md:inline">
                   {copy("leaderboard.generated_at", { ts: generatedAtTime.display })}
                 </time>
               )}
-            </p>
-            <div className="col-start-2 row-start-1 inline-flex h-9 shrink-0 items-center rounded-full border border-oai-gray-200 p-1 dark:border-oai-gray-800 sm:col-start-1 sm:row-start-3 sm:justify-self-start">
-              {["week", "month", "total"].map((p) => {
-                const isActive = period === p;
-                return (
-                  <button
-                    key={p}
-                    onClick={() => handlePeriodChange(p)}
-                    disabled={currentListState.loading}
-                    className={cn(
-                      "px-3 sm:px-4 h-7 text-sm font-medium rounded-full flex items-center justify-center transition-colors relative",
-                      isActive
-                        ? "text-oai-black dark:text-white"
-                        : "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-800 dark:hover:text-oai-gray-200"
-                    )}
-                  >
-                    <span className="relative z-10">
-                      {p === "week" ? weekLabel : p === "month" ? monthLabel : totalLabel}
-                    </span>
-                    {isActive && (
-                      <motion.div
-                        layoutId="leaderboard-period-active-bg"
-                        className="absolute inset-0 bg-oai-gray-200 dark:bg-oai-gray-800 rounded-full z-0"
-                        transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                      />
-                    )}
-                  </button>
-                );
-              })}
             </div>
+            <div className="flex shrink-0 items-center gap-2.5">
+              {!presenting && !publicMode && (mockEnabled || (!authLoading && authEnabled !== false)) && <LeaderboardJoin
+                key={mockEnabled ? "preview" : JSON.stringify([leaderboardBaseUrl, cloudUser?.id, cloudSignedIn])}
+                userId={cloudSignedIn ? cloudUser?.id : null} auth={effectiveAuthToken} mock={mockEnabled}
+                previewJoined={demoJoined}
+                backend={leaderboardBaseUrl}
+                canInvite={Boolean(listData) && !loginOpen && !isStatsModalOpen && !modalUserId && !editingColumns}
+                onLogin={loginToJoin}
+                onJoined={() => {
+                  if (mockEnabled) {
+                    setDemoJoined(true);
+                    try {
+                      window.sessionStorage.setItem(PREVIEW_JOINED_KEY, "1");
+                    } catch {
+                      // Preview enrollment can stay in memory if storage is blocked.
+                    }
+                  } else setListReloadToken(value => value + 1);
+                }} />}
+            </div>
+          </div>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            {kit ? (
+              <div
+                className="flex items-center"
+                aria-busy={currentListState.loading}
+              >
+                <kit.GlassTabs
+                  aria-label={copy("usage.overview.tablist_aria")}
+                  size="sm"
+                  className="tt-glass-segments"
+                  value={period}
+                  onValueChange={(next) => { if (!currentListState.loading) handlePeriodChange(next); }}
+                  options={[
+                    { value: "week", label: weekLabel },
+                    { value: "month", label: monthLabel },
+                    { value: "total", label: totalLabel },
+                  ]}
+                />
+              </div>
+            ) : (
+              <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-oai-gray-200 p-1 dark:border-oai-gray-800 sm:h-9">
+                {["week", "month", "total"].map((p) => {
+                  const isActive = period === p;
+                  return (
+                    <button
+                      key={p}
+                      aria-pressed={isActive}
+                      onClick={() => handlePeriodChange(p)}
+                      disabled={currentListState.loading}
+                      className={cn(
+                        "px-3 sm:px-4 h-8 sm:h-7 text-sm font-medium rounded-full flex items-center justify-center transition-colors relative",
+                        isActive
+                          ? "text-oai-black dark:text-white"
+                          : "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-800 dark:hover:text-oai-gray-200"
+                      )}
+                    >
+                      <span className="relative z-10">
+                        {p === "week" ? weekLabel : p === "month" ? monthLabel : totalLabel}
+                      </span>
+                      {isActive && (
+                        <motion.div
+                          layoutId="leaderboard-period-active-bg"
+                          className="absolute inset-0 bg-oai-gray-200 dark:bg-oai-gray-800 rounded-full z-0"
+                          transition={{ type: "spring", stiffness: 380, damping: 30 }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            <div className="col-span-2 row-start-2 mb-0 flex w-full min-w-0 items-center justify-between sm:justify-end gap-2.5 sm:col-span-1 sm:col-start-2 sm:row-start-3 sm:mb-0 sm:w-auto sm:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <CommunityStatsChip
               communityStats={communityStats}
               onClick={() => setIsStatsModalOpen(true)}
@@ -1123,30 +1186,10 @@ export function LeaderboardPage({
             </div>
           </div>
 
-          {!signedIn && (
-            <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-sm">
-              <p className="text-oai-gray-500 dark:text-oai-gray-400">{copy("leaderboard.signin_prompt")}</p>
-              <button
-                onClick={openLoginModal}
-                className="shrink-0 whitespace-nowrap self-start sm:self-auto px-3 py-1.5 text-sm font-medium text-oai-gray-600 dark:text-oai-gray-300 border border-oai-gray-300 dark:border-oai-gray-700 rounded-md hover:text-oai-black dark:hover:text-white hover:border-oai-gray-400 dark:hover:border-oai-gray-600 transition-colors"
-              >
-                {copy("leaderboard.signin_button")}
-              </button>
-            </div>
-          )}
-
-          {authTokenAllowed && authTokenReady && !cloudSyncOn && (
-            <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-sm">
-              <p className="text-oai-gray-500 dark:text-oai-gray-400">{copy("leaderboard.sync_prompt")}</p>
-              <button
-                onClick={handleEnableSync}
-                disabled={syncing}
-                className="shrink-0 whitespace-nowrap self-start sm:self-auto px-3 py-1.5 text-sm font-medium text-oai-gray-600 dark:text-oai-gray-300 border border-oai-gray-300 dark:border-oai-gray-700 rounded-md hover:text-oai-black dark:hover:text-white hover:border-oai-gray-400 dark:hover:border-oai-gray-600 disabled:opacity-50 transition-colors"
-              >
-                {syncing ? copy("leaderboard.sync_button.busy") : copy("leaderboard.sync_button.idle")}
-              </button>
-            </div>
-          )}
+          {awaitingBoard && !tools.length && <LeaderboardToolsSkeleton showHeading={!agent} />}
+          <LeaderboardTools tools={tools} columns={columns} agent={agent} onAgent={handleAgentChange}
+            editing={editingColumns} onEdit={setEditingColumns}
+            metric={metric} onMetric={setMetric} loading={currentListState.loading} available={Boolean(listData)} />
 
           <div className="sm:rounded-xl sm:border sm:border-oai-gray-200 sm:dark:border-oai-gray-800 sm:overflow-hidden border-none bg-transparent">
             {currentListState.error && hasEntries ? (
@@ -1174,7 +1217,7 @@ export function LeaderboardPage({
               </div>
               <div className="hidden h-5 w-px bg-oai-gray-200 dark:bg-oai-gray-800 sm:block" aria-hidden="true" />
               <div className="flex w-full items-center justify-between sm:w-auto sm:justify-end gap-1.5">
-                <button
+                <button type="button"
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canPrev && !currentListState.loading
@@ -1188,12 +1231,12 @@ export function LeaderboardPage({
                 </button>
                 
                 <span className="text-xs font-semibold tabular-nums text-oai-gray-500 dark:text-oai-gray-455 px-2 sm:hidden">
-                  {currentPage} / {totalPages || "?"}
+                  {currentPage} / {totalPages == null ? "?" : Math.max(1, totalPages)}
                 </span>
 
                 <div className="hidden sm:flex items-center gap-1">{pageButtons}</div>
                 
-                <button
+                <button type="button"
                   className={cn(
                     "whitespace-nowrap rounded-xl border border-oai-gray-100 bg-oai-gray-50/50 px-3.5 py-2 text-xs font-medium text-oai-gray-500 dark:border-oai-gray-800/80 dark:bg-white/[0.01] dark:text-oai-gray-400 transition-all duration-200 active:scale-[0.97] sm:rounded-md sm:border-0 sm:bg-transparent sm:px-3 sm:py-1.5 sm:text-sm sm:font-medium sm:active:scale-100",
                     canNext && !currentListState.loading
@@ -1212,7 +1255,7 @@ export function LeaderboardPage({
       </main>
 
       <footer className="border-t border-oai-gray-200 dark:border-oai-gray-900 py-8 transition-colors duration-200">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 sm:px-6 text-sm text-oai-gray-400 dark:text-oai-gray-500">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 text-sm text-oai-gray-400 dark:text-oai-gray-500">
           <p>{copy("landing.v2.footer.line")}</p>
           <a
             href="https://github.com/xiufengsun/TokenTracker"
@@ -1224,6 +1267,12 @@ export function LeaderboardPage({
           </a>
         </div>
       </footer>
+
+      {presenting && (
+        <LeaderboardDisplay entries={entries} tools={tools} metric={metric} periodLabel={period === "total" ? copy("leaderboard.range.total") : periodLabel}
+          updated={generatedAtTime} selectedTool={selectedTool} error={currentListState.error} loading={currentListState.loading}
+          onClose={closeDisplay} onRefresh={() => setListReloadToken(value => value + 1)} />
+      )}
 
       <Suspense fallback={null}>
         <LeaderboardProfileModal

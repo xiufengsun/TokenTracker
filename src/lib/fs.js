@@ -281,6 +281,20 @@ async function releaseOwnedLock(
   }
 }
 
+async function createExclusiveLockFile(lockPath) {
+  // Windows may briefly return EPERM while the previous lease is being
+  // deleted. Retry only the exclusive create, before ownership is claimed.
+  // A live replacement still returns EEXIST to the normal lease checks.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.open(lockPath, "wx");
+    } catch (error) {
+      if (process.platform !== "win32" || error?.code !== "EPERM" || attempt >= 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
+}
+
 async function openLock(
   lockPath,
   {
@@ -293,7 +307,7 @@ async function openLock(
   } = {},
 ) {
   try {
-    const handle = await fs.open(lockPath, "wx");
+    const handle = await createExclusiveLockFile(lockPath);
     const token = crypto.randomUUID();
     const heartbeatPath = heartbeatPathFor(lockPath, token);
     let heartbeatHandle = null;
@@ -413,9 +427,9 @@ async function openLock(
   }
 }
 
-async function updateJsonLocked(
+async function withJsonFileLock(
   filePath,
-  update,
+  task,
   { timeoutMs = 30_000, retryMs = 10 } = {},
 ) {
   const lockPath = `${filePath}.lock`;
@@ -431,15 +445,21 @@ async function updateJsonLocked(
   }
 
   try {
+    return await task();
+  } finally {
+    await lock.release();
+  }
+}
+
+async function updateJsonLocked(filePath, update, options) {
+  return withJsonFileLock(filePath, async () => {
     const current = (await readJson(filePath)) || {};
     const next = await update(current);
     if (next == null) return current;
     await writeJson(filePath, next);
     await chmod600IfPossible(filePath);
     return next;
-  } finally {
-    await lock.release();
-  }
+  }, options);
 }
 
 module.exports = {
@@ -452,4 +472,5 @@ module.exports = {
   openLock,
   inspectLock,
   updateJsonLocked,
+  withJsonFileLock,
 };

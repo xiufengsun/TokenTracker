@@ -1,7 +1,8 @@
+import { Control } from "../ui/components/GlassControls.jsx";
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
-import { Bell, BellOff, CalendarClock, RefreshCw, Settings as SettingsIcon } from "lucide-react";
+import { Bell, BellOff, CalendarClock, RefreshCw, UserRoundPlus, Settings as SettingsIcon } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
 import { useUsageLimits } from "../hooks/use-usage-limits";
 import { hiddenProviderIds, useLimitsDisplayPrefs } from "../hooks/use-limits-display-prefs.js";
@@ -9,6 +10,7 @@ import { copy, getCopyLocale } from "../lib/copy";
 import { LimitsPageSkeleton } from "../components/LimitsPageSkeleton.jsx";
 import { UsageLimitsPanel } from "../ui/dashboard/components/UsageLimitsPanel.jsx";
 import { SubscriptionSettingsCard } from "../ui/dashboard/components/SubscriptionSettingsCard.jsx";
+import { LocalLimitProfiles } from "../components/LocalLimitProfiles.jsx";
 import { LocalOnlyNotice } from "../components/LocalOnlyNotice.jsx";
 import { isMockEnabled } from "../lib/mock-data";
 import { readUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
@@ -131,6 +133,8 @@ export function LimitsPage() {
       : { initialRefresh: true, publishToPreloadCache: true, getHiddenProviders },
   );
   const alerts = useLimitAlertPrefs();
+  const localProfiles = isLocalDashboardHost() && !isMockEnabled();
+  const showAddAccount = localProfiles && ["codex", "qoder", "qoderCn"].some(id => prefs.visibility?.[id] !== false);
   const [subscriptions, setSubscriptions] = React.useState([]);
   const [subscriptionsError, setSubscriptionsError] = React.useState(false);
   const [subscriptionsOpen, setSubscriptionsOpen] = React.useState(false);
@@ -141,12 +145,15 @@ export function LimitsPage() {
   // operationInFlight pattern; `isRefreshing` only drives the disabled/spin UI.
   const refreshInFlightRef = React.useRef(false);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [addingAccount, setAddingAccount] = React.useState(false);
+  const [profileRefresh, setProfileRefresh] = React.useState(0);
   const [refreshNotice, setRefreshNotice] = React.useState(null);
 
   const handleManualRefresh = React.useCallback(async () => {
     if (refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
     setIsRefreshing(true);
+    setProfileRefresh(value => value + 1);
     setRefreshNotice(null);
     try {
       // The hook's forced refresh keeps stale rows on screen while it runs and
@@ -242,7 +249,13 @@ export function LimitsPage() {
             </h1>
             <div className="flex items-center gap-1 sm:gap-2">
               {alerts.enabled && alerts.permissionBlocked ? <NotificationBlockedBubble /> : null}
-              <button
+              {showAddAccount && <Control type="button"
+                aria-label={copy("limits.profiles.add")} title={copy("limits.profiles.add")}
+                aria-expanded={addingAccount} onClick={() => setAddingAccount(open => !open)}
+                className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-oai-gray-200 text-oai-gray-600 transition-colors hover:bg-oai-gray-100 focus-visible:ring-2 focus-visible:ring-oai-brand-500 sm:h-9 sm:w-9 dark:border-oai-gray-800 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800">
+                <UserRoundPlus className="h-4 w-4" aria-hidden />
+              </Control>}
+              <Control
                 type="button"
                 onClick={() => void handleManualRefresh()}
                 disabled={isRefreshing}
@@ -251,9 +264,9 @@ export function LimitsPage() {
                 className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} aria-hidden />
-              </button>
+              </Control>
               <Popover.Root open={subscriptionsOpen} onOpenChange={setSubscriptionsOpen}>
-                <Popover.Trigger
+                <Popover.Trigger render={<Control />}
                   aria-label={copy("limits.page.openSubscriptions")}
                   title={copy("limits.page.openSubscriptions")}
                   className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
@@ -271,7 +284,7 @@ export function LimitsPage() {
                   </Popover.Positioner>
                 </Popover.Portal>
               </Popover.Root>
-              <button
+              <Control
                 type="button"
                 onClick={() => void alerts.setEnabled(!alerts.enabled)}
                 aria-label={alerts.enabled ? copy("limits.alert.disable") : copy("limits.alert.enable")}
@@ -283,15 +296,15 @@ export function LimitsPage() {
                 }`}
               >
                 {alerts.enabled ? <Bell className="h-4 w-4" aria-hidden /> : <BellOff className="h-4 w-4" aria-hidden />}
-              </button>
-              <Link
+              </Control>
+              <Control as={Link}
                 to="/settings?section=limits"
                 aria-label={copy("limits.page.openSettings")}
                 title={copy("limits.page.openSettings")}
                 className="shrink-0 inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-oai-gray-200 dark:border-oai-gray-800 text-oai-gray-600 dark:text-oai-gray-400 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 hover:text-oai-black dark:hover:text-white transition-colors no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
               >
                 <SettingsIcon className="h-4 w-4" aria-hidden />
-              </Link>
+              </Control>
             </div>
             <p className="col-span-2 hidden sm:block sm:text-base text-oai-gray-500 dark:text-oai-gray-400">
               {copy("limits.page.subtitle")}
@@ -322,6 +335,8 @@ export function LimitsPage() {
             </p>
           ) : null}
 
+          {localProfiles && <LocalLimitProfiles adding={addingAccount} onClose={() => setAddingAccount(false)}
+            mode={prefs.displayMode} visibility={prefs.visibility} refreshTick={profileRefresh} />}
           {isLoading ? (
             <LimitsPageSkeleton />
           ) : (
@@ -358,6 +373,7 @@ export function LimitsPage() {
                 workbuddyAi={usageLimits?.workbuddyAi}
                 deepseek={usageLimits?.deepseek}
                 muse={usageLimits?.muse}
+                doubao={usageLimits?.doubao}
                 customCredits={usageLimits?.customCredits}
                 order={prefs.order}
                 visibility={prefs.visibility}

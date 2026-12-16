@@ -1,3 +1,4 @@
+import { Control } from "../../components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { LoaderCircle, MoreHorizontal, X } from "lucide-react";
@@ -92,12 +93,12 @@ export function CursorConnectionControl({ connected = false, onSaved }) {
               <LoaderCircle size={12} className="motion-safe:animate-spin" aria-hidden />{copy("limits.cursor.connection.waiting")}
             </span>
           )}
-          <button className={BUTTON_CLASS} type="button" aria-label={copy("limits.cursor.connection.cancel")} onClick={() => { setAttempt(null); setStatus("idle"); }}><X size={13} aria-hidden /></button>
+          <Control className={BUTTON_CLASS} type="button" aria-label={copy("limits.cursor.connection.cancel")} onClick={() => { setAttempt(null); setStatus("idle"); }}><X size={13} aria-hidden /></Control>
         </>
       ) : null}
       {!attempt && connected ? (
         <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-          <Popover.Trigger className={BUTTON_CLASS} aria-label={copy("limits.cursor.connection.manage")} disabled={status === "starting"} title={error || copy("limits.cursor.connection.manage")}><MoreHorizontal size={16} aria-hidden /></Popover.Trigger>
+          <Popover.Trigger render={<Control />} className={BUTTON_CLASS} aria-label={copy("limits.cursor.connection.manage")} disabled={status === "starting"} title={error || copy("limits.cursor.connection.manage")}><MoreHorizontal size={16} aria-hidden /></Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
               <Popover.Popup className="flex min-w-36 flex-col rounded-lg bg-white p-1 shadow-lg ring-1 ring-oai-gray-200 dark:bg-oai-gray-950 dark:ring-oai-gray-800" onClick={(event) => event.stopPropagation()}>
@@ -109,10 +110,10 @@ export function CursorConnectionControl({ connected = false, onSaved }) {
         </Popover.Root>
       ) : null}
       {!attempt && !connected ? (
-        <button className={`${BUTTON_CLASS} border border-oai-gray-300 bg-oai-gray-50 font-medium dark:border-oai-gray-700 dark:bg-oai-gray-800`} type="button" disabled={status === "starting"} onClick={start} title={error || undefined}>
+        <Control className={`${BUTTON_CLASS} border border-oai-gray-300 bg-oai-gray-50 font-medium dark:border-oai-gray-700 dark:bg-oai-gray-800`} type="button" disabled={status === "starting"} onClick={start} title={error || undefined}>
           {status === "starting" ? <LoaderCircle size={12} className="motion-safe:animate-spin" aria-hidden /> : null}
           {copy(error ? "limits.cursor.connection.retry" : "limits.cursor.connection.connect")}
-        </button>
+        </Control>
       ) : null}
       {error ? <span role="alert" className="sr-only">{error}</span> : null}
     </span>

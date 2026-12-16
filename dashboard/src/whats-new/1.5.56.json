@@ -1,0 +1,12 @@
+{
+  "version": "1.5.56",
+  "publishedAt": "2026-12-14T14:58:27Z",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Fix dark-mode Liquid Glass inputs and light borders that still stayed layered white in production builds",
+      "zh": "修复深色模式下液态玻璃输入框底色和浅色边框残留的问题",
+      "zh-TW": "修復深色模式下液態玻璃輸入框底色與淺色邊框殘留的問題"
+    }
+  ]
+}

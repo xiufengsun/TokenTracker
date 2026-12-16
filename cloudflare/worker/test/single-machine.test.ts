@@ -8,6 +8,8 @@ import billing from "../../migrations/0020_billing.sql?raw";
 import rollup from "../../migrations/0032_report_rollup.sql?raw";
 import cost from "../../migrations/0043_usage_cost_coverage.sql?raw";
 import limits from "../../migrations/0058_device_limits.sql?raw";
+import resetBanks from "../../migrations/0076_device_limit_reset_banks.sql?raw";
+import usageSeparation from "../../migrations/0075_device_usage_separation.sql?raw";
 import { issueSession, nonce } from "../src/auth";
 import { dispatchBillingDevices } from "../src/devices";
 import { digest } from "../src/device-store";
@@ -26,7 +28,7 @@ const at = day + "T00:00:00.000000Z";
 const sql = (query: string, ...args: (number | string)[]) => db.prepare(query).bind(...args);
 
 beforeAll(async () => {
-  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits]) {
+  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation]) {
     const source = schema.replace(/^--.*$/gm, "");
     const parts = schema === rollup ? source.split(/;\n+(?=CREATE |INSERT |$)/) : source.split(";");
     for (const statement of parts.filter((s) => s.trim())) await db.prepare(statement).run();
@@ -291,11 +293,14 @@ it("keeps multiple aliases in one physical slot and enforces a shared quota cool
     sql("INSERT INTO tokentracker_cloud_machine_aliases VALUES(?,'sandbox','device',?,?)", id, alias, first.machine_id),
     sql(`INSERT INTO tokentracker_device_tokens(id,user_id,device_id,token_hash,cloud_environment,created_at)
       VALUES(?,?,?,?,'sandbox',?)`, crypto.randomUUID(), id, alias, await digest(token), at),
-    sql("INSERT INTO tokentracker_device_machine VALUES(?,?),(?,?)", alias, id, first.device_id, id),
+    sql("INSERT INTO tokentracker_device_machine(device_id,machine_cluster_id) VALUES(?,?),(?,?)", alias, id, first.device_id, id),
     sql(`INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,input_tokens,total_tokens,created_at,updated_at)
       VALUES(?1,?2,'codex','gpt-5',?3,12,12,?3,?3),(?1,?2,'cursor','gpt-5',?3,9,9,?3,?3)`, id, alias, at),
   ]);
   expect(await body(jwt, "summary")).toMatchObject({ totals: { total_tokens: 17 + 9 } });
+  expect(await body(jwt, "summary", "&device_id=" + alias)).toMatchObject({ totals: { total_tokens: 12 + 9 } });
+  await sql("UPDATE tokentracker_device_machine SET usage_separate_from=? WHERE device_id=?", at, alias).run();
+  expect(await body(jwt, "summary")).toMatchObject({ totals: { total_tokens: 17 + 12 + 9 } });
   expect(await body(jwt, "summary", "&device_id=" + alias)).toMatchObject({ totals: { total_tokens: 12 + 9 } });
   expect((await post(first.token, "device-limits", snapshot())).status).toBe(200);
   expect((await post(token, "device-limits", snapshot(-20))).status).toBe(429);

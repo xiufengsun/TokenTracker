@@ -1,12 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { clearCloudAction } from "../lib/cloud-action-intent.js";
+import { cloudLoginNextPath } from "../lib/login-return-path.js";
 
-export function cloudLoginNextPath(value) {
-  if (typeof value !== "string" || !/^\/(cloud|billing\/checkout)(\?|$)/.test(value) || value.includes("\\") ||
-    Array.from(value).some((char) => { return char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127; })) return null;
-  return value;
-}
+export { cloudLoginNextPath };
 
 function clearModalReturn(request) {
   if (!request?.nextPath) return;

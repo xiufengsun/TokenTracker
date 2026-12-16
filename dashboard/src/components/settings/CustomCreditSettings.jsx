@@ -1,3 +1,4 @@
+import { GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useState } from "react";
 import { customCreditConfig } from "../../lib/api";
 import { copy } from "../../lib/copy";
@@ -110,8 +111,8 @@ export function CustomCreditSettings({ active = true }) {
     return (
       <label className="block min-w-0 space-y-1 text-xs text-oai-gray-600 dark:text-oai-gray-300">
         <span>{text}</span>
-        <input {...props} className={SETTINGS_INPUT_CLASS} value={form[key]}
-          onChange={(e) => edit(key, e.target.value)} />
+        <GlassTextField {...props} className={SETTINGS_INPUT_CLASS} value={form[key]}
+          onValueChange={(value) => edit(key, value)} />
       </label>
     );
   }

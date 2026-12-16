@@ -70,6 +70,8 @@ export function prependMeRowToPage({ entries, me, meLabel }) {
     pro_active: me?.pro_active === true,
     github_url: null,
     is_public: false,
+    tool_tokens: me.tool_tokens,
+    all_tokens: me.all_tokens,
     gpt_tokens: me?.gpt_tokens ?? "0",
     claude_tokens: me?.claude_tokens ?? "0",
     gemini_tokens: me?.gemini_tokens ?? "0",
