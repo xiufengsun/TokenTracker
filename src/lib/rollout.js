@@ -20836,15 +20836,24 @@ function evictOldestEvictableDoubaoConversation(state) {
   return false;
 }
 
+function hasEvictableDoubaoConversation(state) {
+  for (const convKey of state.conversationOrder) {
+    if (!doubaoConversationHasPending(state, convKey)) return true;
+  }
+  return false;
+}
+
 // A conversation that still owns unresolved held calls must not be evicted as
-// ordinary metadata. If every slot is protected, return false so the caller
-// can leave the new conversation's event retryable instead of dropping a hold.
+// ordinary metadata. Admission must also stay non-destructive while the scan
+// still has events to route: deleting an estimate authority/fence here could
+// make a later exact copy bill input that was already estimated. Trim the
+// oldest evictable entries only after the scan completes; if every slot is
+// protected, return false so the caller can leave the new conversation's event
+// retryable instead of dropping a hold.
 function ensureDoubaoConversationSlot(state, convKey) {
   if (state.conversations[convKey]) return true;
-  while (state.conversationOrder.length >= DOUBAO_IDB_CONVERSATION_CAP) {
-    if (!evictOldestEvictableDoubaoConversation(state)) return false;
-  }
-  return true;
+  if (state.conversationOrder.length < DOUBAO_IDB_CONVERSATION_CAP) return true;
+  return hasEvictableDoubaoConversation(state);
 }
 
 function evictDoubaoUsageStateBounds(state) {
@@ -20966,9 +20975,24 @@ async function parseDoubaoUsageIncremental({
     if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
   };
 
-  // Release holds whose authority is already decided before testing pending
-  // buffer capacity, so a previous estimate pass cannot make a fresh hold look
-  // full while this same pass is about to free those slots.
+  const billPendingEvents = (convKey, list, lockExactAuthority) => {
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    let billedAny = false;
+    for (const event of list) {
+      if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
+      if (billEvent(convKey, event)) {
+        eventsAggregated += 1;
+        billedAny = true;
+      }
+    }
+    if (lockExactAuthority && billedAny) usageState.authority[convKey] = "exact";
+  };
+
+  // Release holds whose verdict is already known before testing pending buffer
+  // and conversation-slot capacity: an estimate/exact verdict was decided by a
+  // previous pass, and complete discovery can confirm a transcript is gone and
+  // settle its hold now. Otherwise a previous hold could make a fresh hold or
+  // conversation look full while this same pass is about to free those slots.
   const releaseResolvedPending = () => {
     for (const convKey of Object.keys(usageState.pending)) {
       const list = usageState.pending[convKey];
@@ -20976,18 +21000,22 @@ async function parseDoubaoUsageIncremental({
         clearDoubaoPending(convKey);
         continue;
       }
-      if (usageState.authority[convKey] === "estimate") {
+      const authority = usageState.authority[convKey];
+      if (authority === "estimate") {
         clearDoubaoPending(convKey);
         continue;
       }
-      if (usageState.authority[convKey] === "exact") {
-        const through = usageState.estimateInputThrough[convKey] || 0;
-        for (const event of list) {
-          if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
-          if (billEvent(convKey, event)) eventsAggregated += 1;
-        }
+      if (authority === "exact") {
+        billPendingEvents(convKey, list, false);
         clearDoubaoPending(convKey);
+        continue;
       }
+      if (trajectoryConvs.has(convKey) || discoveryIncompleteFor(convKey)) continue;
+      // Complete discovery confirmed the transcript is gone and no estimate
+      // owns the input: bill held events through the same fence as exact-only
+      // conversations, then lock exact authority only if something billed.
+      billPendingEvents(convKey, list, true);
+      clearDoubaoPending(convKey);
     }
   };
 
@@ -21099,37 +21127,11 @@ async function parseDoubaoUsageIncremental({
     }
   }
 
-  // Release holds whose authority changed during this pass (for example an
-  // exact-only conversation whose transcript disappeared).
+  // Release any holds that became resolved during this pass (for example an
+  // exact-only conversation whose transcript disappeared). Remaining held
+  // events still have a present transcript or incomplete discovery, so their
+  // verdict stays with the estimate reader and they remain held.
   releaseResolvedPending();
-
-  // Remaining held events have no verdict yet. While the transcript exists the
-  // estimate reader still owns the decision; keep holding. If discovery was
-  // incomplete, a missing transcript may just be an unreadable directory, so
-  // keep holding too.
-  for (const convKey of Object.keys(usageState.pending)) {
-    const list = usageState.pending[convKey];
-    if (!Array.isArray(list) || list.length === 0) {
-      clearDoubaoPending(convKey);
-      continue;
-    }
-    if (trajectoryConvs.has(convKey)) continue;
-    if (discoveryIncompleteFor(convKey)) continue;
-    // Complete discovery confirmed the transcript is gone and no estimate
-    // owns the input: bill held events through the same fence as exact-only
-    // conversations, then lock exact authority only if something billed.
-    const through = usageState.estimateInputThrough[convKey] || 0;
-    let billedAny = false;
-    for (const event of list) {
-      if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
-      if (billEvent(convKey, event)) {
-        eventsAggregated += 1;
-        billedAny = true;
-      }
-    }
-    if (billedAny) usageState.authority[convKey] = "exact";
-    clearDoubaoPending(convKey);
-  }
 
   evictDoubaoUsageStateBounds(usageState);
   const bucketsQueued = await enqueueTouchedBuckets({

@@ -2899,6 +2899,7 @@ test("a deferred event checkpoints only its file and resumes after dedup evictio
     assert.equal(cursors.doubaoUsage.pending["conv-hold"].length, 5000);
     assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
     assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    assert.match(cursors.doubaoUsage.files[logPath].skipRecordHash, /^[0-9a-f]{64}$/);
     assert.equal(cursors.doubaoUsage.files[ldbPath].size, ldbBytes.length);
     assert.equal(cursors.doubaoUsage.files[ldbPath].valueIndex, undefined);
 
@@ -2920,6 +2921,7 @@ test("a deferred event checkpoints only its file and resumes after dedup evictio
     assert.equal(cursors.doubaoUsage.pending["conv-hold"], undefined);
     assert.equal(cursors.doubaoUsage.files[logPath].offset, logRecord.length);
     assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, undefined);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipRecordHash, undefined);
     const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
     assert.equal(row.input_tokens, 5002 * 380);
   } finally {
@@ -3000,6 +3002,274 @@ test("resolved pending holds release before new holds test buffer capacity", asy
     assert.equal(cursors.doubaoUsage.files[logPath].offset, fs.statSync(logPath).size);
     const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
     assert.equal(row.input_tokens, 5000 * 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("conversation-cap admission preserves estimate fences for the rest of the scan", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-conv-cap-fence-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const conversations = {};
+  const conversationOrder = [];
+  const authority = {};
+  const estimateInputThrough = {};
+  for (let i = 0; i < 5000; i += 1) {
+    const convKey = i === 0 ? "conv-fenced" : `conv-old-${i}`;
+    conversations[convKey] = { counted: true };
+    conversationOrder.push(convKey);
+    if (i === 0) {
+      authority[convKey] = "estimate";
+      estimateInputThrough[convKey] = FIXED_T + 1000;
+    }
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations,
+      conversationOrder,
+      convEvents: {},
+      convEventTimes: {},
+      authority,
+      pending: {},
+      pendingOrder: [],
+      estimateInputThrough,
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          // B is routed first at the conversation cap, before A's old exact
+          // copy appears later in the same record.
+          usageStateValue({
+            conversationId: "conv-new-cap",
+            messageId: "b1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+          usageStateValue({
+            conversationId: "conv-fenced",
+            messageId: "a1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 1);
+    assert.ok(cursors.doubaoUsage.conversations["conv-new-cap"]);
+    assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a rewritten WAL does not reuse a stale partial-record skip", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-wal-partial-rewrite-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const pendingList = [];
+  for (let i = 0; i < 4999; i += 1) {
+    pendingList.push({
+      conversationId: "conv-hold",
+      sessionId: "sid-hold",
+      messageId: `p${i}`,
+      createTimeMs: FIXED_T,
+      usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+    });
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations: {},
+      conversationOrder: [],
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending: { "conv-hold": pendingList },
+      pendingOrder: ["conv-hold"],
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    const logStore = path.join(
+      root,
+      "chrome_doubao-general-agent-cot_0.indexeddb.leveldb",
+    );
+    fs.mkdirSync(logStore, { recursive: true });
+    const logPath = path.join(logStore, "000001.log");
+    const oldRecord = walRecord(
+      writeBatch([
+        usageStateValue({
+          conversationId: "conv-hold",
+          messageId: "d1",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+        usageStateValue({
+          conversationId: "conv-hold",
+          messageId: "d2",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+      ]),
+    );
+    fs.writeFileSync(logPath, oldRecord);
+    const trajHold = path.join(
+      workspace,
+      ".sessions",
+      "conv-hold",
+      "agents",
+      "agent-a",
+      "system",
+      "trajectory.jsonl",
+    );
+    const first = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajHold],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(first.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-hold"].length, 5000);
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    assert.match(cursors.doubaoUsage.files[logPath].skipRecordHash, /^[0-9a-f]{64}$/);
+
+    // The recycled WAL is still longer than offset 0, but its first record is
+    // different: the stale skip must not swallow the new exact-only call.
+    const newRecord = walRecord(
+      writeBatch([
+        usageStateValue({
+          conversationId: "conv-new",
+          messageId: "n1",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+      ]),
+    );
+    assert.ok(newRecord.length < oldRecord.length);
+    fs.writeFileSync(logPath, newRecord);
+    const second = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajHold],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(second.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-new"], "exact");
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, newRecord.length);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, undefined);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipRecordHash, undefined);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("complete-discovery pending release frees a conversation slot before new events route", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-pre-release-slot-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const conversations = {};
+  const conversationOrder = [];
+  const pending = {};
+  const pendingOrder = [];
+  const sessionFiles = [];
+  for (let i = 0; i < 5000; i += 1) {
+    const convKey = i === 0 ? "conv-absent" : `conv-present-${i}`;
+    conversations[convKey] = { counted: true };
+    conversationOrder.push(convKey);
+    pending[convKey] = [
+      {
+        conversationId: convKey,
+        sessionId: `sid-${i}`,
+        messageId: `p-${i}`,
+        createTimeMs: FIXED_T,
+        usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+      },
+    ];
+    pendingOrder.push(convKey);
+    if (i !== 0) {
+      sessionFiles.push(
+        path.join(
+          workspace,
+          ".sessions",
+          convKey,
+          "agents",
+          "agent-a",
+          "system",
+          "trajectory.jsonl",
+        ),
+      );
+    }
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations,
+      conversationOrder,
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending,
+      pendingOrder,
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-new",
+            messageId: "n1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles,
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 2);
+    assert.equal(cursors.doubaoUsage.pending["conv-absent"], undefined);
+    assert.equal(cursors.doubaoUsage.pending["conv-present-1"].length, 1);
+    assert.ok(cursors.doubaoUsage.conversations["conv-new"]);
+    assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 2 * 380);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

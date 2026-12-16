@@ -23,6 +23,7 @@
 
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -738,13 +739,12 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
           (Number.isInteger(prev.valueIndex) || Number.isInteger(prev.eventIndex));
         if (prevSameSize && !prevHasCursor) continue;
         const buf = fs.readFileSync(fd);
+        // Structural validation still walks the whole table; usage decoding is
+        // deferred until the resume cursor so a retry does not re-deserialize
+        // thousands of already-consumed values before reaching the first new
+        // one.
         const values = [];
         for (const value of sstableValues(buf)) values.push(value);
-        const valueEvents = values.map((value) => {
-          const events = [];
-          doubaoValueUsageEvents(value, events);
-          return events;
-        });
         let startValue = 0;
         let startEvent = 0;
         if (prevHasCursor) {
@@ -755,6 +755,11 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
             startEvent = 0;
           }
         }
+        const valueEventsAt = (valueIndex) => {
+          const events = [];
+          doubaoValueUsageEvents(values[valueIndex], events);
+          return events;
+        };
         const makeCursor = (valueIndex, eventIndex) => {
           if (valueIndex >= values.length) {
             return { size: stat.size, lastSeenAt: nowMs };
@@ -766,7 +771,7 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         const events = [];
         let progressCursor = prev || undefined;
         for (let valueIndex = startValue; valueIndex < values.length; valueIndex += 1) {
-          const eventList = valueEvents[valueIndex];
+          const eventList = valueEventsAt(valueIndex);
           const fromEvent = valueIndex === startValue ? startEvent : 0;
           if (fromEvent >= eventList.length) {
             progressCursor = makeCursor(valueIndex + 1, 0);
@@ -793,52 +798,94 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
       let skipEvents =
         prev && Number.isFinite(prev.skipEvents) ? Math.max(0, Math.floor(prev.skipEvents)) : 0;
+      let skipRecordHash =
+        skipEvents > 0 && prev && typeof prev.skipRecordHash === "string"
+          ? prev.skipRecordHash
+          : null;
+      if (skipEvents > 0 && !skipRecordHash) {
+        // A partial checkpoint without a record identity cannot be matched
+        // safely; replay through ordinary dedup instead of skipping blindly.
+        skipEvents = 0;
+      }
       if (stat.size < offset) {
         offset = 0;
         skipEvents = 0;
+        skipRecordHash = null;
       }
+      const makeCursor = (offsetValue, skip, recordHash) => {
+        const cursor = { ...(prev || {}), offset: offsetValue, lastSeenAt: nowMs };
+        delete cursor.skipEvents;
+        delete cursor.skipRecordHash;
+        if (skip > 0) {
+          cursor.skipEvents = skip;
+          if (recordHash) cursor.skipRecordHash = recordHash;
+        }
+        return cursor;
+      };
       if (stat.size <= offset) {
         descriptors.push({
           filePath,
           events: [],
-          finalState: {
-            ...(prev || {}),
-            offset,
-            ...(skipEvents > 0 ? { skipEvents } : {}),
-            lastSeenAt: nowMs,
-          },
+          finalState: makeCursor(offset, skipEvents, skipRecordHash),
         });
         continue;
       }
-      const length = stat.size - offset;
-      const buffer = Buffer.allocUnsafe(length);
-      const read = fs.readSync(fd, buffer, 0, length, offset);
-      const chunk = buffer.subarray(0, read);
-      const records = [];
-      const end = parseLevelDbLogChunk(
-        chunk,
-        (record, meta) => {
-          const events = [];
-          for (const value of writeBatchValues(record)) {
-            doubaoValueUsageEvents(value, events);
-          }
-          records.push({
-            start: meta ? meta.start : offset,
-            end: meta ? meta.end : offset,
-            events,
-          });
-        },
-        offset,
-      );
-      const makeCursor = (offsetValue, skip) => {
-        const cursor = { ...(prev || {}), offset: offsetValue, lastSeenAt: nowMs };
-        if (skip > 0) cursor.skipEvents = skip;
-        else delete cursor.skipEvents;
-        return cursor;
+      const readRecords = (startOffset) => {
+        const length = stat.size - startOffset;
+        const buffer = Buffer.allocUnsafe(length);
+        const read = fs.readSync(fd, buffer, 0, length, startOffset);
+        const chunk = buffer.subarray(0, read);
+        const parsed = [];
+        const consumed = parseLevelDbLogChunk(
+          chunk,
+          (record, meta) => {
+            const events = [];
+            for (const value of writeBatchValues(record)) {
+              doubaoValueUsageEvents(value, events);
+            }
+            parsed.push({
+              data: record,
+              start: meta ? meta.start : startOffset,
+              end: meta ? meta.end : startOffset,
+              events,
+            });
+          },
+          startOffset,
+        );
+        return { records: parsed, end: consumed };
       };
+      const recordHash = (record) => {
+        if (!record.hash) {
+          record.hash = crypto.createHash("sha256").update(record.data).digest("hex");
+        }
+        return record.hash;
+      };
+      let { records, end } = readRecords(offset);
+      let appliedSkip = 0;
+      if (skipEvents > 0) {
+        const first = records[0];
+        const matches =
+          first &&
+          first.start === offset &&
+          recordHash(first) === skipRecordHash;
+        if (matches) {
+          appliedSkip = skipEvents;
+        } else {
+          // The WAL at this offset is no longer the record that produced the
+          // partial checkpoint. Replay from a valid WAL boundary instead;
+          // ordinary event dedup absorbs anything already accepted.
+          if (offset !== 0) {
+            ({ records, end } = readRecords(0));
+            offset = 0;
+          }
+          skipEvents = 0;
+          skipRecordHash = null;
+        }
+      }
       const events = [];
-      let progressCursor = prev || undefined;
-      let pendingSkip = skipEvents;
+      let progressCursor =
+        appliedSkip > 0 ? prev || undefined : prev ? makeCursor(offset, 0) : undefined;
+      let pendingSkip = appliedSkip;
       for (const record of records) {
         const recordEvents = record.events;
         let startIdx = 0;
@@ -854,17 +901,17 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
           const cursorBefore = progressCursor;
           const cursorAfter =
             j + 1 < recordEvents.length
-              ? makeCursor(record.start, j + 1)
+              ? makeCursor(record.start, j + 1, recordHash(record))
               : makeCursor(record.end, 0);
           events.push({ event: recordEvents[j], cursorBefore, cursorAfter });
           progressCursor = cursorAfter;
         }
       }
-      let finalState = makeCursor(offset + end, 0);
-      if (records.length === 0 && prev && skipEvents > 0) {
-        finalState = { ...prev, offset, skipEvents, lastSeenAt: nowMs };
-      }
-      descriptors.push({ filePath, events, finalState });
+      descriptors.push({
+        filePath,
+        events,
+        finalState: makeCursor(offset + end, 0),
+      });
     } catch (err) {
       recordError("file", filePath, err);
     } finally {
