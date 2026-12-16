@@ -85,6 +85,34 @@ describe("WhatsNewModal", () => {
     // Only the close control should contribute an SVG in the fixed header.
     expect(header.querySelectorAll("svg")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+    // Title row is compact; close is absolutely centered on the title line, not the whole header.
+    expect(header.className).toContain("py-3");
+    expect(header.className).not.toContain("items-start");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.className).toContain("absolute");
+    expect(close.className).toContain("-translate-y-1/2");
+  });
+
+  it("centers timeline dots on each version heading in the recent-updates view", () => {
+    renderWithLocale(
+      <WhatsNewModal
+        open
+        onClose={vi.fn()}
+        entries={[
+          makeRelease("1.5.57", "Latest"),
+          makeRelease("1.5.56", "Previous"),
+        ]}
+        currentVersion="1.5.57"
+      />,
+    );
+
+    const heading = screen.getByText("v1.5.57");
+    expect(heading.tagName).toBe("H3");
+    const dot = heading.querySelector("[data-whats-new-timeline-dot]");
+    expect(dot).toBeTruthy();
+    expect(dot.className).toContain("top-1/2");
+    expect(dot.className).toContain("-translate-y-[calc(50%+1px)]");
+    expect(dot.className).not.toContain("top-2");
   });
 
   it("keeps the secondary footer action off Liquid Glass while the primary stays on the kit", () => {
@@ -103,12 +131,17 @@ describe("WhatsNewModal", () => {
       const gotIt = screen.getByRole("button", { name: "Got it" });
       expect(gotIt).toHaveAttribute("data-glass-host");
       expect(viewAll).not.toHaveAttribute("data-glass-host");
+      // Plain text control — no filled capsule / border container.
+      expect(viewAll.className).not.toContain("tt-filled-secondary");
+      expect(viewAll.className).toContain("tt-text-action");
+      expect(viewAll.className).toContain("text-sm");
+      expect(viewAll.querySelector("svg")).toBeNull();
     } finally {
       mockUseGlass.mockReturnValue(null);
     }
   });
 
-  it("renders post-update title, since subtitle, version entries, and dismiss action", () => {
+  it("renders post-update title without a since subtitle, version entries, and dismiss action", () => {
     const onClose = vi.fn();
     const entries = [
       makeRelease("1.5.56", "Fix the Liquid Glass dark-mode styles."),
@@ -127,7 +160,7 @@ describe("WhatsNewModal", () => {
     );
 
     expect(screen.getByText("Updated to v1.5.56")).toBeInTheDocument();
-    expect(screen.getByText("What changed since v1.5.54")).toBeInTheDocument();
+    expect(screen.queryByText("What changed since v1.5.54")).not.toBeInTheDocument();
     expect(screen.getByText("v1.5.56")).toBeInTheDocument();
     expect(screen.getByText("v1.5.55")).toBeInTheDocument();
     expect(screen.getByText("Fix the Liquid Glass dark-mode styles.")).toBeInTheDocument();
@@ -137,7 +170,47 @@ describe("WhatsNewModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("renders structured bullet items with type badges and more-items link", () => {
+  it("hides the repeated version heading and date when the post-update body lists only the titled version", () => {
+    renderWithLocale(
+      <WhatsNewModal
+        open
+        onClose={vi.fn()}
+        entries={[
+          makeRelease("1.5.57", "", {
+            items: [{ type: "new", text: "Show Doubao subscription credit windows" }],
+          }),
+        ]}
+        updatedTo="1.5.57"
+        currentVersion="1.5.57"
+      />,
+    );
+
+    expect(screen.getByText("Updated to v1.5.57")).toBeInTheDocument();
+    expect(screen.queryByText("v1.5.57")).not.toBeInTheDocument();
+    expect(screen.queryByText("Dec 14")).not.toBeInTheDocument();
+    expect(screen.queryByText("Current")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Details$/i })).not.toBeInTheDocument();
+    const item = screen.getByText("Show Doubao subscription credit windows");
+    const list = item.closest("ul");
+    expect(list.className).not.toContain("mt-2");
+    expect(screen.getByText("View all releases")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Got it" })).toBeInTheDocument();
+  });
+
+  it("keeps version headings in the recent-updates view even for a single version", () => {
+    renderWithLocale(
+      <WhatsNewModal
+        open
+        onClose={vi.fn()}
+        entries={[makeRelease("1.5.57", "Release notes")]}
+        currentVersion="1.5.57"
+      />,
+    );
+
+    expect(screen.getByText("v1.5.57")).toBeInTheDocument();
+  });
+
+  it("renders structured items as plain bullet rows without type badges, plus the more-items link", () => {
     const entries = [
       makeRelease("1.5.41", "", {
         items: [
@@ -158,9 +231,20 @@ describe("WhatsNewModal", () => {
       />,
     );
 
-    expect(screen.getByText("New")).toBeInTheDocument();
-    expect(screen.getByText("Fix")).toBeInTheDocument();
-    expect(screen.getByText("Improved")).toBeInTheDocument();
+    for (const label of ["New", "Fix", "Improved"]) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+    }
+    expect(screen.getByText(/dashboard: add release notes dialog/)).toBeInTheDocument();
+    expect(screen.getByText(/cursor: preserve usage export diagnostics/)).toBeInTheDocument();
+    expect(screen.getByText(/sync: speed up cursor replay/)).toBeInTheDocument();
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      const bullet = row.querySelector("[data-whats-new-bullet]");
+      expect(bullet).toBeTruthy();
+      expect(bullet.className).toContain("bg-current");
+      expect(bullet.className).toContain("rounded-full");
+    }
     expect(screen.getByText("+3 more in release details")).toBeInTheDocument();
   });
 
@@ -213,14 +297,8 @@ describe("WhatsNewModal", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Details/i }));
-    expect(postMessage).toHaveBeenCalledWith(
-      JSON.stringify({
-        type: "action",
-        name: "openURL",
-        value: "https://github.com/xiufengsun/TokenTracker/releases/tag/v1.5.56",
-      }),
-    );
+    expect(screen.queryByRole("button", { name: /^Details$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("Current")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /View all releases/i }));
     expect(postMessage).toHaveBeenCalledWith(
@@ -312,7 +390,7 @@ describe("WhatsNewNotice", () => {
     await waitFor(() => {
       expect(screen.getByText("Updated to v1.5.56")).toBeInTheDocument();
     });
-    expect(screen.getByText("What changed since v1.5.54")).toBeInTheDocument();
+    expect(screen.queryByText("What changed since v1.5.54")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Got it" }));
 
@@ -392,7 +470,7 @@ describe("WhatsNewNotice", () => {
     await waitFor(() => {
       expect(screen.getByText("已更新到 v1.5.56")).toBeInTheDocument();
     });
-    expect(screen.getByText("自 v1.5.54 以来的更新")).toBeInTheDocument();
+    expect(screen.queryByText("自 v1.5.54 以来的更新")).not.toBeInTheDocument();
     expect(screen.getByText(/修复深色模式下液态玻璃输入框底色和浅色边框残留的问题/)).toBeInTheDocument();
     expect(screen.getByText(/修复深色模式下液态玻璃按钮、菜单和启动加载页发白的问题/)).toBeInTheDocument();
   });
