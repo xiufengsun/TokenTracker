@@ -1390,6 +1390,7 @@ function ProviderKeyInput({ provider, onSaved }) {
           className="min-w-0 flex-1 rounded-md border border-oai-gray-300 bg-white px-2 py-1 font-mono text-[11px] text-oai-gray-800 outline-none focus:border-oai-brand dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-gray-100"
         />
         <Control
+          material="tinted"
           type="submit"
           disabled={!apiKey.trim() || status === "saving"}
           className="shrink-0 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 disabled:opacity-50 transition-colors"
@@ -1497,6 +1498,7 @@ function OpenCodeGoSetupHint({ onSaved }) {
         <HintStep n="1">
           <div>{copy("limits.opencodeGo.setupHint.step1")}</div>
           <Control as="a"
+            material="tinted"
             href="https://opencode.ai"
             target="_blank"
             rel="noreferrer"
@@ -1566,6 +1568,7 @@ function DeepseekSetupHint({ onSaved }) {
         <HintStep n="1">
           <div>{copy("limits.deepseek.setupHint.step1")}</div>
           <Control as="a"
+            material="tinted"
             href="https://platform.deepseek.com"
             target="_blank"
             rel="noreferrer"
@@ -1658,6 +1661,7 @@ function ArkCodingPlanSetupHint() {
         <HintStep n="1">
           <div>{copy("limits.codingPlan.setupHint.step1")}</div>
           <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1698,6 +1702,7 @@ function ArkAgentPlanSetupHint() {
         <HintStep n="1">
           <div>{copy("limits.agentPlan.setupHint.step1")}</div>
           <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1756,8 +1761,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, customCredits };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);

@@ -213,6 +213,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **DeepSeek Harness** | ✅ 자동 | 패시브 세션 리더 (`~/.dsh/sessions/**/session.jsonl[.zstd]`, 세션 헤더와 assistant 이벤트를 파싱하고 멀티 프레임 zstd 압축 해제를 지원) |
 | **TRAE (국제판)** | ✅ 자동 | 공유 애플리케이션 키로 TRAE / TRAE SOLO의 로컬 SQLCipher 사용량을 읽습니다. 필요하면 `TOKENTRACKER_TRAE_SQLCIPHER_KEY`로 재정의할 수 있습니다. 공급자 API 호출은 없습니다. [설정 및 제한](docs/trae.md). |
 | **TRAE Work CN** | ✅ 자동 | **명시적인 옵트인이 필요합니다: `TOKENTRACKER_TRAE_CN_USAGE=1` 을 설정하세요.** 사용량을 읽으면 로컬에 저장된 로그인 인증이 TRAE의 내부 API로 전송되므로, 켜기 전에는 아무것도 전송되지 않습니다. 켠 뒤에는: 로컬 TRAE Work CN 인증이 있을 때 실행 가능한 비백그라운드 동기화 중에 macOS의 로그인된 앱에서 session-token 사용량을 읽습니다. 내부 API는 변경될 수 있습니다 |
+| **Doubao** (豆包 데스크톱) | ✅ 한도만 | Doubao 데스크톱 앱의 로컬 로그인을 재사용합니다. Chromium 쿠키 저장소(`~/Library/Application Support/Doubao/**/Cookies`, `Doubao Safe Storage` 키체인 항목으로 잠금을 해제 — macOS에서 처음 한 번 허용을 묻습니다)를 복호화한 뒤 Doubao 자체 구독 한도 API를 호출합니다. 5시간 / 7일 / 요금제 월간 크레딧 창을 표시합니다. Doubao는 토큰 단위 회계 데이터를 전혀 공개하지 않으므로 이 프로바이더는 토큰 사용량에 기여하지 않습니다. `DOUBAO_COOKIE`(수동 쿠키, 우선) 또는 `DOUBAO_HOME`(데이터 디렉터리)으로 재정의할 수 있습니다. 자세한 내용은 [Doubao 사용 한도](docs/doubao-limits.md) 참고 |
 
 > **플러그인이나 hook을 수동으로 설치해야 하나요?** 아니요. `tokentracker` (또는 `tokentracker init`)가 첫 실행에서 모든 것을 처리합니다:
 > - **Hook 기반** 도구 (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) — 도구 자체의 설정에 SessionEnd hook 또는 TOML notify 엔트리를 작성합니다.
@@ -240,7 +241,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **로컬 우선 분석** | ✅ | ✅ | ✅ |
 | **네이티브 데스크톱 앱** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **데스크톱 위젯** | ✅ 4종 | ❌ | ❌ |
-| **레이트 제한 추적** | ✅ 18개 프로바이더 | 제한적 (Claude 블록/사용량) | 다수 프로바이더 지원 |
+| **레이트 제한 추적** | ✅ 19개 프로바이더 | 제한적 (Claude 블록/사용량) | 다수 프로바이더 지원 |
 | **터미널 분석** | 기본 CLI (`status`, `--json`) | 강력한 CLI 리포팅 | 풍부한 인터랙티브 TUI & CLI |
 | **JSON 내보내기** | ✅ | ✅ | ✅ |
 | **공개 리더보드** | 선택형 (옵트인) | ❌ | 선택형 (`submit`) |

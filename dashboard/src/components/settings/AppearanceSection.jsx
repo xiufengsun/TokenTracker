@@ -3,10 +3,12 @@ import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
+import { useOverviewPeriodPref } from "../../hooks/use-overview-period-pref.js";
 import { useTokenFormat } from "../../hooks/useTokenFormat.js";
 import { DE_LOCALE, EN_LOCALE, FR_LOCALE, JA_LOCALE, KO_LOCALE, SYSTEM_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
 import { CURRENCY_USD, getSupportedCurrencies } from "../../lib/currency";
 import { copy } from "../../lib/copy";
+import { OVERVIEW_PERIODS } from "../../lib/overview-period-pref.js";
 import { Select } from "../../ui/components";
 import { SectionCard, SegmentedControl, SettingsRow, ToggleSwitch } from "./Controls.jsx";
 import { useAppearance } from "../../ui/foundation/AppearanceProvider.jsx";
@@ -18,6 +20,13 @@ function buildThemeOptions() {
     { value: "dark", label: copy("settings.appearance.theme.dark"), Icon: Moon },
     { value: "system", label: copy("settings.appearance.theme.system"), Icon: Monitor },
   ];
+}
+
+function buildOverviewPeriodOptions() {
+  return OVERVIEW_PERIODS.map((period) => ({
+    value: period,
+    label: copy(`usage.period.${period}`),
+  }));
 }
 
 function buildLanguageOptions() {
@@ -123,6 +132,7 @@ export function AppearanceSection() {
     grouping: tokenGrouping,
     setGrouping: setTokenGrouping,
   } = useTokenFormat();
+  const { period: overviewPeriod, setOverviewPeriod } = useOverviewPeriodPref();
 
   return (
     <SectionCard title={copy("settings.section.appearance")}>
@@ -144,6 +154,18 @@ export function AppearanceSection() {
           }
         />
       )}
+      <SettingsRow
+        label={copy("settings.appearance.overview_period.label")}
+        hint={copy("settings.appearance.overview_period.hint")}
+        control={
+          <SegmentedControl
+            ariaLabel={copy("settings.appearance.overview_period.label")}
+            options={buildOverviewPeriodOptions()}
+            value={overviewPeriod}
+            onChange={setOverviewPeriod}
+          />
+        }
+      />
       <SettingsRow
         label={copy("settings.appearance.language.label")}
         hint={copy("settings.appearance.language.hint")}

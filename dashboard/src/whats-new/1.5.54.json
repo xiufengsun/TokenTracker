@@ -1,0 +1,12 @@
+{
+  "version": "1.5.54",
+  "publishedAt": "2026-12-14T10:04:17Z",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Count each Cursor Grok Bot event once when it appears in both personal and team usage feeds",
+      "zh": "修复 Cursor Grok Bot 用量同时出现在个人与团队记录中时重复计数的问题",
+      "zh-TW": "修復 Cursor Grok Bot 用量同時出現在個人與團隊記錄時重複計數的問題"
+    }
+  ]
+}

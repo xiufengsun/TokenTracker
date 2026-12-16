@@ -628,6 +628,8 @@ settings.appearance.theme.hint,ui,SettingsPage,SettingsPage,theme_hint,"Choose h
 settings.appearance.theme.light,ui,SettingsPage,SettingsPage,theme_light,"Light",,active
 settings.appearance.theme.dark,ui,SettingsPage,SettingsPage,theme_dark,"Dark",,active
 settings.appearance.theme.system,ui,SettingsPage,SettingsPage,theme_system,"System",,active
+settings.appearance.overview_period.label,ui,SettingsPage,AppearanceSection,overview_period_label,"Opening range",,active
+settings.appearance.overview_period.hint,ui,SettingsPage,AppearanceSection,overview_period_hint,"Shown when the dashboard opens. Day, week, and month are calendar ranges. Total is the last 24 months.",,active
 settings.appearance.currency.label,ui,SettingsPage,SettingsPage,currency_label,"Currency",,active
 settings.appearance.currency.hint,ui,SettingsPage,SettingsPage,currency_hint,"Select the display currency for usage costs.",,active
 settings.appearance.token_format.label,ui,SettingsPage,SettingsPage,token_format_label,"Token numbers",,active
@@ -1804,12 +1806,13 @@ limits.commandCode.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,command_code_h
 limits.commandCode.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,command_code_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.commandCode.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,command_code_hint_snippet_login,"cmd login",,active
 limits.commandCode.setupHint.snippet_login_windows,ui,LimitsPage,UsageLimitsPanel,command_code_hint_snippet_login_windows,"cmdc auth login",,active
-landing.discovery.tracked_usage,landing,LandingPage,index.html,tracked_usage,"Token Tracker tracks input, output, cached, and cache-creation tokens per model, project, and time window. It also detects usage limits for 18 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, and WorkBuddy.",Build-time static discovery copy,active
-landing.discovery.limits_summary,landing,LandingPage,index.html,limits_summary,"live quota and subscription status for 18 providers, with last-good caching for local providers such as Antigravity and Qoder.",Build-time static discovery copy,active
-landing.discovery.faq_usage,landing,LandingPage,index.html,faq_usage,"Input, output, cached, and cache-creation tokens per model, project, and time window. It also surfaces usage limits for 18 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, and WorkBuddy.",Build-time static discovery copy,active
+landing.discovery.tracked_usage,landing,LandingPage,index.html,tracked_usage,"Token Tracker tracks input, output, cached, and cache-creation tokens per model, project, and time window. It also detects usage limits for 19 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
+landing.discovery.limits_summary,landing,LandingPage,index.html,limits_summary,"live quota and subscription status for 19 providers, with last-good caching for local providers such as Antigravity and Qoder.",Build-time static discovery copy,active
+landing.discovery.faq_usage,landing,LandingPage,index.html,faq_usage,"Input, output, cached, and cache-creation tokens per model, project, and time window. It also surfaces usage limits for 19 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
 limits.provider.devin,ui,LimitsPage,UsageLimitsPanel,provider_devin,"Devin",,active
 limits.provider.workbuddy,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy,"WorkBuddy",,active
 limits.provider.workbuddy_ai,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy_ai,"WorkBuddy AI",,active
+limits.provider.doubao,ui,LimitsPage,UsageLimitsPanel,provider_doubao,"Doubao",,active
 limits.label.workbuddy_plan,ui,LimitsPage,UsageLimitsPanel,workbuddy_plan,"Plan",,active
 limits.label.workbuddy_addon,ui,LimitsPage,UsageLimitsPanel,workbuddy_addon,Add-on Credits,,active
 limits.deepseek.balance_label,ui,LimitsPage,UsageLimitsPanel,deepseek_balance_label,"Balance ({{currency}})",,active
@@ -1821,6 +1824,9 @@ limits.deepseek.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,deepseek_hint_ste
 limits.deepseek.setupHint.cta,ui,LimitsPage,UsageLimitsPanel,deepseek_hint_cta,"Open platform.deepseek.com",,active
 limits.deepseek.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,deepseek_hint_step2,"Paste the API key (it starts with sk-). TokenTracker uses it only for balance requests.",,active
 limits.provider.deepseek,ui,LimitsPage,UsageLimitsPanel,provider_deepseek,"DeepSeek",,active
+limits.label.doubao_5h,ui,LimitsPage,UsageLimitsPanel,doubao_5h,"5h",,active
+limits.label.doubao_7d,ui,LimitsPage,UsageLimitsPanel,doubao_7d,"7d",,active
+limits.label.doubao_monthly,ui,LimitsPage,UsageLimitsPanel,doubao_monthly,"Monthly",,active
 limits.label.devin_daily,ui,LimitsPage,UsageLimitsPanel,devin_daily,"Daily",,active
 limits.label.devin_weekly,ui,LimitsPage,UsageLimitsPanel,devin_weekly,"Weekly",,active
 limits.devin.setupHint.title,ui,LimitsPage,UsageLimitsPanel,devin_hint_title,"Connect Devin",,active
@@ -2412,3 +2418,29 @@ nav.update_confirm_description,shared,*,SidebarUpdatePill,update_confirm_descrip
 nav.update_confirm_yes,shared,*,SidebarUpdatePill,update_confirm_yes,"Update Now",,active
 nav.update_confirm_no,shared,*,SidebarUpdatePill,update_confirm_no,"Later",,active
 settings.menubar.autoUpdateHintWindows,ui,SettingsPage,MenuBarSection,mb_auto_update_hint_win,"Check for new versions in the background and notify you when an update is ready. Manual checks stay available when this is off.",,active
+settings.menubar.openAfterUpdate,ui,SettingsPage,MenuBarSection,mb_open_after_update,"Open dashboard after updates",,active
+settings.menubar.openAfterUpdateHint,ui,SettingsPage,MenuBarSection,mb_open_after_update_hint,"Automatically bring the dashboard to the front after installing an update. Off by default to keep relaunches quiet in the tray.",,active
+settings.menubar.releaseNotes,ui,SettingsPage,MenuBarSection,mb_release_notes,"Release notes",,active
+settings.menubar.releaseNotesHint,ui,SettingsPage,MenuBarSection,mb_release_notes_hint,"Review what changed in recent Token Tracker releases.",,active
+settings.menubar.recentUpdates,ui,SettingsPage,MenuBarSection,mb_recent_updates,"Recent updates",,active
+whats_new.updated_to,ui,*,WhatsNewModal,updated_to,"Updated to v{{version}}",,active
+whats_new.recent_title,ui,*,WhatsNewModal,recent_title,"Recent updates",,active
+whats_new.since,ui,*,WhatsNewModal,since,"What changed since v{{version}}",,active
+whats_new.recent_subtitle,ui,*,WhatsNewModal,recent_subtitle,"Release highlights up to v{{version}}",,active
+whats_new.current_badge,ui,*,WhatsNewModal,current_badge,"Current",,active
+whats_new.version_details,ui,*,WhatsNewModal,version_details,"Details",,active
+whats_new.type.new,ui,*,WhatsNewModal,type_new,"New",,active
+whats_new.type.fix,ui,*,WhatsNewModal,type_fix,"Fix",,active
+whats_new.type.improve,ui,*,WhatsNewModal,type_improve,"Improved",,active
+whats_new.more_items,ui,*,WhatsNewModal,more_items,"+{{count}} more in release details",,active
+whats_new.older_versions_count,ui,*,WhatsNewModal,older_versions_count,"{{count}} earlier version(s) not shown",,active
+whats_new.older_versions_link,ui,*,WhatsNewModal,older_versions_link,"View all releases on GitHub",,active
+whats_new.view_full,ui,*,WhatsNewModal,view_full,"View all releases",,active
+whats_new.confirm,ui,*,WhatsNewModal,confirm,"Got it",,active
+whats_new.close,ui,*,WhatsNewModal,close,"Close",,active
+whats_new.loading,ui,*,WhatsNewModal,loading,"Loading release notes...",,active
+whats_new.empty_title,ui,*,WhatsNewModal,empty_title,"You're on the latest version",,active
+whats_new.empty_description,ui,*,WhatsNewModal,empty_description,"Detailed release notes for this version are available on GitHub Releases.",,active
+whats_new.error_title,ui,*,WhatsNewModal,error_title,"Couldn't load release notes",,active
+whats_new.error_description,ui,*,WhatsNewModal,error_description,"Check your network or open GitHub Releases directly to read the full changelog.",,active
+whats_new.retry,ui,*,WhatsNewModal,retry,"Retry",,active

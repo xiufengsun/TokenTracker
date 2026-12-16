@@ -242,6 +242,7 @@ export function LikeButton({ userId }) {
       ))}
 
       <Control
+        material={isLiked ? "tinted" : undefined}
         type="button"
         onClick={handleLikeClick}
         disabled={!ready || pending}

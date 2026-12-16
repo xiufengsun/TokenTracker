@@ -803,7 +803,7 @@ internal sealed class DashboardWindow : Window
         // The frosted tint lives only on the body's ::before overlay at low alpha, so
         // the window's DWM acrylic shows through. Solid cards keep their own bg.
         var css = """
-            ::-webkit-scrollbar{display:none!important}
+            :not(.tt-visible-scrollbar)::-webkit-scrollbar{display:none!important}
             *{-webkit-user-select:none;user-select:none}
             input,textarea{-webkit-user-select:text;user-select:text}
 

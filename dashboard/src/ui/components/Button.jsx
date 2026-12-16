@@ -1,6 +1,7 @@
 import React from "react";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
-import { Control } from "./GlassControls.jsx";
+import { cn } from "../../lib/cn";
+import { Control, GLASS_GROUP_TINT } from "./GlassControls.jsx";
 
 /**
  * Button - OpenAI 风格的按钮组件
@@ -52,19 +53,23 @@ export function Button({
   if (kit && glass) {
     // The kit's tinted preset draws the primary action's own solid fill.
     const primary = variant === "primary";
-    const material = primary ? "tinted" : undefined;
     // Compact icon controls and row actions have custom hit areas. Use
     // GlassLayer on their existing host instead of resizing GlassButton.
     if (variant === "ghost" || /(?:^|\s)!?(?:h-|w-\d|p-0)/.test(className)) {
       return (
-        <Control as={Component} material={material} className={mergedClassName} onClick={onClick}
+        <Control as={Component} material={primary ? "tinted" : undefined} className={mergedClassName} onClick={onClick}
           disabled={disabled} {...props}>{children}</Control>
       );
     }
     const glassProps = {
       size: "sm",
-      material,
-      className: `${primary ? "bg-oai-black text-white dark:bg-oai-white dark:text-oai-black" : ""} ${className}`,
+      material: "tinted",
+      className: cn(
+        primary
+          ? "bg-oai-black text-white dark:bg-oai-white dark:text-oai-black"
+          : GLASS_GROUP_TINT,
+        className,
+      ),
     };
     if (Component !== "button") {
       return (

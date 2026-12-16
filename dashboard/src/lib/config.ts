@@ -7,6 +7,7 @@ export const REPO_URL = "https://github.com/xiufengsun/TokenTracker";
 export const PRIVACY_URL = `${REPO_URL}/blob/main/docs/PRIVACY.md`;
 // The releases page lists every asset (used for the "other platforms" link and
 // as the fallback when we can't detect the OS).
+export const RELEASES_LIST_URL = `${REPO_URL}/releases`;
 export const RELEASES_URL = `${REPO_URL}/releases/latest`;
 // Stable, version-less asset names so these deep links survive version bumps.
 // macOS: TokenTrackerBar.dmg (already stable). Windows: TokenTracker-Setup.exe

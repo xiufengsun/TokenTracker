@@ -431,6 +431,7 @@ function CopyAction({ icon: Icon, label, value }) {
   };
   return (
     <Control
+      material={copied ? "tinted" : undefined}
       type="button"
       onClick={onClick}
       className={cn(

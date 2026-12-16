@@ -18654,6 +18654,18 @@ async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
     const record = readPiUsageRecord(line, readEntry);
     if (record && (!shrank || legacySeenIds?.has(record.id))) ids.add(record.id);
   }
+  // Older Pi builds could count a valid final JSON record before its newline
+  // arrived, but left the byte cursor at the previous newline. Recover that
+  // record only if it is still the unchanged tail and was already seen.
+  if (legacySeenIds?.size && priorSize < stat.size && entry.mtimeMs === stat.mtimeMs) {
+    for await (const { line, terminated } of piSessionRecords(handle, priorSize, stat.size)) {
+      if (!terminated) {
+        const record = readPiUsageRecord(line, readEntry);
+        if (record && legacySeenIds.has(record.id)) ids.add(record.id);
+      }
+      break;
+    }
+  }
   return [...ids];
 }
 
@@ -18834,11 +18846,29 @@ function piRootForFile(env, key) {
     const identity = sessionsDirectoryIdentity(dir);
     if (identity) roots.push({ dir: path.resolve(dir, "sessions"), identity });
   }
+  if (!roots.length) return null;
   roots.sort((a, b) => b.dir.length - a.dir.length);
-  return file => roots.find(root => {
-    const relative = path.relative(root.dir, file);
+  const within = (dir, file) => {
+    const relative = path.relative(dir, file);
     return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
-  })?.identity;
+  };
+  let physicalRoots;
+  return (file, allowAlias = false) => {
+    const match = roots.find(root => within(root.dir, file));
+    if (match || !allowAlias) return match?.identity;
+    // A pre-upgrade cursor might have used a different path to this install,
+    // e.g. a symlinked home directory. Resolve the parent, not the transcript:
+    // the legacy file itself still has to pass the identity checks below.
+    physicalRoots ??= roots.flatMap(root => {
+      try { return [{ ...root, dir: fssync.realpathSync.native(root.dir) }]; } catch { return []; }
+    }).sort((a, b) => b.dir.length - a.dir.length);
+    try {
+      const physicalFile = path.join(fssync.realpathSync.native(path.dirname(file)), path.basename(file));
+      return physicalRoots.find(root => within(root.dir, physicalFile))?.identity;
+    } catch {
+      return null;
+    }
+  };
 }
 
 async function loadPiIdOrigins(state, key, roots, readEntry) {
@@ -18849,18 +18879,22 @@ async function loadPiIdOrigins(state, key, roots, readEntry) {
     for (const [root, ids] of Object.entries(stored)) {
       if (Array.isArray(ids)) for (const id of ids) origins.set(id, root);
     }
-    return origins;
   }
+  if (!roots) return origins;
 
   // Pre-upgrade cursors have provider-wide IDs but no root labels. Recover
   // only IDs evidenced by a consumed file in that root. Never import the
   // whole global set: the peer may have also scanned unrelated installs.
   const seen = new Set(Array.isArray(state[key]) ? state[key] : []);
-  if (!seen.size) return origins;
+  // A previous migration may have left the map incomplete. Revisit only
+  // unlabeled IDs; already-proven labels survive deleted or moved sessions.
+  const unlabeled = new Set([...seen].filter(id => !origins.has(id)));
+  if (!unlabeled.size) return origins;
   const offsets = key === "seenIds" ? state.fileOffsets : state.projectFileOffsets;
   for (const [file, entry] of Object.entries(offsets || {})) {
-    let root = roots(file) || null;
+    let root = roots(file, path.isAbsolute(file)) || null;
     let ids = Array.isArray(entry?.messageIds) ? entry.messageIds : null;
+    if (ids && !ids.some(id => unlabeled.has(id))) continue;
     // A previous install can still disprove ownership: its IDs were counted
     // before a shared root skipped them as duplicates. Recover only a known
     // consumed transcript prefix, using the same file identity checks. Its
@@ -18896,7 +18930,7 @@ async function loadPiIdOrigins(state, key, roots, readEntry) {
     // Do not erase the provenance independently verified in other files.
     if (!ids) continue;
     for (const id of ids) {
-      if (!seen.has(id)) continue;
+      if (!unlabeled.has(id)) continue;
       // Per-file history also contains skipped duplicates. If two different
       // roots saw the same ID, it does not establish *which* root counted it.
       if (!origins.has(id)) origins.set(id, root);

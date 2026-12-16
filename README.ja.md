@@ -213,6 +213,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **DeepSeek Harness** | ✅ 自動 | パッシブなセッションリーダー (`~/.dsh/sessions/**/session.jsonl[.zstd]`、セッションヘッダーと assistant イベントを解析し、複数フレームの zstd 展開に対応) |
 | **TRAE（国際版）** | ✅ 自動 | TRAE / TRAE SOLO のローカル SQLCipher 使用量を共有アプリケーションキーで読み取ります。必要に応じて `TOKENTRACKER_TRAE_SQLCIPHER_KEY` で上書きできます。ベンダー API は呼び出しません。[設定と制限](docs/trae.md)。 |
 | **TRAE Work CN** | ✅ 自動 | **明示的なオプトインが必要です: `TOKENTRACKER_TRAE_CN_USAGE=1` を設定してください。** 使用量の読み取りはローカルに保存されたサインイン認証を TRAE の内部 API に送信するため、有効にするまで何も送信されません。有効化後: ローカル TRAE Work CN のサインイン認証がある場合、実行可能な非バックグラウンド同期中に macOS のサインイン済みアプリから session-token 使用量を読み取ります。内部 API は変更される可能性があります |
+| **Doubao** (豆包 デスクトップ版) | ✅ 上限のみ | Doubao デスクトップアプリのローカルログインを再利用します。Chromium の Cookie ストア (`~/Library/Application Support/Doubao/**/Cookies`、`Doubao Safe Storage` キーチェーン項目でロックを解除 — macOS では初回に 1 度だけ認可を求められます) を復号し、Doubao 自身のサブスクリプション枠 API を呼び出します。5 時間 / 7 日 / 契約月のクレジット枠を表示します。Doubao はトークン単位の記録を一切公開していないため、このプロバイダーはトークン使用量に寄与しません。`DOUBAO_COOKIE` (手動 Cookie、優先) や `DOUBAO_HOME` (データディレクトリ) で上書きできます。詳細は [Doubao の利用上限](docs/doubao-limits.md) |
 
 > **プラグインや hook を手動でインストールする必要はありますか?** いいえ。`tokentracker`（または `tokentracker init`）が初回実行ですべて処理します:
 > - **Hook ベース**のツール (Claude Code、Codex、AStudio、Gemini、Every Code、**CodeBuddy**、**WorkBuddy**、**Grok Build**) — ツール自身の設定に SessionEnd hook または TOML notify エントリーを書き込みます。
@@ -240,7 +241,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **ローカルファースト解析** | ✅ | ✅ | ✅ |
 | **ネイティブデスクトップアプリ** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **デスクトップウィジェット** | ✅ 4 種類 | ❌ | ❌ |
-| **レート制限トラッキング** | ✅ 18 プロバイダー | 限定的（Claude の利用枠） | 複数のプロバイダーに対応 |
+| **レート制限トラッキング** | ✅ 19 プロバイダー | 限定的（Claude の利用枠） | 複数のプロバイダーに対応 |
 | **ターミナル分析** | 基本的な CLI（`status`, `--json`） | 充実した CLI レポート | リッチな対話型 TUI & CLI |
 | **JSON エクスポート** | ✅ | ✅ | ✅ |
 | **公開リーダーボード** | 任意（オプトイン） | ❌ | 任意（`submit`） |

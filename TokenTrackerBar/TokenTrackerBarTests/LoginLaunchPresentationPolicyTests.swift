@@ -67,4 +67,25 @@ final class LoginLaunchPresentationPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testInteractiveUpdateRelaunchWithUpdatedArgumentOpensDashboard() {
+        XCTAssertTrue(
+            LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
+                launchAppleEventPresent: true,
+                launchedAsLoginItem: false,
+                loginItemRegistered: true,
+                launchedWithStartupArgument: false,
+                launchedAfterUpdate: true
+            )
+        )
+        XCTAssertTrue(
+            LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
+                launchAppleEventPresent: false,
+                launchedAsLoginItem: false,
+                loginItemRegistered: true,
+                launchedWithStartupArgument: false,
+                launchedAfterUpdate: true
+            )
+        )
+    }
 }

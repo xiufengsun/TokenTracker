@@ -56,4 +56,21 @@ public sealed class AutoUpdatePolicyTests
 
         Assert.True(AutoUpdatePolicy.ResolveEnabled(settings));
     }
+
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("\"true\"", false)]
+    [InlineData("null", false)]
+    public void OpenAfterUpdateDefaultsOffAndPreservesValidBooleans(string jsonValue, bool expected)
+    {
+        var settings = JsonNode.Parse("{\"" + AutoUpdatePolicy.OpenAfterUpdateKey + "\":" + jsonValue + "}")!.AsObject();
+        Assert.Equal(expected, AutoUpdatePolicy.ResolveOpenAfterUpdate(settings));
+    }
+
+    [Fact]
+    public void MissingOpenAfterUpdatePreferenceDefaultsOff()
+    {
+        Assert.False(AutoUpdatePolicy.ResolveOpenAfterUpdate(new JsonObject()));
+    }
 }

@@ -195,7 +195,8 @@ final class NativeBridge {
             let payload: [String: Any] = [
                 "showStats": false, "menuBarItems": [], "menuBarAvailableItems": [], "menuBarMaxItems": 3,
                 "menuBarIconStyle": "static", "animatedIcon": false, "toastOnReset": false,
-                "confettiOnReset": false, "autoUpdateEnabled": false, "launchAtLogin": false,
+                "confettiOnReset": false, "autoUpdateEnabled": false, "openAfterUpdate": false,
+                "openAfterUpdateSupported": false, "launchAtLogin": false,
                 "launchAtLoginSupported": false, "launchSilently": false,
                 "launchSilentlySupported": false, "dynamicIslandEnabled": false,
                 "dynamicIslandSupported": false, "hideMenuBarIcon": false, "isSyncing": false,
@@ -335,6 +336,8 @@ final class NativeBridge {
             "toastOnReset": WeeklyLimitResetDetector.toastEnabled(),
             "confettiOnReset": WeeklyLimitResetDetector.confettiEnabled(),
             "autoUpdateEnabled": UpdateChecker.shared.autoUpdateEnabled,
+            "openAfterUpdate": UpdateChecker.shared.openAfterUpdateEnabled,
+            "openAfterUpdateSupported": true,
             "launchAtLogin": launchAtLoginValue,
             "launchAtLoginSupported": launchAtLoginSupported,
             "launchSilently": UserDefaults.standard.bool(forKey: StatusBarController.launchSilentlyKey),
@@ -344,6 +347,7 @@ final class NativeBridge {
             // the dashboard can gate the Labs toggle on its presence.
             "dynamicIslandSupported": true,
             "version": UpdateChecker.shared.currentVersion(),
+            "launchedAfterUpdate": ProcessInfo.processInfo.arguments.contains("--updated"),
             "updateStatus": UpdateChecker.shared.statusText ?? NSNull(),
             "updateBusy": UpdateChecker.shared.isBusy,
             "isSyncing": viewModel?.isSyncing ?? false,
@@ -417,6 +421,11 @@ final class NativeBridge {
         case "autoUpdateEnabled":
             if let bool = value as? Bool {
                 UpdateChecker.shared.autoUpdateEnabled = bool
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "openAfterUpdate":
+            if let bool = value as? Bool {
+                UpdateChecker.shared.openAfterUpdateEnabled = bool
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
             }
         case "launchAtLogin":

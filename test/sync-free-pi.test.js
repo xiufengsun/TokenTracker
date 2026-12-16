@@ -160,8 +160,8 @@ for (const [first, second] of [["pi", "free-pi"], ["free-pi", "pi"]]) {
     function sync(source) {
       execFileSync(process.execPath, [path.resolve(__dirname, "../bin/tracker.js"),
         "sync", "--auto", "--from-notify", "--source=" + source], {
-        env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_PI_AGENT_DIR: agent,
-          TOKENTRACKER_FREE_PI_AGENT_DIR: alias },
+        env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_PI_AGENT_DIR: "",
+          TOKENTRACKER_FREE_PI_AGENT_DIR: "", TOKENTRACKER_FREE_PI_HOME: "", PI_CODING_AGENT_DIR: "" },
       });
     }
     const parent = sessionHeader(cwd) + assistantMessage("m1", 100);
@@ -182,16 +182,78 @@ for (const [first, second] of [["pi", "free-pi"], ["free-pi", "pi"]]) {
     // The fork sorts before its parent, so correctness cannot depend on
     // rediscovering the original file's cursor earlier in the same scan.
     fs.writeFileSync(path.join(sessions, "fork.jsonl"), parent + assistantMessage("m2", 30));
+    function expectForkTotal() {
+      for (const queue of ["queue.jsonl", "project.queue.jsonl"]) {
+        const rows = fs.readFileSync(path.join(data, queue), "utf8").trim().split("\n").map(JSON.parse);
+        assert.deepEqual(rows.map(row => [row.source, row.total_tokens]), [
+          [first === "pi" ? "pi-anthropic" : first, 100],
+          [second === "pi" ? "pi-anthropic" : second, 30],
+        ], queue);
+      }
+    }
     sync(second);
+    expectForkTotal();
     sync(first);
     sync(second);
-    for (const queue of ["queue.jsonl", "project.queue.jsonl"]) {
-      const rows = fs.readFileSync(path.join(data, queue), "utf8").trim().split("\n").map(JSON.parse);
-      assert.deepEqual(rows.map(row => [row.source, row.total_tokens]), [
-        [first === "pi" ? "pi-anthropic" : first, 100],
-        [second === "pi" ? "pi-anthropic" : second, 30],
-      ], queue);
+    expectForkTotal();
+  });
+}
+
+for (const format of ["unterminated tail", "previously migrated tail", "home alias"]) {
+  test("scoped Pi to Free Pi dedupes a fork from a legacy cursor with " + format, (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-pi-upgrade-fork-"));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const home = path.join(temp, "home");
+    const homeAlias = path.join(temp, "old-home");
+    const agent = path.join(home, ".pi", "agent");
+    const free = path.join(home, ".free-pi", "agent");
+    const sessions = path.join(agent, "sessions", "--repo--");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.mkdirSync(path.dirname(free), { recursive: true });
+    fs.symlinkSync(agent, free, "junction");
+    fs.symlinkSync(home, homeAlias, "junction");
+    const cwd = path.join(home, "repo");
+    fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".git", "config"), '[remote "origin"]\n url = https://github.com/example/repo.git\n');
+    const parent = sessionHeader(cwd) + assistantMessage("m1", 100);
+    const ended = format === "home alias";
+    fs.writeFileSync(path.join(sessions, "2026-11-17T09-00-00_parent.jsonl"), ended ? parent : parent.trimEnd());
+    const data = path.join(home, ".tokentracker", "tracker");
+    const cursorFile = path.join(data, "cursors.json");
+    function sync(source, syncHome = home) {
+      execFileSync(process.execPath, [path.resolve(__dirname, "../bin/tracker.js"),
+        "sync", "--auto", "--from-notify", "--source=" + source], {
+        env: { ...process.env, HOME: syncHome, USERPROFILE: syncHome, TOKENTRACKER_PI_AGENT_DIR: "",
+          TOKENTRACKER_FREE_PI_AGENT_DIR: "", TOKENTRACKER_FREE_PI_HOME: "", PI_CODING_AGENT_DIR: "" },
+      });
     }
+    function expectUsage(expected) {
+      for (const queue of ["queue.jsonl", "project.queue.jsonl"]) {
+        const rows = fs.readFileSync(path.join(data, queue), "utf8").trim().split("\n").map(JSON.parse);
+        assert.deepEqual(rows.map(row => [row.source, row.total_tokens]), expected, queue);
+      }
+    }
+    sync("pi", ended ? homeAlias : home);
+    expectUsage([["pi-anthropic", 100]]);
+    const cursors = JSON.parse(fs.readFileSync(cursorFile, "utf8"));
+    for (const [offsets, roots] of [
+      ["fileOffsets", "seenIdsByRoot"], ["projectFileOffsets", "projectSeenIdsByRoot"],
+    ]) {
+      const [[file, { size, mtimeMs, ino }]] = Object.entries(cursors.pi[offsets]);
+      if (!ended) assert.equal(size, Buffer.byteLength(sessionHeader(cwd)));
+      // Match the installed main's real path/size/mtime/inode cursor format:
+      // the seen IDs include the valid tail but its offset stops before it.
+      cursors.pi[offsets] = { [file]: { size, mtimeMs, ino } };
+      if (format === "previously migrated tail") cursors.pi[roots] = {};
+      else delete cursors.pi[roots];
+    }
+    fs.writeFileSync(cursorFile, JSON.stringify(cursors));
+    fs.writeFileSync(path.join(sessions, "2026-11-17T09-01-00_fork.jsonl"), parent + assistantMessage("m2", 30));
+    sync("free-pi");
+    expectUsage([["pi-anthropic", 100], ["free-pi", 30]]);
+    sync("pi");
+    sync("free-pi");
+    expectUsage([["pi-anthropic", 100], ["free-pi", 30]]);
   });
 }
 

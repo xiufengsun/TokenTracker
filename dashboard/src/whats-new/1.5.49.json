@@ -1,0 +1,24 @@
+{
+  "version": "1.5.49",
+  "publishedAt": "2026-12-13T09:53:59Z",
+  "items": [
+    {
+      "type": "new",
+      "en": "Share AI usage with Stats and Orbit posters featuring trends, peak activity, and model breakdowns",
+      "zh": "新增 Stats 与 Orbit 风格用量分享海报，展示趋势、活跃峰值与模型分布",
+      "zh-TW": "新增 Stats 與 Orbit 風格用量分享海報，展示趨勢、活躍峰值與模型分布"
+    },
+    {
+      "type": "new",
+      "en": "Prompt for confirmation before installing Windows updates and show install progress in the sidebar",
+      "zh": "Windows 更新改为安装前弹窗确认，并在侧边栏展示更新提示与下载进度",
+      "zh-TW": "Windows 更新改為安裝前彈窗確認，並在側邊欄顯示更新提示與下載進度"
+    },
+    {
+      "type": "fix",
+      "en": "Add official pricing rates for GPT-6.3 Astra and Healthcare models",
+      "zh": "补充 GPT-6.3 Astra 与 Healthcare 模型官方定价",
+      "zh-TW": "補充 GPT-6.3 Astra 與 Healthcare 模型官方定價"
+    }
+  ]
+}

@@ -56,6 +56,7 @@ export function InstallCommand({ copy, installCommand, installCopied, onCopyInst
           </div>
 
           <Control
+            material="tinted"
             type="button"
             onClick={onCopyInstallCommand}
             aria-label={

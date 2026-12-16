@@ -177,6 +177,7 @@ function BotColorSwatches({ value, onChange }) {
 }
 
 function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
+  const kit = useGlass();
   const [lookDirectionIndex, setLookDirectionIndex] = useState(null);
   const spriteRef = useRef(null);
   const stateSpec = PREVIEW_STATES.find(function findState(item) {
@@ -251,6 +252,7 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
               aria-pressed={state === previewState.id}
               className={cn(
                 "flex min-h-10 flex-col items-center justify-center gap-1 rounded-lg px-1.5 text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-oai-brand-500",
+                kit && (state === previewState.id ? "bg-white dark:bg-neutral-700" : "hover:bg-white/70 dark:hover:bg-neutral-700/70"),
                 state === previewState.id
                   ? "font-semibold text-oai-black dark:text-white"
                   : "font-medium text-oai-gray-500 hover:text-oai-black dark:text-oai-gray-400 dark:hover:text-white",

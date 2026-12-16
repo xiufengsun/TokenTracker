@@ -1,0 +1,18 @@
+{
+  "version": "1.5.51",
+  "publishedAt": "2026-12-13T20:04:58Z",
+  "items": [
+    {
+      "type": "improve",
+      "en": "Keep leaderboard and profile loading layouts stable and preload only the modules needed by the leaderboard route",
+      "zh": "优化排行榜与个人主页加载布局稳定性，仅预加载排行榜路由所需模块",
+      "zh-TW": "最佳化排行榜與個人主頁載入版面穩定性，僅預載排行榜路由所需模組"
+    },
+    {
+      "type": "fix",
+      "en": "Preserve selected profile periods and speed up opening shared links",
+      "zh": "修复个人主页时间周期未保留的问题，并提升分享链接打开速度",
+      "zh-TW": "修復個人主頁時間區間未保留的問題，並提升分享連結開啟速度"
+    }
+  ]
+}
