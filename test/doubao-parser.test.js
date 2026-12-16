@@ -1068,19 +1068,20 @@ test("legacy transcript-only cursors fence off rounds the old estimate already b
       assert.equal(exactRows[0].input_tokens, 380);
       assert.equal(exactRows[0].hour_start, "2026-12-01T11:00:00.000Z");
 
-      // conv-legacy gets a new turn: the estimate reader hands input ownership to
-      // the exact reader and bills output only for the new chunk.
+      // conv-legacy gets a new turn: the estimate reader keeps input ownership
+      // because the only retained exact call was already covered by the legacy
+      // fence (it cannot supply uncovered input for the new turn).
       appendTrajectory(trajPath, [
         { role: "user", content: "xxxxx" },
         { role: "assistant", content: "" },
       ]);
       fs.utimesSync(trajPath, nextBucketTime, nextBucketTime);
       await parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
-      assert.equal(cursors.doubaoUsage.authority["conv-legacy"], "exact");
+      assert.equal(cursors.doubaoUsage.authority["conv-legacy"], "estimate");
       assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-legacy"], legacySeenAt);
 
-      // The exact reader flushes the held legacy round: the fence suppresses it,
-      // and only a genuinely new call is billed.
+      // The exact reader later sees a new call, but the estimate owns this
+      // conversation's input, so the call is dropped instead of double-billing.
       writeIdbStore(root, "000002.log", [
         walRecord(
           writeBatch([
@@ -1089,17 +1090,22 @@ test("legacy transcript-only cursors fence off rounds the old estimate already b
         ),
       ]);
       const flushed = await parseDoubaoUsageIncremental({ sessionFiles: [trajPath], cursors, queuePath, env });
-      assert.equal(flushed.eventsAggregated, 1);
+      assert.equal(flushed.eventsAggregated, 0);
       assert.equal(cursors.doubaoUsage.pendingOrder.length, 0);
       const allRows = readRows(queuePath).filter((r) => r.source === "doubao");
-      // Exactly two exact-input bills: conv-gone's new round and conv-legacy's
-      // new round. The held legacy round was fenced off, not re-billed.
-      assert.equal(allRows.filter((r) => r.input_tokens === 380).length, 2);
+      // Exactly one exact-input bill (conv-gone's new round); the held legacy
+      // round was fenced off, and conv-legacy's new turn stayed estimated.
+      assert.equal(allRows.filter((r) => r.input_tokens === 380).length, 1);
       // The historic estimate row is untouched.
       assert.equal(allRows.filter((r) => r.input_tokens === 1007 + 1020).length, 1);
-      assert.equal(allRows.filter((r) => r.usage_precision === "estimated" && r.input_tokens > 0).length, 1);
-      // The bucket that also received the exact flush merges to "mixed".
-      assert.equal(allRows.filter((r) => r.usage_precision === "mixed").length, 1);
+      const newEstimateRow = allRows.find(
+        (r) => r.hour_start === "2026-12-02T12:00:00.000Z",
+      );
+      assert.ok(newEstimateRow);
+      assert.equal(newEstimateRow.input_tokens, 1033);
+      assert.equal(newEstimateRow.usage_precision, "estimated");
+      assert.equal(allRows.filter((r) => r.usage_precision === "estimated" && r.input_tokens > 0).length, 2);
+      assert.equal(allRows.filter((r) => r.usage_precision === "mixed").length, 0);
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -2132,6 +2138,483 @@ test("invalid SSTable files report a diagnostic without advancing their checkpoi
     assert.equal(emptyEvents.length, 0);
     assert.equal(emptyDiagnostics.length, 0);
     assert.equal(filesEmpty[emptyPath].size, emptyBytes.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("transcript discovery failures keep estimation authoritative only for that conversation", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-discovery-fail-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const bucketTime = new Date(FIXED_T + 60_000);
+  try {
+    const fileA = writeTrajectory(workspace, "conv-discovery-fail", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    const fileOther = writeTrajectory(workspace, "conv-discovery-ok", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    fs.utimesSync(fileA, bucketTime, bucketTime);
+    fs.utimesSync(fileOther, bucketTime, bucketTime);
+    const failedPath = path.join(
+      workspace,
+      ".sessions",
+      "conv-discovery-fail",
+      "agents",
+      "agent-b",
+      "system",
+      "trajectory.jsonl",
+    );
+    const discoveryErrors = [{ path: failedPath, code: "EIO", message: "simulated discovery failure" }];
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            sessionId: "sid-discovery-fail",
+            messageId: "m1",
+            conversationId: "conv-discovery-fail",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+          usageStateValue({
+            sessionId: "sid-discovery-ok",
+            messageId: "m1",
+            conversationId: "conv-discovery-ok",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+
+    const held = await parseDoubaoUsageIncremental({
+      sessionFiles: [fileA, fileOther],
+      discoveryErrors,
+      discoveryComplete: false,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(held.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-discovery-fail"].length, 1);
+    assert.equal(cursors.doubaoUsage.pending["conv-discovery-ok"].length, 1);
+
+    await parseDoubaoIncremental({
+      sessionFiles: [fileA, fileOther],
+      discoveryErrors,
+      discoveryComplete: false,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(cursors.doubaoUsage.authority["conv-discovery-fail"], "estimate");
+    assert.equal(cursors.doubaoUsage.authority["conv-discovery-ok"], "exact");
+    const row = readRows(queuePath).find(
+      (r) =>
+        r.source === "doubao" &&
+        r.hour_start === "2026-12-01T10:00:00.000Z" &&
+        r.usage_precision === "estimated",
+    );
+    assert.ok(row);
+    assert.equal(row.input_tokens, 1007);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed read with no readable turn leaves the exact verdict undecided", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-gone-no-estimate-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const bucketTime = new Date(FIXED_T + 60_000);
+  try {
+    const trajPath = writeTrajectory(workspace, "conv-gone-undecided", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    fs.utimesSync(trajPath, bucketTime, bucketTime);
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-gone-undecided",
+            messageId: "m1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+
+    const held = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajPath],
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(held.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-gone-undecided"].length, 1);
+
+    fs.rmSync(trajPath);
+    const errors = [];
+    await parseDoubaoIncremental({
+      sessionFiles: [trajPath],
+      cursors,
+      queuePath,
+      env,
+      onError: (entry) => errors.push(entry),
+    });
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].scope, "transcript");
+    assert.equal(cursors.doubaoUsage.authority["conv-gone-undecided"], undefined);
+
+    const released = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(released.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-gone-undecided"], "exact");
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+    assert.equal(row.usage_precision, "reported");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fenced exact calls do not count as exact coverage for a later transcript turn", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-fenced-coverage-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const cursors = {};
+  const baseEnv = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const exactEnv = { ...baseEnv };
+  const disabledEnv = { ...baseEnv, TOKENTRACKER_DOUBAO_EXACT: "0" };
+  const bucketTime = new Date(FIXED_T + 60_000);
+  const offNow = Date.parse("2026-12-01T10:07:00.000Z");
+  const afterNow = Date.parse("2026-12-01T10:08:00.000Z");
+  const bMtime = new Date(Date.parse("2026-12-01T11:10:00.000Z"));
+  try {
+    const trajPath = writeTrajectory(workspace, "conv-fenced-coverage", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    fs.utimesSync(trajPath, bucketTime, bucketTime);
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-fenced-coverage",
+            messageId: "m1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+
+    await withDoubaoClock(offNow, () =>
+      parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env: disabledEnv }),
+    );
+    assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-fenced-coverage"], offNow);
+
+    const held = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajPath],
+      cursors,
+      queuePath,
+      env: exactEnv,
+    });
+    assert.equal(held.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-fenced-coverage"].length, 1);
+
+    const released = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env: exactEnv,
+    });
+    assert.equal(released.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.authority["conv-fenced-coverage"], undefined);
+
+    writeTrajectory(workspace, "conv-fenced-coverage", "agent-a", [
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "xxxxx" },
+      { role: "assistant", content: "" },
+    ]);
+    fs.utimesSync(trajPath, bMtime, bMtime);
+    const estimate = await withDoubaoClock(afterNow, () =>
+      parseDoubaoIncremental({ sessionFiles: [trajPath], cursors, queuePath, env: exactEnv }),
+    );
+    assert.equal(estimate.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-fenced-coverage"], "estimate");
+    const row = readRows(queuePath)
+      .filter(
+        (r) =>
+          r.source === "doubao" && r.hour_start === "2026-12-01T11:00:00.000Z",
+      )
+      .at(-1);
+    assert.ok(row);
+    assert.equal(row.input_tokens, 1020);
+    assert.equal(row.usage_precision, "estimated");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("empty legacy transcript scans do not seed an estimated fence", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-empty-legacy-fence-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const gonePath = path.join(
+    workspace,
+    ".sessions",
+    "conv-empty-scan",
+    "agents",
+    "agent-a",
+    "system",
+    "trajectory.jsonl",
+  );
+  const cursors = {
+    doubao: {
+      files: {
+        [gonePath]: { offset: 0, lastSeenAt: FIXED_T + 1000, accountedTurns: 0 },
+      },
+    },
+  };
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  try {
+    writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-empty-scan",
+            messageId: "m1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-empty-scan"], "exact");
+    assert.equal(cursors.doubaoUsage.estimateInputThrough["conv-empty-scan"] || 0, 0);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+    assert.equal(row.usage_precision, "reported");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("malformed SSTable block restart metadata is rejected without saving a checkpoint", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-bad-restarts-"));
+  const corruptSstable = (kind) => {
+    const value = Buffer.from("payload", "latin1");
+    const dataEntry = Buffer.concat([
+      varint(0),
+      varint(3),
+      varint(value.length),
+      Buffer.from("key", "latin1"),
+      value,
+    ]);
+    const dataRestarts = Buffer.alloc(8);
+    dataRestarts.writeUInt32LE(0, 0);
+    dataRestarts.writeUInt32LE(1, 4);
+    let dataBlock = Buffer.concat([dataEntry, dataRestarts]);
+    if (kind === "data") {
+      dataBlock = Buffer.from(dataBlock);
+      dataBlock.writeUInt32LE(0x7fffffff, dataBlock.length - 4);
+    }
+    const indexKey = Buffer.from("zz", "latin1");
+    const handle = Buffer.concat([varint(0), varint(dataBlock.length)]);
+    const indexEntry = Buffer.concat([
+      varint(0),
+      varint(indexKey.length),
+      varint(handle.length),
+      indexKey,
+      handle,
+    ]);
+    const indexRestarts = Buffer.alloc(8);
+    indexRestarts.writeUInt32LE(0, 0);
+    indexRestarts.writeUInt32LE(1, 4);
+    let indexBlock = Buffer.concat([indexEntry, indexRestarts]);
+    if (kind === "index") {
+      indexBlock = Buffer.from(indexBlock);
+      indexBlock.writeUInt32LE(0x7fffffff, indexBlock.length - 4);
+    }
+    const metaHandle = Buffer.concat([varint(0), varint(0)]);
+    const indexHandle = Buffer.concat([varint(dataBlock.length), varint(indexBlock.length)]);
+    const magic = Buffer.alloc(8);
+    magic.writeBigUInt64LE(0xdb4775248b80fb57n, 0);
+    const footer = Buffer.concat([
+      metaHandle,
+      indexHandle,
+      Buffer.alloc(48 - metaHandle.length - indexHandle.length - 8),
+      magic,
+    ]);
+    return Buffer.concat([dataBlock, indexBlock, footer]);
+  };
+  try {
+    for (const kind of ["data", "index"]) {
+      const dir = path.join(root, `${kind}.indexeddb.leveldb`);
+      fs.mkdirSync(dir, { recursive: true });
+      const filePath = path.join(dir, "000001.ldb");
+      fs.writeFileSync(filePath, corruptSstable(kind));
+      const files = {};
+      const diagnostics = [];
+      const events = harvestDoubaoIdbStore(dir, files, Date.now(), { diagnostics });
+      assert.equal(events.length, 0, kind);
+      assert.equal(diagnostics.length, 1, kind);
+      assert.equal(diagnostics[0].scope, "file", kind);
+      assert.equal(diagnostics[0].path, filePath, kind);
+      assert.equal(diagnostics[0].code, "INVALID_SSTABLE", kind);
+      assert.equal(files[filePath], undefined, kind);
+    }
+
+    const okDir = path.join(root, "ok.indexeddb.leveldb");
+    fs.mkdirSync(okDir, { recursive: true });
+    const okPath = path.join(okDir, "000001.ldb");
+    fs.writeFileSync(okPath, buildSstable([]));
+    const okFiles = {};
+    const okDiagnostics = [];
+    harvestDoubaoIdbStore(okDir, okFiles, Date.now(), { diagnostics: okDiagnostics });
+    assert.equal(okDiagnostics.length, 0);
+    assert.ok(okFiles[okPath]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("incomplete discovery near the pending cap keeps exact-only harvest retryable", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-retry-pending-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const pendingList = [];
+  for (let i = 0; i < 4999; i += 1) {
+    pendingList.push({
+      conversationId: "conv-delta",
+      sessionId: "sid-delta",
+      messageId: `p${i}`,
+      createTimeMs: FIXED_T,
+      usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+    });
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations: {},
+      conversationOrder: [],
+      convEvents: {},
+      authority: {},
+      pending: { "conv-delta": pendingList },
+      pendingOrder: ["conv-delta"],
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    const storeDir = path.join(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+    fs.mkdirSync(storeDir, { recursive: true });
+    const tablePath = path.join(storeDir, "000001.ldb");
+    fs.writeFileSync(
+      tablePath,
+      buildSstable([
+        usageStateValue({
+          sessionId: "sid-alpha",
+          messageId: "a1",
+          conversationId: "conv-alpha",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+        usageStateValue({
+          sessionId: "sid-delta",
+          messageId: "d1",
+          conversationId: "conv-delta",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+        usageStateValue({
+          sessionId: "sid-delta",
+          messageId: "d2",
+          conversationId: "conv-delta",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+        usageStateValue({
+          sessionId: "sid-delta",
+          messageId: "d3",
+          conversationId: "conv-delta",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+      ]),
+    );
+    const failedPath = path.join(
+      workspace,
+      ".sessions",
+      "conv-delta",
+      "agents",
+      "agent-x",
+      "system",
+      "trajectory.jsonl",
+    );
+    const discoveryErrors = [{ path: failedPath, code: "EIO", message: "simulated discovery failure" }];
+    const incomplete = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryErrors,
+      discoveryComplete: false,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(incomplete.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-alpha"], "exact");
+    assert.equal(cursors.doubaoUsage.pending["conv-delta"].length, 5000);
+    assert.deepEqual(cursors.doubaoUsage.files, {});
+    assert.equal(Object.keys(cursors.doubaoUsage.events).length, 2);
+    const firstRow = readRows(queuePath)
+      .filter((r) => r.source === "doubao")
+      .at(-1);
+    assert.equal(firstRow.input_tokens, 380);
+
+    const complete = await parseDoubaoUsageIncremental({
+      sessionFiles: [],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(cursors.doubaoUsage.authority["conv-delta"], "exact");
+    assert.equal(cursors.doubaoUsage.pending["conv-delta"], undefined);
+    assert.equal(Object.keys(cursors.doubaoUsage.events).length, 4);
+    assert.ok(cursors.doubaoUsage.files[tablePath]);
+    assert.equal(complete.eventsAggregated, 5002);
+    const totalRow = readRows(queuePath)
+      .filter((r) => r.source === "doubao")
+      .at(-1);
+    assert.equal(totalRow.input_tokens, 5003 * 380);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

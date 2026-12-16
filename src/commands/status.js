@@ -79,7 +79,7 @@ const {
   resolveDoubaoSessionDiscovery,
   isDoubaoEstimateEnabled,
   isDoubaoExactEnabled,
-  resolveDoubaoIdbStoreDirs,
+  resolveDoubaoIdbStoreDiscovery,
   resolveDoubaoSystemTokens,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
@@ -590,8 +590,12 @@ async function cmdStatus(argv = []) {
   // from the app's IndexedDB plus an output estimate from agent transcripts.
   const doubaoDiscovery = resolveDoubaoSessionDiscovery(process.env);
   const doubaoFiles = doubaoDiscovery.files;
-  const doubaoDiscoveryErrors = doubaoDiscovery.errors;
-  const doubaoIdbStores = resolveDoubaoIdbStoreDirs(process.env);
+  const doubaoIdbDiscovery = resolveDoubaoIdbStoreDiscovery(process.env);
+  const doubaoIdbStores = doubaoIdbDiscovery.dirs;
+  const doubaoDiscoveryErrors = [
+    ...doubaoDiscovery.errors,
+    ...doubaoIdbDiscovery.errors,
+  ];
   const doubaoInstalled =
     doubaoFiles.length > 0 || doubaoIdbStores.length > 0 || doubaoDiscoveryErrors.length > 0;
   const doubaoDiscoveryErrorNote =

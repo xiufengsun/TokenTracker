@@ -163,42 +163,112 @@ function* writeBatchValues(record) {
 const LEVELDB_SSTABLE_MAGIC = 0xdb4775248b80fb57n;
 
 function readSstableBlock(file, offset, size) {
+  if (
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(size) ||
+    offset < 0 ||
+    size < 0 ||
+    offset + size + 5 > file.length
+  ) {
+    throw invalidSstableError("SSTable block handle out of range");
+  }
   const raw = file.subarray(offset, offset + size + 5);
   const type = raw[size];
   const data = raw.subarray(0, size);
   if (type === 0) return data; // no compression
-  if (type === 1) return snappyUncompress(data);
-  throw new Error(`sstable: unsupported compression type ${type}`);
+  if (type === 1) {
+    try {
+      return snappyUncompress(data);
+    } catch (err) {
+      throw invalidSstableError(
+        `SSTable block decompression failed: ${err && err.message ? err.message : String(err)}`,
+      );
+    }
+  }
+  throw invalidSstableError(`SSTable block has unsupported compression type ${type}`);
+}
+
+function readSstableBlockVarint(block, pos, limit) {
+  let result = 0;
+  let shift = 0;
+  for (let p = pos; p < limit && p < pos + 5; p += 1) {
+    const b = block[p];
+    result += (b & 0x7f) * 2 ** shift;
+    if ((b & 0x80) === 0) return [result, p + 1];
+    shift += 7;
+  }
+  throw invalidSstableError("SSTable block entry has an invalid varint");
 }
 
 // Data blocks use the restart-point format: entries of
 // (shared varint, non-shared varint, value len varint, key delta, value).
 function* sstableBlockEntries(block) {
-  if (block.length < 4) return;
+  if (block.length < 4) throw invalidSstableError("SSTable block is too short");
   const restartCount = block.readUInt32LE(block.length - 4);
+  if (restartCount === 0) throw invalidSstableError("SSTable block has no restart points");
+  if (restartCount > Math.floor((block.length - 4) / 4)) {
+    throw invalidSstableError("SSTable block restart count exceeds block size");
+  }
   const restartsStart = block.length - 4 - restartCount * 4;
-  if (restartsStart < 0) return;
+  const restartOffsets = new Set();
+  let prevRestart = -1;
+  for (let i = 0; i < restartCount; i += 1) {
+    const offset = block.readUInt32LE(restartsStart + i * 4);
+    if (offset > restartsStart) {
+      throw invalidSstableError("SSTable block restart offset exceeds block data");
+    }
+    if (offset === restartsStart && restartsStart > 0) {
+      throw invalidSstableError("SSTable block restart offset points past the entries");
+    }
+    if (i === 0 && offset !== 0) {
+      throw invalidSstableError("SSTable block first restart offset is not zero");
+    }
+    if (offset <= prevRestart) {
+      throw invalidSstableError("SSTable block restart offsets are not increasing");
+    }
+    restartOffsets.add(offset);
+    prevRestart = offset;
+  }
   let pos = 0;
   let prevKey = Buffer.alloc(0);
+  const seenEntryStarts = new Set();
   while (pos < restartsStart) {
     const start = pos;
-    if (pos + 4 > restartsStart) break;
+    seenEntryStarts.add(start);
     let p = pos;
     let shared;
     let nonShared;
     let valueLen;
-    [shared, p] = readVarintFrom(block, p);
-    [nonShared, p] = readVarintFrom(block, p);
-    [valueLen, p] = readVarintFrom(block, p);
-    if (nonShared > 1000000 || valueLen > 100000000) break;
-    if (p + nonShared + valueLen > restartsStart + 4) break;
+    [shared, p] = readSstableBlockVarint(block, p, restartsStart);
+    [nonShared, p] = readSstableBlockVarint(block, p, restartsStart);
+    [valueLen, p] = readSstableBlockVarint(block, p, restartsStart);
+    if (shared > prevKey.length) {
+      throw invalidSstableError("SSTable block entry shared prefix exceeds previous key");
+    }
+    if (restartOffsets.has(start) && shared !== 0) {
+      throw invalidSstableError("SSTable block restart entry has a shared prefix");
+    }
+    if (nonShared > 1000000 || valueLen > 100000000) {
+      throw invalidSstableError("SSTable block entry is too large");
+    }
+    if (p + nonShared + valueLen > restartsStart) {
+      throw invalidSstableError("SSTable block entry exceeds block data");
+    }
     const key = Buffer.concat([prevKey.subarray(0, shared), block.subarray(p, p + nonShared)]);
     p += nonShared;
     const value = block.subarray(p, p + valueLen);
     prevKey = key;
     yield value;
     pos = p + valueLen;
-    if (pos <= start) break;
+    if (pos <= start) throw invalidSstableError("SSTable block entry did not advance");
+  }
+  if (pos !== restartsStart) {
+    throw invalidSstableError("SSTable block entries do not match restart table");
+  }
+  for (const offset of restartOffsets) {
+    if (restartsStart > 0 && !seenEntryStarts.has(offset)) {
+      throw invalidSstableError("SSTable block restart offset does not point to an entry");
+    }
   }
 }
 
@@ -655,7 +725,9 @@ function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
       if (isSstable) {
         if (prev && prev.size === stat.size) continue;
         const buf = fs.readFileSync(fd);
-        for (const value of sstableValues(buf)) doubaoValueUsageEvents(value, events);
+        const values = [];
+        for (const value of sstableValues(buf)) values.push(value);
+        for (const value of values) doubaoValueUsageEvents(value, events);
         state[filePath] = { size: stat.size, lastSeenAt: nowMs };
         continue;
       }

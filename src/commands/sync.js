@@ -3493,6 +3493,7 @@ async function cmdSync(argv, context = {}) {
         try {
           const exactResult = await parseDoubaoUsageIncremental({
             sessionFiles: doubaoFiles,
+            discoveryErrors: doubaoDiscovery.errors,
             discoveryComplete: doubaoDiscoveryComplete,
             cursors,
             queuePath,
@@ -3522,6 +3523,8 @@ async function cmdSync(argv, context = {}) {
         try {
           const estimateResult = await parseDoubaoIncremental({
             sessionFiles: doubaoFiles,
+            discoveryErrors: doubaoDiscovery.errors,
+            discoveryComplete: doubaoDiscoveryComplete,
             cursors,
             queuePath,
             env: process.env,
