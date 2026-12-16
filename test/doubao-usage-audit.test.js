@@ -7,6 +7,7 @@ const path = require("node:path");
 const {
   dedupEvents,
   summarizeConversations,
+  printReport,
   auditStores,
 } = require("../scripts/doubao-usage-audit.cjs");
 
@@ -229,5 +230,77 @@ test("auditStores dedups the same call journaled by two stores", () => {
     assert.deepEqual(report.conversations[0].sources, ["chrome_doubao-launcher"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("auditStores reports an unreadable store instead of an empty audit", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-audit-errors-"));
+  try {
+    const missing = path.join(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+    const report = auditStores([missing]);
+    assert.equal(report.calls.length, 0);
+    assert.equal(report.errors.length, 1);
+    assert.equal(report.errors[0].scope, "store");
+    assert.equal(report.errors[0].code, "ENOENT");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("auditStores keeps partial results while reporting other store errors", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-audit-partial-"));
+  try {
+    const goodDir = makeStoreDir(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+    fs.writeFileSync(
+      path.join(goodDir, "000003.log"),
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            sessionId: "sid-1",
+            messageId: "mid-1",
+            conversationId: "conv-partial-audit",
+            createTimeMs: 1764578700000,
+            round: 1,
+            usage: usageJson(100, 200, 10, 300),
+          }),
+        ]),
+      ),
+    );
+    const brokenDir = path.join(root, "chrome_doubao-launcher_broken.indexeddb.leveldb");
+    fs.writeFileSync(brokenDir, "not a directory", "utf8");
+    const report = auditStores([goodDir, brokenDir]);
+    assert.equal(report.calls.length, 1);
+    assert.equal(report.calls[0].conversationId, "conv-partial-audit");
+    assert.equal(report.errors.length, 1);
+    assert.equal(report.errors[0].scope, "store");
+    assert.equal(report.errors[0].storeDir, brokenDir);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("printReport separates an incomplete audit from a successful empty read", () => {
+  const logs = [];
+  const errors = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (...args) => logs.push(args.join(" "));
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    printReport({
+      calls: [],
+      conversations: [],
+      errors: [{ scope: "file", path: "x.log", code: "EACCES", message: "denied" }],
+    });
+    assert.equal(logs.length, 0);
+    assert.ok(errors.some((line) => line.includes("incomplete")));
+    logs.length = 0;
+    errors.length = 0;
+    printReport({ calls: [], conversations: [], errors: [] });
+    assert.deepEqual(logs, ["No persisted context_window_usage records found."]);
+    assert.equal(errors.length, 0);
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
   }
 });

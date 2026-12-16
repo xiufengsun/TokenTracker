@@ -98,12 +98,12 @@ const LEVELDB_BLOCK_SIZE = 32768;
 // crc(4) + len(2) + type(1); types 1=full 2=first 3=middle 4=last). Returns
 // the byte offset after the last COMPLETE record, so a torn tail (crash or
 // mid-write scan) is retried on the next run.
-function parseLevelDbLogChunk(buffer, onRecord) {
+function parseLevelDbLogChunk(buffer, onRecord, startOffset = 0) {
   let pos = 0;
   let fragments = [];
   let consumed = 0;
   while (pos + 7 <= buffer.length) {
-    const blockOffset = pos % LEVELDB_BLOCK_SIZE;
+    const blockOffset = (startOffset + pos) % LEVELDB_BLOCK_SIZE;
     if (LEVELDB_BLOCK_SIZE - blockOffset < 7) {
       pos += LEVELDB_BLOCK_SIZE - blockOffset;
       continue;
@@ -139,15 +139,21 @@ function parseLevelDbLogChunk(buffer, onRecord) {
 // Write batch: sequence(8) + count(4) + entries. kTypeValue (0x01) entries
 // carry varint-prefixed key + value; we only ever need the values.
 function* writeBatchValues(record) {
+  if (!record || record.length < 12) return;
   const count = record.readUInt32LE(8);
   let p = 12;
   for (let e = 0; e < count && p < record.length; e++) {
     const type = record[p++];
-    if (type !== 1) continue;
+    if (p > record.length) return;
     const [keyLen, keyEnd] = readVarintFrom(record, p);
     p = keyEnd + keyLen;
+    if (p > record.length) return;
+    if (type === 0) continue; // kTypeDeletion: consume the key, no value
+    if (type !== 1) continue;
     const [valueLen, valueStart] = readVarintFrom(record, p);
+    if (valueStart > record.length) return;
     p = valueStart + valueLen;
+    if (p > record.length) return;
     yield record.subarray(valueStart, valueStart + valueLen);
   }
 }
@@ -504,6 +510,7 @@ function parseContextWindowUsage(raw) {
 
 // One event per (session, message, usage figure): the message's context
 // usage after one model call.
+const DOUBAO_MAX_DATE_MS = 8640000000000000;
 function collectDoubaoUsageEvents(value, out) {
   if (!value || typeof value !== "object") return;
   const state = value.state;
@@ -531,7 +538,10 @@ function collectDoubaoUsageEvents(value, out) {
           (typeof ext.conversation_id === "string" && ext.conversation_id) ||
           null,
         round: Number.isFinite(round) ? round : null,
-        createTimeMs: Number.isFinite(createTime) && createTime > 0 ? createTime : null,
+        createTimeMs:
+          Number.isFinite(createTime) && createTime > 0 && createTime <= DOUBAO_MAX_DATE_MS
+            ? createTime
+            : null,
         agentName: typeof ext.agent_name === "string" ? ext.agent_name : null,
         modelId: typeof ext.model_id === "string" ? ext.model_id : null,
         usage,
@@ -548,8 +558,9 @@ function doubaoValueUsageEvents(valueBuf, out) {
   let idbValue = valueBuf;
   if (valueBuf[0] === 0x0a) {
     const inner = imSdkJournalValue(valueBuf);
-    if (!inner) return;
-    idbValue = inner;
+    // Version 10 direct IDB values also start with 0x0a; only switch to the
+    // journal decoder when it actually yields an envelope.
+    if (inner) idbValue = inner;
   }
   let decoded;
   try {
@@ -569,53 +580,72 @@ function usageSignature(usage) {
 // shrunk log means leveldb recycled it, so the cursor restarts at zero and
 // the caller's event-level dedup absorbs the replay. Immutable .ldb files
 // are scanned once per (file, size).
-function harvestDoubaoIdbStore(storeDir, filesState, nowMs) {
+function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
   const events = [];
+  const state = filesState && typeof filesState === "object" ? filesState : {};
+  const diagnostics = Array.isArray(options && options.diagnostics) ? options.diagnostics : null;
+  const onError = options && typeof options.onError === "function" ? options.onError : null;
+  const recordError = (scope, targetPath, err) => {
+    const entry = {
+      scope,
+      path: targetPath,
+      code: err && typeof err.code === "string" ? err.code : null,
+      message: err && err.message ? String(err.message) : String(err),
+    };
+    if (diagnostics) diagnostics.push(entry);
+    if (onError) onError(entry);
+  };
   let names;
   try {
     names = fs.readdirSync(storeDir);
-  } catch {
+  } catch (err) {
+    recordError("store", storeDir, err);
     return events;
   }
   for (const name of names) {
     if (!name.endsWith(".log") && !name.endsWith(".ldb")) continue;
     const filePath = path.join(storeDir, name);
-    let stat;
-    try {
-      stat = fs.statSync(filePath);
-      if (!stat.isFile()) continue;
-    } catch {
-      continue;
-    }
+    const isSstable = name.endsWith(".ldb");
     const prev =
-      filesState[filePath] && typeof filesState[filePath] === "object" ? filesState[filePath] : null;
-    if (name.endsWith(".ldb")) {
-      if (prev && prev.size === stat.size) continue;
-      try {
-        const buf = fs.readFileSync(filePath);
-        for (const value of sstableValues(buf)) doubaoValueUsageEvents(value, events);
-        filesState[filePath] = { size: stat.size, lastSeenAt: nowMs };
-      } catch {}
-      continue;
-    }
-    let offset = prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
-    if (stat.size < offset) offset = 0;
-    if (stat.size <= offset) {
-      filesState[filePath] = { ...(prev || {}), offset, lastSeenAt: nowMs };
-      continue;
-    }
+      state[filePath] && typeof state[filePath] === "object" ? state[filePath] : null;
     let fd;
     try {
       fd = fs.openSync(filePath, "r");
+      // fstat the opened descriptor so the size and bytes come from the same
+      // file identity (no path-based TOCTOU between stat and read).
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        recordError("file", filePath, new Error("not a regular file"));
+        continue;
+      }
+      if (isSstable) {
+        if (prev && prev.size === stat.size) continue;
+        const buf = fs.readFileSync(fd);
+        for (const value of sstableValues(buf)) doubaoValueUsageEvents(value, events);
+        state[filePath] = { size: stat.size, lastSeenAt: nowMs };
+        continue;
+      }
+      let offset = prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
+      if (stat.size < offset) offset = 0;
+      if (stat.size <= offset) {
+        state[filePath] = { ...(prev || {}), offset, lastSeenAt: nowMs };
+        continue;
+      }
       const length = stat.size - offset;
       const buffer = Buffer.allocUnsafe(length);
       const read = fs.readSync(fd, buffer, 0, length, offset);
       const chunk = buffer.subarray(0, read);
-      const end = parseLevelDbLogChunk(chunk, (record) => {
-        for (const value of writeBatchValues(record)) doubaoValueUsageEvents(value, events);
-      });
-      filesState[filePath] = { ...(prev || {}), offset: offset + end, lastSeenAt: nowMs };
-    } catch {} finally {
+      const end = parseLevelDbLogChunk(
+        chunk,
+        (record) => {
+          for (const value of writeBatchValues(record)) doubaoValueUsageEvents(value, events);
+        },
+        offset,
+      );
+      state[filePath] = { ...(prev || {}), offset: offset + end, lastSeenAt: nowMs };
+    } catch (err) {
+      recordError("file", filePath, err);
+    } finally {
       if (fd !== undefined) {
         try {
           fs.closeSync(fd);

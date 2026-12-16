@@ -20185,6 +20185,7 @@ async function parseDoubaoIncremental({
   cursors,
   queuePath,
   onProgress,
+  onError,
   env,
 } = {}) {
   await ensureDir(path.dirname(queuePath));
@@ -20193,11 +20194,29 @@ async function parseDoubaoIncremental({
     cursors.doubao && typeof cursors.doubao === "object" ? cursors.doubao : {};
   const fileStates =
     doubaoState.files && typeof doubaoState.files === "object" ? { ...doubaoState.files } : {};
-  const files = Array.isArray(sessionFiles) ? sessionFiles : resolveDoubaoSessionFiles(effectiveEnv);
+  const errorCb = typeof onError === "function" ? onError : null;
+  const reportError = (scope, targetPath, err) => {
+    if (!errorCb) return;
+    errorCb({
+      scope,
+      path: targetPath,
+      code: err && typeof err.code === "string" ? err.code : null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  let files;
+  if (Array.isArray(sessionFiles)) {
+    files = sessionFiles;
+  } else {
+    const discovery = resolveDoubaoSessionDiscovery(effectiveEnv);
+    files = discovery.files;
+    for (const entry of discovery.errors) reportError("discovery", entry.path, entry);
+  }
   const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
   const systemTokens = resolveDoubaoSystemTokens(effectiveEnv);
   const imageTokensPerItem = resolveDoubaoImageTokens(effectiveEnv);
   const contextLimit = resolveDoubaoContextLimit(effectiveEnv);
+  const exactEnabled = isDoubaoExactEnabled(effectiveEnv);
   // Fixed per-request overhead is role-specific: a main agent gets the skill
   // catalog, a sub-agent does not. The first run under the new model re-bases
   // every stored context from the old single `systemTokens` floor to that
@@ -20223,16 +20242,22 @@ async function parseDoubaoIncremental({
   const cb = typeof onProgress === "function" ? onProgress : null;
   let recordsProcessed = 0;
   let eventsAggregated = 0;
+  const stagedChunks = [];
+  const turnsByConversation = new Map();
 
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
     const filePath = files[fileIdx];
     let stat;
     try {
       stat = fssync.statSync(filePath);
-    } catch {
+    } catch (err) {
+      reportError("transcript", filePath, err);
       continue;
     }
-    if (!stat.isFile()) continue;
+    if (!stat.isFile()) {
+      reportError("transcript", filePath, new Error("not a regular file"));
+      continue;
+    }
 
     const prev =
       fileStates[filePath] && typeof fileStates[filePath] === "object" ? fileStates[filePath] : null;
@@ -20267,7 +20292,16 @@ async function parseDoubaoIncremental({
       contextTokens = fileFixedTokens;
     }
 
-    const { lines, nextOffset } = readDoubaoTrajectoryChunk(filePath, offset, stat);
+    let chunk;
+    try {
+      chunk = readDoubaoTrajectoryChunk(filePath, offset, stat);
+    } catch (err) {
+      // Leave the failed file's cursor unchanged so the next sync retries it;
+      // readable transcripts still commit their progress.
+      reportError("transcript", filePath, err);
+      continue;
+    }
+    const { lines, nextOffset } = chunk;
     if (lines.length === 0) {
       fileStates[filePath] = {
         ...(prev || {}),
@@ -20295,7 +20329,7 @@ async function parseDoubaoIncremental({
       } catch {
         continue;
       }
-      const role = typeof entry?.role === "string" ? entry.role : "";
+      const entryRole = typeof entry?.role === "string" ? entry.role : "";
       const tokens = estimateDoubaoTextTokens(doubaoMessageText(entry));
       const imageCount = Array.isArray(entry?.image_link_list) ? entry.image_link_list.length : 0;
       const imageTokens = imageCount * imageTokensPerItem;
@@ -20305,7 +20339,7 @@ async function parseDoubaoIncremental({
         contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
         continue;
       }
-      if (role === "assistant") {
+      if (entryRole === "assistant") {
         // One assistant record == one model round trip: the whole transcript
         // accumulated so far is resent as the prompt, truncated to the model's
         // window (long sessions are compacted server-side).
@@ -20319,47 +20353,94 @@ async function parseDoubaoIncremental({
     }
 
     recordsProcessed += 1;
-
-    // Exact-usage coordination (see parseDoubaoUsageIncremental): decide
-    // which source owns this conversation's input before billing the chunk.
     const convKey = doubaoTrajectoryConversationId(filePath);
-    let outputOnly = convKey ? usageState.authority[convKey] === "exact" : false;
-    if (convKey && turns > 0 && !usageState.authority[convKey]) {
+    if (convKey && turns > 0) {
+      turnsByConversation.set(convKey, (turnsByConversation.get(convKey) || 0) + turns);
+    }
+    stagedChunks.push({
+      fileIdx,
+      filePath,
+      prev,
+      role,
+      fileFixedTokens,
+      nextOffset,
+      contextTokens,
+      mtimeMs: stat.mtimeMs,
+      deltaInput,
+      deltaOutput,
+      turns,
+      convKey,
+    });
+  }
+
+  // Exact-usage coordination (see parseDoubaoUsageIncremental): decide
+  // which source owns this conversation's input from the aggregate turns of
+  // every staged transcript of the conversation, never from the first file.
+  for (const [convKey, totalTurns] of turnsByConversation) {
+    if (totalTurns <= 0 || usageState.authority[convKey]) continue;
+    if (!exactEnabled) continue;
+    const exactEvents = usageState.convEvents[convKey] || 0;
+    if (exactEvents > 0) {
       // The transcript bills every round ever recorded, while exact figures
       // only survive back to the latest retained messages. If the transcript
       // covers far more calls than the exact source holds, the estimate
       // stays authoritative; otherwise the exact figures win and this
       // transcript bills output only.
-      const exactEvents = usageState.convEvents[convKey] || 0;
-      if (exactEvents > 0) {
-        usageState.authority[convKey] = turns > 2 * exactEvents ? "estimate" : "exact";
-        outputOnly = usageState.authority[convKey] === "exact";
-      }
+      usageState.authority[convKey] = totalTurns > 2 * exactEvents ? "estimate" : "exact";
+    } else {
+      // Estimation has already seen calls the exact store does not hold.
+      // The scan-time fence cannot match individual calls reliably, so keep
+      // estimation authoritative rather than risk dropping a partial turn's
+      // exact event later.
+      usageState.authority[convKey] = "estimate";
     }
+  }
+
+  for (const chunk of stagedChunks) {
+    const { fileIdx, filePath, prev, role, fileFixedTokens, nextOffset, mtimeMs, turns, convKey } =
+      chunk;
+    const authority = convKey ? usageState.authority[convKey] : null;
+    // When exact tracking is disabled the transcript must supply input again,
+    // even for conversations that were exact-authoritative before, and record
+    // its coverage so re-enabling exact does not bill those rounds twice.
+    const outputOnly = authority === "exact" && exactEnabled;
     if (convKey && turns > 0 && !outputOnly) {
-      // Rounds billed here must never be re-billed by the exact reader.
       usageState.estimateInputThrough[convKey] = nowMs;
     }
 
-    if (turns > 0 && deltaInput + deltaOutput > 0) {
+    if (turns > 0 && chunk.deltaInput + chunk.deltaOutput > 0) {
       // The transcript has no timestamps, so a batch of new turns is bucketed
       // at the file's last write (≈ "now" for a live session; session end for
       // a backfill). Sync regularly to keep buckets close to real time.
-      const tsMs = Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : nowMs;
+      const tsMs = Number.isFinite(mtimeMs) ? mtimeMs : nowMs;
       const bucketStart = toUtcHalfHourStart(new Date(tsMs).toISOString());
       if (bucketStart) {
+        let conversationCount = 0;
+        if (!outputOnly) {
+          if (convKey) {
+            if (!usageState.conversations[convKey] && Number(prev?.accountedTurns) > 0) {
+              // Legacy transcript cursor already counted this conversation
+              // before the shared marker existed.
+              usageState.conversations[convKey] = { counted: true };
+              usageState.conversationOrder.push(convKey);
+            } else {
+              conversationCount = recordDoubaoConversationCount(usageState, convKey);
+            }
+          } else {
+            conversationCount = Number(prev?.accountedTurns) > 0 ? 0 : 1;
+          }
+        }
         const delta = {
-          input_tokens: outputOnly ? 0 : deltaInput,
+          input_tokens: outputOnly ? 0 : chunk.deltaInput,
           cached_input_tokens: 0,
           cache_creation_input_tokens: 0,
-          output_tokens: deltaOutput,
+          output_tokens: chunk.deltaOutput,
           reasoning_output_tokens: 0,
-          total_tokens: (outputOnly ? 0 : deltaInput) + deltaOutput,
-          // One conversation per transcript, counted the first time it
-          // actually produces a model round trip (an empty file read earlier
-          // must not swallow the count). Output-only transcripts are counted
-          // by the exact-usage reader instead.
-          conversation_count: outputOnly || Number(prev?.accountedTurns) > 0 ? 0 : 1,
+          total_tokens: (outputOnly ? 0 : chunk.deltaInput) + chunk.deltaOutput,
+          // One conversation per transcript, counted once through the shared
+          // marker (an empty file read earlier must not swallow the count).
+          // Output-only transcripts are counted by the exact reader instead.
+          conversation_count: conversationCount,
         };
         const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
         addTotals(bucket.totals, delta);
@@ -20374,7 +20455,7 @@ async function parseDoubaoIncremental({
 
     fileStates[filePath] = {
       offset: nextOffset,
-      contextTokens,
+      contextTokens: chunk.contextTokens,
       fixedTokens: fileFixedTokens,
       role,
       accountedTurns: (Number(prev?.accountedTurns) || 0) + turns,
@@ -20431,7 +20512,6 @@ async function parseDoubaoIncremental({
 
   return { recordsProcessed, eventsAggregated, bucketsQueued };
 }
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Doubao desktop work-task agent — IndexedDB EXACT usage  [REPORTED input]
 // ─────────────────────────────────────────────────────────────────────────────
@@ -20527,6 +20607,30 @@ function doubaoConversationKeyOf(event) {
   return event.conversationId || `sid:${event.sessionId}`;
 }
 
+// Both input sources share one conversation-count marker so a conversation
+// first counted by the transcript estimate is not counted again when exact
+// input takes over (or vice versa).
+function recordDoubaoConversationCount(usageState, convKey) {
+  const existing = usageState.conversations[convKey];
+  if (existing && existing.counted) return 0;
+  if (existing) {
+    existing.counted = true;
+  } else {
+    usageState.conversations[convKey] = { counted: true };
+    usageState.conversationOrder.push(convKey);
+  }
+  return 1;
+}
+
+// The estimate-to-exact fence is a timestamp boundary. It only suppresses an
+// exact event with a valid positive timestamp at or before the boundary; an
+// untimed event has no timestamp to compare and is billed once at nowMs.
+function doubaoExactEventFenced(event, through) {
+  if (!through || through <= 0) return false;
+  const tsMs = Number(event && event.createTimeMs);
+  return Number.isFinite(tsMs) && tsMs > 0 && tsMs <= through;
+}
+
 // The transcript layout is `.sessions/<conversation-id>/agents/<agent>/…`.
 function doubaoTrajectoryConversationId(filePath) {
   const marker = `${path.sep}.sessions${path.sep}`;
@@ -20592,14 +20696,20 @@ function evictDoubaoUsageStateBounds(state) {
     const list = state.pending[conv];
     if (Array.isArray(list)) pendingTotal -= list.length;
     delete state.pending[conv];
+    // Held events are dropped, so exact cannot bill them anymore. Keep the
+    // transcript estimate authoritative for this conversation so its input
+    // is still recorded instead of silently disappearing.
+    if (state.authority[conv] !== "exact") state.authority[conv] = "estimate";
   }
 }
 
 async function parseDoubaoUsageIncremental({
   sessionFiles,
+  discoveryComplete,
   cursors,
   queuePath,
   onProgress,
+  onError,
   env,
 } = {}) {
   await ensureDir(path.dirname(queuePath));
@@ -20611,7 +20721,29 @@ async function parseDoubaoUsageIncremental({
   const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
   const nowMs = Date.now();
   const storeDirs = resolveDoubaoIdbStoreDirs(effectiveEnv);
-  const trajectoryConvs = doubaoTrajectoryConversationIds(sessionFiles);
+  const errorCb = typeof onError === "function" ? onError : null;
+  const reportError = (scope, targetPath, err) => {
+    if (!errorCb) return;
+    errorCb({
+      scope,
+      path: targetPath,
+      code: err && typeof err.code === "string" ? err.code : null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  let files;
+  let discoveryCompleteFlag;
+  if (Array.isArray(sessionFiles)) {
+    files = sessionFiles;
+    discoveryCompleteFlag = discoveryComplete !== false;
+  } else {
+    const discovery = resolveDoubaoSessionDiscovery(effectiveEnv);
+    files = discovery.files;
+    discoveryCompleteFlag = discovery.errors.length === 0;
+    for (const entry of discovery.errors) reportError("discovery", entry.path, entry);
+    if (discoveryComplete === false) discoveryCompleteFlag = false;
+  }
+  const trajectoryConvs = doubaoTrajectoryConversationIds(files);
 
   const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
   const touchedBuckets = new Set();
@@ -20632,14 +20764,8 @@ async function parseDoubaoUsageIncremental({
       output_tokens: 0,
       reasoning_output_tokens: 0,
       total_tokens: inputTokens,
-      conversation_count: usageState.conversations[convKey]?.counted ? 0 : 1,
+      conversation_count: recordDoubaoConversationCount(usageState, convKey),
     };
-    if (usageState.conversations[convKey]) {
-      usageState.conversations[convKey].counted = true;
-    } else {
-      usageState.conversations[convKey] = { counted: true };
-      usageState.conversationOrder.push(convKey);
-    }
     const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
     addTotals(bucket.totals, delta);
     bucket.usage_precision = mergeGrokUsagePrecision(bucket.usage_precision || null, "reported");
@@ -20647,10 +20773,16 @@ async function parseDoubaoUsageIncremental({
     return true;
   };
 
-  // 1. Harvest raw events from every agent store.
+  // 1. Harvest raw events from every agent store. Iterate instead of spreading
+  //    the harvest into push() arguments: a store can yield >150k snapshots.
   const rawEvents = [];
   for (let dirIdx = 0; dirIdx < storeDirs.length; dirIdx++) {
-    rawEvents.push(...harvestDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs));
+    const harvested = harvestDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs, {
+      onError: (diagnostic) => {
+        if (errorCb) errorCb(diagnostic);
+      },
+    });
+    for (const event of harvested) rawEvents.push(event);
     recordsProcessed += 1;
     if (cb) {
       cb({
@@ -20694,9 +20826,11 @@ async function parseDoubaoUsageIncremental({
       list.push(event);
       return false;
     }
-    // Bill anything the transcript estimate has not already billed.
+    // Bill anything the transcript estimate has not already billed. Untimed
+    // events cannot be matched against the timestamp fence; they bill once at
+    // billEvent's nowMs fallback.
     const through = usageState.estimateInputThrough[convKey] || 0;
-    if ((event.createTimeMs || 0) <= through) return false;
+    if (doubaoExactEventFenced(event, through)) return false;
     usageState.authority[convKey] = "exact";
     return billEvent(convKey, event);
   };
@@ -20706,31 +20840,46 @@ async function parseDoubaoUsageIncremental({
   }
 
   // Held-back events whose conversation has since become exact-authoritative
-  // (the estimate reader decides during its own pass, after this one).
+  // or whose transcript has disappeared from a complete discovery.
   for (const convKey of Object.keys(usageState.pending)) {
     const list = usageState.pending[convKey];
-    if (!Array.isArray(list) || list.length === 0) {
+    const clearPending = () => {
       delete usageState.pending[convKey];
       const idx = usageState.pendingOrder.indexOf(convKey);
       if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+    };
+    if (!Array.isArray(list) || list.length === 0) {
+      clearPending();
       continue;
     }
     if (usageState.authority[convKey] === "estimate") {
-      delete usageState.pending[convKey];
-      const idx = usageState.pendingOrder.indexOf(convKey);
-      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+      clearPending();
       continue;
     }
     if (usageState.authority[convKey] === "exact") {
       const through = usageState.estimateInputThrough[convKey] || 0;
       for (const event of list) {
-        if ((event.createTimeMs || 0) <= through) continue; // estimate covered it
+        if (doubaoExactEventFenced(event, through)) continue; // estimate covered it
         if (billEvent(convKey, event)) eventsAggregated += 1;
       }
-      delete usageState.pending[convKey];
-      const idx = usageState.pendingOrder.indexOf(convKey);
-      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+      clearPending();
+      continue;
     }
+    // No verdict yet. While the transcript exists the estimate reader still
+    // owns the decision; keep holding. If discovery was incomplete, a missing
+    // transcript may just be an unreadable directory, so keep holding too.
+    if (trajectoryConvs.has(convKey)) continue;
+    if (!discoveryCompleteFlag) continue;
+    // Complete discovery confirmed the transcript is gone and no estimate
+    // owns the input: bill held events through the same fence as exact-only
+    // conversations, then lock exact authority.
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    for (const event of list) {
+      if (doubaoExactEventFenced(event, through)) continue;
+      if (billEvent(convKey, event)) eventsAggregated += 1;
+    }
+    usageState.authority[convKey] = "exact";
+    clearPending();
   }
 
   evictDoubaoUsageStateBounds(usageState);
@@ -20746,7 +20895,6 @@ async function parseDoubaoUsageIncremental({
 
   return { recordsProcessed, eventsAggregated, bucketsQueued };
 }
-
 // ─────────────────────────────────────────────────────────────────────────────
 // GitHub Copilot CLI — OpenTelemetry JSONL exporter
 // User must opt in by setting:

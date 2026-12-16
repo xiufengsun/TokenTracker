@@ -95,14 +95,29 @@ only output source. To avoid double-billing input, each conversation gets an
 - **no transcript on disk** → the exact reader bills input directly
   (`usage_precision=reported`);
 - the exact reader **holds back** events for conversations that have a transcript
-  until that transcript is first billed:
-  - transcript covers far more calls than the exact reader holds (a backfilled
+  until that transcript is first billed. Transcript coverage is aggregated across
+  every agent transcript of the conversation:
+  - transcripts cover far more calls than the exact reader holds (a backfilled
     conversation) → the **estimate stays authoritative** and the held events are
     dropped;
+  - the transcript already billed input before any exact figures were visible →
+    the **estimate stays authoritative** (the scan-time fence cannot identify
+    individual calls, so switching later could lose a partial turn's input);
   - otherwise (live conversation, both sources tracking it) → **exact wins**, the
     transcript bills **output only**, and the held events are flushed and billed.
 - rounds the estimate already billed input for are fenced per conversation by a
   timestamp (`estimateInputThrough`) and never re-billed by the exact reader.
+- with `TOKENTRACKER_DOUBAO_EXACT=0`, an exact-authoritative conversation falls
+  back to transcript input and records the same fence; re-enabling exact only
+  bills calls after that fence.
+- held events whose transcript disappears bill through the same fence once a
+  complete discovery confirms the transcript is gone (an incomplete discovery
+  keeps them held). Untimed exact events have no timestamp to compare against
+  the fence and bill once at the sync fallback time.
+- if the pending-event buffer overflows its cap, the affected conversation falls
+  back to estimation so transcript input is preserved.
+- both sources share one conversation-count marker, so a conversation counted
+  from either source is counted only once.
 
 A bucket that mixes both sources is marked `usage_precision=mixed`.
 
@@ -119,7 +134,9 @@ example a conversation whose transcript was already deleted) are recovered as
 `scripts/doubao-usage-audit.cjs` is a read-only helper that decodes every
 store in the list above with the same module and prints every distinct per-call
 figure grouped by conversation, with the round, timestamps and totals. It does not open any
-database for writing and does not touch the running app.
+database for writing and does not touch the running app. Store read errors are
+reported separately from an empty read, included in `--json` output, and make
+the command exit non-zero so an incomplete audit is not mistaken for a clean one.
 
 ## Session transcripts: the output estimate's raw material
 

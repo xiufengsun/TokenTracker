@@ -121,7 +121,7 @@ const {
   parseCraftIncremental,
   isDoubaoEstimateEnabled,
   isDoubaoExactEnabled,
-  resolveDoubaoSessionFiles,
+  resolveDoubaoSessionDiscovery,
   parseDoubaoIncremental,
   parseDoubaoUsageIncremental,
   resolveReasonixTelemetryFiles,
@@ -3458,7 +3458,32 @@ async function cmdSync(argv, context = {}) {
       isDoubaoEstimateEnabled(process.env) &&
       sourceAllowed("doubao")
     ) {
-      const doubaoFiles = resolveDoubaoSessionFiles(process.env);
+      const doubaoDiscovery = resolveDoubaoSessionDiscovery(process.env);
+      const doubaoFiles = doubaoDiscovery.files;
+      const doubaoDiscoveryComplete = doubaoDiscovery.errors.length === 0;
+      for (const entry of doubaoDiscovery.errors) {
+        warnProviderParseFailure(
+          "Doubao",
+          new Error(
+            "discovery " +
+              entry.path +
+              (entry.code ? " (" + entry.code + ")" : "") +
+              ": " +
+              entry.message,
+          ),
+          opts,
+        );
+      }
+      const reportDoubaoReadError = (entry) => {
+        if (!entry) return;
+        const where = entry.path ? " " + entry.path : "";
+        const code = entry.code ? " (" + entry.code + ")" : "";
+        warnProviderParseFailure(
+          "Doubao",
+          new Error((entry.scope || "read") + where + code + ": " + entry.message),
+          opts,
+        );
+      };
       // Exact input figures first: the estimate reader keys off the exact
       // reader's cursor state (authority decisions, held-back events).
       if (isDoubaoExactEnabled(process.env)) {
@@ -3468,9 +3493,11 @@ async function cmdSync(argv, context = {}) {
         try {
           const exactResult = await parseDoubaoUsageIncremental({
             sessionFiles: doubaoFiles,
+            discoveryComplete: doubaoDiscoveryComplete,
             cursors,
             queuePath,
             env: process.env,
+            onError: reportDoubaoReadError,
             onProgress: (p) => {
               if (!progress?.enabled) return;
               const pct = p.total > 0 ? p.index / p.total : 1;
@@ -3498,6 +3525,7 @@ async function cmdSync(argv, context = {}) {
             cursors,
             queuePath,
             env: process.env,
+            onError: reportDoubaoReadError,
             onProgress: (p) => {
               if (!progress?.enabled) return;
               const pct = p.total > 0 ? p.index / p.total : 1;

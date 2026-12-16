@@ -88,12 +88,18 @@ function summarizeConversations(calls) {
 // dedup keeps a call journaled by several stores billed exactly once.
 function auditStores(storeDirs) {
   const tagged = [];
+  const errors = [];
   for (const storeDir of storeDirs) {
     const source = path
       .basename(storeDir)
       .replace(/\.indexeddb\.leveldb$/, "")
       .replace(/_\d+$/, "");
-    for (const event of harvestDoubaoIdbStore(storeDir, {}, Date.now())) {
+    const diagnostics = [];
+    const events = harvestDoubaoIdbStore(storeDir, {}, Date.now(), { diagnostics });
+    for (const diagnostic of diagnostics) {
+      errors.push({ source, storeDir, ...diagnostic });
+    }
+    for (const event of events) {
       tagged.push({ ...event, source, total: eventTotal(event) });
     }
   }
@@ -104,22 +110,40 @@ function auditStores(storeDirs) {
       (a.createTimeMs ?? 0) - (b.createTimeMs ?? 0) ||
       eventTotal(a) - eventTotal(b),
   );
-  return { calls, conversations: summarizeConversations(calls) };
+  return { calls, conversations: summarizeConversations(calls), errors };
 }
-
 function formatTime(ms) {
   return ms === null ? "-" : new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 }
 
-function printReport({ calls, conversations }) {
+function printErrors(errors) {
+  for (const error of errors) {
+    const scope = error.scope ? `${error.scope} ` : "";
+    const where = error.path || error.storeDir || "";
+    const detail = error.code ? `${error.code}: ${error.message}` : error.message;
+    console.error(`Error reading Doubao store (${scope}${where}): ${detail}`);
+  }
+}
+
+function printReport({ calls, conversations, errors = [] }) {
+  printErrors(errors);
   if (calls.length === 0) {
-    console.log("No persisted context_window_usage records found.");
+    if (errors.length > 0) {
+      console.error(
+        "No readable persisted context_window_usage records found; the audit is incomplete because some stores could not be read.",
+      );
+    } else {
+      console.log("No persisted context_window_usage records found.");
+    }
     return;
   }
   const inputTotal = calls.reduce((sum, call) => sum + call.total, 0);
   console.log(
     `calls ${calls.length}  conversations ${conversations.length}  input tokens ${inputTotal.toLocaleString("en-US")}`,
   );
+  if (errors.length > 0) {
+    console.error(`Warning: ${errors.length} read error(s); the audit may be incomplete.`);
+  }
   console.log();
   console.log(
     [
@@ -209,6 +233,7 @@ function main() {
   const report = auditStores(storeDirs);
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else printReport(report);
+  if (report.errors.length > 0) process.exitCode = 1;
 }
 
 if (require.main === module) main();
@@ -217,5 +242,6 @@ module.exports = {
   dedupEvents,
   conversationKey,
   summarizeConversations,
+  printReport,
   auditStores,
 };
