@@ -95,8 +95,11 @@ only output source. To avoid double-billing input, each conversation gets an
 - **no transcript on disk** → the exact reader bills input directly
   (`usage_precision=reported`);
 - the exact reader **holds back** events for conversations that have a transcript
-  until that transcript is first billed. Transcript coverage is aggregated across
-  every agent transcript of the conversation:
+  (and, while discovery is incomplete, for undecided conversations that may have
+  one) until that transcript is first billed. Transcript coverage is aggregated
+  across every agent transcript of the conversation; if any transcript of a
+  conversation cannot be read, no exact verdict is committed that round and the
+  readable transcripts bill estimated input until the failed file is retried:
   - transcripts cover far more calls than the exact reader holds (a backfilled
     conversation) → the **estimate stays authoritative** and the held events are
     dropped;
@@ -109,15 +112,19 @@ only output source. To avoid double-billing input, each conversation gets an
   timestamp (`estimateInputThrough`) and never re-billed by the exact reader.
 - with `TOKENTRACKER_DOUBAO_EXACT=0`, an exact-authoritative conversation falls
   back to transcript input and records the same fence; re-enabling exact only
-  bills calls after that fence.
+  bills calls after that fence. Events the exact reader already held before
+  that fence stay exact-owned, so a later estimate-only pass does not discard
+  their input.
 - held events whose transcript disappears bill through the same fence once a
   complete discovery confirms the transcript is gone (an incomplete discovery
-  keeps them held). Untimed exact events have no timestamp to compare against
+  keeps them held, and the flush only locks exact authority if it actually
+  bills something). Untimed exact events have no timestamp to compare against
   the fence and bill once at the sync fallback time.
 - if the pending-event buffer overflows its cap, the affected conversation falls
   back to estimation so transcript input is preserved.
 - both sources share one conversation-count marker, so a conversation counted
-  from either source is counted only once.
+  from either source is counted only once while its marker remains within the
+  5,000-conversation retention cap.
 
 A bucket that mixes both sources is marked `usage_precision=mixed`.
 
@@ -125,7 +132,9 @@ Rows already queued are never rewritten. Rows the estimate-only version billed
 stay `estimated`; on the first run after upgrading, the legacy
 `cursors.doubao.files[].lastSeenAt` timestamps seed `estimateInputThrough`
 once, so rounds the old version already billed are fenced off instead of being
-billed again by the exact reader. Only rounds the old version never saw (for
+billed again by the exact reader. `accountedTurns > 0` entries in those same
+legacy cursors seed the shared conversation-count marker so already-counted
+conversations are not counted again. Only rounds the old version never saw (for
 example a conversation whose transcript was already deleted) are recovered as
 `reported`.
 

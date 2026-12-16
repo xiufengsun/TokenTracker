@@ -15,7 +15,7 @@ const path = require("node:path");
 
 const {
   harvestDoubaoIdbStore,
-  resolveDoubaoIdbStoreDirs,
+  resolveDoubaoIdbStoreDiscovery,
   usageSignature,
 } = require("../src/lib/doubao-idb");
 
@@ -83,17 +83,21 @@ function summarizeConversations(calls) {
     .sort((a, b) => (b.lastMs ?? 0) - (a.lastMs ?? 0) || b.inputTokens - a.inputTokens);
 }
 
+function storeSource(storeDir) {
+  return path
+    .basename(storeDir)
+    .replace(/\.indexeddb\.leveldb$/, "")
+    .replace(/_\d+$/, "");
+}
+
 // Full one-shot harvest of the given store directories: a fresh cursor state
 // rescans every write-ahead log from byte zero and every SSTable once, and the
 // dedup keeps a call journaled by several stores billed exactly once.
-function auditStores(storeDirs) {
+function auditStores(storeDirs, initialErrors = []) {
   const tagged = [];
-  const errors = [];
+  const errors = Array.isArray(initialErrors) ? [...initialErrors] : [];
   for (const storeDir of storeDirs) {
-    const source = path
-      .basename(storeDir)
-      .replace(/\.indexeddb\.leveldb$/, "")
-      .replace(/_\d+$/, "");
+    const source = storeSource(storeDir);
     const diagnostics = [];
     const events = harvestDoubaoIdbStore(storeDir, {}, Date.now(), { diagnostics });
     for (const diagnostic of diagnostics) {
@@ -220,17 +224,30 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   const env = { ...process.env };
   if (args.dir) env.TOKENTRACKER_DOUBAO_INDEXEDDB = args.dir;
-  let storeDirs = resolveDoubaoIdbStoreDirs(env);
+  const discovery = resolveDoubaoIdbStoreDiscovery(env);
+  let storeDirs = discovery.dirs;
   if (args.store) {
     storeDirs = storeDirs.filter((dir) => path.basename(dir).includes(args.store));
   }
-  if (storeDirs.length === 0) {
+  const discoveryErrors = [];
+  for (const entry of discovery.errors) {
+    const targetPath = entry.path || "";
+    if (args.store && !path.basename(targetPath).includes(args.store)) continue;
+    discoveryErrors.push({
+      source: storeSource(targetPath),
+      storeDir: targetPath,
+      ...entry,
+    });
+  }
+  if (storeDirs.length === 0 && discoveryErrors.length === 0) {
     console.error(
-      "No Doubao IndexedDB stores found; pass --dir=<IndexedDB root> or set TOKENTRACKER_DOUBAO_INDEXEDDB.",
+      args.store
+        ? `No Doubao IndexedDB store matching "${args.store}" found; pass --dir=<IndexedDB root> or set TOKENTRACKER_DOUBAO_INDEXEDDB.`
+        : "No Doubao IndexedDB stores found; pass --dir=<IndexedDB root> or set TOKENTRACKER_DOUBAO_INDEXEDDB.",
     );
     process.exit(1);
   }
-  const report = auditStores(storeDirs);
+  const report = auditStores(storeDirs, discoveryErrors);
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else printReport(report);
   if (report.errors.length > 0) process.exitCode = 1;

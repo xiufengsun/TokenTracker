@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,6 +11,7 @@ const {
   printReport,
   auditStores,
 } = require("../scripts/doubao-usage-audit.cjs");
+const { resolveDoubaoIdbStoreDiscovery } = require("../src/lib/doubao-idb");
 
 function call(overrides = {}) {
   return {
@@ -302,5 +304,54 @@ test("printReport separates an incomplete audit from a successful empty read", (
   } finally {
     console.log = originalLog;
     console.error = originalError;
+  }
+});
+
+test("resolveDoubaoIdbStoreDiscovery reports non-absence errors and ignores missing stores", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-audit-discovery-"));
+  try {
+    const broken = path.join(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+    fs.writeFileSync(broken, "not a directory", "utf8");
+    const found = resolveDoubaoIdbStoreDiscovery({ TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+    assert.deepEqual(found.dirs, []);
+    assert.equal(found.errors.length, 1);
+    assert.equal(found.errors[0].scope, "discovery");
+    assert.equal(found.errors[0].path, broken);
+    assert.equal(found.errors[0].code, "ENOTDIR");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the audit CLI reports store discovery errors and honors --store filtering", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-audit-cli-"));
+  const script = path.resolve(__dirname, "../scripts/doubao-usage-audit.cjs");
+  try {
+    const broken = path.join(root, "chrome_doubao-launcher_0.indexeddb.leveldb");
+    fs.writeFileSync(broken, "not a directory", "utf8");
+    makeStoreDir(root, "chrome_doubao-chat_0.indexeddb.leveldb");
+
+    const all = spawnSync(process.execPath, [script, "--json", `--dir=${root}`], {
+      encoding: "utf8",
+    });
+    assert.equal(all.status, 1);
+    const allReport = JSON.parse(all.stdout);
+    assert.equal(allReport.errors.length, 1);
+    assert.equal(allReport.errors[0].scope, "discovery");
+    assert.equal(allReport.errors[0].code, "ENOTDIR");
+    assert.equal(allReport.errors[0].source, "chrome_doubao-launcher");
+    assert.equal(allReport.errors[0].storeDir, broken);
+
+    const filtered = spawnSync(
+      process.execPath,
+      [script, "--json", `--dir=${root}`, "--store=chat"],
+      { encoding: "utf8" },
+    );
+    assert.equal(filtered.status, 0);
+    const filteredReport = JSON.parse(filtered.stdout);
+    assert.equal(filteredReport.errors.length, 0);
+    assert.equal(filteredReport.calls.length, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

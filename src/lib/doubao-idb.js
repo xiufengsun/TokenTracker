@@ -202,10 +202,18 @@ function* sstableBlockEntries(block) {
   }
 }
 
+function invalidSstableError(message) {
+  const err = new Error(message);
+  err.code = "INVALID_SSTABLE";
+  return err;
+}
+
 function* sstableValues(fileBuf) {
-  if (fileBuf.length < 53) return;
+  if (fileBuf.length < 53) throw invalidSstableError("SSTable file is too short");
   const footer = fileBuf.subarray(fileBuf.length - 48);
-  if (footer.readBigUInt64LE(40) !== LEVELDB_SSTABLE_MAGIC) return;
+  if (footer.readBigUInt64LE(40) !== LEVELDB_SSTABLE_MAGIC) {
+    throw invalidSstableError("SSTable footer magic mismatch");
+  }
   let p = 0;
   let [metaOffset, p1] = readVarintFrom(footer, p);
   let [metaSize, p2] = readVarintFrom(footer, p1);
@@ -478,17 +486,43 @@ function resolveDoubaoIndexedDbRoot(env = process.env) {
   return path.join(localAppData, "Doubao", "User Data", "Default", "IndexedDB");
 }
 
-function resolveDoubaoIdbStoreDirs(env = process.env) {
+function resolveDoubaoIdbStoreDiscovery(env = process.env) {
   const root = resolveDoubaoIndexedDbRoot(env);
-  if (!root) return [];
-  const dirs = [];
+  const result = { dirs: [], errors: [] };
+  if (!root) return result;
   for (const name of DOUBAO_IDB_STORE_NAMES) {
     const dir = path.join(root, name);
     try {
-      if (fs.statSync(dir).isDirectory()) dirs.push(dir);
-    } catch {}
+      const stat = fs.statSync(dir);
+      if (stat.isDirectory()) {
+        result.dirs.push(dir);
+      } else {
+        const err = new Error("Doubao IndexedDB store path is not a directory");
+        err.code = "ENOTDIR";
+        result.errors.push({
+          scope: "discovery",
+          path: dir,
+          code: err.code,
+          message: err.message,
+        });
+      }
+    } catch (err) {
+      const code = err && typeof err.code === "string" ? err.code : null;
+      // Missing optional stores are normal: the desktop app creates them lazily.
+      if (code === "ENOENT") continue;
+      result.errors.push({
+        scope: "discovery",
+        path: dir,
+        code,
+        message: err && err.message ? String(err.message) : String(err),
+      });
+    }
   }
-  return dirs;
+  return result;
+}
+
+function resolveDoubaoIdbStoreDirs(env = process.env) {
+  return resolveDoubaoIdbStoreDiscovery(env).dirs;
 }
 
 function parseContextWindowUsage(raw) {
@@ -664,6 +698,7 @@ module.exports = {
   imSdkJournalValue,
   decodeIdbValue,
   resolveDoubaoIndexedDbRoot,
+  resolveDoubaoIdbStoreDiscovery,
   resolveDoubaoIdbStoreDirs,
   harvestDoubaoIdbStore,
   collectDoubaoUsageEvents,
