@@ -5911,8 +5911,8 @@ function opencodeUsageData(column) {
 
 function opencodeDbBeforePredicate(alias, beforeUpdatedAt) {
   if (!Number.isFinite(beforeUpdatedAt) || beforeUpdatedAt <= 0) return "";
-  const limitMs = Math.ceil(beforeUpdatedAt);
-  const col = `${alias}time_updated`;
+  const limitMs = Math.ceil(beforeUpdatedAt) + 1;
+  const col = `CAST(${alias}time_updated AS REAL)`;
   return ` AND ${col} > 0 AND (CASE WHEN ${col} < 1000000000000 THEN ${col} * 1000 ELSE ${col} END) < ${limitMs}`;
 }
 

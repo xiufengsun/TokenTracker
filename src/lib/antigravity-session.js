@@ -20,6 +20,11 @@ function identity(file) {
   return { variant: match[1], id: match[2] || match[3] };
 }
 
+function antigravitySessionIdentityKey(file) {
+  const { variant, id } = identity(file);
+  return `${variant}:${id}`;
+}
+
 function antigravityPerSessionDependencies(file, fallbackDeps = []) {
   const db = resolveAntigravityDbPath(file);
   const root = db && path.dirname(path.dirname(db));
@@ -187,4 +192,4 @@ async function readAntigravitySessions(files, { requiredDatabases = [], yieldEve
   return rows;
 }
 
-module.exports = { antigravityDependencyKey, antigravityDirectoryKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions };
+module.exports = { antigravityDependencyKey, antigravityDirectoryKey, antigravitySessionIdentityKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions };

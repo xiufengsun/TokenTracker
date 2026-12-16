@@ -731,9 +731,13 @@ export async function getOutcomes({
   return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, { accessToken });
 }
 
-export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow }: AnyRecord) {
+export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow, awaitInflight = false }: AnyRecord) {
   return fetchLocalJson(PATHS.sessionInsights, {
-    from, to, by_model_speed: "1", ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
+    from,
+    to,
+    by_model_speed: "1",
+    await_inflight: awaitInflight ? "1" : "",
+    ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
   });
 }
 

@@ -44,7 +44,7 @@ const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = req
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
 const { discoverPiSessionFiles, piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("./pi-session");
 const { discoverDshSessionFiles, readDshSessions } = require("./dsh-session");
-const { antigravityDependencyKey, antigravityDirectoryKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions } = require("./antigravity-session");
+const { antigravityDependencyKey, antigravityDirectoryKey, antigravitySessionIdentityKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions } = require("./antigravity-session");
 const {
   appendUniqueDirs,
   dedupeDirsByRealpath,
@@ -2242,15 +2242,17 @@ function defineSkippedFileCount(rows, skippedFiles) {
   return rows;
 }
 
-async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [] } = {}) {
+async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false } = {}) {
   files = Array.isArray(files) ? files : [files];
   const requiredDatabases = [...requiredAntigravityDatabases];
   // Migrate dependency knowledge from sidecars written before explicit tracking.
-  for (const db of antigravitySessionDependencies(files).filter((file) => file.endsWith(".db"))) {
-    if (previousAntigravityRows.some((row) => row.source === "antigravity"
-      && row.session_id === path.basename(db, ".db")
-      && row.antigravity_variant === path.basename(path.dirname(path.dirname(db)))
-      && ["reported", "mixed"].includes(row.usage_precision))) requiredDatabases.push(db);
+  if (!hasObservedDatabaseTracking) {
+    for (const db of antigravitySessionDependencies(files).filter((file) => file.endsWith(".db"))) {
+      if (previousAntigravityRows.some((row) => row.source === "antigravity"
+        && row.session_id === path.basename(db, ".db")
+        && row.antigravity_variant === path.basename(path.dirname(path.dirname(db)))
+        && ["reported", "mixed"].includes(row.usage_precision))) requiredDatabases.push(db);
+    }
   }
   const rows = await readAntigravitySessions(files, { requiredDatabases });
   return rows.map((rawRow) => {
@@ -2686,6 +2688,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // `recheck` deliberately skips the TTL so Refresh always re-walks the
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
+        Boolean(previousMeta.signature) &&
         !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
@@ -2796,17 +2799,37 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     const cacheKey = sessionFileCacheKey(entry.source, entry.filePath);
 
     if (entry.source === "antigravity") {
-      const antigravityFiles = Array.isArray(entry.filePath) ? entry.filePath : [entry.filePath];
+      const rawAntigravityFiles = Array.isArray(entry.filePath) ? entry.filePath : [entry.filePath];
+      const sortedAntigravityFiles = [...new Set(rawAntigravityFiles)].sort();
+      // Match full-scan path precedence before splitting cached vs scanned files
+      // so an earlier-sorting mirror always wins for each variant:session_id.
+      const antigravityFiles = [];
+      const seenIdentityKeys = new Set();
+      for (const file of sortedAntigravityFiles) {
+        let idKey = null;
+        try {
+          idKey = antigravitySessionIdentityKey(file);
+        } catch {
+          antigravityFiles.push(file);
+          continue;
+        }
+        if (seenIdentityKeys.has(idKey)) continue;
+        seenIdentityKeys.add(idKey);
+        antigravityFiles.push(file);
+      }
       const needsTimings = TIMED_SOURCES.has("antigravity") && previousMeta?.performance_windows !== 1;
       const canReusePerSession = !force && !needsTimings && !retryAntigravityScan
         && previousMeta?.version === SIDECAR_VERSION
         && previousMeta?.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION;
+      const hasObservedDbTracking = Array.isArray(provenanceMeta?.antigravity_observed_databases);
       const requiredObsDbSet = new Set(provenanceMeta?.antigravity_observed_databases || []);
       const prevAntigravityRows = previousRows.filter((row) => row?.source === "antigravity");
       const prevReportedKeys = new Set();
-      for (const prevRow of prevAntigravityRows) {
-        if (["reported", "mixed"].includes(prevRow.usage_precision) && prevRow.session_id && prevRow.antigravity_variant) {
-          prevReportedKeys.add(`${prevRow.antigravity_variant}:${prevRow.session_id}`);
+      if (!hasObservedDbTracking) {
+        for (const prevRow of prevAntigravityRows) {
+          if (["reported", "mixed"].includes(prevRow.usage_precision) && prevRow.session_id && prevRow.antigravity_variant) {
+            prevReportedKeys.add(`${prevRow.antigravity_variant}:${prevRow.session_id}`);
+          }
         }
       }
       const reusedRows = [];
@@ -2820,7 +2843,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         const dbRequiredAndMissing = Boolean(db) && !fs.existsSync(db) && (
           requiredObsDbSet.has(db) ||
           requiredObsDbSet.has(antigravityDependencyKey(db)) ||
-          (cachedRow && prevReportedKeys.has(`${cachedRow.antigravity_variant}:${cachedRow.session_id}`))
+          (!hasObservedDbTracking && cachedRow && prevReportedKeys.has(`${cachedRow.antigravity_variant}:${cachedRow.session_id}`))
         );
         const fallbackDeps = Array.isArray(prevMeta?.fallback_deps) ? prevMeta.fallback_deps : [];
         const expectedStatKey = prevMeta ? antigravityPerSessionStatKey(file, fallbackDeps) : null;
@@ -2851,6 +2874,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
             legacyOffsets: {},
             requiredAntigravityDatabases: provenanceMeta?.antigravity_observed_databases || [],
             previousAntigravityRows: prevAntigravityRows.length ? prevAntigravityRows : readSidecar(sidecarPath),
+            hasObservedDatabaseTracking: hasObservedDbTracking,
           });
           scannedRows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
         } catch (error) {
@@ -3107,10 +3131,11 @@ function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_0
   }
   const hasIncomplete = INCOMPLETE_MARKER_SUFFIXES.some((suffix) => fs.existsSync(`${metaPath}${suffix}`));
   const inflight = sessionAnalyticsBuilds.has(resolvedHome);
+  const missingSignature = typeof meta.signature !== "string" || meta.signature.length === 0;
   const checkedAt = Date.parse(meta.checked_at || meta.generated_at || "");
   const ttlMs = Math.max(0, Number(cacheTtlMs) || 0);
   const expired = !Number.isFinite(checkedAt) || (Date.now() - checkedAt >= ttlMs);
-  const stale = inflight || hasIncomplete || expired;
+  const stale = inflight || hasIncomplete || missingSignature || expired;
   if (!includeRows) {
     try {
       if (!fs.statSync(sidecarPath).isFile()) return null;
