@@ -101,6 +101,7 @@ const LEVELDB_BLOCK_SIZE = 32768;
 function parseLevelDbLogChunk(buffer, onRecord, startOffset = 0) {
   let pos = 0;
   let fragments = [];
+  let recordStart = null;
   let consumed = 0;
   while (pos + 7 <= buffer.length) {
     const blockOffset = (startOffset + pos) % LEVELDB_BLOCK_SIZE;
@@ -118,17 +119,25 @@ function parseLevelDbLogChunk(buffer, onRecord, startOffset = 0) {
     if (end > buffer.length) break;
     const data = buffer.subarray(pos + 7, end);
     if (type === 1) {
-      onRecord(data);
+      onRecord(data, { start: startOffset + pos, end: startOffset + end });
       fragments = [];
+      recordStart = null;
       consumed = end;
     } else if (type === 2) {
+      recordStart = startOffset + pos;
       fragments = [data];
     } else if (type === 3) {
+      if (recordStart === null) recordStart = startOffset + pos;
       fragments.push(data);
     } else if (type === 4) {
+      if (recordStart === null) recordStart = startOffset + pos;
       fragments.push(data);
-      onRecord(Buffer.concat(fragments));
+      onRecord(Buffer.concat(fragments), {
+        start: recordStart,
+        end: startOffset + end,
+      });
       fragments = [];
+      recordStart = null;
       consumed = end;
     }
     pos = end;
@@ -679,13 +688,14 @@ function usageSignature(usage) {
   return `${usage.systemPrompt},${usage.messages},${usage.skills},${usage.tools}`;
 }
 
-// Scan one store directory. `filesState` is the caller's cursor map (mutated
-// in place): .log files get a byte offset advanced past complete records; a
-// shrunk log means leveldb recycled it, so the cursor restarts at zero and
-// the caller's event-level dedup absorbs the replay. Immutable .ldb files
-// are scanned once per (file, size).
-function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
-  const events = [];
+// Scan one store directory without mutating `filesState`. Each returned
+// descriptor lists the events still to be processed together with the
+// checkpoint cursor before and after each event, so the caller can stop a file
+// at its first deferred event and resume exactly there on the next sync.
+// `harvestDoubaoIdbStore` below is the eager wrapper used by the audit tool
+// and tests.
+function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
+  const descriptors = [];
   const state = filesState && typeof filesState === "object" ? filesState : {};
   const diagnostics = Array.isArray(options && options.diagnostics) ? options.diagnostics : null;
   const onError = options && typeof options.onError === "function" ? options.onError : null;
@@ -704,14 +714,13 @@ function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
     names = fs.readdirSync(storeDir);
   } catch (err) {
     recordError("store", storeDir, err);
-    return events;
+    return descriptors;
   }
   for (const name of names) {
     if (!name.endsWith(".log") && !name.endsWith(".ldb")) continue;
     const filePath = path.join(storeDir, name);
     const isSstable = name.endsWith(".ldb");
-    const prev =
-      state[filePath] && typeof state[filePath] === "object" ? state[filePath] : null;
+    const prev = state[filePath] && typeof state[filePath] === "object" ? state[filePath] : null;
     let fd;
     try {
       fd = fs.openSync(filePath, "r");
@@ -723,32 +732,139 @@ function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         continue;
       }
       if (isSstable) {
-        if (prev && prev.size === stat.size) continue;
+        const prevSameSize = prev && prev.size === stat.size;
+        const prevHasCursor =
+          prevSameSize &&
+          (Number.isInteger(prev.valueIndex) || Number.isInteger(prev.eventIndex));
+        if (prevSameSize && !prevHasCursor) continue;
         const buf = fs.readFileSync(fd);
         const values = [];
         for (const value of sstableValues(buf)) values.push(value);
-        for (const value of values) doubaoValueUsageEvents(value, events);
-        state[filePath] = { size: stat.size, lastSeenAt: nowMs };
+        const valueEvents = values.map((value) => {
+          const events = [];
+          doubaoValueUsageEvents(value, events);
+          return events;
+        });
+        let startValue = 0;
+        let startEvent = 0;
+        if (prevHasCursor) {
+          startValue = Number.isInteger(prev.valueIndex) ? Math.max(0, prev.valueIndex) : 0;
+          startEvent = Number.isInteger(prev.eventIndex) ? Math.max(0, prev.eventIndex) : 0;
+          if (startValue > values.length) {
+            startValue = values.length;
+            startEvent = 0;
+          }
+        }
+        const makeCursor = (valueIndex, eventIndex) => {
+          if (valueIndex >= values.length) {
+            return { size: stat.size, lastSeenAt: nowMs };
+          }
+          const cursor = { size: stat.size, valueIndex, lastSeenAt: nowMs };
+          if (eventIndex > 0) cursor.eventIndex = eventIndex;
+          return cursor;
+        };
+        const events = [];
+        let progressCursor = prev || undefined;
+        for (let valueIndex = startValue; valueIndex < values.length; valueIndex += 1) {
+          const eventList = valueEvents[valueIndex];
+          const fromEvent = valueIndex === startValue ? startEvent : 0;
+          if (fromEvent >= eventList.length) {
+            progressCursor = makeCursor(valueIndex + 1, 0);
+            continue;
+          }
+          for (let j = fromEvent; j < eventList.length; j += 1) {
+            const cursorBefore = progressCursor;
+            const cursorAfter =
+              j + 1 < eventList.length
+                ? makeCursor(valueIndex, j + 1)
+                : makeCursor(valueIndex + 1, 0);
+            events.push({ event: eventList[j], cursorBefore, cursorAfter });
+            progressCursor = cursorAfter;
+          }
+        }
+        descriptors.push({
+          filePath,
+          events,
+          finalState: { size: stat.size, lastSeenAt: nowMs },
+        });
         continue;
       }
-      let offset = prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
-      if (stat.size < offset) offset = 0;
+      let offset =
+        prev && Number.isFinite(prev.offset) ? Math.max(0, Math.floor(prev.offset)) : 0;
+      let skipEvents =
+        prev && Number.isFinite(prev.skipEvents) ? Math.max(0, Math.floor(prev.skipEvents)) : 0;
+      if (stat.size < offset) {
+        offset = 0;
+        skipEvents = 0;
+      }
       if (stat.size <= offset) {
-        state[filePath] = { ...(prev || {}), offset, lastSeenAt: nowMs };
+        descriptors.push({
+          filePath,
+          events: [],
+          finalState: {
+            ...(prev || {}),
+            offset,
+            ...(skipEvents > 0 ? { skipEvents } : {}),
+            lastSeenAt: nowMs,
+          },
+        });
         continue;
       }
       const length = stat.size - offset;
       const buffer = Buffer.allocUnsafe(length);
       const read = fs.readSync(fd, buffer, 0, length, offset);
       const chunk = buffer.subarray(0, read);
+      const records = [];
       const end = parseLevelDbLogChunk(
         chunk,
-        (record) => {
-          for (const value of writeBatchValues(record)) doubaoValueUsageEvents(value, events);
+        (record, meta) => {
+          const events = [];
+          for (const value of writeBatchValues(record)) {
+            doubaoValueUsageEvents(value, events);
+          }
+          records.push({
+            start: meta ? meta.start : offset,
+            end: meta ? meta.end : offset,
+            events,
+          });
         },
         offset,
       );
-      state[filePath] = { ...(prev || {}), offset: offset + end, lastSeenAt: nowMs };
+      const makeCursor = (offsetValue, skip) => {
+        const cursor = { ...(prev || {}), offset: offsetValue, lastSeenAt: nowMs };
+        if (skip > 0) cursor.skipEvents = skip;
+        else delete cursor.skipEvents;
+        return cursor;
+      };
+      const events = [];
+      let progressCursor = prev || undefined;
+      let pendingSkip = skipEvents;
+      for (const record of records) {
+        const recordEvents = record.events;
+        let startIdx = 0;
+        if (pendingSkip > 0) {
+          startIdx = Math.min(pendingSkip, recordEvents.length);
+          pendingSkip = 0;
+        }
+        if (startIdx >= recordEvents.length) {
+          progressCursor = makeCursor(record.end, 0);
+          continue;
+        }
+        for (let j = startIdx; j < recordEvents.length; j += 1) {
+          const cursorBefore = progressCursor;
+          const cursorAfter =
+            j + 1 < recordEvents.length
+              ? makeCursor(record.start, j + 1)
+              : makeCursor(record.end, 0);
+          events.push({ event: recordEvents[j], cursorBefore, cursorAfter });
+          progressCursor = cursorAfter;
+        }
+      }
+      let finalState = makeCursor(offset + end, 0);
+      if (records.length === 0 && prev && skipEvents > 0) {
+        finalState = { ...prev, offset, skipEvents, lastSeenAt: nowMs };
+      }
+      descriptors.push({ filePath, events, finalState });
     } catch (err) {
       recordError("file", filePath, err);
     } finally {
@@ -758,6 +874,17 @@ function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         } catch {}
       }
     }
+  }
+  return descriptors;
+}
+
+function harvestDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
+  const events = [];
+  const state = filesState && typeof filesState === "object" ? filesState : {};
+  const descriptors = scanDoubaoIdbStore(storeDir, state, nowMs, options);
+  for (const descriptor of descriptors) {
+    for (const item of descriptor.events) events.push(item.event);
+    if (descriptor.finalState) state[descriptor.filePath] = descriptor.finalState;
   }
   return events;
 }
@@ -772,6 +899,7 @@ module.exports = {
   resolveDoubaoIndexedDbRoot,
   resolveDoubaoIdbStoreDiscovery,
   resolveDoubaoIdbStoreDirs,
+  scanDoubaoIdbStore,
   harvestDoubaoIdbStore,
   collectDoubaoUsageEvents,
   doubaoValueUsageEvents,

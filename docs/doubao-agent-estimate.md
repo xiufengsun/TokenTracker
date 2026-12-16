@@ -126,11 +126,15 @@ only output source. To avoid double-billing input, each conversation gets an
   that conversation keeps them held, and the flush only locks exact authority if
   it actually bills something). Untimed exact events have no timestamp to
   compare against the fence and bill once at the sync fallback time.
-- if the pending-event buffer overflows its cap for a confirmed transcript
-  conversation, the affected conversation falls back to estimation so transcript
-  input is preserved; held exact-only calls under an unconfirmed or incomplete
-  discovery keep their harvest retryable instead of being discarded, and bill
-  once a complete discovery clears the hold.
+- when the pending-event buffer reaches its cap, new holds are deferred for
+  both confirmed and unconfirmed transcripts: the event is not marked seen and
+  the affected file's harvest cursor stops before the first deferred event, so a
+  later sync retries it instead of discarding it. A confirmed transcript with
+  readable turns can still take over and supply estimated input; a confirmed but
+  empty transcript (or one without a complete turn) has no readable turn to
+  justify that switch, so the verdict stays undecided and the exact harvest
+  remains retryable. Unconfirmed or incomplete discovery likewise keeps held
+  calls retryable until a complete discovery clears the hold.
 - both sources share one conversation-count marker, so a conversation counted
   from either source is counted only once while its marker remains within the
   5,000-conversation retention cap.

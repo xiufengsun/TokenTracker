@@ -47,6 +47,13 @@ test("status reports Doubao IndexedDB discovery errors", async () => {
     await cmdStatus([]);
     assert.match(out, /- Doubao work-task agent: .*1 discovery error/);
     assert.match(out, /chrome_doubao-launcher_0\.indexeddb\.leveldb/);
+
+    out = "";
+    await cmdStatus(["--light"]);
+    assert.match(
+      out,
+      /Provider · doubao[^\n]*installed, 0 files, 0 IndexedDB stores, 1 discovery error: [^\n]*chrome_doubao-launcher_0\.indexeddb\.leveldb \(ENOTDIR\)/,
+    );
   } finally {
     process.stdout.write = prevWrite;
     if (prevHome === undefined) delete process.env.HOME;

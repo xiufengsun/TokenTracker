@@ -1797,8 +1797,27 @@ function renderLightTable(summary) {
     const detail = [];
     if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
     if (typeof info.files === "number") detail.push(`${info.files} file${info.files !== 1 ? "s" : ""}`);
+    if (typeof info.indexeddb_stores === "number") {
+      detail.push(
+        `${info.indexeddb_stores} IndexedDB store${info.indexeddb_stores !== 1 ? "s" : ""}`,
+      );
+    }
     if (info.detail) detail.push(info.detail);
     if (info.error) detail.push(info.error);
+    if (Array.isArray(info.discovery_errors) && info.discovery_errors.length) {
+      const errors = info.discovery_errors
+        .map((e) =>
+          e && typeof e === "object"
+            ? `${e.path}${e.code ? ` (${e.code})` : e.message ? ` (${e.message})` : ""}`
+            : String(e),
+        )
+        .join("; ");
+      detail.push(
+        `${info.discovery_errors.length} discovery error${
+          info.discovery_errors.length === 1 ? "" : "s"
+        }: ${errors}`,
+      );
+    }
     if (Array.isArray(info.wsl_distros) && info.wsl_distros.length) {
       detail.push(`WSL: ${info.wsl_distros.map((d) => `${d.name} (v${d.version ?? "?"})`).join(", ")}`);
     }

@@ -57,7 +57,7 @@ const {
 const { USD_TICKS_PER_USD, normalizeGrokUsage, readGrokReportedCost } = require("./grok-usage");
 const { resolveTraeDbPaths, readTraeUsageRows } = require("./trae-db");
 const {
-  harvestDoubaoIdbStore,
+  scanDoubaoIdbStore,
   resolveDoubaoIdbStoreDiscovery,
   resolveDoubaoIdbStoreDirs,
   usageSignature: doubaoUsageSignature,
@@ -20809,20 +20809,50 @@ function seedDoubaoLegacyEstimateFence(usageState, doubaoState) {
   }
 }
 
+function doubaoConversationHasPending(state, convKey) {
+  const list = state.pending[convKey];
+  return Array.isArray(list) && list.length > 0;
+}
+
+function dropDoubaoConversationState(state, convKey) {
+  delete state.conversations[convKey];
+  delete state.convEvents[convKey];
+  if (state.convEventTimes) delete state.convEventTimes[convKey];
+  delete state.authority[convKey];
+  delete state.pending[convKey];
+  delete state.estimateInputThrough[convKey];
+  const pendingIdx = state.pendingOrder.indexOf(convKey);
+  if (pendingIdx !== -1) state.pendingOrder.splice(pendingIdx, 1);
+}
+
+function evictOldestEvictableDoubaoConversation(state) {
+  for (let i = 0; i < state.conversationOrder.length; i += 1) {
+    const convKey = state.conversationOrder[i];
+    if (doubaoConversationHasPending(state, convKey)) continue;
+    state.conversationOrder.splice(i, 1);
+    dropDoubaoConversationState(state, convKey);
+    return true;
+  }
+  return false;
+}
+
+// A conversation that still owns unresolved held calls must not be evicted as
+// ordinary metadata. If every slot is protected, return false so the caller
+// can leave the new conversation's event retryable instead of dropping a hold.
+function ensureDoubaoConversationSlot(state, convKey) {
+  if (state.conversations[convKey]) return true;
+  while (state.conversationOrder.length >= DOUBAO_IDB_CONVERSATION_CAP) {
+    if (!evictOldestEvictableDoubaoConversation(state)) return false;
+  }
+  return true;
+}
+
 function evictDoubaoUsageStateBounds(state) {
   while (state.eventOrder.length > DOUBAO_IDB_EVENT_CAP) {
     delete state.events[state.eventOrder.shift()];
   }
   while (state.conversationOrder.length > DOUBAO_IDB_CONVERSATION_CAP) {
-    const conv = state.conversationOrder.shift();
-    delete state.conversations[conv];
-    delete state.convEvents[conv];
-    if (state.convEventTimes) delete state.convEventTimes[conv];
-    delete state.authority[conv];
-    delete state.pending[conv];
-    delete state.estimateInputThrough[conv];
-    const pendingIdx = state.pendingOrder.indexOf(conv);
-    if (pendingIdx !== -1) state.pendingOrder.splice(pendingIdx, 1);
+    if (!evictOldestEvictableDoubaoConversation(state)) break;
   }
   let pendingTotal = Object.values(state.pending).reduce(
     (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
@@ -20930,47 +20960,36 @@ async function parseDoubaoUsageIncremental({
     return true;
   };
 
-  const filesSnapshot = {};
-  for (const [filePath, fileState] of Object.entries(usageState.files)) {
-    filesSnapshot[filePath] =
-      fileState && typeof fileState === "object" && !Array.isArray(fileState)
-        ? { ...fileState }
-        : fileState;
-  }
+  const clearDoubaoPending = (convKey) => {
+    delete usageState.pending[convKey];
+    const idx = usageState.pendingOrder.indexOf(convKey);
+    if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+  };
 
-  // 1. Harvest raw events from every agent store. Iterate instead of spreading
-  //    the harvest into push() arguments: a store can yield >150k snapshots.
-  const rawEvents = [];
-  for (let dirIdx = 0; dirIdx < storeDirs.length; dirIdx++) {
-    const harvested = harvestDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs, {
-      onError: (diagnostic) => {
-        if (errorCb) errorCb(diagnostic);
-      },
-    });
-    for (const event of harvested) rawEvents.push(event);
-    recordsProcessed += 1;
-    if (cb) {
-      cb({
-        index: dirIdx + 1,
-        total: storeDirs.length,
-        recordsProcessed,
-        eventsAggregated,
-        bucketsQueued: touchedBuckets.size,
-      });
+  // Release holds whose authority is already decided before testing pending
+  // buffer capacity, so a previous estimate pass cannot make a fresh hold look
+  // full while this same pass is about to free those slots.
+  const releaseResolvedPending = () => {
+    for (const convKey of Object.keys(usageState.pending)) {
+      const list = usageState.pending[convKey];
+      if (!Array.isArray(list) || list.length === 0) {
+        clearDoubaoPending(convKey);
+        continue;
+      }
+      if (usageState.authority[convKey] === "estimate") {
+        clearDoubaoPending(convKey);
+        continue;
+      }
+      if (usageState.authority[convKey] === "exact") {
+        const through = usageState.estimateInputThrough[convKey] || 0;
+        for (const event of list) {
+          if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
+          if (billEvent(convKey, event)) eventsAggregated += 1;
+        }
+        clearDoubaoPending(convKey);
+      }
     }
-  }
-
-  // 2. Dedup per (session, message, usage figure): each distinct figure is
-  //    one model call; repeats across snapshot rewrites collapse.
-  const fresh = [];
-  const freshKeys = new Set();
-  for (const event of rawEvents) {
-    const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
-    if (usageState.events[key] || freshKeys.has(key)) continue;
-    freshKeys.add(key);
-    const convKey = doubaoConversationKeyOf(event);
-    fresh.push({ event: { ...event, convKey }, key, convKey });
-  }
+  };
 
   const acceptFreshEvent = ({ event, key, convKey }) => {
     usageState.events[key] = true;
@@ -20983,32 +21002,36 @@ async function parseDoubaoUsageIncremental({
     }
   };
 
+  releaseResolvedPending();
   let pendingTotal = 0;
   for (const list of Object.values(usageState.pending)) {
     if (Array.isArray(list)) pendingTotal += list.length;
   }
-  let deferredRetry = false;
 
-  // 3. Bill or hold back per conversation (see the section comment).
+  // Bill or hold back per conversation (see the section comment). A deferral
+  // stops only the file containing that event; its cursor points just before
+  // the deferred event so accepted calls in other files keep their progress.
   const route = (item) => {
     const { event, convKey } = item;
-    if (usageState.authority[convKey] === "estimate") {
-      acceptFreshEvent(item);
-      return false;
+    const authority = usageState.authority[convKey];
+    const needsHold =
+      authority !== "estimate" &&
+      authority !== "exact" &&
+      (trajectoryConvs.has(convKey) || discoveryIncompleteFor(convKey));
+    if (needsHold && pendingTotal >= DOUBAO_IDB_PENDING_CAP) {
+      return "defer";
     }
     if (
-      usageState.authority[convKey] !== "exact" &&
-      (trajectoryConvs.has(convKey) || discoveryIncompleteFor(convKey))
+      !usageState.conversations[convKey] &&
+      !ensureDoubaoConversationSlot(usageState, convKey)
     ) {
-      // A transcript exists (or discovery for this conversation is incomplete,
-      // so one may exist) and the estimate reader has not decided yet: hold the
-      // event until it does. If the buffer is full, leave the event and the
-      // harvest checkpoint untouched so the next sync retries it instead of
-      // dropping exact-only input on an unconfirmed transcript.
-      if (pendingTotal >= DOUBAO_IDB_PENDING_CAP) {
-        deferredRetry = true;
-        return false;
-      }
+      return "defer";
+    }
+    if (authority === "estimate") {
+      acceptFreshEvent(item);
+      return "handled";
+    }
+    if (needsHold) {
       acceptFreshEvent(item);
       let list = usageState.pending[convKey];
       if (!list) {
@@ -21017,54 +21040,79 @@ async function parseDoubaoUsageIncremental({
       }
       list.push(event);
       pendingTotal += 1;
-      return false;
+      return "handled";
     }
     acceptFreshEvent(item);
     // Bill anything the transcript estimate has not already billed. Untimed
     // events cannot be matched against the timestamp fence; they bill once at
     // billEvent's nowMs fallback.
     const through = usageState.estimateInputThrough[convKey] || 0;
-    if (doubaoExactEventFenced(event, through)) return false;
+    if (doubaoExactEventFenced(event, through)) return "handled";
     usageState.authority[convKey] = "exact";
-    return billEvent(convKey, event);
+    return billEvent(convKey, event) ? "billed" : "handled";
   };
 
-  for (const item of fresh) {
-    if (route(item)) eventsAggregated += 1;
-  }
-  if (deferredRetry) {
-    usageState.files = filesSnapshot;
+  const processDescriptor = (descriptor) => {
+    const { filePath, events, finalState } = descriptor;
+    let deferred = false;
+    for (const item of events) {
+      const { event, cursorBefore, cursorAfter } = item;
+      const convKey = doubaoConversationKeyOf(event);
+      const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
+      if (usageState.events[key]) {
+        usageState.files[filePath] = cursorAfter;
+        continue;
+      }
+      const outcome = route({ event: { ...event, convKey }, key, convKey });
+      if (outcome === "defer") {
+        if (cursorBefore) usageState.files[filePath] = cursorBefore;
+        else delete usageState.files[filePath];
+        deferred = true;
+        break;
+      }
+      if (outcome === "billed") eventsAggregated += 1;
+      usageState.files[filePath] = cursorAfter;
+    }
+    if (!deferred && finalState) {
+      usageState.files[filePath] = finalState;
+    }
+  };
+
+  // 1. Scan every agent store, routing events file by file so a deferral only
+  //    holds back the file whose event it reached.
+  for (let dirIdx = 0; dirIdx < storeDirs.length; dirIdx++) {
+    const scanned = scanDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs, {
+      onError: (diagnostic) => {
+        if (errorCb) errorCb(diagnostic);
+      },
+    });
+    for (const descriptor of scanned) processDescriptor(descriptor);
+    recordsProcessed += 1;
+    if (cb) {
+      cb({
+        index: dirIdx + 1,
+        total: storeDirs.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
+    }
   }
 
-  // Held-back events whose conversation has since become exact-authoritative
-  // or whose transcript has disappeared from a complete discovery.
+  // Release holds whose authority changed during this pass (for example an
+  // exact-only conversation whose transcript disappeared).
+  releaseResolvedPending();
+
+  // Remaining held events have no verdict yet. While the transcript exists the
+  // estimate reader still owns the decision; keep holding. If discovery was
+  // incomplete, a missing transcript may just be an unreadable directory, so
+  // keep holding too.
   for (const convKey of Object.keys(usageState.pending)) {
     const list = usageState.pending[convKey];
-    const clearPending = () => {
-      delete usageState.pending[convKey];
-      const idx = usageState.pendingOrder.indexOf(convKey);
-      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
-    };
     if (!Array.isArray(list) || list.length === 0) {
-      clearPending();
+      clearDoubaoPending(convKey);
       continue;
     }
-    if (usageState.authority[convKey] === "estimate") {
-      clearPending();
-      continue;
-    }
-    if (usageState.authority[convKey] === "exact") {
-      const through = usageState.estimateInputThrough[convKey] || 0;
-      for (const event of list) {
-        if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
-        if (billEvent(convKey, event)) eventsAggregated += 1;
-      }
-      clearPending();
-      continue;
-    }
-    // No verdict yet. While the transcript exists the estimate reader still
-    // owns the decision; keep holding. If discovery was incomplete, a missing
-    // transcript may just be an unreadable directory, so keep holding too.
     if (trajectoryConvs.has(convKey)) continue;
     if (discoveryIncompleteFor(convKey)) continue;
     // Complete discovery confirmed the transcript is gone and no estimate
@@ -21080,7 +21128,7 @@ async function parseDoubaoUsageIncremental({
       }
     }
     if (billedAny) usageState.authority[convKey] = "exact";
-    clearPending();
+    clearDoubaoPending(convKey);
   }
 
   evictDoubaoUsageStateBounds(usageState);
