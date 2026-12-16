@@ -5,7 +5,6 @@ import {
   ExternalLink,
   History,
   RefreshCw,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useLocale } from "../../hooks/useLocale.js";
@@ -112,20 +111,15 @@ export function WhatsNewModal({
           <Dialog.Popup className="relative flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-oai-gray-200 transition-[opacity,transform] duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] data-[ending-style]:translate-y-2 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[starting-style]:translate-y-2 data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 dark:bg-oai-gray-950 dark:ring-oai-gray-800">
             {/* Fixed header */}
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-oai-gray-200/80 px-6 py-4 dark:border-oai-gray-800/80">
-              <div className="flex min-w-0 items-start gap-3">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-oai-brand/10 text-oai-brand dark:bg-oai-brand/15">
-                  <Sparkles className="h-4.5 w-4.5" aria-hidden />
-                </div>
-                <div className="min-w-0">
-                  <Dialog.Title className="text-base font-semibold leading-6 text-oai-black tabular-nums dark:text-white">
-                    {titleText}
-                  </Dialog.Title>
-                  {subtitleText ? (
-                    <Dialog.Description className="mt-0.5 text-xs leading-5 text-oai-gray-500 tabular-nums dark:text-oai-gray-400">
-                      {subtitleText}
-                    </Dialog.Description>
-                  ) : null}
-                </div>
+              <div className="min-w-0">
+                <Dialog.Title className="text-base font-semibold leading-6 text-oai-black tabular-nums dark:text-white">
+                  {titleText}
+                </Dialog.Title>
+                {subtitleText ? (
+                  <Dialog.Description className="mt-0.5 text-xs leading-5 text-oai-gray-500 tabular-nums dark:text-oai-gray-400">
+                    {subtitleText}
+                  </Dialog.Description>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -328,6 +322,7 @@ export function WhatsNewModal({
                         type="button"
                         variant="secondary"
                         size="sm"
+                        glass={false}
                         onClick={onRetry}
                         className="gap-1.5"
                       >
@@ -339,6 +334,7 @@ export function WhatsNewModal({
                       type="button"
                       variant="secondary"
                       size="sm"
+                      glass={false}
                       onClick={() => handleOpenExternal(targetReleasesUrl)}
                       className="gap-1.5"
                     >
@@ -356,6 +352,7 @@ export function WhatsNewModal({
                 type="button"
                 variant="secondary"
                 size="sm"
+                glass={false}
                 onClick={handleViewAllReleases}
                 className="gap-1.5"
               >

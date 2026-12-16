@@ -12,6 +12,27 @@ import {
   partitionWhatsNewEntries,
 } from "../../lib/whats-new.js";
 
+const mockUseGlass = vi.fn(() => null);
+vi.mock("../foundation/AppearanceProvider.jsx", () => ({
+  useGlass: () => mockUseGlass(),
+}));
+
+function createMockGlassKit() {
+  return {
+    GlassButton: ({ material, className, children, ...props }) => (
+      <button
+        type="button"
+        data-glass-host=""
+        data-material={material}
+        className={className}
+        {...props}
+      >
+        {children}
+      </button>
+    ),
+  };
+}
+
 function renderWithLocale(ui, locale = "en") {
   window.localStorage.setItem("tokentracker-locale", locale);
   setCopyLocale(locale);
@@ -42,8 +63,49 @@ describe("WhatsNewModal", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    mockUseGlass.mockReturnValue(null);
     delete window.chrome;
     delete window.webkit;
+  });
+
+  it("keeps a plain header without a decorative badge icon", () => {
+    renderWithLocale(
+      <WhatsNewModal
+        open
+        onClose={vi.fn()}
+        entries={[makeRelease("1.5.57", "Release notes")]}
+        updatedTo="1.5.57"
+        currentVersion="1.5.57"
+      />,
+    );
+
+    const title = screen.getByText("Updated to v1.5.57");
+    const header = title.closest(".border-b");
+    expect(header).toBeTruthy();
+    // Only the close control should contribute an SVG in the fixed header.
+    expect(header.querySelectorAll("svg")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("keeps the secondary footer action off Liquid Glass while the primary stays on the kit", () => {
+    mockUseGlass.mockReturnValue(createMockGlassKit());
+    try {
+      renderWithLocale(
+        <WhatsNewModal
+          open
+          onClose={vi.fn()}
+          entries={[makeRelease("1.5.57", "Release notes")]}
+          updatedTo="1.5.57"
+        />,
+      );
+
+      const viewAll = screen.getByRole("button", { name: /View all releases/i });
+      const gotIt = screen.getByRole("button", { name: "Got it" });
+      expect(gotIt).toHaveAttribute("data-glass-host");
+      expect(viewAll).not.toHaveAttribute("data-glass-host");
+    } finally {
+      mockUseGlass.mockReturnValue(null);
+    }
   });
 
   it("renders post-update title, since subtitle, version entries, and dismiss action", () => {
