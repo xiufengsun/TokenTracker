@@ -3097,7 +3097,7 @@ async function cmdSync(argv, context = {}) {
     // Opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1.
     let doubaoResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (
-      !isBackgroundLightweightSync &&
+      (!isBackgroundLightweightSync || isBackgroundAllLocalSync) &&
       isDoubaoEstimateEnabled(process.env) &&
       sourceAllowed("doubao")
     ) {

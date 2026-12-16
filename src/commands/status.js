@@ -75,7 +75,7 @@ const {
   resolveDeepaiCodeSessionFiles,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
-  resolveDoubaoSessionFiles,
+  resolveDoubaoSessionDiscovery,
   isDoubaoEstimateEnabled,
   isDoubaoExactEnabled,
   resolveDoubaoIdbStoreDirs,
@@ -570,9 +570,20 @@ async function cmdStatus(argv = []) {
 
   // Doubao desktop work-task agent — passive, opt-in: exact input usage
   // from the app's IndexedDB plus an output estimate from agent transcripts.
-  const doubaoFiles = resolveDoubaoSessionFiles(process.env);
+  const doubaoDiscovery = resolveDoubaoSessionDiscovery(process.env);
+  const doubaoFiles = doubaoDiscovery.files;
+  const doubaoDiscoveryErrors = doubaoDiscovery.errors;
   const doubaoIdbStores = resolveDoubaoIdbStoreDirs(process.env);
-  const doubaoInstalled = doubaoFiles.length > 0 || doubaoIdbStores.length > 0;
+  const doubaoInstalled =
+    doubaoFiles.length > 0 || doubaoIdbStores.length > 0 || doubaoDiscoveryErrors.length > 0;
+  const doubaoDiscoveryErrorNote =
+    doubaoDiscoveryErrors.length > 0
+      ? `, ${doubaoDiscoveryErrors.length} discovery error${
+          doubaoDiscoveryErrors.length === 1 ? "" : "s"
+        }: ${doubaoDiscoveryErrors
+          .map((e) => `${e.path}${e.code ? ` (${e.code})` : e.message ? ` (${e.message})` : ""}`)
+          .join("; ")}`
+      : "";
   const doubaoEstimateEnabled = isDoubaoEstimateEnabled(process.env);
   const doubaoExactEnabled = doubaoEstimateEnabled && isDoubaoExactEnabled(process.env);
   // Fixed per-request overhead: system prompt floor + the measured skill catalog.
@@ -1211,6 +1222,9 @@ async function cmdStatus(argv = []) {
               installed: true,
               files: doubaoFiles.length,
               indexeddb_stores: doubaoIdbStores.length,
+              ...(doubaoDiscoveryErrors.length
+                ? { discovery_errors: doubaoDiscoveryErrors }
+                : {}),
               estimate_enabled: doubaoEstimateEnabled,
               exact_usage: doubaoExactEnabled,
               system_tokens: doubaoSystemTokens,
@@ -1436,7 +1450,9 @@ async function cmdStatus(argv = []) {
             doubaoFiles.length
           } agent transcript${doubaoFiles.length !== 1 ? "s" : ""}, ${
             doubaoIdbStores.length
-          } IndexedDB store${doubaoIdbStores.length !== 1 ? "s" : ""} found, ${
+          } IndexedDB store${doubaoIdbStores.length !== 1 ? "s" : ""} found${
+            doubaoDiscoveryErrorNote
+          }, ${
             !doubaoEstimateEnabled
               ? "disabled: set TOKENTRACKER_DOUBAO_ESTIMATE=1"
               : doubaoExactEnabled

@@ -19479,14 +19479,26 @@ function resolveDoubaoLocalAppData(env = process.env) {
   return process.platform === "win32" ? path.join(os.homedir(), "AppData", "Local") : null;
 }
 
-function resolveDoubaoSessionFiles(env = process.env) {
+function resolveDoubaoSessionDiscovery(env = process.env) {
   const sessionsDir = path.join(resolveDoubaoWorkspaceRoot(env), ".sessions");
   const files = [];
+  const errors = [];
+  const recordError = (targetPath, err) => {
+    const code = err && typeof err.code === "string" ? err.code : "";
+    // A missing sessions/agents directory is simply "not installed".
+    if (code === "ENOENT") return;
+    errors.push({
+      path: targetPath,
+      code: code || null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
   let sessions;
   try {
     sessions = fssync.readdirSync(sessionsDir, { withFileTypes: true });
-  } catch {
-    return files;
+  } catch (err) {
+    recordError(sessionsDir, err);
+    return { files, errors };
   }
   for (const session of sessions) {
     if (!session.isDirectory()) continue;
@@ -19494,7 +19506,8 @@ function resolveDoubaoSessionFiles(env = process.env) {
     let agents;
     try {
       agents = fssync.readdirSync(agentsDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      recordError(agentsDir, err);
       continue;
     }
     for (const agent of agents) {
@@ -19502,10 +19515,16 @@ function resolveDoubaoSessionFiles(env = process.env) {
       const filePath = path.join(agentsDir, agent.name, "system", "trajectory.jsonl");
       try {
         if (fssync.statSync(filePath).isFile()) files.push(filePath);
-      } catch {}
+      } catch (err) {
+        recordError(filePath, err);
+      }
     }
   }
-  return files.sort();
+  return { files: files.sort(), errors };
+}
+
+function resolveDoubaoSessionFiles(env = process.env) {
+  return resolveDoubaoSessionDiscovery(env).files;
 }
 
 function resolveDoubaoSystemTokens(env = process.env) {
@@ -19811,8 +19830,10 @@ async function parseDoubaoIncremental({
     return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
   }
 
-  const hourlyState = normalizeHourlyState(cursors?.hourly);
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
   const touchedBuckets = new Set();
+  const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  seedDoubaoLegacyEstimateFence(usageState, doubaoState);
   const cb = typeof onProgress === "function" ? onProgress : null;
   let recordsProcessed = 0;
   let eventsAggregated = 0;
@@ -19879,10 +19900,6 @@ async function parseDoubaoIncremental({
 
     for (const line of lines) {
       const lineEnd = lineOffset + Buffer.byteLength(line, "utf8") + 1;
-      if (lineEnd <= skipBefore) {
-        lineOffset = lineEnd;
-        continue;
-      }
       lineOffset = lineEnd;
       if (!line.trim()) continue;
 
@@ -19896,6 +19913,12 @@ async function parseDoubaoIncremental({
       const tokens = estimateDoubaoTextTokens(doubaoMessageText(entry));
       const imageCount = Array.isArray(entry?.image_link_list) ? entry.image_link_list.length : 0;
       const imageTokens = imageCount * imageTokensPerItem;
+      if (lineEnd <= skipBefore) {
+        // Rewritten retained prefix: rebuild the context the next request will
+        // carry, without billing any of these already-billed lines again.
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+        continue;
+      }
       if (role === "assistant") {
         // One assistant record == one model round trip: the whole transcript
         // accumulated so far is resent as the prompt, truncated to the model's
@@ -19914,8 +19937,6 @@ async function parseDoubaoIncremental({
     // Exact-usage coordination (see parseDoubaoUsageIncremental): decide
     // which source owns this conversation's input before billing the chunk.
     const convKey = doubaoTrajectoryConversationId(filePath);
-    const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
-    seedDoubaoLegacyEstimateFence(usageState, doubaoState);
     let outputOnly = convKey ? usageState.authority[convKey] === "exact" : false;
     if (convKey && turns > 0 && !usageState.authority[convKey]) {
       // The transcript bills every round ever recorded, while exact figures
@@ -19933,7 +19954,6 @@ async function parseDoubaoIncremental({
       // Rounds billed here must never be re-billed by the exact reader.
       usageState.estimateInputThrough[convKey] = nowMs;
     }
-    cursors.doubaoUsage = usageState;
 
     if (turns > 0 && deltaInput + deltaOutput > 0) {
       // The transcript has no timestamps, so a batch of new turns is bucketed
@@ -19986,17 +20006,25 @@ async function parseDoubaoIncremental({
     }
   }
 
-  // Bound cursor size; evict least-recently-seen transcripts. A revisited file
-  // whose state was evicted would be counted again, so keep the cap generous.
+  // Bound cursor size without dropping progress for transcripts discovery
+  // still returns: an evicted transcript restarts from byte zero and re-bills
+  // its full history on every sync. Keep every discovered file and prune only
+  // vanished-file entries once the map outgrows the cap.
+  const discoveredFiles = new Set(files);
   const entries = Object.entries(fileStates);
-  const capped =
-    entries.length > 5000
-      ? Object.fromEntries(
-          entries
-            .sort((a, b) => (a[1]?.lastSeenAt || 0) - (b[1]?.lastSeenAt || 0))
-            .slice(entries.length - 5000),
-        )
-      : fileStates;
+  let capped = fileStates;
+  if (entries.length > 5000) {
+    const stale = entries
+      .filter(([filePath]) => !discoveredFiles.has(filePath))
+      .sort((a, b) => (a[1]?.lastSeenAt || 0) - (b[1]?.lastSeenAt || 0));
+    const staleAllowance = Math.max(0, 5000 - (entries.length - stale.length));
+    const evict = new Set(
+      stale.slice(0, Math.max(0, stale.length - staleAllowance)).map(([filePath]) => filePath),
+    );
+    if (evict.size > 0) {
+      capped = Object.fromEntries(entries.filter(([filePath]) => !evict.has(filePath)));
+    }
+  }
 
   const bucketsQueued = await enqueueTouchedBuckets({
     queuePath,
@@ -20006,6 +20034,7 @@ async function parseDoubaoIncremental({
   const updatedAt = new Date(nowMs).toISOString();
   hourlyState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
+  cursors.doubaoUsage = usageState;
   cursors.doubao = {
     ...doubaoState,
     files: capped,
@@ -20061,23 +20090,51 @@ function isDoubaoExactEnabled(env = process.env) {
 
 function normalizeDoubaoUsageState(raw) {
   const state = raw && typeof raw === "object" ? raw : {};
+  const asObject = (value) =>
+    value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const cloneEntries = (value) => {
+    const out = {};
+    for (const [key, entry] of Object.entries(asObject(value))) {
+      out[key] = entry && typeof entry === "object" && !Array.isArray(entry) ? { ...entry } : entry;
+    }
+    return out;
+  };
+  const pending = {};
+  for (const [convKey, list] of Object.entries(asObject(state.pending))) {
+    pending[convKey] = Array.isArray(list)
+      ? list.map((event) => (event && typeof event === "object" ? { ...event } : event))
+      : list;
+  }
   return {
-    files: state.files && typeof state.files === "object" ? state.files : {},
-    events: state.events && typeof state.events === "object" ? state.events : {},
-    eventOrder: Array.isArray(state.eventOrder) ? state.eventOrder : [],
-    conversations:
-      state.conversations && typeof state.conversations === "object" ? state.conversations : {},
-    conversationOrder: Array.isArray(state.conversationOrder) ? state.conversationOrder : [],
-    convEvents: state.convEvents && typeof state.convEvents === "object" ? state.convEvents : {},
-    authority: state.authority && typeof state.authority === "object" ? state.authority : {},
-    pending: state.pending && typeof state.pending === "object" ? state.pending : {},
-    pendingOrder: Array.isArray(state.pendingOrder) ? state.pendingOrder : [],
-    estimateInputThrough:
-      state.estimateInputThrough && typeof state.estimateInputThrough === "object"
-        ? state.estimateInputThrough
-        : {},
+    // Clone every container: callers mutate this staged state before the queue
+    // append succeeds, and the normalized maps must not alias the saved cursor.
+    files: cloneEntries(state.files),
+    events: { ...asObject(state.events) },
+    eventOrder: Array.isArray(state.eventOrder) ? [...state.eventOrder] : [],
+    conversations: cloneEntries(state.conversations),
+    conversationOrder: Array.isArray(state.conversationOrder) ? [...state.conversationOrder] : [],
+    convEvents: { ...asObject(state.convEvents) },
+    authority: { ...asObject(state.authority) },
+    pending,
+    pendingOrder: Array.isArray(state.pendingOrder) ? [...state.pendingOrder] : [],
+    estimateInputThrough: { ...asObject(state.estimateInputThrough) },
     legacyFenceSeeded: state.legacyFenceSeeded === true,
   };
+}
+
+// normalizeHourlyState() aliases existing bucket objects. Stage the buckets
+// this provider may mutate so a failed queue append leaves the caller's cursor
+// untouched and the next sync re-reads the same turns instead of double-billing.
+function stageDoubaoHourlyState(raw) {
+  const hourlyState = normalizeHourlyState(raw);
+  hourlyState.groupQueued = { ...(hourlyState.groupQueued || {}) };
+  for (const [key, bucket] of Object.entries(hourlyState.buckets)) {
+    const source = parseBucketKey(key).source || "";
+    if (source !== "doubao" && !source.startsWith("doubao-")) continue;
+    if (!bucket || typeof bucket !== "object") continue;
+    hourlyState.buckets[key] = structuredClone(bucket);
+  }
+  return hourlyState;
 }
 
 function doubaoConversationKeyOf(event) {
@@ -20170,7 +20227,7 @@ async function parseDoubaoUsageIncremental({
   const storeDirs = resolveDoubaoIdbStoreDirs(effectiveEnv);
   const trajectoryConvs = doubaoTrajectoryConversationIds(sessionFiles);
 
-  const hourlyState = normalizeHourlyState(cursors?.hourly);
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
   const touchedBuckets = new Set();
   const cb = typeof onProgress === "function" ? onProgress : null;
   let recordsProcessed = 0;
@@ -28353,6 +28410,7 @@ module.exports = {
   isDoubaoExactEnabled,
   resolveDoubaoIdbStoreDirs,
   resolveDoubaoWorkspaceRoot,
+  resolveDoubaoSessionDiscovery,
   resolveDoubaoSessionFiles,
   estimateDoubaoTextTokens,
   estimateDoubaoSkillCatalogTokens,
