@@ -56,6 +56,11 @@ const {
 } = require("./devin-usage");
 const { USD_TICKS_PER_USD, normalizeGrokUsage, readGrokReportedCost } = require("./grok-usage");
 const { resolveTraeDbPaths, readTraeUsageRows } = require("./trae-db");
+const {
+  harvestDoubaoIdbStore,
+  resolveDoubaoIdbStoreDirs,
+  usageSignature: doubaoUsageSignature,
+} = require("./doubao-idb");
 const { normalizeTraeUsage, normalizeTraeModel, traeTimestamp } = require("./trae-usage");
 
 const DEFAULT_SOURCE = "codex";
@@ -19773,6 +19778,976 @@ async function parseCraftIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Doubao desktop — 工作任务 (work-task) agent mode, estimated usage  [ESTIMATE]
+//
+// The Doubao desktop app never persists a token ledger. Model responses are
+// streamed to the renderer and dropped: the app's SQLite/LevelDB stores,
+// IndexedDB, Tea telemetry and sdk_storage logs contain no prompt/completion
+// counters at all. The one append-only artifact left on disk is the agent
+// runtime transcript:
+//   <workspace>/.sessions/<conversation>/agents/<agent>/system/trajectory.jsonl
+// One JSON message per line (user / assistant / tool), no timestamps, no usage.
+//
+// We rebuild each model round trip from that transcript: the runtime resends
+// the whole conversation on every turn, so for each `assistant` record the
+// prompt is everything accumulated so far plus the fixed system prompt and
+// skill catalog, and the output is that assistant message plus its tool-call
+// arguments. Tokens are estimated from character composition
+// (CJK ≈ 1 token/char, other text ≈ 1 token per 3.6 chars).
+//
+// Because these numbers are estimates and never billed usage, the provider is
+// opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1. Knobs:
+//   TOKENTRACKER_DOUBAO_HOME          workspace root (default: the app's)
+//   TOKENTRACKER_DOUBAO_MODEL         model label (default: "doubao-agent")
+//   TOKENTRACKER_DOUBAO_SYSTEM_TOKENS total per-request overhead (wins over all)
+//   TOKENTRACKER_DOUBAO_SKILL_CATALOG "0" disables the measured skill catalog
+//   TOKENTRACKER_DOUBAO_IMAGE_TOKENS  tokens per attached image (default: 1000)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DOUBAO_ESTIMATE_ENV = "TOKENTRACKER_DOUBAO_ESTIMATE";
+const DOUBAO_WORKSPACE_SEGMENTS = [
+  "Doubao",
+  "User Data",
+  "Default",
+  ".doubao",
+  "agent_mode",
+  "workspace",
+];
+const DOUBAO_DEFAULT_MODEL = "doubao-agent";
+// The runtime assembles each request from four parts, and the client reports
+// the exact bill in `context_window_usage`: system prompt, conversation
+// messages, skill catalog and tool/sub-agent output. Measured on 2026-12-09:
+//   system_prompt 4,084 + messages 74,377 + skills 9,216 + tools 144,964
+// `tools` is accumulated tool/sub-agent output, not a schema; the transcript
+// already carries it, so the only fixed part we add is system + skills.
+const DOUBAO_DEFAULT_SYSTEM_TOKENS = 4000;
+// The bundled manifest carries every installed skill; the live request injects
+// it as `name + ~80-char description + location` and resends it every turn.
+// 105 bundled entries at 80 chars reproduce the reported 9,216-skill block.
+// User skill roots are loaded on demand, not injected in this catalog.
+const DOUBAO_SKILL_DESC_CHARS = 80;
+const DOUBAO_SKILL_ENTRY_OVERHEAD = 6;
+const DOUBAO_SKILL_CATALOG_ENV = "TOKENTRACKER_DOUBAO_SKILL_CATALOG";
+// An attached image becomes vision input; ~1k tokens for a typical screenshot.
+const DOUBAO_DEFAULT_IMAGE_TOKENS = 1000;
+// `context_window_usage.total_window_size` is 300,000 for the current model,
+// but the request is compacted around the `300k_230` memory profile's 230k
+// input limit. The observed maximum was 232,641; 232k keeps the estimate
+// within 0.3% without pretending the full 300k window is sent.
+const DOUBAO_DEFAULT_CONTEXT_LIMIT = 232000;
+// Role markers, separators and tool-call scaffolding billed per message.
+const DOUBAO_MESSAGE_OVERHEAD_TOKENS = 6;
+const DOUBAO_CHARS_PER_TOKEN = 3.6;
+
+function isDoubaoEstimateEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_ESTIMATE_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized === "1" || normalized === "true";
+}
+
+function resolveDoubaoWorkspaceRoot(env = process.env) {
+  const home = doubaoHomeDir(env);
+  const override = expandHome(env?.TOKENTRACKER_DOUBAO_HOME, home);
+  if (override) return override;
+  const localAppData = resolveDoubaoLocalAppData(env);
+  if (localAppData) return path.join(localAppData, ...DOUBAO_WORKSPACE_SEGMENTS);
+  return path.join(home, ".doubao", "agent_mode", "workspace");
+}
+
+function doubaoHomeDir(env = process.env) {
+  return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
+}
+
+function resolveDoubaoLocalAppData(env = process.env) {
+  if (typeof env?.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim()) {
+    return env.LOCALAPPDATA.trim();
+  }
+  return process.platform === "win32" ? path.join(os.homedir(), "AppData", "Local") : null;
+}
+
+function resolveDoubaoSessionDiscovery(env = process.env) {
+  const sessionsDir = path.join(resolveDoubaoWorkspaceRoot(env), ".sessions");
+  const files = [];
+  const errors = [];
+  const recordError = (targetPath, err) => {
+    const code = err && typeof err.code === "string" ? err.code : "";
+    // A missing sessions/agents directory is simply "not installed".
+    if (code === "ENOENT") return;
+    errors.push({
+      path: targetPath,
+      code: code || null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  let sessions;
+  try {
+    sessions = fssync.readdirSync(sessionsDir, { withFileTypes: true });
+  } catch (err) {
+    recordError(sessionsDir, err);
+    return { files, errors };
+  }
+  for (const session of sessions) {
+    if (!session.isDirectory()) continue;
+    const agentsDir = path.join(sessionsDir, session.name, "agents");
+    let agents;
+    try {
+      agents = fssync.readdirSync(agentsDir, { withFileTypes: true });
+    } catch (err) {
+      recordError(agentsDir, err);
+      continue;
+    }
+    for (const agent of agents) {
+      if (!agent.isDirectory()) continue;
+      const filePath = path.join(agentsDir, agent.name, "system", "trajectory.jsonl");
+      try {
+        if (fssync.statSync(filePath).isFile()) files.push(filePath);
+      } catch (err) {
+        recordError(filePath, err);
+      }
+    }
+  }
+  return { files: files.sort(), errors };
+}
+
+function resolveDoubaoSessionFiles(env = process.env) {
+  return resolveDoubaoSessionDiscovery(env).files;
+}
+
+function resolveDoubaoSystemTokens(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_SYSTEM_TOKENS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  const catalog = isDoubaoSkillCatalogEnabled(env) ? estimateDoubaoSkillCatalogTokens(env) : 0;
+  return DOUBAO_DEFAULT_SYSTEM_TOKENS + catalog;
+}
+
+// The live request has four parts: system prompt, messages, skill catalog and
+// tool/sub-agent output. Only system + skills are fixed; the role is written to
+// assignment.md next to the transcript. Sub-agents do not get the skill catalog.
+function doubaoAgentRole(filePath) {
+  const assignment = path.join(path.dirname(path.dirname(filePath)), "assignment.md");
+  let raw;
+  try {
+    raw = fssync.readFileSync(assignment, "utf8");
+  } catch {
+    return "main";
+  }
+  const match = raw.match(/^\s*-\s*Role:\s*([A-Za-z_-]+)/m);
+  const role = match ? match[1].trim().toLowerCase() : "";
+  if (role === "subagent" || role === "sub-agent" || role === "sub_agent") return "subagent";
+  return "main";
+}
+
+function resolveDoubaoFixedTokens(env = process.env, role = "main") {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_SYSTEM_TOKENS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  const catalog =
+    role === "subagent" || !isDoubaoSkillCatalogEnabled(env)
+      ? 0
+      : estimateDoubaoSkillCatalogTokens(env);
+  return DOUBAO_DEFAULT_SYSTEM_TOKENS + catalog;
+}
+
+function isDoubaoSkillCatalogEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_SKILL_CATALOG_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized !== "0" && normalized !== "false";
+}
+
+function resolveDoubaoImageTokens(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_IMAGE_TOKENS);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DOUBAO_DEFAULT_IMAGE_TOKENS;
+}
+
+function resolveDoubaoContextLimit(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_CONTEXT_LIMIT);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DOUBAO_DEFAULT_CONTEXT_LIMIT;
+}
+
+// Skill roots the runtime scans: the workspace's two skill folders plus the
+// per-user ones.
+function resolveDoubaoSkillRoots(env = process.env) {
+  const home = doubaoHomeDir(env);
+  const workspace = resolveDoubaoWorkspaceRoot(env);
+  return [
+    path.join(workspace, ".skills"),
+    path.join(workspace, ".user_skills"),
+    path.join(home, "Doubao", "skills"),
+    path.join(home, ".agents", "skills"),
+  ];
+}
+
+// Bundled (non-user) skills ship as metadata in the task-mode runtime bundle.
+function resolveDoubaoSkillManifestPath(env = process.env) {
+  const localAppData = resolveDoubaoLocalAppData(env);
+  if (!localAppData) return null;
+  return path.join(
+    localAppData,
+    "Doubao",
+    "Application",
+    "app",
+    "task-mode-resource",
+    "runtime-bundle",
+    "manifest.json",
+  );
+}
+
+// Inline + block-scalar (`key: >` / `key: |`) frontmatter field reader.
+function doubaoFrontmatterField(yaml, key) {
+  const lines = String(yaml).split(/\r?\n/);
+  const header = new RegExp(`^(\\s*)${key}:[ \\t]*(.*)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(header);
+    if (!match) continue;
+    const indent = match[1].length;
+    const inline = match[2].trim();
+    if (/^[>|][+-]?$/.test(inline)) {
+      const collected = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() === "") {
+          collected.push("");
+          continue;
+        }
+        const lineIndent = lines[j].match(/^(\s*)/)[1].length;
+        if (lineIndent <= indent) break;
+        collected.push(lines[j].trim());
+      }
+      return collected.join(" ");
+    }
+    return inline.replace(/^["']/, "").replace(/["']$/, "");
+  }
+  return "";
+}
+
+function doubaoSkillFrontmatter(filePath) {
+  let raw;
+  try {
+    raw = fssync.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+  const frontmatter = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+  if (!frontmatter) return null;
+  const name = doubaoFrontmatterField(frontmatter[1], "name").trim();
+  return {
+    name: name || path.basename(path.dirname(filePath)),
+    description: doubaoFrontmatterField(frontmatter[1], "description").replace(/\s+/g, " ").trim(),
+  };
+}
+
+// What one catalog line costs: name, truncated description, location label and
+// the separators between them.
+function estimateDoubaoSkillEntryTokens(name, description) {
+  const label = String(name || "");
+  const desc = String(description || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, DOUBAO_SKILL_DESC_CHARS);
+  return (
+    estimateDoubaoTextTokens(label) +
+    estimateDoubaoTextTokens(desc) +
+    estimateDoubaoTextTokens(`location: ${label}`) +
+    DOUBAO_SKILL_ENTRY_OVERHEAD
+  );
+}
+
+let doubaoSkillCatalogCache = null;
+
+function estimateDoubaoSkillCatalogTokens(env = process.env) {
+  const roots = resolveDoubaoSkillRoots(env);
+  const manifestPath = resolveDoubaoSkillManifestPath(env);
+  const cacheKey = [manifestPath || "", ...roots]
+    .map((target) => {
+      try {
+        return `${target}@${fssync.statSync(target).mtimeMs}`;
+      } catch {
+        return `${target}@0`;
+      }
+    })
+    .join("|");
+  if (doubaoSkillCatalogCache && doubaoSkillCatalogCache.key === cacheKey) {
+    return doubaoSkillCatalogCache.tokens;
+  }
+
+  let tokens = 0;
+  let sawManifest = false;
+  if (manifestPath) {
+    try {
+      const manifest = JSON.parse(fssync.readFileSync(manifestPath, "utf8"));
+      const bundled = Array.isArray(manifest?.skill_meta_list) ? manifest.skill_meta_list : [];
+      for (const skill of bundled) {
+        tokens += estimateDoubaoSkillEntryTokens(skill?.name, skill?.description);
+      }
+      sawManifest = true;
+    } catch {}
+  }
+
+  // The live catalog is the bundled manifest, not every SKILL.md on disk.
+  // User skill roots are loaded on demand; adding them here overcounted the
+  // 2026-12-09 snapshot by ~3x (29k estimated vs 9.2k reported). Only fall
+  // back to the roots when the manifest is unavailable.
+  if (!sawManifest) {
+    const seen = new Set();
+    for (const root of roots) {
+      let entries;
+      try {
+        entries = fssync.readdirSync(root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const meta = doubaoSkillFrontmatter(path.join(root, entry.name, "SKILL.md"));
+        if (!meta || !meta.name || seen.has(meta.name)) continue;
+        seen.add(meta.name);
+        tokens += estimateDoubaoSkillEntryTokens(meta.name, meta.description);
+      }
+    }
+  }
+
+  doubaoSkillCatalogCache = { key: cacheKey, tokens };
+  return tokens;
+}
+
+// Character-composition estimate. Doubao's tokenizer is a BPE over a mixed
+// Chinese/Latin vocabulary: roughly one token per CJK character and ~3.6
+// characters per token for ASCII-heavy text (code, JSON, logs).
+function estimateDoubaoTextTokens(text) {
+  if (!text) return 0;
+  let cjk = 0;
+  let other = 0;
+  for (const char of String(text)) {
+    const code = char.codePointAt(0) || 0;
+    if (code >= 0x2e80) cjk += 1;
+    else other += 1;
+  }
+  return Math.round(cjk + other / DOUBAO_CHARS_PER_TOKEN);
+}
+
+// Mirrors the runtime's message shape: `content` is a string, a block array
+// (`{type:"text",text}`, tool results, images) or an object; assistant turns
+// carry tool calls whose name + JSON arguments are output tokens too.
+function doubaoMessageText(entry) {
+  const parts = [];
+  const content = entry?.content;
+  if (typeof content === "string") {
+    parts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (typeof block === "string") parts.push(block);
+      else if (block && typeof block === "object") {
+        if (typeof block.text === "string") parts.push(block.text);
+        else if (typeof block.content === "string") parts.push(block.content);
+      }
+    }
+  } else if (content && typeof content === "object") {
+    parts.push(JSON.stringify(content));
+  }
+  if (Array.isArray(entry?.tool_calls)) {
+    for (const call of entry.tool_calls) {
+      const fn = call?.function || call;
+      if (typeof fn?.name === "string") parts.push(fn.name);
+      if (typeof fn?.arguments === "string") parts.push(fn.arguments);
+      else if (fn?.arguments && typeof fn.arguments === "object") {
+        parts.push(JSON.stringify(fn.arguments));
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+// Reads complete lines from `offset`. The trailing partial line (a turn still
+// being written) stays unread so the next sync can parse it in one piece.
+function readDoubaoTrajectoryChunk(filePath, offset, stat) {
+  if (!stat || stat.size <= offset) return { lines: [], nextOffset: offset };
+  const fd = fssync.openSync(filePath, "r");
+  try {
+    const length = stat.size - offset;
+    const buffer = Buffer.allocUnsafe(length);
+    const read = fssync.readSync(fd, buffer, 0, length, offset);
+    if (read <= 0) return { lines: [], nextOffset: offset };
+    const lastBreak = buffer.lastIndexOf(0x0a, read - 1);
+    if (lastBreak < 0) return { lines: [], nextOffset: offset };
+    const complete = buffer.subarray(0, lastBreak + 1).toString("utf8");
+    const body = complete.endsWith("\n") ? complete.slice(0, -1) : complete;
+    return {
+      lines: body.length > 0 ? body.split("\n") : [],
+      nextOffset: offset + lastBreak + 1,
+    };
+  } finally {
+    try {
+      fssync.closeSync(fd);
+    } catch {}
+  }
+}
+
+async function parseDoubaoIncremental({
+  sessionFiles,
+  cursors,
+  queuePath,
+  onProgress,
+  env,
+} = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const effectiveEnv = env || process.env;
+  const doubaoState =
+    cursors.doubao && typeof cursors.doubao === "object" ? cursors.doubao : {};
+  const fileStates =
+    doubaoState.files && typeof doubaoState.files === "object" ? { ...doubaoState.files } : {};
+  const files = Array.isArray(sessionFiles) ? sessionFiles : resolveDoubaoSessionFiles(effectiveEnv);
+  const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
+  const systemTokens = resolveDoubaoSystemTokens(effectiveEnv);
+  const imageTokensPerItem = resolveDoubaoImageTokens(effectiveEnv);
+  const contextLimit = resolveDoubaoContextLimit(effectiveEnv);
+  // Fixed per-request overhead is role-specific: a main agent gets the skill
+  // catalog, a sub-agent does not. The first run under the new model re-bases
+  // every stored context from the old single `systemTokens` floor to that
+  // file's role-specific fixed block.
+  const fixedModelVersion = 2;
+  const prevModelVersion = Number(doubaoState.fixedModelVersion) || 1;
+  const nowMs = Date.now();
+
+  if (files.length === 0) {
+    cursors.doubao = {
+      ...doubaoState,
+      files: fileStates,
+      systemTokens,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  }
+
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
+  const touchedBuckets = new Set();
+  const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  seedDoubaoLegacyEstimateFence(usageState, doubaoState);
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+
+  for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+    const filePath = files[fileIdx];
+    let stat;
+    try {
+      stat = fssync.statSync(filePath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+
+    const prev =
+      fileStates[filePath] && typeof fileStates[filePath] === "object" ? fileStates[filePath] : null;
+    const role = doubaoAgentRole(filePath);
+    const fileFixedTokens = resolveDoubaoFixedTokens(effectiveEnv, role);
+    let offset =
+      prev && Number.isFinite(Number(prev.offset))
+        ? Math.max(0, Math.floor(Number(prev.offset)))
+        : 0;
+    let contextTokens = fileFixedTokens;
+    if (prev && Number.isFinite(Number(prev.contextTokens)) && Number(prev.contextTokens) >= 0) {
+      const prevFixed =
+        Number.isFinite(Number(prev.fixedTokens))
+          ? Math.floor(Number(prev.fixedTokens))
+          : prevModelVersion >= fixedModelVersion
+            ? fileFixedTokens
+            : Number.isFinite(Number(doubaoState.systemTokens))
+              ? Math.floor(Number(doubaoState.systemTokens))
+              : DOUBAO_DEFAULT_SYSTEM_TOKENS;
+      contextTokens = Math.max(
+        fileFixedTokens,
+        Math.floor(Number(prev.contextTokens)) - prevFixed + fileFixedTokens,
+      );
+    }
+    // A shrunk file means the runtime rewrote it. Restart the byte cursor but
+    // never re-bill the prefix already accounted for: skip every line that ends
+    // before the old offset.
+    let skipBefore = 0;
+    if (prev && stat.size < offset) {
+      skipBefore = offset;
+      offset = 0;
+      contextTokens = fileFixedTokens;
+    }
+
+    const { lines, nextOffset } = readDoubaoTrajectoryChunk(filePath, offset, stat);
+    if (lines.length === 0) {
+      fileStates[filePath] = {
+        ...(prev || {}),
+        offset,
+        contextTokens,
+        fixedTokens: fileFixedTokens,
+        role,
+        lastSeenAt: nowMs,
+      };
+      continue;
+    }
+    let deltaInput = 0;
+    let deltaOutput = 0;
+    let turns = 0;
+    let lineOffset = offset;
+
+    for (const line of lines) {
+      const lineEnd = lineOffset + Buffer.byteLength(line, "utf8") + 1;
+      lineOffset = lineEnd;
+      if (!line.trim()) continue;
+
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const role = typeof entry?.role === "string" ? entry.role : "";
+      const tokens = estimateDoubaoTextTokens(doubaoMessageText(entry));
+      const imageCount = Array.isArray(entry?.image_link_list) ? entry.image_link_list.length : 0;
+      const imageTokens = imageCount * imageTokensPerItem;
+      if (lineEnd <= skipBefore) {
+        // Rewritten retained prefix: rebuild the context the next request will
+        // carry, without billing any of these already-billed lines again.
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+        continue;
+      }
+      if (role === "assistant") {
+        // One assistant record == one model round trip: the whole transcript
+        // accumulated so far is resent as the prompt, truncated to the model's
+        // window (long sessions are compacted server-side).
+        deltaInput += contextLimit > 0 ? Math.min(contextTokens, contextLimit) : contextTokens;
+        deltaOutput += tokens;
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+        turns += 1;
+      } else {
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+      }
+    }
+
+    recordsProcessed += 1;
+
+    // Exact-usage coordination (see parseDoubaoUsageIncremental): decide
+    // which source owns this conversation's input before billing the chunk.
+    const convKey = doubaoTrajectoryConversationId(filePath);
+    let outputOnly = convKey ? usageState.authority[convKey] === "exact" : false;
+    if (convKey && turns > 0 && !usageState.authority[convKey]) {
+      // The transcript bills every round ever recorded, while exact figures
+      // only survive back to the latest retained messages. If the transcript
+      // covers far more calls than the exact source holds, the estimate
+      // stays authoritative; otherwise the exact figures win and this
+      // transcript bills output only.
+      const exactEvents = usageState.convEvents[convKey] || 0;
+      if (exactEvents > 0) {
+        usageState.authority[convKey] = turns > 2 * exactEvents ? "estimate" : "exact";
+        outputOnly = usageState.authority[convKey] === "exact";
+      }
+    }
+    if (convKey && turns > 0 && !outputOnly) {
+      // Rounds billed here must never be re-billed by the exact reader.
+      usageState.estimateInputThrough[convKey] = nowMs;
+    }
+
+    if (turns > 0 && deltaInput + deltaOutput > 0) {
+      // The transcript has no timestamps, so a batch of new turns is bucketed
+      // at the file's last write (≈ "now" for a live session; session end for
+      // a backfill). Sync regularly to keep buckets close to real time.
+      const tsMs = Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : nowMs;
+      const bucketStart = toUtcHalfHourStart(new Date(tsMs).toISOString());
+      if (bucketStart) {
+        const delta = {
+          input_tokens: outputOnly ? 0 : deltaInput,
+          cached_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: deltaOutput,
+          reasoning_output_tokens: 0,
+          total_tokens: (outputOnly ? 0 : deltaInput) + deltaOutput,
+          // One conversation per transcript, counted the first time it
+          // actually produces a model round trip (an empty file read earlier
+          // must not swallow the count). Output-only transcripts are counted
+          // by the exact-usage reader instead.
+          conversation_count: outputOnly || Number(prev?.accountedTurns) > 0 ? 0 : 1,
+        };
+        const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
+        addTotals(bucket.totals, delta);
+        // Downstream readers can tell these counts apart from reported usage
+        // (same marker Grok/Trae use for reconstructed numbers); a bucket
+        // that also carries exact input merges to "mixed".
+        bucket.usage_precision = mergeGrokUsagePrecision(bucket.usage_precision || null, "estimated");
+        touchedBuckets.add(bucketKey("doubao", model, bucketStart));
+        eventsAggregated += 1;
+      }
+    }
+
+    fileStates[filePath] = {
+      offset: nextOffset,
+      contextTokens,
+      fixedTokens: fileFixedTokens,
+      role,
+      accountedTurns: (Number(prev?.accountedTurns) || 0) + turns,
+      lastSeenAt: nowMs,
+    };
+
+    if (cb) {
+      cb({
+        index: fileIdx + 1,
+        total: files.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
+    }
+  }
+
+  // Bound cursor size without dropping progress for transcripts discovery
+  // still returns: an evicted transcript restarts from byte zero and re-bills
+  // its full history on every sync. Keep every discovered file and prune only
+  // vanished-file entries once the map outgrows the cap.
+  const discoveredFiles = new Set(files);
+  const entries = Object.entries(fileStates);
+  let capped = fileStates;
+  if (entries.length > 5000) {
+    const stale = entries
+      .filter(([filePath]) => !discoveredFiles.has(filePath))
+      .sort((a, b) => (a[1]?.lastSeenAt || 0) - (b[1]?.lastSeenAt || 0));
+    const staleAllowance = Math.max(0, 5000 - (entries.length - stale.length));
+    const evict = new Set(
+      stale.slice(0, Math.max(0, stale.length - staleAllowance)).map(([filePath]) => filePath),
+    );
+    if (evict.size > 0) {
+      capped = Object.fromEntries(entries.filter(([filePath]) => !evict.has(filePath)));
+    }
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({
+    queuePath,
+    hourlyState,
+    touchedBuckets,
+  });
+  const updatedAt = new Date(nowMs).toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.doubaoUsage = usageState;
+  cursors.doubao = {
+    ...doubaoState,
+    files: capped,
+    systemTokens,
+    fixedModelVersion,
+    updatedAt,
+  };
+
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Doubao desktop work-task agent — IndexedDB EXACT usage  [REPORTED input]
+// ─────────────────────────────────────────────────────────────────────────────
+// Beyond the transcript estimate above, the app's own IndexedDB keeps the
+// client-reported context bill: every agent reply message carries
+// `extra.ext.context_window_usage`, the exact per-model-call input breakdown
+// (system prompt / messages / skills / tools). One user round maps to many
+// model calls and the figure is overwritten call by call, but every
+// intermediate state survives in the leveldb (the IndexedDB record plus the
+// im-sdk journal), so a harvest yields one exact input figure per call. No
+// output ledger exists anywhere on disk — output stays estimated from the
+// transcript. See src/lib/doubao-idb.js for the decode chain.
+//
+// Merging the two sources without double-billing input is decided per
+// conversation (`authority`):
+//   • no transcript on disk → exact usage bills input directly;
+//   • transcript exists → exact events are held back until the estimate
+//     reader first bills that conversation. If the transcript covers far
+//     more calls than we hold exact figures for (backfill: the IndexedDB
+//     only retains recent messages), the estimate stays authoritative;
+//     otherwise exact wins and the transcript contributes output only.
+//     Rounds the estimate already billed input for (tracked per
+//     conversation via `estimateInputThrough`) are never re-billed.
+// Knob: TOKENTRACKER_DOUBAO_EXACT=0 disables this reader while keeping the
+// transcript estimate. The master switch stays TOKENTRACKER_DOUBAO_ESTIMATE.
+
+const DOUBAO_EXACT_ENV = "TOKENTRACKER_DOUBAO_EXACT";
+// One dedup key per (session, message, usage figure): the same snapshot is
+// rewritten dozens of times per round. Compaction moves old WAL content
+// into new .ldb files, so the cap must comfortably outlive the retained
+// history or re-harvested events would be billed twice.
+const DOUBAO_IDB_EVENT_CAP = 20000;
+const DOUBAO_IDB_CONVERSATION_CAP = 5000;
+// Held-back events waiting for the estimate reader's authority decision.
+const DOUBAO_IDB_PENDING_CAP = 5000;
+
+function isDoubaoExactEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_EXACT_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized !== "0" && normalized !== "false";
+}
+
+function normalizeDoubaoUsageState(raw) {
+  const state = raw && typeof raw === "object" ? raw : {};
+  const asObject = (value) =>
+    value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const cloneEntries = (value) => {
+    const out = {};
+    for (const [key, entry] of Object.entries(asObject(value))) {
+      out[key] = entry && typeof entry === "object" && !Array.isArray(entry) ? { ...entry } : entry;
+    }
+    return out;
+  };
+  const pending = {};
+  for (const [convKey, list] of Object.entries(asObject(state.pending))) {
+    pending[convKey] = Array.isArray(list)
+      ? list.map((event) => (event && typeof event === "object" ? { ...event } : event))
+      : list;
+  }
+  return {
+    // Clone every container: callers mutate this staged state before the queue
+    // append succeeds, and the normalized maps must not alias the saved cursor.
+    files: cloneEntries(state.files),
+    events: { ...asObject(state.events) },
+    eventOrder: Array.isArray(state.eventOrder) ? [...state.eventOrder] : [],
+    conversations: cloneEntries(state.conversations),
+    conversationOrder: Array.isArray(state.conversationOrder) ? [...state.conversationOrder] : [],
+    convEvents: { ...asObject(state.convEvents) },
+    authority: { ...asObject(state.authority) },
+    pending,
+    pendingOrder: Array.isArray(state.pendingOrder) ? [...state.pendingOrder] : [],
+    estimateInputThrough: { ...asObject(state.estimateInputThrough) },
+    legacyFenceSeeded: state.legacyFenceSeeded === true,
+  };
+}
+
+// normalizeHourlyState() aliases existing bucket objects. Stage the buckets
+// this provider may mutate so a failed queue append leaves the caller's cursor
+// untouched and the next sync re-reads the same turns instead of double-billing.
+function stageDoubaoHourlyState(raw) {
+  const hourlyState = normalizeHourlyState(raw);
+  hourlyState.groupQueued = { ...(hourlyState.groupQueued || {}) };
+  for (const [key, bucket] of Object.entries(hourlyState.buckets)) {
+    const source = parseBucketKey(key).source || "";
+    if (source !== "doubao" && !source.startsWith("doubao-")) continue;
+    if (!bucket || typeof bucket !== "object") continue;
+    hourlyState.buckets[key] = structuredClone(bucket);
+  }
+  return hourlyState;
+}
+
+function doubaoConversationKeyOf(event) {
+  return event.conversationId || `sid:${event.sessionId}`;
+}
+
+// The transcript layout is `.sessions/<conversation-id>/agents/<agent>/…`.
+function doubaoTrajectoryConversationId(filePath) {
+  const marker = `${path.sep}.sessions${path.sep}`;
+  const idx = filePath.lastIndexOf(marker);
+  if (idx === -1) return null;
+  const convId = filePath.slice(idx + marker.length).split(path.sep)[0];
+  return convId || null;
+}
+
+function doubaoTrajectoryConversationIds(files) {
+  const ids = new Set();
+  for (const filePath of Array.isArray(files) ? files : []) {
+    const convId = doubaoTrajectoryConversationId(filePath);
+    if (convId) ids.add(convId);
+  }
+  return ids;
+}
+
+// One-time upgrade bridge: an install that synced with the transcript estimate
+// before this reader existed already billed input (and output) for every round
+// present in each transcript up to the old cursor's `lastSeenAt`. Seed the
+// per-conversation fence with that timestamp once, so the exact reader never
+// re-bills those rounds on top of the historical estimate rows. Fresh installs
+// mark the flag without seeding anything.
+function seedDoubaoLegacyEstimateFence(usageState, doubaoState) {
+  if (usageState.legacyFenceSeeded) return;
+  usageState.legacyFenceSeeded = true;
+  const files =
+    doubaoState && doubaoState.files && typeof doubaoState.files === "object"
+      ? doubaoState.files
+      : null;
+  if (!files) return;
+  for (const [filePath, fileState] of Object.entries(files)) {
+    const convKey = doubaoTrajectoryConversationId(filePath);
+    if (!convKey) continue;
+    const seen = Number(fileState && fileState.lastSeenAt) || 0;
+    if (seen > (usageState.estimateInputThrough[convKey] || 0)) {
+      usageState.estimateInputThrough[convKey] = seen;
+    }
+  }
+}
+
+function evictDoubaoUsageStateBounds(state) {
+  while (state.eventOrder.length > DOUBAO_IDB_EVENT_CAP) {
+    delete state.events[state.eventOrder.shift()];
+  }
+  while (state.conversationOrder.length > DOUBAO_IDB_CONVERSATION_CAP) {
+    const conv = state.conversationOrder.shift();
+    delete state.conversations[conv];
+    delete state.convEvents[conv];
+    delete state.authority[conv];
+    delete state.pending[conv];
+    delete state.estimateInputThrough[conv];
+    const pendingIdx = state.pendingOrder.indexOf(conv);
+    if (pendingIdx !== -1) state.pendingOrder.splice(pendingIdx, 1);
+  }
+  let pendingTotal = Object.values(state.pending).reduce(
+    (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+    0,
+  );
+  while (pendingTotal > DOUBAO_IDB_PENDING_CAP && state.pendingOrder.length > 0) {
+    const conv = state.pendingOrder.shift();
+    const list = state.pending[conv];
+    if (Array.isArray(list)) pendingTotal -= list.length;
+    delete state.pending[conv];
+  }
+}
+
+async function parseDoubaoUsageIncremental({
+  sessionFiles,
+  cursors,
+  queuePath,
+  onProgress,
+  env,
+} = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const effectiveEnv = env || process.env;
+  const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  // Installations that synced with the transcript estimate before this reader
+  // existed: fence off every round the old cursor already billed.
+  seedDoubaoLegacyEstimateFence(usageState, cursors && cursors.doubao);
+  const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
+  const nowMs = Date.now();
+  const storeDirs = resolveDoubaoIdbStoreDirs(effectiveEnv);
+  const trajectoryConvs = doubaoTrajectoryConversationIds(sessionFiles);
+
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
+  const touchedBuckets = new Set();
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+
+  const billEvent = (convKey, event) => {
+    const tsMs = event.createTimeMs || nowMs;
+    const bucketStart = toUtcHalfHourStart(new Date(tsMs).toISOString());
+    if (!bucketStart) return false;
+    const inputTokens =
+      event.usage.systemPrompt + event.usage.messages + event.usage.skills + event.usage.tools;
+    const delta = {
+      input_tokens: inputTokens,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: 0,
+      reasoning_output_tokens: 0,
+      total_tokens: inputTokens,
+      conversation_count: usageState.conversations[convKey]?.counted ? 0 : 1,
+    };
+    if (usageState.conversations[convKey]) {
+      usageState.conversations[convKey].counted = true;
+    } else {
+      usageState.conversations[convKey] = { counted: true };
+      usageState.conversationOrder.push(convKey);
+    }
+    const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
+    addTotals(bucket.totals, delta);
+    bucket.usage_precision = mergeGrokUsagePrecision(bucket.usage_precision || null, "reported");
+    touchedBuckets.add(bucketKey("doubao", model, bucketStart));
+    return true;
+  };
+
+  // 1. Harvest raw events from every agent store.
+  const rawEvents = [];
+  for (let dirIdx = 0; dirIdx < storeDirs.length; dirIdx++) {
+    rawEvents.push(...harvestDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs));
+    recordsProcessed += 1;
+    if (cb) {
+      cb({
+        index: dirIdx + 1,
+        total: storeDirs.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
+    }
+  }
+
+  // 2. Dedup per (session, message, usage figure): each distinct figure is
+  //    one model call; repeats across snapshot rewrites collapse.
+  const fresh = [];
+  for (const event of rawEvents) {
+    const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
+    if (usageState.events[key]) continue;
+    usageState.events[key] = true;
+    usageState.eventOrder.push(key);
+    const convKey = doubaoConversationKeyOf(event);
+    usageState.convEvents[convKey] = (usageState.convEvents[convKey] || 0) + 1;
+    if (!usageState.conversations[convKey]) {
+      usageState.conversations[convKey] = { counted: false };
+      usageState.conversationOrder.push(convKey);
+    }
+    fresh.push({ ...event, convKey });
+  }
+
+  // 3. Bill or hold back per conversation (see the section comment).
+  const route = (convKey, event) => {
+    if (usageState.authority[convKey] === "estimate") return false;
+    if (usageState.authority[convKey] !== "exact" && trajectoryConvs.has(convKey)) {
+      // A transcript exists and the estimate reader has not decided yet:
+      // hold the event until it does (its next run flushes the backlog).
+      let list = usageState.pending[convKey];
+      if (!list) {
+        list = usageState.pending[convKey] = [];
+        usageState.pendingOrder.push(convKey);
+      }
+      list.push(event);
+      return false;
+    }
+    // Bill anything the transcript estimate has not already billed.
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    if ((event.createTimeMs || 0) <= through) return false;
+    usageState.authority[convKey] = "exact";
+    return billEvent(convKey, event);
+  };
+
+  for (const event of fresh) {
+    if (route(event.convKey, event)) eventsAggregated += 1;
+  }
+
+  // Held-back events whose conversation has since become exact-authoritative
+  // (the estimate reader decides during its own pass, after this one).
+  for (const convKey of Object.keys(usageState.pending)) {
+    const list = usageState.pending[convKey];
+    if (!Array.isArray(list) || list.length === 0) {
+      delete usageState.pending[convKey];
+      const idx = usageState.pendingOrder.indexOf(convKey);
+      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+      continue;
+    }
+    if (usageState.authority[convKey] === "estimate") {
+      delete usageState.pending[convKey];
+      const idx = usageState.pendingOrder.indexOf(convKey);
+      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+      continue;
+    }
+    if (usageState.authority[convKey] === "exact") {
+      const through = usageState.estimateInputThrough[convKey] || 0;
+      for (const event of list) {
+        if ((event.createTimeMs || 0) <= through) continue; // estimate covered it
+        if (billEvent(convKey, event)) eventsAggregated += 1;
+      }
+      delete usageState.pending[convKey];
+      const idx = usageState.pendingOrder.indexOf(convKey);
+      if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+    }
+  }
+
+  evictDoubaoUsageStateBounds(usageState);
+  const bucketsQueued = await enqueueTouchedBuckets({
+    queuePath,
+    hourlyState,
+    touchedBuckets,
+  });
+  const updatedAt = new Date(nowMs).toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.doubaoUsage = usageState;
+
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // GitHub Copilot CLI — OpenTelemetry JSONL exporter
 // User must opt in by setting:
 //   COPILOT_OTEL_ENABLED=true
@@ -27841,6 +28816,20 @@ module.exports = {
   resolveCraftSessionFiles,
   resolveCraftDefaultModel,
   parseCraftIncremental,
+  isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
+  resolveDoubaoIdbStoreDirs,
+  resolveDoubaoWorkspaceRoot,
+  resolveDoubaoSessionDiscovery,
+  resolveDoubaoSessionFiles,
+  estimateDoubaoTextTokens,
+  estimateDoubaoSkillCatalogTokens,
+  resolveDoubaoSkillRoots,
+  resolveDoubaoSystemTokens,
+  resolveDoubaoImageTokens,
+  resolveDoubaoContextLimit,
+  parseDoubaoIncremental,
+  parseDoubaoUsageIncremental,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
   normalizeReasonixModel,

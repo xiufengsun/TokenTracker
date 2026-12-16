@@ -76,6 +76,11 @@ const {
   resolveDeepaiCodeSessionFiles,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
+  resolveDoubaoSessionDiscovery,
+  isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
+  resolveDoubaoIdbStoreDirs,
+  resolveDoubaoSystemTokens,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
   resolveMuseHome,
@@ -580,6 +585,27 @@ async function cmdStatus(argv = []) {
   const craftConfigDir = resolveCraftConfigDir(process.env);
   const craftInstalled = Boolean(craftConfigDir && fssync.existsSync(craftConfigDir));
   const craftFiles = craftInstalled ? resolveCraftSessionFiles(process.env) : [];
+
+  // Doubao desktop work-task agent — passive, opt-in: exact input usage
+  // from the app's IndexedDB plus an output estimate from agent transcripts.
+  const doubaoDiscovery = resolveDoubaoSessionDiscovery(process.env);
+  const doubaoFiles = doubaoDiscovery.files;
+  const doubaoDiscoveryErrors = doubaoDiscovery.errors;
+  const doubaoIdbStores = resolveDoubaoIdbStoreDirs(process.env);
+  const doubaoInstalled =
+    doubaoFiles.length > 0 || doubaoIdbStores.length > 0 || doubaoDiscoveryErrors.length > 0;
+  const doubaoDiscoveryErrorNote =
+    doubaoDiscoveryErrors.length > 0
+      ? `, ${doubaoDiscoveryErrors.length} discovery error${
+          doubaoDiscoveryErrors.length === 1 ? "" : "s"
+        }: ${doubaoDiscoveryErrors
+          .map((e) => `${e.path}${e.code ? ` (${e.code})` : e.message ? ` (${e.message})` : ""}`)
+          .join("; ")}`
+      : "";
+  const doubaoEstimateEnabled = isDoubaoEstimateEnabled(process.env);
+  const doubaoExactEnabled = doubaoEstimateEnabled && isDoubaoExactEnabled(process.env);
+  // Fixed per-request overhead: system prompt floor + the measured skill catalog.
+  const doubaoSystemTokens = resolveDoubaoSystemTokens(process.env);
 
   // Reasonix — passive scan of content-free cumulative telemetry sidecars.
   const reasonixHome = resolveReasonixHome(process.env);
@@ -1216,6 +1242,24 @@ async function cmdStatus(argv = []) {
         craft: craftInstalled
           ? { installed: true, files: craftFiles.length }
           : { installed: false },
+        doubao: doubaoInstalled
+          ? {
+              installed: true,
+              files: doubaoFiles.length,
+              indexeddb_stores: doubaoIdbStores.length,
+              ...(doubaoDiscoveryErrors.length
+                ? { discovery_errors: doubaoDiscoveryErrors }
+                : {}),
+              estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
+              system_tokens: doubaoSystemTokens,
+            }
+          : {
+              installed: false,
+              estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
+              system_tokens: doubaoSystemTokens,
+            },
         reasonix: reasonixInstalled
           ? { installed: true, files: reasonixFiles.length }
           : { installed: false },
@@ -1426,6 +1470,21 @@ async function cmdStatus(argv = []) {
         : null,
       craftInstalled
         ? `- Craft Agents: passive reader (${craftFiles.length} session jsonl file${craftFiles.length !== 1 ? "s" : ""} found)`
+        : null,
+      doubaoInstalled
+        ? `- Doubao work-task agent: passive reader (${
+            doubaoFiles.length
+          } agent transcript${doubaoFiles.length !== 1 ? "s" : ""}, ${
+            doubaoIdbStores.length
+          } IndexedDB store${doubaoIdbStores.length !== 1 ? "s" : ""} found${
+            doubaoDiscoveryErrorNote
+          }, ${
+            !doubaoEstimateEnabled
+              ? "disabled: set TOKENTRACKER_DOUBAO_ESTIMATE=1"
+              : doubaoExactEnabled
+                ? "exact input usage + estimated output"
+                : "estimate only (TOKENTRACKER_DOUBAO_EXACT=0)"
+          })`
         : null,
       reasonixInstalled
         ? `- Reasonix: passive reader (${reasonixFiles.length} telemetry file${reasonixFiles.length !== 1 ? "s" : ""} found)`
