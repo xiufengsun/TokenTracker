@@ -20825,10 +20825,17 @@ function dropDoubaoConversationState(state, convKey) {
   if (pendingIdx !== -1) state.pendingOrder.splice(pendingIdx, 1);
 }
 
-function evictOldestEvictableDoubaoConversation(state) {
+function doubaoConversationIsEvictable(state, convKey, protectedConversations) {
+  return (
+    !doubaoConversationHasPending(state, convKey) &&
+    !(protectedConversations && protectedConversations.has(convKey))
+  );
+}
+
+function evictOldestEvictableDoubaoConversation(state, protectedConversations) {
   for (let i = 0; i < state.conversationOrder.length; i += 1) {
     const convKey = state.conversationOrder[i];
-    if (doubaoConversationHasPending(state, convKey)) continue;
+    if (!doubaoConversationIsEvictable(state, convKey, protectedConversations)) continue;
     state.conversationOrder.splice(i, 1);
     dropDoubaoConversationState(state, convKey);
     return true;
@@ -20836,32 +20843,33 @@ function evictOldestEvictableDoubaoConversation(state) {
   return false;
 }
 
-function hasEvictableDoubaoConversation(state) {
+function hasEvictableDoubaoConversation(state, protectedConversations) {
   for (const convKey of state.conversationOrder) {
-    if (!doubaoConversationHasPending(state, convKey)) return true;
+    if (doubaoConversationIsEvictable(state, convKey, protectedConversations)) return true;
   }
   return false;
 }
 
-// A conversation that still owns unresolved held calls must not be evicted as
-// ordinary metadata. Admission must also stay non-destructive while the scan
-// still has events to route: deleting an estimate authority/fence here could
-// make a later exact copy bill input that was already estimated. Trim the
-// oldest evictable entries only after the scan completes; if every slot is
-// protected, return false so the caller can leave the new conversation's event
-// retryable instead of dropping a hold.
-function ensureDoubaoConversationSlot(state, convKey) {
+// A conversation that still owns unresolved held calls, or that was billed by
+// a pending release earlier in this sync, must not be evicted as ordinary
+// metadata. Admission must also stay non-destructive while the scan still has
+// events to route: deleting an estimate authority/fence here could make a
+// later exact copy bill input that was already estimated. Trim the oldest
+// evictable entries only after the scan completes; if every slot is protected,
+// return false so the caller can leave the new conversation's event retryable
+// instead of dropping a hold or a just-billed authority.
+function ensureDoubaoConversationSlot(state, convKey, protectedConversations) {
   if (state.conversations[convKey]) return true;
   if (state.conversationOrder.length < DOUBAO_IDB_CONVERSATION_CAP) return true;
-  return hasEvictableDoubaoConversation(state);
+  return hasEvictableDoubaoConversation(state, protectedConversations);
 }
 
-function evictDoubaoUsageStateBounds(state) {
+function evictDoubaoUsageStateBounds(state, protectedConversations) {
   while (state.eventOrder.length > DOUBAO_IDB_EVENT_CAP) {
     delete state.events[state.eventOrder.shift()];
   }
   while (state.conversationOrder.length > DOUBAO_IDB_CONVERSATION_CAP) {
-    if (!evictOldestEvictableDoubaoConversation(state)) break;
+    if (!evictOldestEvictableDoubaoConversation(state, protectedConversations)) break;
   }
   let pendingTotal = Object.values(state.pending).reduce(
     (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
@@ -20986,7 +20994,13 @@ async function parseDoubaoUsageIncremental({
       }
     }
     if (lockExactAuthority && billedAny) usageState.authority[convKey] = "exact";
+    return billedAny;
   };
+
+  // Conversations billed while releasing resolved holds must retain their
+  // exact authority for the rest of this sync; evicting one after admission
+  // would let its returning transcript estimate the same input again.
+  const protectedConversations = new Set();
 
   // Release holds whose verdict is already known before testing pending buffer
   // and conversation-slot capacity: an estimate/exact verdict was decided by a
@@ -21006,7 +21020,7 @@ async function parseDoubaoUsageIncremental({
         continue;
       }
       if (authority === "exact") {
-        billPendingEvents(convKey, list, false);
+        if (billPendingEvents(convKey, list, false)) protectedConversations.add(convKey);
         clearDoubaoPending(convKey);
         continue;
       }
@@ -21014,7 +21028,7 @@ async function parseDoubaoUsageIncremental({
       // Complete discovery confirmed the transcript is gone and no estimate
       // owns the input: bill held events through the same fence as exact-only
       // conversations, then lock exact authority only if something billed.
-      billPendingEvents(convKey, list, true);
+      if (billPendingEvents(convKey, list, true)) protectedConversations.add(convKey);
       clearDoubaoPending(convKey);
     }
   };
@@ -21051,7 +21065,7 @@ async function parseDoubaoUsageIncremental({
     }
     if (
       !usageState.conversations[convKey] &&
-      !ensureDoubaoConversationSlot(usageState, convKey)
+      !ensureDoubaoConversationSlot(usageState, convKey, protectedConversations)
     ) {
       return "defer";
     }
@@ -21133,7 +21147,7 @@ async function parseDoubaoUsageIncremental({
   // verdict stays with the estimate reader and they remain held.
   releaseResolvedPending();
 
-  evictDoubaoUsageStateBounds(usageState);
+  evictDoubaoUsageStateBounds(usageState, protectedConversations);
   const bucketsQueued = await enqueueTouchedBuckets({
     queuePath,
     hourlyState,

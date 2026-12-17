@@ -864,10 +864,18 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
       let appliedSkip = 0;
       if (skipEvents > 0) {
         const first = records[0];
+        if (!first) {
+          // A short read does not show that the WAL changed. Preserve the
+          // partial checkpoint until a complete record can be compared.
+          descriptors.push({
+            filePath,
+            events: [],
+            finalState: makeCursor(offset, skipEvents, skipRecordHash),
+          });
+          continue;
+        }
         const matches =
-          first &&
-          first.start === offset &&
-          recordHash(first) === skipRecordHash;
+          first.start === offset && recordHash(first) === skipRecordHash;
         if (matches) {
           appliedSkip = skipEvents;
         } else {

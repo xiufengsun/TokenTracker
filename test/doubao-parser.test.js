@@ -3021,7 +3021,8 @@ test("conversation-cap admission preserves estimate fences for the rest of the s
     conversations[convKey] = { counted: true };
     conversationOrder.push(convKey);
     if (i === 0) {
-      authority[convKey] = "estimate";
+      // Fence-only fixture: with no estimate authority, losing the fence must
+      // make the later exact copy bill again.
       estimateInputThrough[convKey] = FIXED_T + 1000;
     }
   }
@@ -3189,7 +3190,107 @@ test("a rewritten WAL does not reuse a stale partial-record skip", async () => {
   }
 });
 
-test("complete-discovery pending release frees a conversation slot before new events route", async () => {
+test("a short WAL read preserves a partial-record checkpoint", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-wal-short-read-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const pendingList = [];
+  for (let i = 0; i < 4999; i += 1) {
+    pendingList.push({
+      conversationId: "conv-hold",
+      sessionId: "sid-hold",
+      messageId: `p${i}`,
+      createTimeMs: FIXED_T,
+      usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+    });
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations: {},
+      conversationOrder: [],
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending: { "conv-hold": pendingList },
+      pendingOrder: ["conv-hold"],
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    const logStore = path.join(
+      root,
+      "chrome_doubao-general-agent-cot_0.indexeddb.leveldb",
+    );
+    fs.mkdirSync(logStore, { recursive: true });
+    const logPath = path.join(logStore, "000001.log");
+    const oldRecord = walRecord(
+      writeBatch([
+        usageStateValue({
+          conversationId: "conv-hold",
+          messageId: "d1",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+        usageStateValue({
+          conversationId: "conv-hold",
+          messageId: "d2",
+          createTimeMs: FIXED_T,
+          usageJson: usageJson(100, 200, 30, 50),
+        }),
+      ]),
+    );
+    fs.writeFileSync(logPath, oldRecord);
+    const trajHold = path.join(
+      workspace,
+      ".sessions",
+      "conv-hold",
+      "agents",
+      "agent-a",
+      "system",
+      "trajectory.jsonl",
+    );
+    const first = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajHold],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(first.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-hold"].length, 5000);
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    const savedHash = cursors.doubaoUsage.files[logPath].skipRecordHash;
+    assert.match(savedHash, /^[0-9a-f]{64}$/);
+
+    // A torn tail leaves no complete record at the checkpoint. It must not be
+    // confused with a rewritten record: keep the partial checkpoint untouched.
+    const partialRecord = oldRecord.subarray(0, oldRecord.length - 10);
+    assert.ok(partialRecord.length > 0 && partialRecord.length < oldRecord.length);
+    fs.writeFileSync(logPath, partialRecord);
+    const second = await parseDoubaoUsageIncremental({
+      sessionFiles: [trajHold],
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(second.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipRecordHash, savedHash);
+    assert.equal(cursors.doubaoUsage.pending["conv-hold"].length, 5000);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("release-billed conversations stay protected from same-sync eviction", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-pre-release-slot-"));
   const workspace = path.join(root, "workspace");
   const queuePath = path.join(root, "queue.jsonl");
@@ -3244,6 +3345,99 @@ test("complete-discovery pending release frees a conversation slot before new ev
     },
   };
   try {
+    const logPath = writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-new",
+            messageId: "n1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles,
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.pending["conv-absent"], undefined);
+    assert.equal(cursors.doubaoUsage.pending["conv-present-1"].length, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-absent"], "exact");
+    assert.ok(cursors.doubaoUsage.conversations["conv-absent"]);
+    assert.equal(cursors.doubaoUsage.conversations["conv-new"], undefined);
+    assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
+    assert.equal(cursors.doubaoUsage.files[logPath], undefined);
+    assert.equal(Object.keys(cursors.doubaoUsage.events).length, 0);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("release-protected conversations outrank older unprotected entries when trimming", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-release-protect-trim-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const conversations = {};
+  const conversationOrder = [];
+  const pending = {};
+  const pendingOrder = [];
+  const sessionFiles = [];
+  for (let i = 0; i < 5000; i += 1) {
+    const convKey =
+      i === 0 ? "conv-absent" : i === 1 ? "conv-evictable" : `conv-present-${i}`;
+    conversations[convKey] = { counted: true };
+    conversationOrder.push(convKey);
+    if (i !== 1) {
+      pending[convKey] = [
+        {
+          conversationId: convKey,
+          sessionId: `sid-${i}`,
+          messageId: `p-${i}`,
+          createTimeMs: FIXED_T,
+          usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+        },
+      ];
+      pendingOrder.push(convKey);
+    }
+    if (i >= 2) {
+      sessionFiles.push(
+        path.join(
+          workspace,
+          ".sessions",
+          convKey,
+          "agents",
+          "agent-a",
+          "system",
+          "trajectory.jsonl",
+        ),
+      );
+    }
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations,
+      conversationOrder,
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending,
+      pendingOrder,
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
     writeIdbStore(root, "000001.log", [
       walRecord(
         writeBatch([
@@ -3265,7 +3459,9 @@ test("complete-discovery pending release frees a conversation slot before new ev
     });
     assert.equal(result.eventsAggregated, 2);
     assert.equal(cursors.doubaoUsage.pending["conv-absent"], undefined);
-    assert.equal(cursors.doubaoUsage.pending["conv-present-1"].length, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-absent"], "exact");
+    assert.ok(cursors.doubaoUsage.conversations["conv-absent"]);
+    assert.equal(cursors.doubaoUsage.conversations["conv-evictable"], undefined);
     assert.ok(cursors.doubaoUsage.conversations["conv-new"]);
     assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
     const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
