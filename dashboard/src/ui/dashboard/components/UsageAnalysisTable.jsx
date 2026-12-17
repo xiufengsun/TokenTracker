@@ -47,8 +47,19 @@ export function UsageAnalysisTable({ fleet, query, canTime }) {
     let current = true;
     setSamples(null);
     if (!showSpeed) return;
-    getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow })
-      .then(data => { if (current) setSamples(data.models ?? []); })
+    const params = { from, to, timeZone, tzOffsetMinutes, timeWindow };
+    getModelTimings(params)
+      .then(data => {
+        if (!current) return;
+        setSamples(data.models ?? []);
+        if (data?.refreshing) {
+          getModelTimings({ ...params, awaitInflight: true })
+            .then(fresh => {
+              if (current && Array.isArray(fresh?.models)) setSamples(fresh.models);
+            })
+            .catch(() => {});
+        }
+      })
       .catch(() => { if (current) setSamples(false); });
     return () => { current = false; };
   }, [showSpeed, from, to, timeZone, tzOffsetMinutes, timeWindow]);

@@ -5909,10 +5909,17 @@ function opencodeUsageData(column) {
   return `json_object(${pairs.join(", ")}, 'path', json_object('cwd', json_extract(${column}, '$.path.cwd')))`;
 }
 
-function buildV1Sql(watermark = null, usageOnly = false) {
+function opencodeDbBeforePredicate(alias, beforeUpdatedAt) {
+  if (!Number.isFinite(beforeUpdatedAt) || beforeUpdatedAt <= 0) return "";
+  const limitMs = Math.ceil(beforeUpdatedAt) + 1;
+  const col = `CAST(${alias}time_updated AS REAL)`;
+  return ` AND ${col} > 0 AND (CASE WHEN ${col} < 1000000000000 THEN ${col} * 1000 ELSE ${col} END) < ${limitMs}`;
+}
+
+function buildV1Sql(watermark = null, usageOnly = false, beforeUpdatedAt = null) {
   return (
     `SELECT rowid AS row_id, id, session_id, time_updated, ${usageOnly ? opencodeUsageData("data") : "data"} AS data FROM message ` +
-    `WHERE 1${opencodeDbIncrementalPredicate("", watermark)} ` +
+    `WHERE 1${opencodeDbIncrementalPredicate("", watermark)}${opencodeDbBeforePredicate("", beforeUpdatedAt)} ` +
     `AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END = 'assistant' ORDER BY time_created ASC`
   );
 }
@@ -5921,7 +5928,7 @@ function buildV1Sql(watermark = null, usageOnly = false) {
 // project directory for downstream attribution; when it does not (type B
 // without session_v2, or an exotic fork) the join and directory column are
 // omitted and tokens are counted as-is.
-function buildV2Sql(sessionTable, watermark = null, usageOnly = false) {
+function buildV2Sql(sessionTable, watermark = null, usageOnly = false, beforeUpdatedAt = null) {
   const joinClause = sessionTable
     ? `LEFT JOIN ${sessionTable} s ON s.id = sm.session_id `
     : "";
@@ -5933,7 +5940,7 @@ function buildV2Sql(sessionTable, watermark = null, usageOnly = false) {
     `${directorySelect}${usageOnly ? `CASE WHEN json_valid(sm.data) THEN ${opencodeUsageData("sm.data")} END` : "sm.data"} AS data ` +
     `FROM session_message sm ${joinClause}` +
     `WHERE sm.type = 'assistant'` +
-    `${opencodeDbIncrementalPredicate("sm.", watermark)} ORDER BY sm.time_created ASC`
+    `${opencodeDbIncrementalPredicate("sm.", watermark)}${opencodeDbBeforePredicate("sm.", beforeUpdatedAt)} ORDER BY sm.time_created ASC`
   );
 }
 
@@ -5989,7 +5996,7 @@ function isMissingSqliteTableError(error) {
   return messages.some((m) => typeof m === "string" && m.includes("no such table"));
 }
 
-function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage, usageOnly = false } = {}) {
+function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage, usageOnly = false, beforeUpdatedAt = null } = {}) {
   if (!dbPath || !fssync.existsSync(dbPath)) return { messages: [], cursor: null };
 
   const identity = opencodeDbIdentity(dbPath);
@@ -6154,7 +6161,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
     const v1 = readCursorGeneration({
       table: "message",
       isV2: false,
-      sql: (watermark) => buildV1Sql(watermark, usageOnly),
+      sql: (watermark) => buildV1Sql(watermark, usageOnly, beforeUpdatedAt),
     });
     if (v1) {
       for (const message of v1.messages) out.push(message);
@@ -6165,7 +6172,7 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
       const v2 = readCursorGeneration({
         table: "session_message",
         isV2: true,
-        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark, usageOnly),
+        sql: (watermark) => buildV2Sql(probe.sessionTable, watermark, usageOnly, beforeUpdatedAt),
       });
       if (v2) {
         for (const message of v2.messages) out.push(message);
@@ -6182,8 +6189,8 @@ function readOpencodeDbMessagesIncremental(dbPath, previousCursor = null, sqlite
   }
 }
 
-function readOpencodeDbMessages(dbPath, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage } = {}) {
-  return readOpencodeDbMessagesIncremental(dbPath, null, sqliteOptions, { propagateReadFailure, includeZeroMessage }).messages;
+function readOpencodeDbMessages(dbPath, sqliteOptions = {}, { propagateReadFailure = false, includeZeroMessage, usageOnly = false, beforeUpdatedAt = null } = {}) {
+  return readOpencodeDbMessagesIncremental(dbPath, null, sqliteOptions, { propagateReadFailure, includeZeroMessage, usageOnly, beforeUpdatedAt }).messages;
 }
 
 // mimocode mirrors the user's Claude Code + claude-mem history into its own
@@ -6546,24 +6553,36 @@ function readZcodeNativeUsageMessages(dbPath, sqliteOptions = {}, { propagateRea
 // table is authoritative from its first completed row onward, but it is not a
 // historical backfill. Keep legacy rows before that boundary so merely adding
 // the new table cannot make older usage disappear from TokenTracker.
-function readZcodeDbMessages(dbPath, sqliteOptions = {}, { propagateReadFailure = false } = {}) {
+function readZcodeDbMessages(dbPath, sqliteOptions = {}, { propagateReadFailure = false, usageOnly = false } = {}) {
   if (!dbPath || !fssync.existsSync(dbPath)) return [];
   const nativeMessages = readZcodeNativeUsageMessages(dbPath, sqliteOptions, { propagateReadFailure });
-  const legacyMessages = readOpencodeDbMessages(dbPath, sqliteOptions, { propagateReadFailure })
-    .filter((message) => isZcodeNativeMessage(message.data))
-    .map(normalizeZcodeLegacyMessage);
-  if (nativeMessages === null) return legacyMessages;
+  if (nativeMessages === null) {
+    return readOpencodeDbMessages(dbPath, sqliteOptions, { propagateReadFailure, usageOnly })
+      .filter((message) => isZcodeNativeMessage(message.data))
+      .map(normalizeZcodeLegacyMessage);
+  }
 
   const nativeStartMs = nativeMessages.reduce((earliest, message) => {
     const timestampMs = coerceEpochMs(message?.timeUpdated);
     return timestampMs > 0 ? Math.min(earliest, timestampMs) : earliest;
   }, Number.POSITIVE_INFINITY);
-  if (!Number.isFinite(nativeStartMs)) return legacyMessages;
+  if (!Number.isFinite(nativeStartMs)) {
+    return readOpencodeDbMessages(dbPath, sqliteOptions, { propagateReadFailure, usageOnly })
+      .filter((message) => isZcodeNativeMessage(message.data))
+      .map(normalizeZcodeLegacyMessage);
+  }
 
-  const historicalMessages = legacyMessages.filter((message) => {
-    const timestampMs = coerceEpochMs(message?.timeUpdated);
-    return timestampMs > 0 && timestampMs < nativeStartMs;
-  });
+  const historicalMessages = readOpencodeDbMessages(dbPath, sqliteOptions, {
+    propagateReadFailure,
+    usageOnly,
+    beforeUpdatedAt: nativeStartMs,
+  })
+    .filter((message) => {
+      if (!isZcodeNativeMessage(message.data)) return false;
+      const timestampMs = coerceEpochMs(message?.timeUpdated);
+      return timestampMs > 0 && timestampMs < nativeStartMs;
+    })
+    .map(normalizeZcodeLegacyMessage);
   return [...historicalMessages, ...nativeMessages];
 }
 
@@ -24295,6 +24314,8 @@ async function parseAntigravityFile({
   projectRef,
   projectKey,
   onUsage,
+  preloadedNative = null,
+  defaultModelCache = null,
 }) {
   const raw = filePath.endsWith(".db") ? "" : Buffer.isBuffer(rawBuffer)
     ? rawBuffer.toString("utf8")
@@ -24350,9 +24371,11 @@ async function parseAntigravityFile({
     (cachedTokens > 0 || cachedModel !== null) &&
     (!hasSqliteMetadata || sqliteCursor);
   const scanStart = resumed && !hasNativeSteps ? lastLine : 0;
+  let explicitModelSet = Boolean(resumed || typeof initialModel === "string");
+  let usedSettingsDefaultModel = false;
   let currentModel = resumed ? cachedModel : typeof initialModel === "string" ? initialModel : null;
   if (!currentModel) {
-    currentModel = await readAntigravityDefaultModel(filePath);
+    currentModel = await readAntigravityDefaultModel(filePath, defaultModelCache);
   }
   let contextTokens = resumed ? cachedTokens : 0;
   // Snapshot of contextTokens at the last PLANNER_RESPONSE we billed for. Only
@@ -24395,6 +24418,10 @@ async function parseAntigravityFile({
     }
   };
 
+  let transcriptUserTurns = 0;
+  let minTranscriptAtMs = Infinity;
+  let maxTranscriptAtMs = -Infinity;
+
   for (let i = scanStart; i < lines.length; i++) {
     const line = lines[i];
 
@@ -24406,12 +24433,24 @@ async function parseAntigravityFile({
       continue;
     }
 
+    if (scanStart === 0) {
+      const parsedAtMs = Date.parse(parsed.created_at);
+      if (Number.isFinite(parsedAtMs)) {
+        if (parsedAtMs < minTranscriptAtMs) minTranscriptAtMs = parsedAtMs;
+        if (parsedAtMs > maxTranscriptAtMs) maxTranscriptAtMs = parsedAtMs;
+      }
+      if (parsed.type === "USER_INPUT") transcriptUserTurns += 1;
+    }
+
     const isNewEvent = i >= lastLine;
 
     if (parsed.type === "USER_INPUT" || parsed.type === "USER_SETTINGS_CHANGE") {
       const content = typeof parsed.content === "string" ? parsed.content : "";
       const model = parseAntigravityModelSelection(content);
-      if (model) currentModel = model;
+      if (model) {
+        currentModel = model;
+        explicitModelSet = true;
+      }
     }
 
     const eventContextTokens = antigravityContextTokens(parsed);
@@ -24440,7 +24479,10 @@ async function parseAntigravityFile({
     const recordedModel = isPlanner ? normalizeAntigravityTranscriptModel(
       nativeStep?.model || parsed.model || dbTurn?.model,
     ) : null;
-    if (recordedModel) currentModel = recordedModel;
+    if (recordedModel) {
+      currentModel = recordedModel;
+      explicitModelSet = true;
+    }
 
     if (!isNewEvent) {
       if (parsed.type === "PLANNER_RESPONSE") {
@@ -24550,6 +24592,7 @@ async function parseAntigravityFile({
       continue;
     }
 
+    if (!explicitModelSet) usedSettingsDefaultModel = true;
     addStep(model, bucketStart, delta);
     if (typeof onUsage === "function") {
       onUsage({
@@ -24595,7 +24638,7 @@ async function parseAntigravityFile({
     const links = [...stepMap].filter(([, info]) => uncovered.has(info.generationIdentity)).map(([step]) => step);
     if (links.length) supplementedSteps = links;
     if (uncovered.size) {
-      const native = await require("./antigravity-native").readAntigravityNativeSession(dbPath);
+      const native = preloadedNative || await require("./antigravity-native").readAntigravityNativeSession(dbPath);
       for (const event of native.events) {
         const info = uncovered.get(event.generation_identity);
         const timestamp = event.created_at;
@@ -24605,7 +24648,9 @@ async function parseAntigravityFile({
         const delta = antigravityReportedTotals(info.uncachedInput, output, info.cachedInput,
           info.cacheWrite, info.reasoningOutput);
         if (!delta) continue;
-        const model = normalizeAntigravityTranscriptModel(info.model) || currentModel || "antigravity-unknown";
+        const explicitInfoModel = normalizeAntigravityTranscriptModel(info.model);
+        if (!explicitInfoModel && !explicitModelSet) usedSettingsDefaultModel = true;
+        const model = explicitInfoModel || currentModel || "antigravity-unknown";
         addStep(model, bucketStart, delta);
         if (typeof onUsage === "function") onUsage({ timestamp, model, ...delta, usage_precision: "reported" });
         eventsAggregated += 1;
@@ -24623,12 +24668,19 @@ async function parseAntigravityFile({
     usageSource: hasSqliteMetadata ? "sqlite" : "estimated",
     hasNativeSteps,
     dbReadOk: !dbPath || database !== null,
+    usedSettingsDefaultModel,
+    transcriptStats: scanStart === 0 ? {
+      turns: transcriptUserTurns,
+      minAtMs: Number.isFinite(minTranscriptAtMs) ? minTranscriptAtMs : null,
+      maxAtMs: Number.isFinite(maxTranscriptAtMs) ? maxTranscriptAtMs : null,
+    } : null,
     ...(supplementedSteps ? { supplementedSteps } : {}),
     contributions,
   };
 }
 
-async function readAntigravityDefaultModel(filePath) {
+async function readAntigravityDefaultModel(filePath, defaultModelCache = null) {
+  let settingsPath = null;
   try {
     // filePath: …/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
     // Go up 5 levels to reach the variant root (e.g. …/antigravity-cli/)
@@ -24636,12 +24688,19 @@ async function readAntigravityDefaultModel(filePath) {
     if (!filePath.endsWith(".db")) {
       for (let i = 0; i < 5; i++) dir = path.dirname(dir);
     }
-    const raw = await fs.readFile(path.join(dir, "settings.json"), "utf8");
-    const settings = JSON.parse(raw);
-    if (settings.model && typeof settings.model === "string") {
-      return normalizeAntigravityTranscriptModel(settings.model);
+    settingsPath = path.join(dir, "settings.json");
+    if (defaultModelCache instanceof Map && defaultModelCache.has(settingsPath)) {
+      return defaultModelCache.get(settingsPath);
     }
+    const raw = await fs.readFile(settingsPath, "utf8");
+    const settings = JSON.parse(raw);
+    const resolved = settings.model && typeof settings.model === "string"
+      ? normalizeAntigravityTranscriptModel(settings.model)
+      : null;
+    if (defaultModelCache instanceof Map) defaultModelCache.set(settingsPath, resolved);
+    return resolved;
   } catch (_) {
+    if (settingsPath && defaultModelCache instanceof Map) defaultModelCache.set(settingsPath, null);
   }
   return null;
 }

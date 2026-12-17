@@ -84,3 +84,24 @@ it("never retrieves local timings in account views and clears old results when t
   await waitFor(() => expect(screen.getAllByText(copy("usage.analysis.no_sample"))).toHaveLength(2));
   expect(screen.queryByText(/500.0 tok/)).toBeNull();
 });
+
+it("follows up with awaitInflight when model timings return a stale SWR snapshot", async () => {
+  let resolveFresh;
+  vi.mocked(getModelTimings)
+    .mockResolvedValueOnce({
+      models: [{ model: "Alpha", output_tokens: 400, duration_ms: 8000 }],
+      stale: true,
+      refreshing: true,
+    })
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFresh = resolve; }));
+
+  render(<UsageAnalysisTable fleet={fleet} query={{ ...range, timeWindow }} canTime />);
+  click("usage.analysis.model");
+
+  await screen.findByText(copy("usage.analysis.tps", { value: "50.0" }));
+  expect(getModelTimings).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...range, timeWindow }));
+  expect(getModelTimings).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...range, timeWindow, awaitInflight: true }));
+
+  resolveFresh({ models: [{ model: "Alpha", output_tokens: 800, duration_ms: 8000 }] });
+  await screen.findByText(copy("usage.analysis.tps", { value: "100.0" }));
+});

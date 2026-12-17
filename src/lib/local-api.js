@@ -3494,11 +3494,38 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const refresh = ["1", "true"].includes(url.searchParams.get("refresh"));
+      const awaitInflight = ["1", "true"].includes(url.searchParams.get("await_inflight"));
+      const wantsCsv = url.searchParams.get("format") === "csv";
       try {
-        const { buildSessionAnalytics, summarizeSessions, sessionsToCsv } = require("./session-analytics");
-        // Refresh means "re-walk the session files", not "re-parse everything":
-        // recheck skips the TTL but keeps per-file stat reuse.
-        const sessions = await buildSessionAnalytics({ recheck: refresh });
+        const sessionAnalytics = require("./session-analytics");
+        const { summarizeSessions, sessionsToCsv } = sessionAnalytics;
+        const canUseSwr =
+          !refresh &&
+          !awaitInflight &&
+          !wantsCsv &&
+          typeof sessionAnalytics.peekCachedSessionAnalytics === "function" &&
+          sessionAnalytics.buildSessionAnalytics === sessionAnalytics._defaultBuildSessionAnalytics;
+        let sessions = null;
+        let swrFlags = null;
+        if (canUseSwr) {
+          const peek = sessionAnalytics.peekCachedSessionAnalytics();
+          if (peek) {
+            sessions = peek.rows;
+            if (peek.stale) {
+              sessionAnalytics.buildSessionAnalytics().catch((err) => {
+                console.warn("[local-api] background session insights refresh failed:", err?.message || err);
+              });
+              swrFlags = { stale: true, refreshing: true };
+            }
+          }
+        }
+        if (!sessions) {
+          // Refresh means "re-walk the session files", not "re-parse everything":
+          // recheck skips the TTL but keeps per-file stat reuse.
+          sessions = !refresh && awaitInflight && typeof sessionAnalytics.awaitInflightSessionAnalytics === "function"
+            ? await sessionAnalytics.awaitInflightSessionAnalytics()
+            : await sessionAnalytics.buildSessionAnalytics({ recheck: refresh });
+        }
         if (url.searchParams.get("by_model_speed") === "1") {
           const zone = getTimeZoneContext(url);
           const { modelTimings } = require("./session-performance");
@@ -3507,10 +3534,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             const day = rowDayKey(bucket, zone);
             return day && (!from || day >= from) && (!to || day <= to);
           });
-          json(res, { models });
+          json(res, { models, ...(swrFlags || {}) });
           return true;
         }
-        const wantsCsv = url.searchParams.get("format") === "csv";
         const includeSessions = wantsCsv || ["1", "true"].includes(url.searchParams.get("include_sessions"));
         const result = summarizeSessions(sessions, { from, to, includeSessions, ...getTimeZoneContext(url) });
         if (wantsCsv) {
@@ -3521,7 +3547,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           res.end(content);
           return true;
         }
-        json(res, { from, to, ...result });
+        json(res, { from, to, ...result, ...(swrFlags || {}) });
       } catch (error) {
         json(res, { available: false, error: error?.message || "Session analytics failed" }, 500);
       }
@@ -3537,6 +3563,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const refresh = ["1", "true"].includes(url.searchParams.get("refresh"));
+      const awaitInflight = ["1", "true"].includes(url.searchParams.get("await_inflight"));
       const limitParam = parseInt(url.searchParams.get("limit") || "0", 10);
       const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 2000) : 0;
       const includeBuckets = !["0", "false"].includes(String(url.searchParams.get("include_buckets") || "").toLowerCase());
@@ -3550,7 +3577,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
       try {
-        const { buildSessionAnalytics, listSessionsForBrowser, resolveSessionSidecarPath } = require("./session-analytics");
+        const sessionAnalytics = require("./session-analytics");
+        const { listSessionsForBrowser, resolveSessionSidecarPath } = sessionAnalytics;
         const timeZoneContext = getTimeZoneContext(url);
         const cacheParams = {
           sidecarPath: resolveSessionSidecarPath(os.homedir()),
@@ -3561,14 +3589,50 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           includeModelDetail,
           ...timeZoneContext,
         };
+        const canUseSwr =
+          !refresh &&
+          !awaitInflight &&
+          typeof sessionAnalytics.peekCachedSessionAnalytics === "function" &&
+          sessionAnalytics.buildSessionAnalytics === sessionAnalytics._defaultBuildSessionAnalytics;
         const beforeCacheKey = sessionsResponseCacheKey(cacheParams);
-        const cacheKey = refresh ? null : beforeCacheKey;
+        const cacheKey = (!refresh && !awaitInflight) ? beforeCacheKey : null;
         const cached = cacheKey ? getCachedSessionsResponse(cacheKey) : null;
         if (cached) {
-          await sendSessionsResponse(req, res, cached);
+          const freshness = canUseSwr ? sessionAnalytics.peekCachedSessionAnalytics({ includeRows: false }) : null;
+          if (!canUseSwr || (freshness && !freshness.stale)) {
+            await sendSessionsResponse(req, res, cached);
+            return true;
+          }
+        }
+        const peek = canUseSwr ? sessionAnalytics.peekCachedSessionAnalytics() : null;
+        if (canUseSwr && peek) {
+          if (peek.stale) {
+            sessionAnalytics.buildSessionAnalytics().catch((err) => {
+              console.warn("[local-api] background session refresh failed:", err?.message || err);
+            });
+            const result = listSessionsForBrowser(peek.rows, { from, to, limit, includeBuckets, includeModelDetail, ...timeZoneContext });
+            const body = JSON.stringify({ from, to, ...result, stale: true, refreshing: true });
+            // Never store a transient stale/refreshing payload under the sidecar
+            // cache key; a signature-matching background refresh only updates
+            // meta.json and leaves session.queue.jsonl's stat key unchanged.
+            const entry = rememberSessionsResponse(null, Buffer.from(body));
+            await sendSessionsResponse(req, res, entry);
+            return true;
+          }
+          const result = listSessionsForBrowser(peek.rows, { from, to, limit, includeBuckets, includeModelDetail, ...timeZoneContext });
+          const afterBuildCacheKey = sessionsResponseCacheKey(cacheParams);
+          const body = JSON.stringify({ from, to, ...result });
+          const afterSerializeCacheKey = sessionsResponseCacheKey(cacheParams);
+          const cacheable = Boolean(afterBuildCacheKey) &&
+            afterBuildCacheKey === afterSerializeCacheKey &&
+            result.data_health.status !== "partial";
+          const entry = rememberSessionsResponse(cacheable ? afterBuildCacheKey : null, Buffer.from(body));
+          await sendSessionsResponse(req, res, entry);
           return true;
         }
-        const sessions = await buildSessionAnalytics({ recheck: refresh });
+        const sessions = !refresh && awaitInflight && typeof sessionAnalytics.awaitInflightSessionAnalytics === "function"
+          ? await sessionAnalytics.awaitInflightSessionAnalytics()
+          : await sessionAnalytics.buildSessionAnalytics({ recheck: refresh });
         const result = listSessionsForBrowser(sessions, { from, to, limit, includeBuckets, includeModelDetail, ...timeZoneContext });
         const afterBuildCacheKey = sessionsResponseCacheKey(cacheParams);
         const body = JSON.stringify({ from, to, ...result });
@@ -5002,6 +5066,55 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
   handleLocalApi.isAllowedRequestHost = (headers) =>
     isAllowedHostHeader(headers, { localHosts: getEffectiveLocalHostsSafe() });
+
+  handleLocalApi.warmSessionsCache = async () => {
+    try {
+      const sessionAnalytics = require("./session-analytics");
+      const { listSessionsForBrowser, resolveSessionSidecarPath } = sessionAnalytics;
+      const defaultUrl = new URL("http://localhost/functions/tokentracker-sessions?include_buckets=0&include_model_detail=0");
+      const timeZoneContext = getTimeZoneContext(defaultUrl);
+      const cacheParams = {
+        sidecarPath: resolveSessionSidecarPath(os.homedir()),
+        from: "",
+        to: "",
+        limit: 0,
+        includeBuckets: false,
+        includeModelDetail: false,
+        ...timeZoneContext,
+      };
+      // First warm sidecarReadCache from disk if available, then ensure the
+      // incremental scan is fresh so subsequent page opens hit warm memory.
+      const peek = typeof sessionAnalytics.peekCachedSessionAnalytics === "function"
+        ? sessionAnalytics.peekCachedSessionAnalytics()
+        : null;
+      const sessions = peek && !peek.stale
+        ? peek.rows
+        : await sessionAnalytics.buildSessionAnalytics({ recheck: false });
+      const result = listSessionsForBrowser(sessions, {
+        from: "",
+        to: "",
+        limit: 0,
+        includeBuckets: false,
+        includeModelDetail: false,
+        ...timeZoneContext,
+      });
+      const afterBuildCacheKey = sessionsResponseCacheKey(cacheParams);
+      const body = JSON.stringify({ from: "", to: "", ...result });
+      const afterSerializeCacheKey = sessionsResponseCacheKey(cacheParams);
+      const cacheable = Boolean(afterBuildCacheKey) &&
+        afterBuildCacheKey === afterSerializeCacheKey &&
+        result.data_health.status !== "partial";
+      if (cacheable) {
+        const entry = rememberSessionsResponse(afterBuildCacheKey, Buffer.from(body));
+        if (entry.raw.length > 32 * 1024 && !entry.br) {
+          entry.br = brotliCompressAsync(entry.raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } });
+          entry.br.catch(() => { entry.br = null; });
+        }
+      }
+    } catch {
+      // Pre-warming is purely opportunistic; never disturb normal serving.
+    }
+  };
 
   return handleLocalApi;
 }

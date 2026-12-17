@@ -731,27 +731,39 @@ export async function getOutcomes({
   return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, { accessToken });
 }
 
-export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow }: AnyRecord) {
+export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow, awaitInflight = false }: AnyRecord) {
   return fetchLocalJson(PATHS.sessionInsights, {
-    from, to, by_model_speed: "1", ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
+    from,
+    to,
+    by_model_speed: "1",
+    await_inflight: awaitInflight ? "1" : "",
+    ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
   });
 }
 
-export async function getSessionInsights({ from, to, refresh = false }: AnyRecord = {}) {
+export async function getSessionInsights({ from, to, refresh = false, awaitInflight = false }: AnyRecord = {}) {
   if (isMockEnabled()) return { available: false, sessions: [], by_model: [], subagents: [] };
   const cacheKey = `${from || ""}\0${to || ""}`;
   const cached = sessionInsightsResponseCache.get(cacheKey);
-  if (!refresh && cached && Date.now() - cached.fetchedAt < SESSION_INSIGHTS_RESPONSE_TTL_MS) {
+  if (!refresh && !awaitInflight && cached && Date.now() - cached.fetchedAt < SESSION_INSIGHTS_RESPONSE_TTL_MS) {
     return cached.value;
   }
 
-  return coalesceJsonGet(`session-insights:${cacheKey}:${refresh ? "refresh" : "normal"}`, async () => {
+  const mode = refresh ? "refresh" : awaitInflight ? "await-inflight" : "normal";
+  return coalesceJsonGet(`session-insights:${cacheKey}:${mode}`, async () => {
     try {
-      const value = await fetchLocalJson(PATHS.sessionInsights, { from, to, refresh: refresh ? "1" : "" });
-      sessionInsightsResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
-      if (sessionInsightsResponseCache.size > 32) {
-        const oldest = sessionInsightsResponseCache.keys().next().value;
-        if (oldest) sessionInsightsResponseCache.delete(oldest);
+      const value = await fetchLocalJson(PATHS.sessionInsights, {
+        from,
+        to,
+        refresh: refresh ? "1" : "",
+        await_inflight: awaitInflight ? "1" : "",
+      });
+      if (!value?.refreshing) {
+        sessionInsightsResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
+        if (sessionInsightsResponseCache.size > 32) {
+          const oldest = sessionInsightsResponseCache.keys().next().value;
+          if (oldest) sessionInsightsResponseCache.delete(oldest);
+        }
       }
       return value;
     } catch (error) {
@@ -759,7 +771,8 @@ export async function getSessionInsights({ from, to, refresh = false }: AnyRecor
       if (
         stale &&
         Date.now() - stale.fetchedAt < SESSION_INSIGHTS_RESPONSE_STALE_IF_ERROR_MS &&
-        !refresh
+        !refresh &&
+        !awaitInflight
       ) {
         return stale.value;
       }

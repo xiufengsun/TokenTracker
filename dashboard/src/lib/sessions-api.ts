@@ -154,6 +154,8 @@ export interface SessionsResponse {
   facets?: SessionFacets;
   data_health?: Record<string, unknown>;
   provenance?: Record<string, unknown>;
+  stale?: boolean;
+  refreshing?: boolean;
   error?: string;
 }
 
@@ -162,6 +164,7 @@ interface FetchOptions {
   to?: string;
   limit?: number;
   refresh?: boolean;
+  awaitInflight?: boolean;
   includeBuckets?: boolean;
   includeModelDetail?: boolean;
 }
@@ -172,6 +175,7 @@ export async function getSessions(options: FetchOptions = {}): Promise<SessionsR
   if (options.to) url.searchParams.set("to", options.to);
   if (options.limit) url.searchParams.set("limit", String(options.limit));
   if (options.refresh) url.searchParams.set("refresh", "1");
+  if (options.awaitInflight) url.searchParams.set("await_inflight", "1");
   if (options.includeBuckets === false) url.searchParams.set("include_buckets", "0");
   if (options.includeModelDetail === false) url.searchParams.set("include_model_detail", "0");
   if (options.from || options.to) {
