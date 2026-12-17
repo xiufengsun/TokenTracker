@@ -88,6 +88,16 @@ function OpenCodeIcon({ size = 16, className = "" }) {
   );
 }
 
+// OpenKodo publishes no square brand mark, so the row uses this neutral mono
+// glyph (a "k" stem inside a rounded square) rather than a fabricated logo.
+function OpenkodoIcon({ size = 16, className = "" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={className}>
+      <path d="M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm1 3v12h2v-3.4l1.4-1.7L12.9 18H15.4l-4.2-6.2L15.2 6h-2.5l-2.9 3.7L8 10.8V6H6z" />
+    </svg>
+  );
+}
+
 function KimiIcon({ size = 16, className = "" }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={className}>
@@ -406,6 +416,7 @@ const PROVIDER_ICON_MAP = {
   // MiniMax Code (desktop agent) ships under the MiniMax brand mark.
   "MINIMAX-CODE": MinimaxIcon,
   OPENCODE: OpenCodeIcon,
+  OPENKODO: OpenkodoIcon,
   OMP: OmpIcon,
   PI: PiIcon,
   "PI-ANTHROPIC": PiIcon,

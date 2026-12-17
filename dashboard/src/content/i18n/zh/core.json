@@ -1035,5 +1035,16 @@
   "whats_new.empty_description": "当前版本的详细更新说明可前往 GitHub Releases 查看。",
   "whats_new.error_title": "暂时无法加载更新日志",
   "whats_new.error_description": "请检查网络连接，或直接前往 GitHub Releases 查看完整更新记录。",
-  "whats_new.retry": "重试"
+  "whats_new.retry": "重试",
+  "provider.display.openkodo": "OpenKodo",
+  "limits.provider.openkodo": "OpenKodo",
+  "limits.label.openkodo_5h": "5h",
+  "limits.label.openkodo_weekly": "每周",
+  "limits.label.openkodo_monthly": "每月",
+  "limits.openkodo.setupHint.title": "连接 OpenKodo",
+  "limits.openkodo.setupHint.subtitle": "使用与 ok CLI 相同的登录信息，从官方 OpenKodo API 读取你的额度窗口。",
+  "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登录（推荐）：在下方运行登录命令。TokenTracker 会直接复用该登录，无需重启。",
+  "limits.openkodo.setupHint.step2": "或在此保存 API 密钥 — TokenTracker 仅将其用于查询用量。",
+  "limits.openkodo.setupHint.snippet_login": "ok auth login",
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}"
 }

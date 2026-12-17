@@ -391,6 +391,7 @@ const PET_LIMIT_PROVIDER_NAMES = {
 const PET_LIMIT_PROVIDER_COPY_NAME_KEYS = {
   agentPlan: "limits.provider.ark_agent_plan",
   commandCode: "limits.provider.command_code",
+  openkodo: "limits.provider.openkodo",
   devin: "limits.provider.devin",
   workbuddy: "limits.provider.workbuddy",
   workbuddyAi: "limits.provider.workbuddy_ai",
@@ -527,6 +528,11 @@ function collectPetLimitRows(limits) {
   addGeneric("commandCode", limits.commandCode, [
     [copy("limits.label.command_code_5h"), limits.commandCode?.primary_window],
     [copy("limits.label.command_code_weekly"), limits.commandCode?.secondary_window],
+  ]);
+  addGeneric("openkodo", limits.openkodo, [
+    [copy("limits.label.openkodo_5h"), limits.openkodo?.primary_window],
+    [copy("limits.label.openkodo_weekly"), limits.openkodo?.secondary_window],
+    [copy("limits.label.openkodo_monthly"), limits.openkodo?.tertiary_window],
   ]);
   addGeneric("codingPlan", limits.codingPlan, [["5h", limits.codingPlan?.primary_window], ["Week", limits.codingPlan?.secondary_window], ["Month", limits.codingPlan?.tertiary_window]]);
   addGeneric("agentPlan", limits.agentPlan, [

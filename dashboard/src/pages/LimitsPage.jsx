@@ -364,6 +364,7 @@ export function LimitsPage() {
                 zcode={usageLimits?.zcode}
                 opencodeGo={usageLimits?.opencodeGo}
                 commandCode={usageLimits?.commandCode}
+                openkodo={usageLimits?.openkodo}
                 qoder={usageLimits?.qoder}
                 qoderCn={usageLimits?.qoderCn}
                 codingPlan={usageLimits?.codingPlan}

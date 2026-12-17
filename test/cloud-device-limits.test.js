@@ -63,8 +63,12 @@ test("missing, stale, inferred, expired or failed reads never masquerade as an i
   // doubao joins the exclusions: its readings come from the Doubao desktop
   // app's own session cookies, and the cloud allowlist deliberately omits it so
   // nothing derived from that cookie store leaves the machine.
+  // openkodo stays local-only until the cloud allowlist (device-limits.ts) is
+  // extended in the same change: the snapshot boundary is reviewed per
+  // provider, and forwarding a provider the worker rejects would drop the whole
+  // upload.
   assert.deepEqual(cloudLimitsSnapshot({ ...data, ...providers }, start).body.windows.map(w => w.provider),
-    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "doubao", "muse", "customCredits"].includes(id)));
+    USAGE_LIMITS_PROVIDER_IDS.filter(id => !["deepseek", "doubao", "muse", "openkodo", "customCredits"].includes(id)));
 });
 
 test("capture time is the oldest included observation, never the age of a fresh poll over cached windows", () => {

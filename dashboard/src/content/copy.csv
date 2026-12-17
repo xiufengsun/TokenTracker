@@ -2447,3 +2447,14 @@ whats_new.empty_description,ui,*,WhatsNewModal,empty_description,"Detailed relea
 whats_new.error_title,ui,*,WhatsNewModal,error_title,"Couldn't load release notes",,active
 whats_new.error_description,ui,*,WhatsNewModal,error_description,"Check your network or open GitHub Releases directly to read the full changelog.",,active
 whats_new.retry,ui,*,WhatsNewModal,retry,"Retry",,active
+provider.display.openkodo,ui,*,ProviderDisplay,openkodo,"OpenKodo",,active
+limits.provider.openkodo,ui,LimitsPage,UsageLimitsPanel,provider_openkodo,"OpenKodo",,active
+limits.label.openkodo_5h,ui,LimitsPage,UsageLimitsPanel,openkodo_5h,"5h",,active
+limits.label.openkodo_weekly,ui,LimitsPage,UsageLimitsPanel,openkodo_weekly,"Weekly",,active
+limits.label.openkodo_monthly,ui,LimitsPage,UsageLimitsPanel,openkodo_monthly,"Monthly",,active
+limits.openkodo.setupHint.title,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_title,"Connect OpenKodo",,active
+limits.openkodo.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_subtitle,"Reads your OpenKodo credit windows from the official OpenKodo API with the same login as the ok CLI.",,active
+limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step1,"Option 1 — sign in with the OpenKodo CLI (recommended): run the login command below. TokenTracker reuses that login with no restart.",,active
+limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
+limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
+limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active

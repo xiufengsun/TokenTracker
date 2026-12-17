@@ -37,6 +37,7 @@ const {
 const { fetchZcodeLimits } = require("./zcode-limits");
 const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
+const { fetchOpenkodoLimits } = require("./openkodo-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
 const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
 const { fetchDoubaoLimits, readDoubaoLimitsFallback } = require("./doubao-limits");
@@ -1090,7 +1091,7 @@ function persistQoderEditionResult(_data, { home, recordedIntl, recordedCn, star
 // LimitsSettingsStore.allProviders, and this payload all share it).
 const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
-  "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
+  "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "openkodo",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
   "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao", "customCredits",
 ]);
@@ -4739,7 +4740,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, openkodoRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4931,6 +4932,16 @@ async function fetchUsageLimitsUncached({
     // timeouts (whoami, then credits+subscriptions) could hold the aggregate
     // ~2x longer than any sibling provider.
     hiddenSet.has("commandCode") ? hiddenSettled : withProviderTimeout(fetchCommandcodeLimits({ home, trackerDir, env, fetchImpl: providerFetch }), "CommandCode", providerTimeoutMs)
+      .then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      ),
+    // OpenKodo (openkodo.dev): rolling 5h + 7d caps plus the plan-month quota
+    // from the CLI's own usage endpoint, keyed by OPENKODO_API_KEY, a key saved
+    // in the Limits panel, or the openkodo CLI's config file. Window state lives
+    // server-side, so there is no local fallback. fetchOpenkodoLimits throws on
+    // auth expiry so the assemble step below can flag auth_action_required.
+    hiddenSet.has("openkodo") ? hiddenSettled : withProviderTimeout(fetchOpenkodoLimits({ home, trackerDir, env, platform, fetchImpl: providerFetch }), "OpenKodo", providerTimeoutMs)
       .then(
         (value) => ({ status: "fulfilled", value }),
         (reason) => ({ status: "rejected", reason }),
@@ -5226,6 +5237,28 @@ async function fetchUsageLimitsUncached({
         /token expired|run `cmd login`|Not authenticated/i.test(reason?.message || "")),
     );
     commandCodeObj = authExpired
+      ? { configured: true, error: reason?.message || "Unknown error", auth_action_required: "reauth" }
+      : { configured: true, error: reason?.message || "Unknown error" };
+  }
+
+  // OpenKodo: server-owned windows like CommandCode. A fulfilled
+  // `configured: false` means no key was found in the env, the panel store, or
+  // the CLI's config file; a rejected fetch with AUTH_EXPIRED flags
+  // auth_action_required so the panel offers the re-sign-in hint.
+  let openkodoObj;
+  if (openkodoRaw?.status === "fulfilled") {
+    const value = openkodoRaw.value;
+    openkodoObj = value && value.configured === false
+      ? value
+      : { ...value, stale: false, cached_at: new Date(nowMs).toISOString() };
+  } else {
+    const reason = openkodoRaw?.reason || null;
+    const authExpired = Boolean(
+      reason &&
+      (reason?.code === "AUTH_EXPIRED" ||
+        /rejected the API key|ok auth login|Not authenticated/i.test(reason?.message || "")),
+    );
+    openkodoObj = authExpired
       ? { configured: true, error: reason?.message || "Unknown error", auth_action_required: "reauth" }
       : { configured: true, error: reason?.message || "Unknown error" };
   }
@@ -5532,6 +5565,9 @@ async function fetchUsageLimitsUncached({
     // maps plan ids to the CLI's exact display strings, so skip the shared
     // Title-Case normalization ("Goat") and surface them as-is.
     commandCode: commandCodeObj,
+    // OpenKodo's `plan` string is already display-ready ("Free", "Pro") — the
+    // fetcher surfaces it verbatim like CommandCode's acronym brands.
+    openkodo: openkodoObj,
     // Devin's planName ("Pro", "Max") is already the official display name —
     // Title-Case normalization is still harmless and strips any brand prefix.
     devin: withPlanLabel(devinObj, devinObj?.plan_label, "Devin"),
@@ -5750,6 +5786,7 @@ module.exports = {
   fetchZcodeLimits,
   fetchOpencodeGoLimits,
   fetchCommandcodeLimits,
+  fetchOpenkodoLimits,
   fetchQoderLimits,
   fetchQoderCnLimits,
   readMacosKeychainGenericPasswordAsync,
