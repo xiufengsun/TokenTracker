@@ -743,8 +743,7 @@
   "whats_new.error_title": "リリースノートを読み込めませんでした",
   "whats_new.error_description": "ネットワーク接続を確認するか、GitHub Releases を直接開いて確認してください。",
   "whats_new.retry": "再試行",
-  "shared.github.starred": "スター済み",
+  "shared.github.stars_count": "GitHub スター",
   "shared.github.star_aria": "GitHub でスターを付ける",
-  "shared.github.starred_aria": "GitHub でスター済み",
   "shared.github.open_github": "GitHub を開く"
 }

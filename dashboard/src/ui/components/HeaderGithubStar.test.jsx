@@ -1,14 +1,13 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HeaderGithubStar } from "./HeaderGithubStar.jsx";
 import { clearLocalApiAuthToken, getLocalApiAuthHeaders } from "../../lib/local-api-auth";
 
 const LABELS = {
   "shared.github.star": "Star",
-  "shared.github.starred": "Starred",
+  "shared.github.stars_count": "GitHub Stars",
   "shared.github.star_aria": "Star on GitHub",
-  "shared.github.starred_aria": "Starred on GitHub",
   "shared.github.open_github": "Open GitHub",
 };
 
@@ -77,13 +76,14 @@ describe("HeaderGithubStar", () => {
     expect(firstClickAllowed).toBe(false);
 
     await waitFor(() => {
-      expect(screen.getByRole("link", { name: "Starred on GitHub (121)" })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "GitHub Stars (121)" })).toBeTruthy();
     });
-    expect(screen.getByText("Starred")).toBeTruthy();
+    expect(screen.getByText("121")).toBeTruthy();
+    expect(screen.queryByText("Starred")).toBeNull();
     expect(window.open).not.toHaveBeenCalled();
 
     // Once starred, clicking again should let the anchor navigate to GitHub.
-    const secondClickAllowed = fireEvent.click(screen.getByRole("link", { name: "Starred on GitHub (121)" }));
+    const secondClickAllowed = fireEvent.click(screen.getByRole("link", { name: "GitHub Stars (121)" }));
     expect(secondClickAllowed).toBe(true);
   });
 
@@ -242,13 +242,14 @@ describe("HeaderGithubStar", () => {
     fireEvent.click(firstReady);
 
     await waitFor(() => {
-      expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+      expect(screen.getAllByRole("link", { name: "GitHub Stars (201)" })).toHaveLength(2);
     });
 
-    // Resolve the second instance's older GET response; it must not revert the Starred state.
-    resolveSlowGet();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+    // Resolve the second instance's older GET response; it must not revert the count.
+    await act(async () => {
+      resolveSlowGet();
+    });
+    expect(screen.getAllByRole("link", { name: "GitHub Stars (201)" })).toHaveLength(2);
   });
 
   it("coalesces clicks across controls without opening a second fallback", async () => {
@@ -269,7 +270,7 @@ describe("HeaderGithubStar", () => {
     fireEvent.click(links[1]);
     release();
     await waitFor(() => {
-      expect(screen.getAllByRole("link", { name: "Starred on GitHub (201)" })).toHaveLength(2);
+      expect(screen.getAllByRole("link", { name: "GitHub Stars (201)" })).toHaveLength(2);
     });
     expect(posts).toBe(1);
     expect(window.open).not.toHaveBeenCalled();
@@ -310,5 +311,74 @@ describe("HeaderGithubStar", () => {
     const link = await screen.findByRole("link", { name: "Star on GitHub (345)" });
     const clickAllowed = fireEvent.click(link);
     expect(clickAllowed).toBe(true);
+  });
+
+  it("shows only the star count when this GitHub account already starred", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => ({ starred: true, canStar: true, count: 500 }),
+    })));
+
+    render(<HeaderGithubStar />);
+
+    const link = await screen.findByRole("link", { name: "GitHub Stars (500)" });
+    expect(screen.getByText("500")).toBeTruthy();
+    expect(screen.queryByText("Star")).toBeNull();
+    expect(link.querySelector("svg")).toBeNull();
+    expect(fireEvent.click(link)).toBe(true);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("holds a click that arrives before star status is known, then stars", async () => {
+    let releaseGet;
+    const gate = new Promise((resolve) => { releaseGet = resolve; });
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      if (url === "/api/github-star" && init.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ ok: true, starred: true, count: 11 }),
+        };
+      }
+      if (url === "/api/github-star") {
+        await gate;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ starred: false, canStar: true, count: 10 }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<HeaderGithubStar />);
+
+    expect(fireEvent.click(screen.getByRole("link", { name: "Star on GitHub" }))).toBe(false);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    releaseGet();
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "GitHub Stars (11)" })).toBeTruthy();
+    });
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("still loads star status when reduced motion is requested", async () => {
+    window.matchMedia = vi.fn(() => ({ matches: true }));
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => ({ starred: false, canStar: true, count: 42 }),
+    })));
+
+    render(<HeaderGithubStar />);
+
+    expect(await screen.findByRole("link", { name: "Star on GitHub (42)" })).toBeTruthy();
   });
 });

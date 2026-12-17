@@ -741,8 +741,7 @@
   "whats_new.error_title": "Versionshinweise konnten nicht geladen werden",
   "whats_new.error_description": "Prüfen Sie Ihre Netzwerkverbindung oder öffnen Sie GitHub Releases direkt.",
   "whats_new.retry": "Erneut versuchen",
-  "shared.github.starred": "Markiert",
+  "shared.github.stars_count": "GitHub-Sterne",
   "shared.github.star_aria": "Auf GitHub mit Stern markieren",
-  "shared.github.starred_aria": "Auf GitHub mit Stern markiert",
   "shared.github.open_github": "GitHub öffnen"
 }
