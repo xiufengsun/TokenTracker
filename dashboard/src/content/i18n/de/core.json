@@ -740,5 +740,9 @@
   "whats_new.empty_description": "Ausführliche Versionshinweise zu diesem Release finden Sie auf GitHub Releases.",
   "whats_new.error_title": "Versionshinweise konnten nicht geladen werden",
   "whats_new.error_description": "Prüfen Sie Ihre Netzwerkverbindung oder öffnen Sie GitHub Releases direkt.",
-  "whats_new.retry": "Erneut versuchen"
+  "whats_new.retry": "Erneut versuchen",
+  "shared.github.starred": "Markiert",
+  "shared.github.star_aria": "Auf GitHub mit Stern markieren",
+  "shared.github.starred_aria": "Auf GitHub mit Stern markiert",
+  "shared.github.open_github": "GitHub öffnen"
 }

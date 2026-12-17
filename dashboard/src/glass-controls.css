@@ -452,3 +452,41 @@ html[data-appearance="glass"] .tt-period-actions > [role="toolbar"] { flex-shrin
     font-size: 11px;
   }
 }
+
+/* Filled secondary pill used where the Liquid Glass canvas cuts a dark notch
+   into the top edge. Same neutral tint as GLASS_GROUP_TINT / .tt-glass-surface,
+   drawn in CSS so the silhouette stays a plain capsule. */
+html[data-appearance="glass"] .tt-filled-secondary {
+  background-color: #ffffff;
+  border-color: transparent;
+  color: var(--oai-black, #0a0a0a);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.08), inset 0 0 0 1px rgb(15 23 42 / 0.08);
+}
+
+html[data-appearance="glass"] .tt-filled-secondary:hover {
+  border-color: transparent;
+  color: var(--oai-black, #0a0a0a);
+  background-color: #f4f4f5;
+}
+
+html[data-appearance="glass"].dark .tt-filled-secondary {
+  background-color: #404040;
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), inset 0 0 0 1px rgb(255 255 255 / 0.12);
+}
+
+html[data-appearance="glass"].dark .tt-filled-secondary:hover {
+  border-color: transparent;
+  color: #ffffff;
+  background-color: #4a4a4a;
+}
+
+
+/* Plain text action (no capsule). Global *:focus-visible zeroes Tailwind rings, so
+   restore a real outline for keyboard focus on these text-only controls. */
+.tt-text-action:focus-visible {
+  outline: 2px solid rgb(5 150 105 / 0.45) !important;
+  outline-offset: 3px;
+  border-radius: 4px;
+}

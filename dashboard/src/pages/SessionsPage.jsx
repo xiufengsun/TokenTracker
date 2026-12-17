@@ -35,6 +35,17 @@ const EMPTY_RANGE_QUERY = Object.freeze({});
 // filtered in memory; only the rendered slice grows as the user scrolls, so a
 // few thousand sessions stay responsive without a virtualization dependency.
 const PAGE_SIZE = 100;
+const SEARCH_HAYSTACK_CACHE = new WeakMap();
+
+function sessionSearchHaystack(row) {
+  let haystack = SEARCH_HAYSTACK_CACHE.get(row);
+  if (haystack === undefined) {
+    const models = sessionModels(row).map((usage) => usage.model).join(" ");
+    haystack = `${row.title || ""} ${row.project_key || ""} ${models} ${row.agent_nickname || ""} ${row.agent_role || ""} ${row.project_ref || ""} ${row.session_id || ""}`.toLowerCase();
+    SEARCH_HAYSTACK_CACHE.set(row, haystack);
+  }
+  return haystack;
+}
 
 const SOURCE_FILTERS = [
   { id: "all", label: () => copy("usage.filter.source_all") },
@@ -445,6 +456,7 @@ export function SessionsPage() {
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [sourceFilter, setSourceFilter] = useState(initialFilters.source);
   const [modelFilter, setModelFilter] = useState(() => sessionModelKey(initialFilters.model) || "all");
   const [rangeFilter, setRangeFilter] = useState(initialFilters.from || initialFilters.to ? "custom" : "all");
@@ -498,17 +510,41 @@ export function SessionsPage() {
 
   const load = useCallback(async (refresh = false) => {
     const requestId = ++requestIdRef.current;
-    if (refresh || dataRef.current) setRefreshing(true);
-    else setIsLoading(true);
+    if (refresh) {
+      setManualRefreshing(true);
+      setRefreshing(true);
+    } else {
+      setManualRefreshing(false);
+      if (dataRef.current) setRefreshing(true);
+      else setIsLoading(true);
+    }
     setError(null);
     try {
       const result = await getSessions({ refresh, includeBuckets: false, includeModelDetail: false, ...rangeQuery });
       // A cold scan can take several seconds; never let an older response
       // overwrite a newer one.
-      if (requestId === requestIdRef.current) {
-        dataRef.current = result;
-        setData(result);
-        setError(null);
+      if (requestId !== requestIdRef.current) return;
+      dataRef.current = result;
+      setData(result);
+      setError(null);
+      setIsLoading(false);
+      if (!refresh && result?.refreshing) {
+        setRefreshing(true);
+        try {
+          const fresh = await getSessions({
+            refresh: false,
+            awaitInflight: true,
+            includeBuckets: false,
+            includeModelDetail: false,
+            ...rangeQuery,
+          });
+          if (requestId === requestIdRef.current) {
+            dataRef.current = fresh;
+            setData(fresh);
+          }
+        } catch {
+          // Retain the already-rendered snapshot when background revalidation fails.
+        }
       }
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
@@ -525,6 +561,7 @@ export function SessionsPage() {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
         setRefreshing(false);
+        setManualRefreshing(false);
       }
     }
   }, [rangeQuery]);
@@ -613,9 +650,7 @@ export function SessionsPage() {
         if (!overlapsSessionDates(row, customFrom, customTo)) return false;
       } else if (!overlapsRange(row, startMs)) return false;
       if (!q) return true;
-      const models = sessionModels(row).map((usage) => usage.model).join(" ");
-      const haystack = `${row.title || ""} ${row.project_key || ""} ${models} ${row.agent_nickname || ""} ${row.agent_role || ""} ${row.project_ref || ""} ${row.session_id || ""}`.toLowerCase();
-      return haystack.includes(q);
+      return sessionSearchHaystack(row).includes(q);
     });
   }, [scopedSessions, sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery]);
 
@@ -650,13 +685,20 @@ export function SessionsPage() {
 
   const anyFilter = sourceFilter !== "all" || modelFilter !== "all" || rangeFilter !== "all" || projectFilter !== "all" || searchQuery.trim() !== "";
 
-  // Restart the rendered window whenever the result set changes, so a narrower
-  // filter doesn't leave the user scrolled into a stale slice.
+  // Restart the rendered window whenever active filter/sort/group controls change,
+  // but preserve pagination and expanded subagent threads when SWR swaps in fresh data.
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
     setExpandedThreads(new Set());
     setThreadModelFilters(new Map());
-  }, [sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery, sortMode, groupMode, allSessions]);
+  }, [sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery, sortMode, groupMode]);
+
+  useEffect(() => {
+    setDetailSession((current) => {
+      if (!current) return null;
+      return allSessions.find((row) => row.session_hash === current.session_hash) || current;
+    });
+  }, [allSessions]);
 
   const visible = useMemo(() => grouped.roots.slice(0, visibleCount), [grouped.roots, visibleCount]);
   const visibleGroups = useMemo(() => groupSessions(visible, groupMode), [visible, groupMode]);
@@ -765,7 +807,7 @@ export function SessionsPage() {
             <Control
               type="button"
               onClick={() => void load(true)}
-              disabled={refreshing || isLoading}
+              disabled={manualRefreshing || isLoading}
               aria-label={copy("sessions.page.refresh")}
               title={copy("sessions.page.refresh")}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-oai-gray-200 text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:opacity-50 dark:border-oai-gray-800 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-white"

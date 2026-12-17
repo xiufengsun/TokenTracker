@@ -1,0 +1,23 @@
+{
+  "version": "1.5.58",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Simplify the post-update changelog, and tighten the spacing and timeline alignment",
+      "zh": "精简更新后的更新日志弹窗，并收紧标题间距与时间线对齐",
+      "zh-TW": "精簡更新後的更新日誌彈窗，並收緊標題間距與時間線對齊"
+    },
+    {
+      "type": "new",
+      "en": "Star the TokenTracker GitHub repository from the dashboard",
+      "zh": "可在仪表盘内直接为 TokenTracker 的 GitHub 仓库加星",
+      "zh-TW": "可在儀表板內直接為 TokenTracker 的 GitHub 倉庫加星"
+    },
+    {
+      "type": "improve",
+      "en": "Show the cached Sessions snapshot first, then refresh only the sessions that changed",
+      "zh": "Sessions 先显示缓存快照，再只刷新有变化的会话",
+      "zh-TW": "Sessions 先顯示快取快照，再只重新整理有變化的工作階段"
+    }
+  ]
+}

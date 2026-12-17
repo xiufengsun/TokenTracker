@@ -276,6 +276,15 @@ async function cmdServe(argv) {
 
   await maybeShowStarCta({ trackerDir });
 
+  // Warm the local sessions sidecar and default browser payload after startup
+  // maintenance + initial sync complete so opening the Sessions tab hits memory
+  // without contending with the startup sync pass.
+  if (process.env.TOKENTRACKER_DISABLE_SESSIONS_PREWARM !== "1" && typeof handleApi.warmSessionsCache === "function") {
+    setTimeout(() => {
+      handleApi.warmSessionsCache().catch(() => {});
+    }, 500).unref();
+  }
+
   // Opt-in Ollama usage proxy (`tracker ollama-proxy enable`); idle until enabled.
   const ollamaProxy = startConfiguredOllamaProxy(trackerDir);
 

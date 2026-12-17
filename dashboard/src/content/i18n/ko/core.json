@@ -742,5 +742,9 @@
   "whats_new.empty_description": "이 버전의 자세한 변경 내역은 GitHub Releases에서 확인할 수 있습니다.",
   "whats_new.error_title": "릴리스 노트를 불러오지 못했습니다",
   "whats_new.error_description": "네트워크 연결을 확인하거나 GitHub Releases에서 직접 전체 변경 내역을 확인하세요.",
-  "whats_new.retry": "다시 시도"
+  "whats_new.retry": "다시 시도",
+  "shared.github.starred": "스타됨",
+  "shared.github.star_aria": "GitHub에서 스타 추가",
+  "shared.github.starred_aria": "GitHub에서 스타됨",
+  "shared.github.open_github": "GitHub 열기"
 }

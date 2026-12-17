@@ -477,3 +477,16 @@ export function preloadLeaderboardDefaultState(options = {}) {
   target.statePromise = promise;
   return promise;
 }
+
+let localSessionsChunkPromise = null;
+
+export function preloadLocalSessionsPageResource(loader = () => import("../pages/SessionsPage.jsx")) {
+  if (localSessionsChunkPromise) return localSessionsChunkPromise;
+  localSessionsChunkPromise = Promise.resolve()
+    .then(() => loader())
+    .catch(() => {
+      localSessionsChunkPromise = null;
+      return null;
+    });
+  return localSessionsChunkPromise;
+}

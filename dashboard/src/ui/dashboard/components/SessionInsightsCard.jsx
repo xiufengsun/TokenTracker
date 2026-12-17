@@ -66,7 +66,19 @@ export function SessionInsightsCard({ from, to }) {
     setState({ requestKey, loading: true, sessions: null, context: null });
     Promise.all([getSessionInsights({ from, to }), getContextHealth()])
       .then(([sessions, context]) => {
-        if (isCurrent()) setState({ requestKey, loading: false, sessions, context });
+        if (!isCurrent()) return;
+        setState({ requestKey, loading: false, sessions, context });
+        if (sessions?.refreshing) {
+          getSessionInsights({ from, to, awaitInflight: true })
+            .then((freshSessions) => {
+              if (isCurrent()) {
+                setState({ requestKey, loading: false, sessions: freshSessions, context });
+              }
+            })
+            .catch(() => {
+              // Keep the already-rendered snapshot when background refresh fails.
+            });
+        }
       })
       .catch(() => {
         if (isCurrent()) setState({ requestKey, loading: false, sessions: null, context: null });
