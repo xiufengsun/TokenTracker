@@ -40,6 +40,7 @@ const {
   filterReleasesInRange,
   createWhatsNewService,
 } = require("./whats-new");
+const { createGithubStarService } = require("./github-star");
 
 // How long a local-sync request waits for its sync child before answering.
 // Native clients give up at 130s (macOS) so the server must answer first.
@@ -1592,8 +1593,9 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
+  const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
     identity: () => ({ id: getOrCreateMachineId(qp), name: getSystemDeviceName(), platform: process.platform }) });
@@ -2508,6 +2510,29 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
     if (p === "/api/deepseek-status") return relayProviderStatus("deepseek", "DeepSeek")(req, res);
     if (p === "/api/opencode-status") return relayProviderStatus("opencode", "OpenCode")(req, res);
+    if (p === "/api/github-star") {
+      const method = String(req.method || "GET").toUpperCase();
+      if (method === "GET") {
+        if (!hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() }) || req.headers?.["sec-fetch-site"] === "cross-site") {
+          json(res, { error: "Forbidden" }, 403);
+          return true;
+        }
+        const status = await githubStar.getStatus();
+        json(res, status);
+        return true;
+      }
+      if (method === "POST") {
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { code: "unauthorized", error: "Unauthorized" }, 401);
+          return true;
+        }
+        const result = await githubStar.starRepo();
+        json(res, result);
+        return true;
+      }
+      json(res, { error: "Method Not Allowed" }, 405);
+      return true;
+    }
     if (p === "/api/local-usage") {
       if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
       try {
