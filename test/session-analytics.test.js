@@ -566,36 +566,76 @@ test("a Codex title rename reuses the cached rollout instead of re-parsing it", 
   assert.equal(refreshed[0].turns, 4242);
 });
 
-test("a ctime-only touch reuses the cached session, an mtime change rescans it", async () => {
+test("a ctime-only touch reuses the cached session; new mtime or inode rescans it", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-ctime-"));
   const projectDir = path.join(home, ".claude", "projects", "project-a");
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, "session-a.jsonl");
-  fs.writeFileSync(filePath, `${[
+  const transcript = (inputTokens) => `${[
     { type: "user", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:00Z", message: { content: "build" } },
-    { type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-ctime", usage: { input_tokens: 10, output_tokens: 2 }, content: [] } },
-  ].map(JSON.stringify).join("\n")}\n`);
+    { type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-ctime", usage: { input_tokens: inputTokens, output_tokens: 2 }, content: [] } },
+  ].map(JSON.stringify).join("\n")}\n`;
+  fs.writeFileSync(filePath, transcript(10));
+  // Whole seconds, so utimes can reproduce the mtime exactly on a replacement.
+  const fixedTime = new Date("2026-07-18T05:00:02Z");
+  fs.utimesSync(filePath, fixedTime, fixedTime);
 
   await buildSessionAnalytics({ home, force: true });
   const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const metaPath = `${sidecarPath}.meta.json`;
   const markCached = () => {
     const rows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
     rows[0].title = "cached-proof";
     fs.writeFileSync(sidecarPath, `${rows.map(JSON.stringify).join("\n")}\n`);
   };
-  markCached();
+  // Rewrite the stored per-file key and drop the whole-inventory signature so
+  // the build reaches the per-entry comparison. Simulating the key keeps the
+  // test independent of whether chmod moves ctime (it does not on Windows).
+  const setStoredKey = (rewrite) => {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const [entry] = Object.values(meta.files);
+    entry.stat_key = rewrite(entry.stat_key);
+    meta.signature = "stale";
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+  };
+  const parts = (key) => key.split(":");
 
   // Mirrors, backups and xattr writers change ctime but never the bytes.
-  const before = fs.statSync(filePath);
-  fs.chmodSync(filePath, 0o600);
-  fs.chmodSync(filePath, before.mode & 0o777);
-  assert.notEqual(fs.statSync(filePath).ctimeMs, before.ctimeMs);
+  markCached();
+  setStoredKey((key) => { const [size, mtime, , ino] = parts(key); return `${size}:${mtime}:1:${ino}`; });
   const touched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
   assert.equal(touched[0].title, "cached-proof");
 
-  // A new mtime still means new content, even at the same size.
+  // A key stored by an older version has no inode and only matches exactly, so
+  // upgrading reuses unchanged sessions but rescans ctime-only differences.
   markCached();
-  fs.utimesSync(filePath, before.atime, new Date(before.mtimeMs + 5_000));
+  setStoredKey((key) => parts(key).slice(0, 3).join(":"));
+  const legacy = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(legacy[0].title, "cached-proof");
+  markCached();
+  setStoredKey((key) => { const [size, mtime] = parts(key); return `${size}:${mtime}:1`; });
+  const legacyTouched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(legacyTouched[0].title, null);
+
+  // A replacement that keeps size and mtime (restore, atomic save) is a new
+  // file: rescan it.
+  markCached();
+  const before = fs.statSync(filePath);
+  const replacement = path.join(projectDir, "session-a.tmp");
+  fs.writeFileSync(replacement, transcript(90));
+  fs.utimesSync(replacement, fixedTime, fixedTime);
+  fs.renameSync(replacement, filePath);
+  const after = fs.statSync(filePath);
+  assert.equal(after.size, before.size);
+  assert.equal(after.mtimeMs, before.mtimeMs);
+  assert.notEqual(after.ino, before.ino);
+  const replaced = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(replaced[0].title, null);
+  assert.equal(replaced[0].total_tokens, 92);
+
+  // A new mtime still means new content, even at the same size and inode.
+  markCached();
+  fs.utimesSync(filePath, fixedTime, new Date(fixedTime.getTime() + 5_000));
   const rescanned = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
   assert.equal(rescanned[0].title, null);
 });

@@ -2487,7 +2487,9 @@ function sessionFileCacheKey(source, filePath) {
 function sessionFileStatKey(filePath) {
   try {
     const stat = fs.statSync(filePath);
-    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    // The inode lets cachedEntryReuse() tell a metadata-only touch (same file,
+    // new ctime) from a replacement that kept size and mtime (new file).
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
   } catch {
     return null;
   }
@@ -2593,8 +2595,9 @@ function analyticsEntryStatKey(source, filePath) {
 
 const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
 
-// A bare `size:mtimeMs:ctimeMs` part, as written by sessionFileStatKey().
-const FILE_STAT_PART = /^(\d+):([\d.]+):[\d.]+$/;
+// A bare `size:mtimeMs:ctimeMs:ino` part, as written by sessionFileStatKey().
+// Keys stored before the inode was added have no `:ino`.
+const FILE_STAT_PART = /^(\d+):([\d.]+):([\d.]+)(?::(\d+))?$/;
 
 function sameFileStatParts(previous, current) {
   const a = previous.split("|");
@@ -2602,13 +2605,18 @@ function sameFileStatParts(previous, current) {
   if (a.length !== b.length) return false;
   return a.every((part, index) => {
     if (part === b[index]) return true;
-    // Compare file content identity (size + mtime) and ignore ctime. Mirrors,
-    // backup tools and xattr writers bump ctime on transcripts whose bytes never
-    // changed; with ctime in the comparison, one such pass over a mirrored
-    // directory re-parsed hundreds of MB from byte 0 on the next build.
     const left = FILE_STAT_PART.exec(part);
     const right = FILE_STAT_PART.exec(b[index]);
-    return Boolean(left && right && left[1] === right[1] && left[2] === right[2]);
+    if (!left || !right || left[1] !== right[1] || left[2] !== right[2]) return false;
+    // Same file (inode), size and mtime: ignore ctime. Mirrors (rsync
+    // --inplace -t), backup tools and xattr writers bump ctime on transcripts
+    // whose bytes never changed; with ctime in the comparison, one such pass
+    // over a mirrored directory re-parsed hundreds of MB from byte 0 on the
+    // next build. A restore or atomic replace that keeps size and mtime
+    // creates a new inode and is still rescanned.
+    if (left[4] !== undefined && right[4] !== undefined) return left[4] === right[4];
+    // A key without an inode (written by an older version) only matches exactly.
+    return left[3] === right[3];
   });
 }
 
