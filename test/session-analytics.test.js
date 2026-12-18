@@ -566,7 +566,7 @@ test("a Codex title rename reuses the cached rollout instead of re-parsing it", 
   assert.equal(refreshed[0].turns, 4242);
 });
 
-test("a ctime-only touch reuses the cached session; new mtime or inode rescans it", async () => {
+test("a ctime-only touch reuses the cached session; changed content or mtime rescans it", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-ctime-"));
   const projectDir = path.join(home, ".claude", "projects", "project-a");
   fs.mkdirSync(projectDir, { recursive: true });
@@ -576,7 +576,7 @@ test("a ctime-only touch reuses the cached session; new mtime or inode rescans i
     { type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-ctime", usage: { input_tokens: inputTokens, output_tokens: 2 }, content: [] } },
   ].map(JSON.stringify).join("\n")}\n`;
   fs.writeFileSync(filePath, transcript(10));
-  // Whole seconds, so utimes can reproduce the mtime exactly on a replacement.
+  // Whole seconds, so utimes can put the exact mtime back after a rewrite.
   const fixedTime = new Date("2026-07-18T05:00:02Z");
   fs.utimesSync(filePath, fixedTime, fixedTime);
 
@@ -599,41 +599,35 @@ test("a ctime-only touch reuses the cached session; new mtime or inode rescans i
     fs.writeFileSync(metaPath, JSON.stringify(meta));
   };
   const parts = (key) => key.split(":");
+  const moveStoredCtime = (key) => { const [size, mtime] = parts(key); return `${size}:${mtime}:1`; };
 
   // Mirrors, backups and xattr writers change ctime but never the bytes.
   markCached();
-  setStoredKey((key) => { const [size, mtime, , ino] = parts(key); return `${size}:${mtime}:1:${ino}`; });
+  setStoredKey(moveStoredCtime);
   const touched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
   assert.equal(touched[0].title, "cached-proof");
 
-  // A key stored by an older version has no inode and only matches exactly, so
-  // upgrading reuses unchanged sessions but rescans ctime-only differences.
+  // A restore can rewrite the file in place and put size and mtime back. The
+  // content digest catches it. Force the ctime difference in the stored key
+  // as well, in case the filesystem does not move ctime on writes.
   markCached();
-  setStoredKey((key) => parts(key).slice(0, 3).join(":"));
+  fs.writeFileSync(filePath, transcript(90));
+  fs.utimesSync(filePath, fixedTime, fixedTime);
+  setStoredKey(moveStoredCtime);
+  const restored = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(restored[0].title, null);
+  assert.equal(restored[0].total_tokens, 92);
+
+  // An entry cached without a digest (older versions) only matches exactly.
+  markCached();
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  for (const entry of Object.values(meta.files)) delete entry.content_digest;
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+  setStoredKey(moveStoredCtime);
   const legacy = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
-  assert.equal(legacy[0].title, "cached-proof");
-  markCached();
-  setStoredKey((key) => { const [size, mtime] = parts(key); return `${size}:${mtime}:1`; });
-  const legacyTouched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
-  assert.equal(legacyTouched[0].title, null);
+  assert.equal(legacy[0].title, null);
 
-  // A replacement that keeps size and mtime (restore, atomic save) is a new
-  // file: rescan it.
-  markCached();
-  const before = fs.statSync(filePath);
-  const replacement = path.join(projectDir, "session-a.tmp");
-  fs.writeFileSync(replacement, transcript(90));
-  fs.utimesSync(replacement, fixedTime, fixedTime);
-  fs.renameSync(replacement, filePath);
-  const after = fs.statSync(filePath);
-  assert.equal(after.size, before.size);
-  assert.equal(after.mtimeMs, before.mtimeMs);
-  assert.notEqual(after.ino, before.ino);
-  const replaced = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
-  assert.equal(replaced[0].title, null);
-  assert.equal(replaced[0].total_tokens, 92);
-
-  // A new mtime still means new content, even at the same size and inode.
+  // A new mtime still means new content, even at the same size.
   markCached();
   fs.utimesSync(filePath, fixedTime, new Date(fixedTime.getTime() + 5_000));
   const rescanned = await buildSessionAnalytics({ home, cacheTtlMs: 0 });

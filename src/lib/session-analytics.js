@@ -2487,9 +2487,7 @@ function sessionFileCacheKey(source, filePath) {
 function sessionFileStatKey(filePath) {
   try {
     const stat = fs.statSync(filePath);
-    // The inode lets cachedEntryReuse() tell a metadata-only touch (same file,
-    // new ctime) from a replacement that kept size and mtime (new file).
-    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
   } catch {
     return null;
   }
@@ -2595,52 +2593,67 @@ function analyticsEntryStatKey(source, filePath) {
 
 const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
 
-// A bare `size:mtimeMs:ctimeMs:ino` part, as written by sessionFileStatKey().
-// Keys stored before the inode was added have no `:ino`.
-const FILE_STAT_PART = /^(\d+):([\d.]+):([\d.]+)(?::(\d+))?$/;
+// A bare `size:mtimeMs:ctimeMs` part, as written by sessionFileStatKey().
+const FILE_STAT_PART = /^(\d+):([\d.]+):[\d.]+$/;
 
-function sameFileStatParts(previous, current) {
-  const a = previous.split("|");
-  const b = current.split("|");
-  if (a.length !== b.length) return false;
-  return a.every((part, index) => {
-    if (part === b[index]) return true;
-    const left = FILE_STAT_PART.exec(part);
-    const right = FILE_STAT_PART.exec(b[index]);
-    if (!left || !right || left[1] !== right[1] || left[2] !== right[2]) return false;
-    // Same file (inode), size and mtime: ignore ctime. Mirrors (rsync
-    // --inplace -t), backup tools and xattr writers bump ctime on transcripts
-    // whose bytes never changed; with ctime in the comparison, one such pass
-    // over a mirrored directory re-parsed hundreds of MB from byte 0 on the
-    // next build. A restore or atomic replace that keeps size and mtime
-    // creates a new inode and is still rescanned.
-    if (left[4] !== undefined && right[4] !== undefined) return left[4] === right[4];
-    // A key without an inode (written by an older version) only matches exactly.
-    return left[3] === right[3];
-  });
-}
-
-// Decide whether a cached sidecar entry can be reused for the current stat key:
-// "same" reuses the row as is, "codex-title" reuses it with the thread title
-// re-read from session_index.jsonl, null rescans the session.
-function cachedEntryReuse(source, previous, current) {
+// Decide whether a cached sidecar entry can be reused for the current stat key.
+// The first `primaryCount` parts of a key are the session's own transcript
+// files. Returns null to rescan, or { title, verify }:
+// - title: only the Codex title index changed; re-read the thread title.
+// - verify: a transcript kept its size and mtime but its ctime moved. Mirrors
+//   (rsync --inplace -t), backup tools and xattr writers do that to files whose
+//   bytes never changed, and one such pass used to re-parse hundreds of MB from
+//   byte 0. A restore can also rewrite a file and put its mtime back, so reuse
+//   the row only if the transcript content digest still matches.
+function cachedEntryReuse(source, previous, current, primaryCount) {
   if (typeof previous !== "string" || typeof current !== "string") return null;
-  if (previous === current) return "same";
+  if (previous === current) return { title: false, verify: false };
   // Batch sources (a database or a whole inventory per entry) keep the exact
   // key: their identity also covers WAL and metadata files.
   if (BATCH_SESSION_SOURCES.has(source)) return null;
-  if (sameFileStatParts(previous, current)) return "same";
-  if (source !== "codex") return null;
-  // A Codex key is `<rollout stats>|title-index:<index stats>`. The index is
-  // shared by every rollout, so naming one thread changed the key of all of
-  // them. Only the title depends on it; the usage in the rollout does not.
-  const split = (key) => {
-    const at = key.indexOf("|title-index:");
-    return at === -1 ? null : key.slice(0, at);
-  };
-  const before = split(previous);
-  const after = split(current);
-  return before !== null && after !== null && sameFileStatParts(before, after) ? "codex-title" : null;
+  const before = previous.split("|");
+  const after = current.split("|");
+  if (before.length !== after.length || primaryCount < 1 || primaryCount > after.length) return null;
+  let verify = false;
+  for (let index = 0; index < primaryCount; index += 1) {
+    if (before[index] === after[index]) continue;
+    const left = FILE_STAT_PART.exec(before[index]);
+    const right = FILE_STAT_PART.exec(after[index]);
+    if (!left || !right || left[1] !== right[1] || left[2] !== right[2]) return null;
+    verify = true;
+  }
+  const rest = (parts) => parts.slice(primaryCount).join("|");
+  if (rest(before) === rest(after)) return { title: false, verify };
+  // A Codex key ends in `title-index:<index stats>`. The index is shared by
+  // every rollout, so naming one thread changed the key of all of them. Only
+  // the title depends on it; the usage in the rollout does not.
+  if (source === "codex" && rest(before).startsWith("title-index:") && rest(after).startsWith("title-index:")) {
+    return { title: true, verify };
+  }
+  return null;
+}
+
+// Content identity of a session's transcript files, for cachedEntryReuse().
+// Hashing is far cheaper than parsing; it only runs for scanned entries and
+// for entries whose ctime alone changed.
+function transcriptDigest(filePath) {
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1 << 20);
+  for (const file of [filePath].flat().filter(Boolean)) {
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      let read;
+      while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, read));
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null;
+      hash.update("missing");
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+    hash.update("\0");
+  }
+  return hash.digest("hex");
 }
 
 function codexTitleFor(filePath, sessionId) {
@@ -2997,8 +3010,10 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     }
     let rows = null;
     let reuse = null;
+    let contentDigest = null;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey))) {
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+      (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
@@ -3006,8 +3021,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         rows = cached.length ? cached : null;
       } else {
         const row = previousRowsByFile.get(cacheKey) || null;
-        rows = row ? [reuse === "codex-title" ? { ...row, title: codexTitleFor(entry.filePath, row.session_id) } : row] : null;
+        rows = row ? [reuse.title ? { ...row, title: codexTitleFor(entry.filePath, row.session_id) } : row] : null;
       }
+      if (rows) contentDigest = previousFiles[cacheKey]?.content_digest || null;
     }
     if (!rows) {
       if (scannedEntriesSinceYield > 0 && scannedEntriesSinceYield % 64 === 0) {
@@ -3021,6 +3037,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
         }
         const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
+        if (!BATCH_SESSION_SOURCES.has(entry.source)) {
+          // Record the digest only if the files did not change during the scan,
+          // so it describes the bytes the rows were parsed from.
+          const digest = transcriptDigest(entry.filePath);
+          if (digest && analyticsEntryStatKey(entry.source, entry.filePath) === statKey) contentDigest = digest;
+        }
         rows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
         // Batch sources count the files they had to give up on themselves.
         // A dsh batch is one deduplicated inventory, so a single unreadable log
@@ -3064,7 +3086,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         : cacheKey;
       sessions.push(row);
     }
-    if (rows.length > 0) nextFiles[cacheKey] = { stat_key: statKey };
+    if (rows.length > 0) {
+      nextFiles[cacheKey] = contentDigest ? { stat_key: statKey, content_digest: contentDigest } : { stat_key: statKey };
+    }
   }
   if (incompleteZcodeScan) {
     await writeAtomic(incompleteZcodePath, "1\n");
