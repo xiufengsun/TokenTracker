@@ -23,6 +23,14 @@ updates:
       # self-host fixture suite. Upgrade manually, with re-acceptance —
       # never in a routine dependency sweep.
       - dependency-name: "@waffo/pancake-ts"
+      # Exact-pinned at 4.9.1 for the payment runtime (declared, lockfile and
+      # installed versions must all be 4.9.1). Upgrade manually, together with
+      # the payment dependency acceptance — never in a routine sweep.
+      - dependency-name: urllib
+      # Exact-pinned at 0.6.1; 0.6.2 switches to @scip-code/scip and breaks the
+      # internal path references used by `npm run graph:scip`. Upgrade manually
+      # after adapting the SCIP generation script.
+      - dependency-name: "@sourcegraph/scip-typescript"
     commit-message:
       prefix: chore
 
