@@ -142,6 +142,37 @@ it("allows explicitly scoped free usage, preserving the unscoped Cloud gate", as
   expect(await response.json()).toMatchObject({ totals: { total_tokens: 17 } });
 });
 
+it("restricts every part of the annual report to the member's authorized machines", async () => {
+  const { id, jwt, first, second } = await twoMachines();
+  const year = day.slice(0, 4);
+  const query = "&year=" + year;
+  const extra = (shiftDay(day, -1).startsWith(year) ? 5 : 0) +
+    (shiftDay(day, -10).startsWith(year) ? 4 : 0);
+  const all = await body(jwt, "wrapped", query) as any;
+  expect(all.hourly).toEqual([17 + 113 + 97 + 200 + 2 * extra, ...Array(23).fill(0)]);
+  expect(all.devices).toHaveLength(2);
+  expect(all.account_sources).toEqual([
+    { source: "trae-cn", total_tokens: 200 }, { source: "cursor", total_tokens: 97 },
+  ]);
+  await trial(id, -31);
+  expect((await read(jwt, "wrapped", query)).status).toBe(402);
+  expect(await body(jwt, "wrapped", query)).toMatchObject({
+    daily: [], sources: [], hourly: Array(24).fill(0), devices: [], account_sources: [],
+  });
+  await dispatchBillingDevices(db, id, "sandbox", "remove-device", { machine_id: second.machine_id });
+  const single = await body(jwt, "wrapped", query) as any;
+  expect(single).toMatchObject({
+    devices: [{ id: first.device_id, total_tokens: 17 + extra }],
+    hourly: [20 + extra, ...Array(23).fill(0)],
+    account_sources: [{ source: "cursor", total_tokens: 3 }],
+    sources: [
+      { source: "codex", totals: { total_tokens: 17 + extra } },
+      { source: "cursor", totals: { total_tokens: 3 } },
+    ],
+  });
+  expect(single.daily.at(-1)).toMatchObject({ day, total_tokens: 20 });
+});
+
 it("accepts only authorized single-machine snapshots on the daily schedule", async () => {
   const { id, jwt } = await owner();
   const { token, device_id } = await machine(jwt);

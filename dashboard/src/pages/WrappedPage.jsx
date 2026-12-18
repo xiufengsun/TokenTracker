@@ -1,254 +1,155 @@
-import React, { useEffect, useState } from "react";
-import { copy, getCopyLocale } from "../lib/copy";
-import { formatCompactNumber } from "../lib/format";
-
-/**
- * /wrapped — year-end summary page.
- *
- * Fetches /functions/tokentracker-wrapped and renders the aggregator's
- * output as a card stack. No animation library (the visual lift comes
- * from the gradient + typography); this keeps the page work
- * predictably across SSR-less environments and reduced-motion users.
- */
-
-// Wrap formatCompactNumber to add a T (trillion) suffix — the project-wide
-// helper only ships K/M/B because no other dashboard surface ever needed T,
-// but wrapped totals can plausibly cross 10^12 for power users.
-function compactNumber(n) {
-  if (!Number.isFinite(n)) return "0";
-  const abs = Math.abs(n);
-  if (abs >= 1e12) return (n / 1e12).toFixed(2).replace(/\.?0+$/, "") + "T";
-  return formatCompactNumber(n, { decimals: 2 });
-}
-
-function Card({ children, accent = false, className = "" }) {
-  const base =
-    "rounded-2xl border border-oai-gray-200 dark:border-oai-gray-800 p-6 bg-white dark:bg-oai-gray-900";
-  const accentStyle = accent
-    ? "bg-gradient-to-br from-emerald-50 to-cyan-50 dark:from-emerald-900/30 dark:to-cyan-900/30 border-transparent"
-    : "";
-  return <div className={`${base} ${accentStyle} ${className}`}>{children}</div>;
-}
+import React, { useMemo, useState } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { normalizeResolvedLocale } from "../lib/locale";
+import { createWrappedLinks, supportsWrappedLinks } from "../lib/wrapped-links";
+import { useLocale } from "../hooks/useLocale.js";
+import { useWrappedReport, useWrappedSource } from "../hooks/use-wrapped-report";
+import { copy } from "../lib/copy";
 
 export default function WrappedPage() {
-  const [data, setData] = useState(null);
-  const [status, setStatus] = useState("loading");
-  const [error, setError] = useState("");
+  const source = useWrappedSource();
+  const { search } = useLocation();
+  // A new browser may have no WebView cookies. Do not substitute this
+  // computer's local queue for the synced account the user requested.
+  if (source.scope === "local" && new URLSearchParams(search).get("scope") === "account") {
+    return <Navigate to={`/login?next=${encodeURIComponent("/wrapped" + search)}`} replace />;
+  }
+  return <WrappedViewer key={source.owner + search} source={source} search={search} />;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    const params = new URLSearchParams(window.location.search);
-    const year = params.get("year");
-    const url = year
-      ? `/functions/tokentracker-wrapped?year=${encodeURIComponent(year)}`
-      : "/functions/tokentracker-wrapped";
-    fetch(url)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((j) => {
-        if (cancelled) return;
-        setData(j);
-        setStatus(j.totals && j.totals.tokens > 0 ? "ready" : "empty");
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setError(String(e?.message || e));
-        setStatus("error");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+function WrappedViewer({ source, search }) {
+  const navigate = useNavigate();
+  const query = useMemo(() => new URLSearchParams(search), [search]);
+  const back = () => navigate(query.get("from") === "achievements" ? "/achievements" : "/dashboard");
+  const initialYear = useMemo(() => {
+    const raw = query.get("year");
+    const parsed = raw ? Number(raw) : null;
+    const inRange = Number.isInteger(parsed) && !(parsed < 2000) && !(2100 < parsed);
+    return inRange ? parsed : null;
+  }, [query]);
+
+  const [selectedYear, setSelectedYear] = useState(initialYear);
+  const [localOnly, setLocalOnly] = useState(source.localHost && query.get("scope") === "local");
+  const { resolvedLocale } = useLocale();
+  const lang = query.get("lang") ? normalizeResolvedLocale(query.get("lang")) : resolvedLocale;
+  const handle = query.get("handle") || "";
+  const startAtAward = query.get("scene") === "6";
+  const { summary: data, html, status, scope, retry, error } = useWrappedReport(source, {
+    year: selectedYear, localOnly, lang, handle, startAtAward,
+  });
 
   if (status === "loading") {
     return (
-      <div className="min-h-screen bg-white dark:bg-oai-gray-950 flex items-center justify-center">
-        <p className="text-oai-gray-500">{copy("wrapped.loading")}</p>
+      <div className="min-h-screen bg-oai-gray-950 flex flex-col items-center justify-center gap-5 text-sm">
+        <p className="text-oai-gray-400 font-mono">{copy("wrapped.loading")}</p>
+        <button type="button" onClick={back} className="cursor-pointer text-oai-gray-200 underline">
+          {copy("wrapped.back")}
+        </button>
       </div>
     );
   }
-  if (status === "error") {
+  if (status === "error" || !data?.totals?.tokens) {
+    const cloud = scope === "account";
+    const currentYear = new Date().getFullYear();
+    const otherYear = cloud
+      ? selectedYear && (selectedYear === currentYear ? currentYear - 1 : currentYear)
+      : data?.available_years?.find((year) => year !== data.year);
+    const message = cloud
+      ? status === "error" ? copy("wrapped.account_error") : copy("wrapped.account_empty")
+      : status === "error" ? copy("wrapped.error", { error: error?.message })
+        : copy("wrapped.empty", { command: "tracker sync" });
     return (
-      <div className="min-h-screen bg-white dark:bg-oai-gray-950 flex items-center justify-center px-6">
-        <Card>
-          <p className="text-red-600 dark:text-red-300">
-            {copy("wrapped.error", { error })}
-          </p>
-        </Card>
-      </div>
-    );
-  }
-  if (status === "empty" || !data) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-oai-gray-950 flex items-center justify-center px-6">
-        <Card>
-          <p className="text-oai-gray-500">
-            {copy("wrapped.empty", { command: "tracker sync" })}
-          </p>
-        </Card>
+      <div className="flex min-h-screen items-center justify-center bg-oai-gray-950 px-6">
+        <div className="max-w-md text-sm text-oai-gray-200">
+          <p role="status">{message}</p>
+          <div className="mt-5 flex flex-wrap gap-5">
+            {status === "error" && (
+              <button type="button" onClick={retry} className="cursor-pointer underline">
+                {copy("cloud.action.retry")}
+              </button>
+            )}
+            {otherYear && (
+              <button type="button" onClick={() => setSelectedYear(otherYear)} className="cursor-pointer underline">
+                {otherYear}
+              </button>
+            )}
+            {cloud && source.localHost && (
+              <button type="button" onClick={() => setLocalOnly(true)} className="cursor-pointer underline">
+                {copy("wrapped.local_action")}
+              </button>
+            )}
+            <button type="button" onClick={back} className="cursor-pointer underline">
+              {copy("wrapped.back")}
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
-  const fmtShare = (s) => `${(s * 100).toFixed(0)}%`;
-  const locale = getCopyLocale();
-  const highlights = [];
-  if (data.top.models.length > 0) {
-    const model = data.top.models[0];
-    highlights.push(copy("wrapped.highlight.model", {
-      model: model.model,
-      percent: (model.share * 100).toFixed(0),
-    }));
-  }
-  if (data.top.days.length > 0) {
-    const day = data.top.days[0];
-    highlights.push(copy("wrapped.highlight.day", {
-      day: day.day,
-      tokens: compactNumber(day.tokens),
-    }));
-  }
-  if (data.peak_hour) {
-    highlights.push(copy("wrapped.highlight.hour", {
-      hour: String(data.peak_hour.hour).padStart(2, "0"),
-    }));
-  }
-  if (data.longest_streak?.days >= 2) {
-    highlights.push(copy("wrapped.highlight.streak", { days: data.longest_streak.days }));
-  }
-  if (data.totals.sources >= 4) {
-    highlights.push(copy("wrapped.highlight.tools", { count: data.totals.sources }));
+  const activeYear = data.year;
+  const years = Array.isArray(data.available_years) && data.available_years.length !== 0
+    ? data.available_years
+    : [activeYear];
+  const hasMultipleYears = years.length !== 1;
+
+  const iframeQs = new URLSearchParams({
+    year: String(activeYear),
+    tz: String(data.tz_offset_minutes ?? -new Date().getTimezoneOffset()),
+    lang,
+  });
+  if (handle) iframeQs.set("handle", handle);
+  const scene = startAtAward ? "#scene=6" : "";
+  const iframeSrc = scope === "local"
+    ? `/functions/tokentracker-wrapped-html?${iframeQs.toString()}${scene}`
+    : undefined;
+
+  // Populate the film's own header. Dashboard controls must not cover the
+  // timeline and the file saved by the viewer must work without the dashboard.
+  function installControls(event) {
+    const doc = event.currentTarget.contentDocument;
+    const linkButton = doc?.getElementById("btn-public-link");
+    const signIn = doc?.getElementById("btn-sign-in-to-share");
+    if (linkButton && supportsWrappedLinks()) {
+      if (source.auth) {
+        doc.defaultView.wrappedLinks = createWrappedLinks(source.auth, data, () => doc.documentElement.lang);
+        linkButton.hidden = false;
+      } else if (signIn && scope === "local") {
+        signIn.hidden = false;
+        signIn.onclick = () => {
+          const next = new URLSearchParams({ year: String(activeYear), scope: "local", lang: doc.documentElement.lang });
+          navigate("/login?next=" + encodeURIComponent("/wrapped?" + next));
+        };
+      }
+    }
+    const backButton = doc?.getElementById("app-back");
+    const collection = doc?.getElementById("app-awards");
+    if (backButton) {
+      backButton.hidden = false;
+      backButton.onclick = back;
+    }
+    if (collection) {
+      collection.hidden = false;
+      collection.onclick = () => navigate("/achievements");
+    }
+    if (!hasMultipleYears) return;
+    const select = doc?.getElementById("years");
+    if (!select) return;
+    select.replaceChildren(...years.map((year) => new Option(String(year), String(year))));
+    select.value = String(activeYear);
+    select.hidden = false;
+    select.onchange = () => setSelectedYear(Number(select.value));
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-white to-oai-gray-50 dark:from-oai-gray-950 dark:to-oai-gray-900 px-6 py-12">
-      <div className="max-w-3xl mx-auto space-y-6">
-        <header className="text-center pb-6">
-          <p className="text-sm uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400">
-            {copy("wrapped.kicker")}
-          </p>
-          <h1 className="text-6xl font-bold text-oai-gray-900 dark:text-white mt-2">
-            {data.year}
-          </h1>
-        </header>
-
-        <Card accent className="text-center">
-          <p className="text-xs uppercase tracking-widest text-oai-gray-600 dark:text-oai-gray-300">
-            {copy("wrapped.total_tokens")}
-          </p>
-          <p className="text-7xl font-bold text-emerald-700 dark:text-emerald-300 mt-2">
-            {compactNumber(data.totals.tokens)}
-          </p>
-          <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400 mt-4">
-            {copy("wrapped.summary", {
-              conversations: data.totals.conversations.toLocaleString(locale),
-              days: data.totals.active_days,
-              tools: data.totals.sources,
-            })}
-          </p>
-        </Card>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card>
-            <h3 className="text-xs uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400 mb-4">
-              {copy("wrapped.top_tools")}
-            </h3>
-            <ul className="space-y-3">
-              {data.top.sources.slice(0, 5).map((s) => (
-                <li key={s.source} className="flex items-baseline justify-between">
-                  <span className="text-oai-gray-900 dark:text-white">{s.source}</span>
-                  <span className="text-oai-gray-500 dark:text-oai-gray-400 font-mono text-sm">
-                    {compactNumber(s.tokens)} · {fmtShare(s.share)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-
-          <Card>
-            <h3 className="text-xs uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400 mb-4">
-              {copy("wrapped.top_models")}
-            </h3>
-            <ul className="space-y-3">
-              {data.top.models.slice(0, 5).map((m) => (
-                <li key={m.model} className="flex items-baseline justify-between">
-                  <span className="text-oai-gray-900 dark:text-white truncate pr-3">{m.model}</span>
-                  <span className="text-oai-gray-500 dark:text-oai-gray-400 font-mono text-sm whitespace-nowrap">
-                    {compactNumber(m.tokens)} · {fmtShare(m.share)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {data.peak_hour && (
-            <Card>
-              <p className="text-xs uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400">
-                {copy("wrapped.peak_hour")}
-              </p>
-              <p className="text-4xl font-semibold text-oai-gray-900 dark:text-white mt-2">
-                {String(data.peak_hour.hour).padStart(2, "0")}:00 UTC
-              </p>
-              <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400 mt-1">
-                {copy("wrapped.tokens", { count: compactNumber(data.peak_hour.tokens) })}
-              </p>
-            </Card>
-          )}
-          {data.longest_streak && data.longest_streak.days > 0 && (
-            <Card>
-              <p className="text-xs uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400">
-                {copy("wrapped.longest_streak")}
-              </p>
-              <p className="text-4xl font-semibold text-oai-gray-900 dark:text-white mt-2">
-                {copy("wrapped.days", { count: data.longest_streak.days })}
-              </p>
-              <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400 mt-1">
-                {data.longest_streak.from} → {data.longest_streak.to}
-              </p>
-            </Card>
-          )}
-        </div>
-
-        {data.top.days.length > 0 && (
-          <Card>
-            <h3 className="text-xs uppercase tracking-widest text-oai-gray-500 dark:text-oai-gray-400 mb-4">
-              {copy("wrapped.top_days")}
-            </h3>
-            <ul className="space-y-2">
-              {data.top.days.slice(0, 5).map((d) => (
-                <li key={d.day} className="flex items-baseline justify-between">
-                  <span className="text-oai-gray-900 dark:text-white font-mono text-sm">{d.day}</span>
-                  <span className="text-oai-gray-500 dark:text-oai-gray-400 font-mono text-sm">
-                    {compactNumber(d.tokens)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
-
-        {highlights.length > 0 && (
-          <Card accent>
-            <h3 className="text-xs uppercase tracking-widest text-oai-gray-600 dark:text-oai-gray-300 mb-3">
-              {copy("wrapped.highlights")}
-            </h3>
-            <ul className="space-y-2 text-oai-gray-800 dark:text-oai-gray-200">
-              {highlights.map((h, i) => (
-                <li key={i} className="text-base">
-                  · {h}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
-
-        <footer className="text-center text-xs text-oai-gray-400 dark:text-oai-gray-500 pt-6">
-          {copy("wrapped.footer", { command: "tracker wrapped --json" })}
-        </footer>
-      </div>
-    </div>
+    <iframe
+      key={activeYear}
+      src={iframeSrc}
+      srcDoc={html}
+      title={`${copy("wrapped.kicker")} ${activeYear}`}
+      className="w-full h-dvh border-0 block"
+      allow="autoplay; clipboard-write"
+      onLoad={installControls}
+    />
   );
 }

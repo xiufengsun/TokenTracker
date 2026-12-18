@@ -14,6 +14,7 @@ import {
   relocalizeWhatsNewEntries,
 } from "../lib/whats-new.js";
 import { WhatsNewModal } from "../ui/components/WhatsNewModal.jsx";
+import { WrappedAnnouncement } from "./WrappedAnnouncement.jsx";
 
 const NATIVE_SETTINGS_WAIT_MS = 1200;
 
@@ -27,13 +28,14 @@ const NATIVE_SETTINGS_WAIT_MS = 1200;
  *   version's notes since the last seen version.
  * - Closing the modal persists the seen watermark so the notice appears once per upgrade.
  */
-export function WhatsNewNotice({ publicMode = false } = {}) {
+export function WhatsNewNotice({ publicMode = false, announceWrapped = false } = {}) {
   const { resolvedLocale } = useLocale();
   const { available: nativeAvailable, settings: nativeSettings } = useNativeSettings();
   const [nativeSettled, setNativeSettled] = useState(!nativeAvailable);
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(null);
   const [retrying, setRetrying] = useState(false);
+  const [checked, setChecked] = useState(false);
   const checkedRef = useRef(false);
 
   useEffect(() => {
@@ -71,6 +73,7 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
       });
       if (cancelled) return;
       completed = true;
+      setChecked(true);
 
       const effectiveVersion = data.currentVersion || resolvedVersion;
       if (!effectiveVersion) return;
@@ -153,10 +156,17 @@ export function WhatsNewNotice({ publicMode = false } = {}) {
     return relocalizeWhatsNewEntries(shown?.entries || [], resolvedLocale);
   }, [shown?.entries, resolvedLocale]);
 
-  if (!shown) return null;
+  // A launch on an upgrade gets a single dialog, with Wrapped inside it.
+  const announcement = announceWrapped && (checked || !isLocalDashboardHost()) && !publicMode ? (
+    <WrappedAnnouncement inline={Boolean(shown)} onReview={shown ? handleClose : undefined} />
+  ) : null;
+  if (!shown) {
+    return announcement;
+  }
 
   return (
     <WhatsNewModal
+      feature={open ? announcement : null}
       open={open}
       onClose={handleClose}
       entries={localizedEntries}

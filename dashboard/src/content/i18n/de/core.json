@@ -214,6 +214,7 @@
   "settings.appearance.theme.label": "Design",
   "settings.appearance.glass.label": "Liquid Glass",
   "settings.appearance.glass.hint": "Zum klassischen Design wechseln und die GPU entlasten, indem du diese Option deaktivierst.",
+  "shared.dialog.close": "Dialog schließen",
   "shared.input.clear": "Eingabe löschen",
   "settings.appearance.theme.hint": "Wähle, wie das TokenTracker-Dashboard dargestellt werden soll.",
   "settings.appearance.theme.light": "Hell",

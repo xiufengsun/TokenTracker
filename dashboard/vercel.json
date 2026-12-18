@@ -21,6 +21,12 @@
     { "src": "^/ip-check/?$", "dest": "/ip-check.html", "caseSensitive": true },
     { "src": "^/leaderboard/?$", "dest": "/leaderboard.html", "caseSensitive": true },
     { "src": "^/u/[A-Za-z0-9_-]+/?$", "dest": "/profile.html", "caseSensitive": true },
+    {
+      "src": "^/wrapped/share/?$",
+      "dest": "/share.html",
+      "headers": { "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" },
+      "caseSensitive": true
+    },
     { "src": "^/share/(.*)$", "dest": "/share.html", "caseSensitive": true },
     {
       "src": "^/((?!assets/|brand-logos/|clawd/|pets/|achievements/.|api/|functions/|.*\\.).*)$",

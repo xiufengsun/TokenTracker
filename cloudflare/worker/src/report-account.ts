@@ -401,6 +401,11 @@ export async function accountReport(
     scoped = await singleMachineDevices(db, user, membership.environment, filter);
   }
   const allowed = scoped?.map((device) => device.id);
+  if (kind === "wrapped") {
+    const offset = Number(p.get("tz_offset_minutes"));
+    if (!Number.isInteger(offset) || offset < -720 || offset > 840)
+      return reportJson({ error: "Invalid timezone offset" }, 400);
+  }
   const clock =
     kind === "monthly"
       ? reportClock(null, null)
@@ -408,7 +413,15 @@ export async function accountReport(
   const today = clock.day(new Date());
   let from = p.get("from") || "",
     to = p.get("to") || "";
-  if (kind === "hourly") {
+  if (kind === "wrapped") {
+    // A whole calendar year is the only selectable interval. In particular,
+    // never let from/to/day narrow the hour-of-day distribution to a day.
+    const [year, extra] = p.getAll("year");
+    if (extra !== undefined || !/^(20\d\d|2100)$/.test(year))
+      return reportJson({ error: "Invalid year" }, 400);
+    from = year + "-01-01";
+    to = year + "-12-31";
+  } else if (kind === "hourly") {
     from = to = p.get("day") || isoDay(new Date());
   } else if (kind === "heatmap") {
     to = to || today;
@@ -457,6 +470,19 @@ export async function accountReport(
   const id = rawId && deviceIdPattern.test(rawId) ? rawId : null;
   if (kind === "devices")
     return reportJson(await deviceReport(db, user, from, to, clock, scoped));
+  if (kind === "wrapped") {
+    const rows = await accountUsage(db, user, null, from, to, "day", clock, false, true, allowed);
+    const hours = await accountUsage(db, user, null, from, to, "hour-of-day", clock, false, false, allowed);
+    const hourly = Array<number>(24).fill(0);
+    for (const row of hours) hourly[Number(row.bucket)] += row.total_tokens;
+    return reportJson({
+      ...await deviceReport(db, user, from, to, clock, scoped),
+      year: Number(to.slice(0, 4)),
+      daily: [...bucketData(rows, true)].map(([day, totals]) => ({ day, ...totals })),
+      sources: breakdown(rows, from, to).sources,
+      hourly,
+    });
+  }
   const grain =
     kind === "model-breakdown"
       ? "all"

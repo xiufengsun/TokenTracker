@@ -1,0 +1,79 @@
+.tt-wrapped-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  container-type: inline-size;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 108px;
+  border-radius: .75rem;
+  cursor: pointer;
+  text-decoration: none;
+  color: #f7f3ea;
+  background:
+    radial-gradient(ellipse 48% 140% at 80% 75%, #8d623951, transparent 80%),
+    radial-gradient(ellipse 65% 170% at 62% 120%, #21364e, transparent 70%),
+    #0b0e14;
+  box-shadow: inset 0 0 0 1px #e9d4ae26;
+}
+.tt-wrapped-banner:focus-visible { outline: 2px solid #d1a66e; outline-offset: 3px; }
+.tt-wrapped-heading {
+  margin: 12px 0 22px 7%;
+  max-width: 56%;
+  font: 400 clamp(19px, 7cqw, 27px)/1.25 Baskerville, "Times New Roman", "Songti SC", "Songti TC", "Yu Mincho", Batang, serif;
+}
+.tt-wrapped-heading:is(:lang(de), :lang(fr), :lang(en)) { font-size: clamp(15px, 6.15cqw, 26px); }
+.tt-wrapped-heading:lang(ja) { font-size: clamp(16px, 6.5cqw, 25px); }
+.tt-wrapped-heading time {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 500 clamp(13px, 4.2cqw, 16px)/1.2 "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #e4c394;
+  letter-spacing: .12em;
+  margin-bottom: 5px;
+}
+.tt-wrapped-heading time::after {
+  content: "";
+  width: 36px;
+  height: 1px;
+  background: currentColor;
+  opacity: .45;
+}
+.tt-wrapped-heading span { display: flex; gap: .4em; align-items: center; white-space: nowrap; }
+.tt-wrapped-heading span svg { flex: none; width: .8em; height: .8em; color: #e4c394; }
+.tt-wrapped-orbit {
+  position: absolute;
+  z-index: -1;
+  right: 6%;
+  top: 50%;
+  width: clamp(70px, 30cqw, 88px);
+  aspect-ratio: 1;
+  transform: translateY(-50%) rotate(-12deg);
+  filter: drop-shadow(0 5px 9px #02050bc4);
+}
+.tt-wrapped-orbit::before, .tt-wrapped-orbit::after {
+  content: "";
+  position: absolute;
+  inset: -13%;
+  border: 1px solid #e4c39455;
+  border-radius: 50%;
+}
+.tt-wrapped-orbit::before {
+  inset: -33%;
+  border-color: #b6d9fd30;
+  background: radial-gradient(circle at 8% 23%, #ffdea0 1px, transparent 2.5px);
+  outline: 1px dashed #cde4ff27;
+  outline-offset: 9px;
+}
+.tt-wrapped-orbit::after {
+  background: radial-gradient(circle at 13% 16.5%, #fff 1px, #ffd999 2px, #eda95740 4px, transparent 10px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tt-wrapped-orbit::after { animation: tt-wrapped-orbit 24s linear infinite; }
+  .tt-wrapped-orbit, .tt-wrapped-heading span svg { transition: transform .55s cubic-bezier(.19,.8,.22,1); }
+  .tt-wrapped-banner:is(:hover,:focus-visible) .tt-wrapped-orbit { transform: translateY(-50%) rotate(-3deg) scale(1.06); }
+  .tt-wrapped-banner:is(:hover,:focus-visible) .tt-wrapped-heading span svg { transform: translate(2px,-2px); }
+}
+@keyframes tt-wrapped-orbit { to { transform: rotate(1turn); } }

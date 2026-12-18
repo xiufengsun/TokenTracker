@@ -7,11 +7,12 @@ function read(rel) {
   return fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 }
 
-test("wrapped entry is removed from dashboard header", () => {
+test("the dashboard links to the current annual review without a hardcoded year in the header", () => {
   const src = read("dashboard/src/pages/DashboardPage.jsx");
   assert.doesNotMatch(src, /wrappedEntryLabel/);
   assert.doesNotMatch(src, /showWrappedEntry/);
   assert.doesNotMatch(src, /Wrapped 2025/i);
+  assert.match(read("dashboard/src/ui/dashboard/views/DashboardView.jsx"), /\/wrapped\?from=dashboard/);
 });
 
 test("annual poster module is removed", () => {
@@ -22,7 +23,9 @@ test("annual poster module is removed", () => {
   assert.equal(fs.existsSync(posterPath), false);
 });
 
-test("copy registry does not include wrapped entry", () => {
+test("the year-independent review and announcement are localized in the shared registry", () => {
   const src = read("dashboard/src/content/copy.csv");
   assert.doesNotMatch(src, /dashboard\.wrapped\.entry/);
+  assert.match(src, /^wrapped\.open,/m);
+  assert.match(src, /^wrapped\.account_announcement,.*\{\{year\}\}/m);
 });

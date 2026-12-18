@@ -1,5 +1,11 @@
 "use strict";
 
+const {
+  annualThresholds, nightStart, nightEnd, formatCompact, safeInt, summarizeWrappedYear,
+} = require("./wrapped-core");
+
+const isFiniteNumber = Number.isFinite;
+
 /**
  * Wrapped aggregator — turns a list of queue.jsonl rows into a year-end
  * summary suitable for the `tracker wrapped` CLI command and the
@@ -22,40 +28,79 @@ function normalizeQueueRow(row) {
   return require("./local-api").normalizeQueueRow(row);
 }
 
-function isFiniteNumber(n) {
-  return typeof n === "number" && Number.isFinite(n);
+function getPricingModule() {
+  return require("./pricing");
 }
 
-function rowTokens(row) {
-  return isFiniteNumber(row.billable_total_tokens)
-    ? row.billable_total_tokens
-    : isFiniteNumber(row.total_tokens)
-    ? row.total_tokens
+function shiftedDateParts(hourStart, tzOffsetMinutes) {
+  if (typeof hourStart !== "string" || hourStart.length < 13) return null;
+  if (!tzOffsetMinutes) {
+    const day = hourStart.slice(0, 10);
+    const year = Number(day.slice(0, 4));
+    const month = Number(day.slice(5, 7));
+    const m = /T(\d{2}):/.exec(hourStart);
+    const hour = m ? Number(m[1]) : null;
+    if (!Number.isInteger(year) || !Number.isInteger(month) || hour == null) return null;
+    const dt = new Date(day + "T00:00:00Z");
+    const weekday = Number.isNaN(dt.getTime()) ? null : dt.getUTCDay();
+    return { year, month, day, hour, weekday };
+  }
+  const ms = Date.parse(hourStart);
+  if (!Number.isFinite(ms)) return null;
+  const shifted = new Date(ms + tzOffsetMinutes * 60_000);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  const mo = String(month).padStart(2, "0");
+  return {
+    year,
+    month,
+    day: `${year}-${mo}-${d}`,
+    hour: shifted.getUTCHours(),
+    weekday: shifted.getUTCDay(),
+  };
+}
+
+function estimateCacheSavedUsd(row, pricingMod) {
+  const cached = safeInt(row.cached_input_tokens);
+  if (cached <= 0) return 0;
+  try {
+    const p = pricingMod.getRowPricing(row);
+    if (!p) return 0;
+    const inputRate = isFiniteNumber(p.input) ? p.input : 0;
+    const cacheReadRate = isFiniteNumber(p.cache_read) ? p.cache_read : 0;
+    const diff = inputRate - cacheReadRate;
+    if (diff <= 0) return 0;
+    return (cached * diff) / 1_000_000;
+  } catch {
+    return 0;
+  }
+}
+
+function groupWrappedYears(rows, opts) {
+  const tzOffsetMinutes = isFiniteNumber(opts.tzOffsetMinutes)
+    ? Math.max(-720, Math.min(840, Math.trunc(opts.tzOffsetMinutes)))
     : 0;
-}
 
-function rowDay(row) {
-  // hour_start is ISO 8601 UTC. Slice to YYYY-MM-DD.
-  return typeof row.hour_start === "string" ? row.hour_start.slice(0, 10) : null;
-}
-
-function rowYear(row) {
-  const d = rowDay(row);
-  if (!d) return null;
-  return Number(d.slice(0, 4));
-}
-
-function isoHour(row) {
-  // "2026-04-05T14:30:00.000Z" → 14
-  if (typeof row.hour_start !== "string") return null;
-  const m = /T(\d{2}):/.exec(row.hour_start);
-  return m ? Number(m[1]) : null;
-}
-
-function topByValue(map, n) {
-  return Array.from(map.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, n);
+  // queue.jsonl is append-only: each sync re-emits the cumulative totals for
+  // every touched (source, model, hour_start). Keep only the latest entry
+  // per tuple — same dedup rule that local-api.js readQueueData enforces for
+  // the dashboard.
+  const dedup = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== "object") continue;
+    const key = `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`;
+    dedup.set(key, normalizeQueueRow(row));
+  }
+  const byYear = new Map();
+  for (const row of dedup.values()) {
+    const parts = shiftedDateParts(row.hour_start, tzOffsetMinutes);
+    if (!parts) continue;
+    if (!byYear.has(parts.year)) byYear.set(parts.year, []);
+    byYear.get(parts.year).push({ row, parts });
+  }
+  const availableYears = Array.from(byYear.keys()).sort((a, b) => b - a);
+  return { byYear, availableYears, tzOffsetMinutes };
 }
 
 /**
@@ -63,174 +108,41 @@ function topByValue(map, n) {
  *
  * @param {Array} rows — Array of queue.jsonl objects.
  * @param {Object} [opts]
- * @param {number} [opts.year] — Restrict to a single calendar year (UTC).
- *                                Defaults to the most-recent year present.
+ * @param {number} [opts.year] — Restrict to a single calendar year.
+ *                               Defaults to the most-recent year present.
+ * @param {number} [opts.tzOffsetMinutes] — Minutes east of UTC (e.g. 480 for UTC+8).
+ *                                          Defaults to 0 (UTC) for deterministic CLI/API output.
  * @returns {Object} Wrapped summary.
  */
 function aggregateWrapped(rows, opts = {}) {
-  // queue.jsonl is append-only: each sync re-emits the cumulative totals for
-  // every touched (source, model, hour_start). Naively summing every row
-  // double-counts every previously synced bucket. Keep only the latest entry
-  // per tuple — same dedup rule that local-api.js readQueueData enforces for
-  // the dashboard. This makes `tracker wrapped` totals match what the
-  // /wrapped dashboard page shows.
-  const dedup = new Map();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (!row || typeof row !== "object") continue;
-    const key = `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`;
-    // Apply the same legacy-row corrections (codex inclusive-input, cursor
-    // billable=0) as local-api.js readQueueData so `tracker wrapped` matches
-    // the dashboard for identical data.
-    dedup.set(key, normalizeQueueRow(row));
-  }
-  const all = Array.from(dedup.values());
+  const grouped = groupWrappedYears(rows, opts);
+  const year = isFiniteNumber(opts.year)
+    ? Math.floor(opts.year)
+    : grouped.availableYears[0] ?? new Date().getUTCFullYear();
+  return aggregateWrappedYear(grouped, year);
+}
 
-  // Decide year to summarize. Prefer caller's year; otherwise the most
-  // recent year that has data — which during a sync rollover may be the
-  // current year (even if it has only a week of data).
-  let year = isFiniteNumber(opts.year) ? Math.floor(opts.year) : null;
-  if (year == null) {
-    let latest = null;
-    for (const r of all) {
-      const y = rowYear(r);
-      if (y != null && (latest == null || y > latest)) latest = y;
-    }
-    year = latest ?? new Date().getUTCFullYear();
-  }
+// Process the queue once across years and reuse the film's exact classification.
+// Achievement listings need neither per-row prices nor chart/ranking payloads.
+function aggregateWrappedPersonas(rows, opts = {}) {
+  const grouped = groupWrappedYears(rows, opts);
+  return grouped.availableYears.map((year) => aggregateWrappedYear(grouped, year, { personaOnly: true }));
+}
 
-  const filtered = all.filter((r) => rowYear(r) === year);
-
-  if (filtered.length === 0) {
-    return {
-      year,
-      range: { from: null, to: null },
-      totals: { tokens: 0, conversations: 0, sources: 0, models: 0, active_days: 0 },
-      top: { sources: [], models: [], days: [] },
-      peak_hour: null,
-      longest_streak: { days: 0, from: null, to: null },
-      highlights: [],
-    };
-  }
-
-  // Group: source, model, day, hour-of-day
-  const tokensBySource = new Map();
-  const tokensByModel = new Map();
-  const tokensByDay = new Map();
-  const tokensByHourOfDay = new Map();
-  let totalTokens = 0;
-  let totalConvs = 0;
-  let earliest = null;
-  let latest = null;
-
-  for (const row of filtered) {
-    const t = rowTokens(row);
-    totalTokens += t;
-    if (isFiniteNumber(row.conversation_count)) totalConvs += row.conversation_count;
-    if (row.source) tokensBySource.set(row.source, (tokensBySource.get(row.source) || 0) + t);
-    if (row.model) tokensByModel.set(row.model, (tokensByModel.get(row.model) || 0) + t);
-    const day = rowDay(row);
-    if (day) tokensByDay.set(day, (tokensByDay.get(day) || 0) + t);
-    const h = isoHour(row);
-    if (h != null) tokensByHourOfDay.set(h, (tokensByHourOfDay.get(h) || 0) + t);
-    if (row.hour_start) {
-      if (!earliest || row.hour_start < earliest) earliest = row.hour_start;
-      if (!latest || row.hour_start > latest) latest = row.hour_start;
-    }
-  }
-
-  // Longest consecutive day streak among days with non-zero tokens.
-  const activeDays = Array.from(tokensByDay.keys()).sort();
-  let longestStreak = { days: 0, from: null, to: null };
-  if (activeDays.length > 0) {
-    let runStart = activeDays[0];
-    let runPrev = activeDays[0];
-    let runLen = 1;
-    const stepDay = (iso, delta) => {
-      const dt = new Date(iso + "T00:00:00Z");
-      dt.setUTCDate(dt.getUTCDate() + delta);
-      return dt.toISOString().slice(0, 10);
-    };
-    longestStreak = { days: 1, from: runStart, to: runStart };
-    for (let i = 1; i < activeDays.length; i++) {
-      const day = activeDays[i];
-      if (day === stepDay(runPrev, 1)) {
-        runLen++;
-        runPrev = day;
-      } else {
-        runStart = day;
-        runPrev = day;
-        runLen = 1;
+function aggregateWrappedYear({ byYear, availableYears, tzOffsetMinutes }, year, { personaOnly = false } = {}) {
+  const filtered = byYear.get(year) || [];
+  const pricingMod = personaOnly || !filtered.length ? null : getPricingModule();
+  return summarizeWrappedYear({
+    year, availableYears, tzOffsetMinutes, personaOnly, usageRows: filtered,
+    costOf(row) {
+      try {
+        return safeInt(pricingMod?.computeRowCost(row));
+      } catch {
+        return 0;
       }
-      if (runLen > longestStreak.days) {
-        longestStreak = { days: runLen, from: runStart, to: runPrev };
-      }
-    }
-  }
-
-  // Peak hour-of-day (UTC).
-  let peakHour = null;
-  if (tokensByHourOfDay.size > 0) {
-    const top = topByValue(tokensByHourOfDay, 1)[0];
-    peakHour = { hour: top[0], tokens: top[1] };
-  }
-
-  const topSources = topByValue(tokensBySource, 5).map(([source, tokens]) => ({
-    source,
-    tokens,
-    share: totalTokens > 0 ? tokens / totalTokens : 0,
-  }));
-  const topModels = topByValue(tokensByModel, 5).map(([model, tokens]) => ({
-    model,
-    tokens,
-    share: totalTokens > 0 ? tokens / totalTokens : 0,
-  }));
-  const topDays = topByValue(tokensByDay, 5).map(([day, tokens]) => ({ day, tokens }));
-
-  // Highlights — short, share-friendly one-liners derived from the numbers.
-  const highlights = [];
-  if (topModels.length > 0) {
-    const m = topModels[0];
-    highlights.push(`${m.model} powered ${(m.share * 100).toFixed(0)}% of your year.`);
-  }
-  if (topDays.length > 0) {
-    const d = topDays[0];
-    highlights.push(`Your busiest day was ${d.day} (${formatCompact(d.tokens)} tokens).`);
-  }
-  if (peakHour) {
-    highlights.push(`You hit peak flow around ${String(peakHour.hour).padStart(2, "0")}:00 UTC.`);
-  }
-  if (longestStreak.days >= 2) {
-    highlights.push(`Longest streak: ${longestStreak.days} consecutive days of coding with AI.`);
-  }
-  if (tokensBySource.size >= 4) {
-    highlights.push(`You touched ${tokensBySource.size} different AI tools — that's range.`);
-  }
-
-  return {
-    year,
-    range: { from: earliest, to: latest },
-    totals: {
-      tokens: totalTokens,
-      conversations: totalConvs,
-      sources: tokensBySource.size,
-      models: tokensByModel.size,
-      active_days: activeDays.length,
     },
-    top: { sources: topSources, models: topModels, days: topDays },
-    peak_hour: peakHour,
-    longest_streak: longestStreak,
-    highlights,
-  };
+    savingsOf: (row, cost) => cost > 0 ? estimateCacheSavedUsd(row, pricingMod) : 0,
+  });
 }
 
-function formatCompact(n) {
-  if (!Number.isFinite(n)) return "0";
-  const abs = Math.abs(n);
-  if (abs >= 1e12) return (n / 1e12).toFixed(2).replace(/\.?0+$/, "") + "T";
-  if (abs >= 1e9) return (n / 1e9).toFixed(2).replace(/\.?0+$/, "") + "B";
-  if (abs >= 1e6) return (n / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M";
-  if (abs >= 1e3) return (n / 1e3).toFixed(2).replace(/\.?0+$/, "") + "K";
-  return String(Math.round(n));
-}
-
-module.exports = { aggregateWrapped, formatCompact };
+module.exports = { aggregateWrapped, aggregateWrappedPersonas, annualThresholds, nightStart, nightEnd, formatCompact };

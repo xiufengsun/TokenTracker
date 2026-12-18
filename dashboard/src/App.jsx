@@ -250,7 +250,7 @@ export default function App() {
 
   let gate = isLocalMode || mockEnabled || screenshotMode ? "dashboard" : "landing";
   if (normalizedPath === "/landing") gate = "landing";
-  if (normalizedPath === "/dashboard") gate = "dashboard";
+  if (normalizedPath === "/dashboard" || normalizedPath === "/wrapped") gate = "dashboard";
   if (isLeaderboardPath) gate = "dashboard";
   if (profileUserId) gate = "dashboard";
 
@@ -364,8 +364,7 @@ export default function App() {
     // confusion. Auth check happens inside DevicePage itself.
     content = <DevicePage />;
   } else if (normalizedPath === "/wrapped") {
-    // Year-end Wrapped page. Reads from /functions/tokentracker-wrapped
-    // (provided by the local CLI server) — no auth required.
+    // Private annual recap. Published snapshots have a separate anonymous reader.
     content = <WrappedPage />;
   } else if (gate === "landing") {
     content = <LandingPage signInUrl="/login" signUpUrl="/login" />;
@@ -417,12 +416,17 @@ export default function App() {
             <Suspense fallback={isLeaderboardPath || profileUserId ? <div aria-hidden className="min-h-screen" /> : null}>
               {content}
             </Suspense>
-            {!isLocalMode && !showSidebar && !hasLandingFooter && (
+            {!isLocalMode && !showSidebar && !hasLandingFooter && normalizedPath !== "/wrapped" && (
               <footer className="px-4 py-6"><LegalLinks /></footer>
             )}
             <Suspense fallback={null}>
               {showSidebar ? <CommandPalette /> : null}
-              {showSidebar && !publicMode ? <WhatsNewNotice publicMode={publicMode} /> : null}
+              {showSidebar && !publicMode ? (
+                <WhatsNewNotice
+                  publicMode={publicMode}
+                  announceWrapped={isDashboardDefaultPath && (isLocalMode || cloudAuthSignedIn) && !mockEnabled && !screenshotMode}
+                />
+              ) : null}
               <LoginModal />
               <Analytics />
               <SpeedInsights />

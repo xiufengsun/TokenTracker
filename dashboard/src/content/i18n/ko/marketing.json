@@ -3,6 +3,8 @@
   "landing.handle.special": "VOLT",
   "landing.screenshot.alt": "TokenTracker 대시보드 스크린샷",
   "landing.nav.login": "로그인",
+  "landing.wrapped.create": "{{year}}년 내 연간 기록",
+  "landing.wrapped.desktop": "데스크톱 앱",
   "landing.nav.signup": "회원가입",
   "landing.install.command": "npx --yes tokentracker-cli",
   "landing.install.action.copy": "명령 복사",

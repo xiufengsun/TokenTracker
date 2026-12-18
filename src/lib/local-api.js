@@ -1725,6 +1725,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return crypto.createHash("sha256").update(`${runtime.baseUrl}\0${runtime.anonKey || ""}`).digest("hex");
   }
 
+  function isOfficialCutover(runtime) {
+    return runtime.baseUrl === CLOUDFLARE_API_URL &&
+      (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
+        : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
+  }
+
   function readRuntimeSnapshot() {
     let config = {};
     let invalid = false;
@@ -1748,9 +1754,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
       // device-login can persist the new URL before the dashboard first sees it.
-      const officialCutover = runtime.baseUrl === CLOUDFLARE_API_URL &&
-        (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
-          : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
+      const officialCutover = isOfficialCutover(runtime);
       if (!officialCutover && (instanceFingerprint || runtime.baseUrl !== DEFAULT_BASE_URL)) {
         clearRelayCookies("backend instance changed");
         _nativeAuthPending = false; _nativeAuthExpiry = 0;
@@ -1822,7 +1826,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           relayCookies.set(k, v);
           count++;
         }
-        if (count > 0) console.log(`[LocalAPI] Loaded ${count} relay cookies from ${cookiePath}`);
+        if (count > 0 && process.env.TOKENTRACKER_DEBUG) console.error(`[LocalAPI] Loaded ${count} relay cookies from ${cookiePath}`);
       }
     }
   } catch (e) {
@@ -2580,9 +2584,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
     }
+    const isWrapped = p === "/functions/tokentracker-wrapped" || p === "/functions/tokentracker-wrapped-html";
+    const isAchievements = p === "/functions/tokentracker-achievements";
     let selectedRuntime;
     try {
-      selectedRuntime = getRuntime();
+      // These reports use only local aggregates. Check the caller against the
+      // configured instance without reconciling cloud sessions or upload cursors.
+      selectedRuntime = isWrapped || isAchievements ? readRuntimeSnapshot().runtime : getRuntime();
     } catch (error) {
       // Keep repair controls available if a previous save persisted the new
       // target, but clearing old session state or saving its marker failed.
@@ -3414,12 +3422,37 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- wrapped (year-end summary, à la Spotify Wrapped) ---
-    if (p === "/functions/tokentracker-wrapped") {
+    if (isWrapped) {
       const yearParam = url.searchParams.get("year");
       const year = yearParam ? Number(yearParam) : null;
+      const tzParam = url.searchParams.get("tz");
+      const tzOffsetMinutes = tzParam != null && tzParam !== "" && Number.isFinite(Number(tzParam))
+        ? Number(tzParam)
+        : 0;
       const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
       const { aggregateWrapped } = require("./wrapped-aggregator");
-      const summary = aggregateWrapped(rows, year ? { year } : {});
+      const summary = aggregateWrapped(rows, {
+        ...(Number.isInteger(year) ? { year } : {}),
+        tzOffsetMinutes,
+      });
+
+      if (p === "/functions/tokentracker-wrapped-html") {
+        const { renderWrappedHtml } = require("./wrapped-html");
+        const lang = url.searchParams.get("lang");
+        const handle = url.searchParams.get("handle") || "";
+        const html = renderWrappedHtml(summary, { handle, lang });
+        const headers = {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        };
+        if (url.searchParams.get("download") === "1") {
+          headers["Content-Disposition"] = `attachment; filename="tokentracker-wrapped-${summary.year}.html"`;
+        }
+        res.writeHead(200, headers);
+        res.end(html);
+        return true;
+      }
+
       json(res, { scope, excluded_sources: excludedSources, ...summary });
       return true;
     }
@@ -4965,13 +4998,27 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- achievements (local badges) ---
-    if (p === "/functions/tokentracker-achievements") {
+    if (isAchievements) {
       const timeZoneContext = getTimeZoneContext(url);
       const queueRows = await readQueueData(qp);
+      const { listAnnualAwards, listAnnualCatalog } = require("./wrapped-awards");
+      const emblems = require("./wrapped/emblems.json");
+      const annualAwards = listAnnualAwards(filterRowsByUsageScope(queueRows, getRequestedUsageScope(url)), {
+        tzOffsetMinutes: timeZoneContext.offsetMinutes,
+      });
+      // The one-time dashboard notice needs only the latest medal. Avoid
+      // opening the much larger per-project queue on dashboard startup.
+      if (url.searchParams.get("annual_only") === "1") {
+        const latest = annualAwards[0];
+        json(res, { award: latest ? { year: latest.year, ...latest.persona, emblem: emblems[latest.persona.id] } : null });
+        return true;
+      }
       const { projectRows } = await readProjectUsageContext(qp, url);
       json(res, {
         generated_at: new Date().toISOString(),
         achievements: computeLocalAchievements(queueRows, projectRows, { timeZoneContext }),
+        annual_awards: annualAwards,
+        annual_catalog: listAnnualCatalog(),
       });
       return true;
     }
@@ -5115,6 +5162,45 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       // Pre-warming is purely opportunistic; never disturb normal serving.
     }
   };
+
+  // CLI-only read: reuse the normal signed-in account, without invoking
+  // instance reconciliation, sync, upload or local pending overlays.
+  handleLocalApi.readAccountYear = async ({ year, tzOffsetMinutes }) => {
+    const runtime = assertInsforgeRuntime(readRuntimeSnapshot().runtime);
+    const generation = getCloudAccountSessionGeneration();
+    function checkAccount() {
+      if (!getCloudSyncPref() || cloudUsageRebuildPending() ||
+          !instanceFingerprint || fingerprintFor(runtime) !== fingerprintFor(readRuntimeSnapshot().runtime) ||
+          (instanceFingerprint !== fingerprintFor(runtime) && !isOfficialCutover(runtime)) ||
+          generation !== getCloudAccountSessionGeneration()) {
+        throw new Error("Confirm your active cloud account in TokenTracker before exporting.");
+      }
+    }
+    checkAccount();
+    const refreshToken = getRefreshTokenForCloud();
+    if (!refreshToken) throw new Error("Sign in to TokenTracker to review all synced devices.");
+    const { baseUrl, anonKey } = runtime;
+    const { fetchAccountFunction, decodeJwtSub } = require("./cloud-account");
+    const session = await mintAccessToken({
+      baseUrl, anonKey, refreshToken, timeoutMs: runtime.httpTimeoutMs, throwOnFailure: true,
+    });
+    checkAccount();
+    if (!session?.accessToken) throw new Error("Account session unavailable.");
+    if (session.refreshToken) setRelayRefreshToken(session.refreshToken);
+    if (session.csrfToken) setRelayCsrfToken(session.csrfToken);
+    const result = await require("./wrapped-remote").readAccountYear({
+      year, tzOffsetMinutes,
+      publicIdentity: { baseUrl, userId: decodeJwtSub(session.accessToken) },
+      read: (kind, params) => fetchAccountFunction({
+        baseUrl, anonKey, accessToken: session.accessToken, preferCloudflare: true,
+        slug: "tokentracker-account-" + kind, searchParams: new URLSearchParams(params),
+        timeoutMs: runtime.httpTimeoutMs,
+      }),
+    });
+    checkAccount();
+    return result;
+  };
+
 
   return handleLocalApi;
 }

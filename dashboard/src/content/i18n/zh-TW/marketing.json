@@ -1,6 +1,8 @@
 {
   "landing.screenshot.alt": "TokenTracker 儀表板截圖",
   "landing.nav.login": "登入",
+  "landing.wrapped.create": "產生我的 {{year}} 年度回顧",
+  "landing.wrapped.desktop": "下載桌面版",
   "landing.nav.signup": "註冊",
   "landing.install.command": "npx --yes tokentracker-cli",
   "landing.install.action.copy": "複製命令",

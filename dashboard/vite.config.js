@@ -8,6 +8,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import os from "node:os";
 import { copyRegistryPlugin } from "./scripts/copy-registry-plugin.mjs";
+import { wrappedRuntimePlugin } from "./scripts/wrapped-runtime-plugin.mjs";
 import { addLeaderboardPreloads, leaderboardModules, profileDocument } from "./scripts/leaderboard-preload.mjs";
 import { glassShaderSources } from "./scripts/glass-shader-sources.mjs";
 import { validateInsforgeBuildEnv } from "./src/lib/insforge-deployment-config.mjs";
@@ -1353,6 +1354,7 @@ export default defineConfig(({ mode, command }) => {
     plugins: [
       glassShaderSources(),
       copyRegistryPlugin(),
+      wrappedRuntimePlugin(),
       {
         name: "tokentracker-third-party-notices",
         apply: "build",

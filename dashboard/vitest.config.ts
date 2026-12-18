@@ -2,6 +2,7 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { copyRegistryPlugin } from "./scripts/copy-registry-plugin.mjs";
+import { wrappedRuntimePlugin } from "./scripts/wrapped-runtime-plugin.mjs";
 import { glassShaderSources } from "./scripts/glass-shader-sources.mjs";
 
 export default defineConfig({
@@ -11,7 +12,7 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
-  plugins: [glassShaderSources(), copyRegistryPlugin(), react()],
+  plugins: [glassShaderSources(), copyRegistryPlugin(), wrappedRuntimePlugin(), react()],
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setupTests.ts"],

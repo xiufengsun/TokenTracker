@@ -3,6 +3,8 @@
   "landing.handle.special": "ボルト",
   "landing.screenshot.alt": "TokenTracker ダッシュボードのスクリーンショット",
   "landing.nav.login": "ログイン",
+  "landing.wrapped.create": "{{year}} 年を振り返る",
+  "landing.wrapped.desktop": "デスクトップ版",
   "landing.nav.signup": "登録",
   "landing.install.command": "npx --yes tokentracker-cli",
   "landing.install.action.copy": "コマンドをコピー",

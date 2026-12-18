@@ -3,6 +3,8 @@
   "landing.handle.special": "BOLT",
   "landing.screenshot.alt": "Screenshot des TokenTracker-Dashboards",
   "landing.nav.login": "Anmelden",
+  "landing.wrapped.create": "Mein Rückblick {{year}}",
+  "landing.wrapped.desktop": "Desktop-App",
   "landing.nav.signup": "Registrieren",
   "landing.install.command": "npx --yes tokentracker-cli",
   "landing.install.action.copy": "Befehl kopieren",

@@ -61,6 +61,8 @@ error.boundary.no_details,shared,*,ErrorBoundary,details,"No error details",,act
 error.boundary.action.reload,shared,*,ErrorBoundary,action_reload,"Reload",,active
 landing.screenshot.alt,landing,LandingPage,LandingPage,screenshot_alt,"TokenTracker dashboard screenshot",,active
 landing.nav.login,landing,LandingPage,LandingPage,nav_login,"LOGIN",,active
+landing.wrapped.create,landing,LandingPage,MarketingLanding,wrapped_create,"Get my {{year}} recap",,active
+landing.wrapped.desktop,landing,LandingPage,MarketingLanding,wrapped_desktop,"Desktop app",,active
 landing.nav.signup,landing,LandingPage,LandingPage,nav_signup,"SIGN UP",,active
 landing.install.command,landing,LandingPage,LandingPage,install_command,"npx --yes tokentracker-cli",,active
 landing.install.action.copy,landing,LandingPage,LandingPage,install_copy,"COPY COMMAND",,active
@@ -1677,10 +1679,30 @@ heatmap.tooltip.model_breakdown,ui,ActivityHeatmap,ActivityHeatmap,model_breakdo
 heatmap.tooltip.token_breakdown,ui,TrendMonitor,TrendMonitor,token_breakdown,"Token Breakdown",,active
 trend.monitor.empty,ui,DashboardPage,TrendMonitor,empty,"No data yet",,active
 trend.monitor.unsynced,ui,DashboardPage,TrendMonitor,unsynced,"Unsynced",,active
-wrapped.loading,ui,WrappedPage,WrappedPage,loading,"Loading…",,active
-wrapped.error,ui,WrappedPage,WrappedPage,error,"Couldn't load Wrapped: {{error}}",,active
-wrapped.empty,ui,WrappedPage,WrappedPage,empty,"No data for that year yet. Run `{{command}}` first.",,active
-wrapped.kicker,ui,WrappedPage,WrappedPage,kicker,"TokenTracker Wrapped",,active
+wrapped.shared_missing,dashboard,*,Wrapped,shared_missing,"This link is invalid or has been revoked.",,active
+wrapped.shared_error,dashboard,*,Wrapped,shared_error,"Couldn’t open this recap. Try again.",,active
+wrapped.shared_start,dashboard,*,Wrapped,shared_start,"See my year in review",,active
+wrapped.account_empty,dashboard,*,Wrapped,account_empty,"No synced usage is available for this year.",,active
+wrapped.account_error,dashboard,*,Wrapped,account_error,"Unable to read your synced devices. Check your sign-in and cloud access.",,active
+wrapped.local_action,dashboard,*,Wrapped,local_action,"View local records only",,active
+wrapped.account_edition,dashboard,*,Wrapped,account_edition,"{{year}} · All synced devices",,active
+wrapped.account_announcement,dashboard,*,Wrapped,account_announcement,"See your {{year}} AI activity across all synced devices. Save your badge and share your poster or interactive recap.",,active
+wrapped.open,dashboard,*,Wrapped,open,"Year in review",,active
+wrapped.collection,dashboard,*,Wrapped,collection,"Annual badges",,active
+wrapped.year,dashboard,*,Wrapped,year,"Year",,active
+wrapped.edition,dashboard,*,Wrapped,edition,"{{year}} · This device",,active
+wrapped.award_open,dashboard,*,Wrapped,award_open,"View {{year}} badge, {{name}}",,active
+wrapped.award_view,dashboard,*,Wrapped,award_view,"View badge",,active
+wrapped.all_awards,dashboard,*,Wrapped,all_awards,"Annual collection · {{count}} of {{total}}",,active
+wrapped.awards_note,dashboard,*,Wrapped,awards_note,"You earn the first badge you qualify for each year. Select a badge to see its requirements.",,active
+wrapped.back,dashboard,*,Wrapped,back,"Back",,active
+wrapped.announcement.title,dashboard,*,Wrapped,announcement.title,"Your year in AI is here",,active
+wrapped.announcement.description,dashboard,*,Wrapped,announcement.description,"Look back on {{year}} with AI. Save your badge and share your poster or interactive recap.",,active
+wrapped.announcement.action,dashboard,*,Wrapped,announcement.action,"See my recap",,active
+wrapped.loading,ui,WrappedPage,WrappedPage,loading,"Preparing your year in review…",,active
+wrapped.error,ui,WrappedPage,WrappedPage,error,"Couldn’t load your year in review ({{error}}).",,active
+wrapped.empty,ui,WrappedPage,WrappedPage,empty,"No activity recorded for this year. Run `{{command}}` first.",,active
+wrapped.kicker,ui,WrappedPage,WrappedPage,kicker,"TokenTracker Year in Review",,active
 wrapped.total_tokens,ui,WrappedPage,WrappedPage,total_tokens,"Total tokens",,active
 wrapped.summary,ui,WrappedPage,WrappedPage,summary,"Across {{conversations}} conversations, {{days}} active days, and {{tools}} tools",,active
 wrapped.top_tools,ui,WrappedPage,WrappedPage,top_tools,"Top tools",,active

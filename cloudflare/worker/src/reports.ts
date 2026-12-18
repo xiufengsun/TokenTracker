@@ -10,12 +10,14 @@ import embedSvg from "./report-embed";
 import { reportJob } from "./report-jobs";
 import { telemetry } from "./report-telemetry";
 import { likes, visibility } from "./report-social";
+import { wrappedShare } from "./report-wrapped-share";
 
 const accountKinds = new Set([
   "summary",
   "daily",
   "hourly",
   "monthly",
+  "wrapped",
   "heatmap",
   "devices",
   "limits",
@@ -50,6 +52,7 @@ export async function dispatchReports(
     !publicKinds.has(name) &&
     ![
       "telemetry",
+      "wrapped-share",
       "public-visibility",
       "user-badges-refresh",
       "leaderboard-refresh",
@@ -65,6 +68,7 @@ export async function dispatchReports(
           name === "telemetry"
             ? "POST, OPTIONS"
             : kind === "skills" ||
+                name === "wrapped-share" ||
                 name === "public-visibility" ||
                 name === "profile-likes"
               ? "GET, POST, OPTIONS"
@@ -73,6 +77,7 @@ export async function dispatchReports(
       },
     });
   try {
+    if (name === "wrapped-share") return await wrappedShare(req, env);
     if (name === "leaderboard-refresh" || name === "user-badges-refresh")
       return await reportJob(req, env, name);
     if (name === "telemetry") return await telemetry(req, env.DB);

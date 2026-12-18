@@ -1,6 +1,8 @@
 {
   "landing.screenshot.alt": "Capture d'écran du tableau de bord TokenTracker",
   "landing.nav.login": "CONNEXION",
+  "landing.wrapped.create": "Mon bilan {{year}}",
+  "landing.wrapped.desktop": "Appli de bureau",
   "landing.nav.signup": "INSCRIPTION",
   "landing.install.command": "npx --yes tokentracker-cli",
   "landing.install.action.copy": "COPIER LA COMMANDE",

@@ -24,6 +24,8 @@ export function useAchievements({ enabled = true } = {}) {
         setState({
           status: "ready",
           achievements: Array.isArray(data?.achievements) ? data.achievements : [],
+          annualAwards: Array.isArray(data?.annual_awards) ? data.annual_awards : [],
+          annualCatalog: Array.isArray(data?.annual_catalog) ? data.annual_catalog : [],
           error: null,
         });
       })

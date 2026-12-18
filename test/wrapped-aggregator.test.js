@@ -131,3 +131,65 @@ test("formatCompact magnitudes", () => {
   assert.equal(formatCompact(2_500_000_000), "2.5B");
   assert.equal(formatCompact(1.234e12), "1.23T");
 });
+
+test("the top five plus other flow matrix conserves the year and both rankings", () => {
+  const rows = [];
+  for (let s = 1; s <= 7; s++) {
+    for (let m = 1; m <= 7; m++) {
+      rows.push(row({
+        source: `tool${s}`,
+        model: `model${m}`,
+        hour_start: "2026-04-01T10:00:00.000Z",
+        total: (8 - s) * (8 - m),
+      }));
+    }
+  }
+  const w = aggregateWrapped(rows);
+  const sum = (items) => items.reduce((n, item) => n + item.tokens, 0);
+  assert.equal(w.flows.length, 36);
+  assert.equal(sum(w.flows), w.totals.tokens);
+  assert.equal(w.flows.find((f) => f.source === null && f.model === null).tokens, 9);
+  for (const key of ["source", "model"]) {
+    const top = w.top[key + "s"].slice(0, 5);
+    for (const item of top) {
+      assert.equal(sum(w.flows.filter((f) => f[key] === item[key])), item.tokens);
+    }
+    assert.equal(sum(w.flows.filter((f) => f[key] === null)), w.totals.tokens - sum(top));
+  }
+  for (const flow of w.flows) assert.equal(flow.share, flow.tokens / w.totals.tokens);
+});
+
+test("unattributed tokens retain whichever end of a flow is known", () => {
+  const hour_start = "2026-04-01T10:00:00.000Z";
+  const w = aggregateWrapped([
+    row({ source: "codex", hour_start, total: 40 }),
+    row({ model: "gpt-5.4", hour_start, total: 30 }),
+    row({ hour_start, total: 20 }),
+    row({ source: "codex", model: "gpt-5.4", hour_start, total: 10 }),
+  ]);
+  assert.deepEqual(w.flows, [
+    { source: "codex", model: null, tokens: 40, share: 0.4 },
+    { source: null, model: "gpt-5.4", tokens: 30, share: 0.3 },
+    { source: null, model: null, tokens: 20, share: 0.2 },
+    { source: "codex", model: "gpt-5.4", tokens: 10, share: 0.1 },
+  ]);
+});
+
+test("a day reduced to zero by the latest snapshot breaks a local streak", () => {
+  const bucket = (day, total) => row({
+    source: "codex",
+    model: "gpt-5.4",
+    hour_start: `2026-02-${day}T20:00:00.000Z`,
+    total,
+  });
+  const w = aggregateWrapped([bucket(21, 100), bucket(22, 150), bucket(23, 200), bucket(22, 0)], {
+    tzOffsetMinutes: 480,
+  });
+  assert.equal(w.totals.active_days, 2);
+  assert.equal(w.longest_streak.days, 1);
+  assert.deepEqual(w.daily.map((d) => d.day), ["2026-02-22", "2026-02-24"]);
+  assert.equal(w.top.days.length, 2);
+  assert.equal(w.monthly[1].active_days, 2);
+  assert.equal(w.weekday.reduce((sum, d) => sum + d.active_days, 0), 2);
+  assert.equal(w.totals.conversations, 3);
+});

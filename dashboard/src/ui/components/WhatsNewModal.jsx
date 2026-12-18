@@ -46,6 +46,7 @@ export function WhatsNewModal({
   loading = false,
   fetchError = false,
   onRetry = null,
+  feature = null,
   maxInlineVersions = MAX_INLINE_VERSIONS,
 }) {
   const { resolvedLocale } = useLocale();
@@ -123,6 +124,7 @@ export function WhatsNewModal({
 
             {/* Scrollable body — flex-auto keeps WebKit height calculation accurate inside max-h flex containers */}
             <div className="tt-visible-scrollbar min-h-0 flex-auto overflow-y-auto overscroll-contain px-6 py-4">
+              {feature}
               {loading ? (
                 <div
                   className="space-y-4 py-2"

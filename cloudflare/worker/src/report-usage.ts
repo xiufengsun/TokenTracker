@@ -45,7 +45,7 @@ export function shiftDay(day: string, days: number) {
     .slice(0, 10);
 }
 
-export type BucketSize = "day" | "month" | "hour" | "all";
+export type BucketSize = "day" | "month" | "hour" | "hour-of-day" | "all";
 export interface Clock {
   day(at: Date): string;
   offsetMinutes(time: number): number;
@@ -135,14 +135,13 @@ export async function accountUsage(
     Date.parse(fromStamp),
     Date.parse(toStamp),
   );
-  const format =
-    bucket === "all"
-      ? ""
-      : bucket === "hour"
-        ? "%Y-%m-%dT%H:00:00"
-        : bucket === "month"
-          ? "%Y-%m"
-          : "%Y-%m-%d";
+  const format = {
+    all: "",
+    hour: "%Y-%m-%dT%H:00:00",
+    "hour-of-day": "%H",
+    month: "%Y-%m",
+    day: "%Y-%m-%d",
+  }[bucket];
   const fields = quantities.join(", ");
   const averages = quantities.map((c) => "SUM(" + c + ") AS " + c).join(", ");
   // Cursor is deduplicated across the authorized uploaders only. TRAE CN

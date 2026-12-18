@@ -1,7 +1,8 @@
-import { GlassActions, TabList, Tab } from "../../components/GlassControls.jsx";
+import { Control, GlassActions, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { WrappedLink } from "../../../components/WrappedLink.jsx";
 import { motion, useReducedMotion } from "motion/react";
-import { CalendarDays, ChevronDown, Info, Loader2, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
+import { CalendarDays, ChevronDown, CirclePlay, Info, Loader2, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
 
 // Solid (fill-based) monochrome all-tools mark — matches the fill-based
 // mono provider icons, unlike lucide's stroke-only Layers3. Drawn bold and
@@ -253,6 +254,7 @@ export function UsageOverview({
   customRangeOpen,
   onCustomRangeOpenChange,
   onOpenShare,
+  wrappedHref,
   from,
   to,
   deviceOptions = [],
@@ -321,6 +323,7 @@ export function UsageOverview({
   const showSummarySkeleton = summaryLoading && !hasSummary;
   // Only offered when a provider was split into profiles: one option is "All".
   const showProfileSelect = profileOptions.length > 1;
+  const wrapActions = wrappedHref && (deviceOptions.length > 1 || showProfileSelect);
   const showProviderSkeleton = providersLoading && !fleetData.some(hasProviderModels);
 
   // A new time/device scope collapses back to the card grid — drill-down
@@ -409,7 +412,7 @@ export function UsageOverview({
         ) : null}
         {/* Header: Period Tabs + Refresh. Tabs are a single horizontal-scroll
             strip (never wrap into stacked rows); actions stay pinned right. */}
-        <div className="tt-period-row flex items-center gap-2 mb-6">
+        <div className={`tt-period-row flex items-center gap-2 mb-6 ${wrapActions ? "flex-wrap [&>.tt-period-tabs]:basis-auto" : ""}`}>
           <TabList scrollable value={period} ref={tablistRef} role="tablist" aria-label={copy("usage.overview.tablist_aria")} onKeyDown={handleTablistKeyDown} className="tt-period-tabs flex flex-1 min-w-0 gap-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((p) => {
               const isActive = period === p.key;
@@ -480,7 +483,7 @@ export function UsageOverview({
               );
             })}
           </TabList>
-          <div className="tt-period-actions flex items-center gap-1.5 shrink-0">
+          <div className={`tt-period-actions flex items-center gap-1.5 shrink-0 ${wrapActions ? "ml-auto max-w-full flex-wrap justify-end max-sm:w-full" : ""}`}>
             {/* Data-scope labeling (issue 979 / unify with device filter):
                 When both local and account scopes are live, DashboardPage folds
                 This device / Account-wide into the device Select below — no
@@ -519,6 +522,19 @@ export function UsageOverview({
                 className="h-8 px-3 text-xs font-medium rounded-md border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white hover:border-oai-brand hover:text-oai-brand hover:[&_svg]:text-oai-brand transition-colors duration-200"
               />
             ) : null}
+            {wrappedHref && (
+              <Control
+                as={WrappedLink}
+                to={wrappedHref}
+                draggable={false}
+                aria-label={copy("wrapped.open")}
+                title={copy("wrapped.open")}
+                className="inline-flex h-8 w-8 sm:w-auto sm:px-3 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-xs font-medium text-oai-black dark:text-oai-white no-underline transition-colors hover:border-oai-brand hover:text-oai-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand"
+              >
+                <CirclePlay className="h-4 w-4" aria-hidden />
+                <span className="hidden sm:inline">{copy("wrapped.open")}</span>
+              </Control>
+            )}
             <GlassActions
               label={copy("nav.usage")}
               actions={[

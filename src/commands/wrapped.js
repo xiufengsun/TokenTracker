@@ -3,9 +3,12 @@
 const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs");
+const { pathToFileURL } = require("node:url");
 
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
 const { aggregateWrapped, formatCompact } = require("../lib/wrapped-aggregator");
+const { normalizeWrappedLocale, wrappedLocales } = require("../lib/wrapped-locale");
+const { openInBrowser } = require("../lib/browser-auth");
 
 async function readQueueRows(queuePath) {
   if (!fs.existsSync(queuePath)) return [];
@@ -23,12 +26,46 @@ async function readQueueRows(queuePath) {
   return rows;
 }
 
+function detectDefaultLang() {
+  return normalizeWrappedLocale(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG);
+}
+
 function parseArgs(argv) {
-  const out = { year: null, json: false };
+  const out = {
+    year: null,
+    json: false,
+    html: false,
+    out: null,
+    open: false,
+    handle: "",
+    lang: null,
+    utc: false,
+    account: false,
+    local: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") out.json = true;
-    else if (a === "--year") {
+    else if (a === "--html") out.html = true;
+    else if (a === "--open") out.open = true;
+    else if (a === "--utc") out.utc = true;
+    else if (a === "--account") out.account = true;
+    else if (a === "--local") out.local = true;
+    else if (a === "--out") {
+      const v = argv[++i];
+      if (!v) throw new Error("--out expects a file path");
+      out.out = v;
+      out.html = true;
+    } else if (a === "--handle") {
+      const v = argv[++i];
+      if (v == null) throw new Error("--handle expects a value");
+      out.handle = v;
+    } else if (a === "--lang") {
+      const v = String(argv[++i] || "").trim();
+      const lang = normalizeWrappedLocale(v, null);
+      if (!lang) throw new Error(`--lang expects ${wrappedLocales.join(", ")} or zh, got: ${v}`);
+      out.lang = v.toLowerCase() === "zh" ? "zh" : lang;
+    } else if (a === "--year") {
       const v = argv[++i];
       const y = Number(v);
       if (!Number.isInteger(y) || y < 2000 || y > 2100) {
@@ -36,6 +73,10 @@ function parseArgs(argv) {
       }
       out.year = y;
     } else throw new Error(`Unknown option: ${a}`);
+  }
+  if (out.local && out.account) throw new Error("--local and --account cannot be combined");
+  if (out.json && out.html) {
+    throw new Error("--json and --html cannot be combined");
   }
   return out;
 }
@@ -125,8 +166,10 @@ async function cmdWrapped(argv = []) {
   const { trackerDir } = await resolveTrackerPaths({ home });
   const queuePath = path.join(trackerDir, "queue.jsonl");
 
-  const rows = await readQueueRows(queuePath);
-  if (rows.length === 0) {
+  const account = opts.account || (opts.html && !opts.local &&
+    require("../lib/cloud-sync-prefs").readCloudSyncEnabled(trackerDir));
+  const rows = account ? null : await readQueueRows(queuePath);
+  if (rows?.length === 0) {
     if (opts.json) {
       process.stdout.write(JSON.stringify({ error: "no data" }, null, 2) + "\n");
     } else {
@@ -137,14 +180,43 @@ async function cmdWrapped(argv = []) {
     return;
   }
 
-  const wrapped = aggregateWrapped(rows, opts.year ? { year: opts.year } : {});
+  const tzOffsetMinutes = (opts.html || account) && !opts.utc ? -new Date().getTimezoneOffset() : 0;
+  const year = opts.year || new Date(Date.now() + tzOffsetMinutes * 60000).getUTCFullYear();
+  const wrapped = account
+    ? await require("../lib/local-api").createLocalApiHandler({ queuePath }).readAccountYear({ year, tzOffsetMinutes })
+    : aggregateWrapped(rows, { year: opts.year, tzOffsetMinutes });
 
   if (opts.json) {
     process.stdout.write(JSON.stringify(wrapped, null, 2) + "\n");
     return;
   }
 
+  if (opts.html) {
+    const { renderWrappedHtml } = require("../lib/wrapped-html");
+    const html = renderWrappedHtml(wrapped, {
+      handle: opts.handle,
+      lang: opts.lang || detectDefaultLang(),
+    });
+    if (opts.out === "-") {
+      process.stdout.write(html);
+      return;
+    }
+    const targetPath = path.resolve(opts.out || `tokentracker-wrapped-${wrapped.year}.html`);
+    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.promises.writeFile(targetPath, html, "utf8");
+    const sizeKb = (Buffer.byteLength(html, "utf8") / 1024).toFixed(1);
+    process.stdout.write(
+      `Generated interactive Wrapped ${wrapped.year} (${account ? "all synced devices" : "local"}, ${formatCompact(wrapped.totals.tokens)} tokens, ${sizeKb} KB):\n` +
+      `  ${targetPath}\n` +
+      `Share this single self-contained HTML file anywhere, or open it in any browser.\n`,
+    );
+    if (opts.open) {
+      openInBrowser(pathToFileURL(targetPath).href);
+    }
+    return;
+  }
+
   process.stdout.write(renderAscii(wrapped) + "\n");
 }
 
-module.exports = { cmdWrapped };
+module.exports = { cmdWrapped, parseArgs };

@@ -24,15 +24,20 @@ function writeStored(storageKey, order) {
 /**
  * Merge stored order with the current schema:
  *  - keep stored keys that still exist (preserves user intent)
- *  - append any newly-introduced keys at the end (so schema additions surface)
+ *  - append new keys unless they have a preferred neighbor
  *  - drop stored keys that have been removed from the schema
  */
-function mergeOrder(stored, defaults) {
+function mergeOrder(stored, defaults, insertAfter) {
   if (!stored) return defaults;
   const defaultSet = new Set(defaults);
   const kept = stored.filter((k) => defaultSet.has(k));
-  const missing = defaults.filter((k) => !kept.includes(k));
-  return [...kept, ...missing];
+  for (const key of defaults) {
+    if (kept.includes(key)) continue;
+    const anchor = kept.indexOf(insertAfter?.[key]);
+    if (anchor < 0) kept.push(key);
+    else kept.splice(anchor + 1, 0, key);
+  }
+  return kept;
 }
 
 /**
@@ -40,15 +45,15 @@ function mergeOrder(stored, defaults) {
  * by `storageKey`. Returns stable callbacks and syncs automatically when
  * `defaults` changes.
  */
-export function useOrderedList(storageKey, defaults) {
+export function useOrderedList(storageKey, defaults, insertAfter) {
   const defaultsKey = useMemo(() => defaults.join("|"), [defaults]);
 
-  const [order, setOrder] = useState(() => mergeOrder(readStored(storageKey), defaults));
+  const [order, setOrder] = useState(() => mergeOrder(readStored(storageKey), defaults, insertAfter));
 
   // If schema changed (new/removed keys), re-merge and persist the new shape.
   useEffect(() => {
     setOrder((prev) => {
-      const merged = mergeOrder(prev, defaults);
+      const merged = mergeOrder(prev, defaults, insertAfter);
       const unchanged =
         merged.length === prev.length && merged.every((k, i) => k === prev[i]);
       if (unchanged) return prev;
@@ -56,7 +61,7 @@ export function useOrderedList(storageKey, defaults) {
       return merged;
     });
     // defaultsKey captures the shape change; defaults itself is a fresh array each render.
-  }, [defaultsKey, defaults, storageKey]);
+  }, [defaultsKey, defaults, storageKey, insertAfter]);
 
   const reorder = useCallback(
     (activeKey, overKey) => {

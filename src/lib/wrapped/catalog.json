@@ -1,0 +1,11 @@
+{
+  "token_titan": {"title_en": "Light Voyager", "title_zh": "光年旅人", "order": 8, "accent": "#edb96e"},
+  "night_architect": {"title_en": "Midnight Architect", "title_zh": "长夜建筑师", "order": 5, "accent": "#bd9eff"},
+  "polyglot_conductor": {"title_en": "Agent Conductor", "title_zh": "群星指挥家", "order": 7, "accent": "#81d4ff"},
+  "relentless_builder": {"title_en": "Steady Flame", "title_zh": "不熄的火种", "order": 6, "accent": "#fea47c"},
+  "deep_thinker": {"title_en": "Deep Thinker", "title_zh": "深思者", "order": 9, "accent": "#a5aaff"},
+  "cache_whisperer": {"title_en": "Memory Weaver", "title_zh": "记忆编织者", "order": 10, "accent": "#71dfc1"},
+  "weekend_alchemist": {"title_en": "Weekend Alchemist", "title_zh": "周末炼金师", "order": 4, "accent": "#fcb672"},
+  "frontier_explorer": {"title_en": "Frontier Explorer", "title_zh": "边界探索者", "order": 12, "accent": "#86bfff"},
+  "flow_crafter": {"title_en": "Flow Crafter", "title_zh": "心流工匠", "order": 3, "accent": "#9ee8dc"}
+}

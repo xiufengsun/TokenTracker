@@ -357,8 +357,77 @@ it("serves all account usage representations and enforces older history and memb
   ).toBe(402);
 });
 
+it("builds one year from authorized daily usage and a date-free clock distribution", async () => {
+  const read = async (kind: string, query: string) => {
+    const req = new Request("https://x/?tz_offset_minutes=480&" + query);
+    const response = await accountReport(req, db, user, kind, allowed);
+    expect(response.status).toBe(200);
+    return await response.json() as any;
+  };
+  const range = "from=2026-01-01&to=2026-12-31";
+  const wrapped = await read("wrapped", "year=2026&day=2026-01-01&from=2026-01-01&to=2026-01-01");
+  const hourly = Array(24).fill(0);
+  // At 13:30 the two uploads from the same machine count once, Cursor
+  // contributes its account maximum, and TRAE contributes its session.
+  hourly[13] = 20 + 11 + 3;
+  hourly[14] = 6;
+  expect(wrapped).toEqual({
+    ...await read("devices", range),
+    year: 2026,
+    daily: (await read("daily", range)).data,
+    sources: (await read("model-breakdown", range)).sources,
+    hourly,
+  });
+  expect(wrapped.daily[0]).toMatchObject({ day: "2026-11-01", total_tokens: 40, conversation_count: 7 });
+  expect(wrapped.devices.map((d: { id: string }) => d.id).sort()).toEqual([d1, d2]);
+  const dst = await read("wrapped", "year=2026&tz=America%2FNew_York");
+  expect(dst.hourly[1]).toBe(40);
+});
+
+it("keeps the two local year boundaries consistent for every Wrapped dimension", async () => {
+  const samples = [
+    ["2023-12-31T15:30:00.000000Z", 1],
+    ["2023-12-31T16:00:00.000000Z", 2],
+    ["2024-12-31T15:30:00.000000Z", 4],
+    ["2024-12-31T16:00:00.000000Z", 8],
+  ] as const;
+  await db.batch(samples.map(([at, count]) => db.prepare(
+    "INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at) VALUES (?,?,'codex','wrapped-fixture',?,?,?,?,?)",
+  ).bind(user, d1, at, count, count, at, at)));
+  try {
+    const req = new Request("https://x/?year=2024&tz_offset_minutes=480");
+    const result = await accountReport(req, db, user, "wrapped", allowed);
+    expect(await result.json()).toMatchObject({
+      year: 2024, from: "2024-01-01", to: "2024-12-31",
+      daily: [{ day: "2024-01-01", total_tokens: 2 }, { day: "2024-12-31", total_tokens: 4 }],
+      sources: [{ source: "codex", totals: { total_tokens: 6 } }],
+      hourly: [2, ...Array(22).fill(0), 4],
+      devices: [{ id: d1, total_tokens: 6 }, { id: d2, total_tokens: 0 }],
+      account_sources: [],
+    });
+  } finally {
+    await db.prepare("DELETE FROM tokentracker_hourly WHERE user_id=? AND model='wrapped-fixture'").bind(user).run();
+  }
+});
+
+it("applies the account history window to the whole Wrapped response", async () => {
+  const read = (query: string) => accountReport(new Request("https://x/?" + query), db, user,
+    "wrapped", { ...allowed, phase: "active" });
+  for (const query of ["", "year=2026&year=2024", "year=2026-02", "year=0", "year=2026&tz_offset_minutes=525600"]) {
+    expect((await read(query)).status).toBe(400);
+  }
+  const year = new Date().getUTCFullYear() - 2;
+  const expired = await read("year=" + (year - 1));
+  expect(expired.status).toBe(400);
+  const { code, available_from } = await expired.json<{code: string; available_from: string}>();
+  expect(code).toBe("cloud_history_window_exceeded");
+  const clipped = await read("year=" + year);
+  expect(clipped.status).toBe(200);
+  expect(await clipped.json()).toMatchObject({ year, from: available_from, to: year + "-12-31" });
+});
+
 it("rejects anonymous private report access, enforces the profile's separate owner-only badge view, and fails closed without the public blocklist", async () => {
-  for (const kind of ["account-summary", "account-skills"])
+  for (const kind of ["account-summary", "account-skills", "account-wrapped"])
     expect(
       (
         await dispatchReports(

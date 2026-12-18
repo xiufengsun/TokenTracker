@@ -1,0 +1,104 @@
+import React, { useEffect, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { ArrowUpRight, X } from "lucide-react";
+import { WrappedLink } from "./WrappedLink.jsx";
+import { useLocale } from "../hooks/useLocale.js";
+import { copy } from "../lib/copy";
+import { safeGetItem, safeSetItem } from "../lib/safe-browser";
+import { AnnualCoin } from "../ui/achievements/AnnualCoin.jsx";
+import { useWrappedSource, useWrappedReport } from "../hooks/use-wrapped-report";
+import { seenYearKey, WRAPPED_YEAR_CHANGED } from "../lib/wrapped-year";
+
+export function WrappedAnnouncement(props) {
+  const source = useWrappedSource();
+  if (source.scope === "loading") return null;
+  return <AccountNotice key={source.owner} source={source} {...props} />;
+}
+
+function AccountNotice({ source, inline = false, onReview }) {
+  const { resolvedLocale: locale } = useLocale();
+  const key = seenYearKey(source);
+  const [seenYear] = useState(() => Number(safeGetItem(key)) || 0);
+  const [open, setOpen] = useState(false);
+  const { award, scope } = useWrappedReport(source, {
+    mode: "announcement", seenYear, enabled: seenYear < new Date().getFullYear(),
+  });
+
+  useEffect(() => {
+    if (!award?.emblem || !Number.isInteger(award.year) || award.year <= seenYear) return;
+    if (!inline && document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
+    setOpen(true);
+    safeSetItem(key, String(award.year));
+    window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED));
+  }, [inline, award, seenYear, key]);
+
+  if (!award?.emblem || !Number.isInteger(award.year) || award.year <= seenYear) return null;
+  const title = copy("wrapped.announcement.title", { year: award.year });
+  const description = scope === "account"
+    ? copy("wrapped.account_announcement", { year: award.year })
+    : copy("wrapped.announcement.description", { year: award.year });
+  const action = (
+    <WrappedLink
+      to={`/wrapped?year=${award.year}&from=dashboard`}
+      onClick={() => {
+        setOpen(false);
+        onReview?.();
+      }}
+      className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-oai-gray-950 no-underline transition-colors hover:bg-oai-gray-200 focus-visible:outline focus-visible:outline-offset-4 focus-visible:outline-white"
+    >
+      {copy("wrapped.announcement.action")}
+      <ArrowUpRight aria-hidden size={16} />
+    </WrappedLink>
+  );
+
+  if (inline) {
+    return (
+      <section className="mb-5 flex items-center gap-4 rounded-xl bg-oai-gray-950 p-4 text-white">
+        <AnnualCoin className="size-16 shrink-0 sm:size-24" design={award} />
+        <div>
+          <h3 className="font-semibold">{title}</h3>
+          <p className="mt-1 mb-3 text-xs leading-relaxed text-oai-gray-300">{description}</p>
+          {action}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 motion-reduce:transition-none" />
+        <Dialog.Viewport className="fixed inset-0 z-[101] flex items-center justify-center p-4">
+          <Dialog.Popup className="relative isolate max-h-[92dvh] w-full max-w-[428px] overflow-x-hidden overflow-y-auto overscroll-contain rounded-3xl bg-oai-gray-950 px-7 py-8 text-center text-white shadow-2xl transition-[opacity,transform] duration-300 data-[starting-style]:translate-y-3 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 motion-reduce:transition-none">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 -z-10 opacity-25"
+              style={{ background: `radial-gradient(ellipse at 50% 28%, ${award.accent}, transparent 60%)` }}
+            />
+            <Dialog.Close
+              aria-label={copy("shared.dialog.close")}
+              className="absolute right-4 top-4 grid size-9 cursor-pointer place-items-center rounded-full text-oai-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <X size={19} aria-hidden />
+            </Dialog.Close>
+            <div className="relative mx-auto mb-4 mt-2 flex size-44 items-center justify-center sm:size-48">
+              <div className="absolute inset-0 rounded-full border border-dashed opacity-30 motion-safe:animate-[spin_60s_linear_infinite]" style={{ borderColor: award.accent }} />
+              <div className="absolute inset-2 rounded-full border border-white/10" />
+              <AnnualCoin design={award} className="size-4/5 motion-safe:transition-transform motion-safe:duration-700 motion-safe:hover:rotate-6" />
+            </div>
+            <div className="text-balance break-words font-mono text-xs tracking-widest" style={{ color: award.accent }}>
+              {award.year} · {award.titles?.[locale] || (locale.startsWith("zh") ? award.title_zh : award.title_en)}
+            </div>
+            <Dialog.Title className="mt-3 text-balance text-[27px] font-semibold leading-tight tracking-tight">
+              {title}
+            </Dialog.Title>
+            <Dialog.Description className="mx-auto mb-6 mt-3 max-w-xs text-pretty text-sm leading-relaxed text-oai-gray-300">
+              {description}
+            </Dialog.Description>
+            {action}
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

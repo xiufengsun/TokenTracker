@@ -1,0 +1,54 @@
+.lunar { display:grid; grid-template-columns:39% minmax(0,1fr); gap:4%; align-items:center; height:100%; }
+.lunar .verse { margin-top:3.5vh; color:var(--paper); font:clamp(17px,1.65vw,30px)/1.85 var(--serif); letter-spacing:.035em; }
+.lunar .run { color:var(--muted); margin-top:3.8vh; font-size:clamp(13px,1.1vw,18px); }
+.lunar .run b { margin:0 .23em; color:var(--gold); font:1.35em var(--serif); }
+.lunar .verse { text-wrap:balance; }
+:is(:lang(de),:lang(fr),:lang(en)) .lunar .verse { font-style:italic; line-height:1.52; letter-spacing:0; }
+.lunar:lang(ko) .verse { word-break:keep-all; }
+.moons { width:100%; height:96%; display:grid; grid-template-rows:minmax(0,1fr) auto; justify-items:center; align-items:center; container-type:size; }
+.phases { display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:repeat(3,minmax(0,1fr)); gap:3cqh 2cqw; width:min(100%,124cqh); height:min(94cqh,92cqw); }
+.phase { display:flex; flex-direction:column; gap:1.1cqh; align-items:center; min-height:0; min-width:0; color:var(--soft); }
+.lunar-motion .rise .phase { animation:moonrise 1s cubic-bezier(.2,.7,.15,1) calc(var(--i)*70ms) backwards; }
+@keyframes moonrise { from { opacity:0; transform:translate(0,12px) scale(.9); } }
+.moon-face { position:relative; aspect-ratio:1; width:min(20.2cqw,23.5cqh); flex:none; transition:transform .6s; }
+.moon-face canvas { position:absolute; left:10%; top:10%; width:80%; height:80%; filter:drop-shadow(0 0 12px #7aa4e026); }
+.phase:not(:disabled):is(:hover,:focus-visible) .moon-face { transform:scale(1.08); }
+.phase:not(:disabled):is(:hover,:focus-visible) i { background:var(--gold); }
+.phase:not(:disabled):is(:hover,:focus-visible) small { color:var(--gold); }
+.moon-face i { position:absolute; background:#abc8ef; width:1.55%; aspect-ratio:1; border-radius:50%; transform:translate(-50%,-50%); }
+.fullest .moon-face i { background:#f4c586; }
+.fullest canvas { filter:drop-shadow(0 0 16px #edb46b4d); }
+.fullest { color:var(--gold); }
+.phase small { font:clamp(11px,1.88cqw,18px) var(--mono); letter-spacing:.04em; }
+.moon-readout { color:var(--muted); font-size:clamp(11px,1.85cqw,16px); letter-spacing:.015em; text-align:center; min-height:1.65em; text-wrap:balance; font-variant-numeric:tabular-nums; }
+.lunation { position:relative; height:min(90cqh,99cqw); aspect-ratio:1; }
+.lunation .return { width:68%; height:68%; border-radius:50%; flex-direction:column; inset:16%; position:absolute; }
+.return canvas { position:absolute; inset:0; width:100%; height:100%; opacity:.55; }
+.return b,.return small { text-shadow:0 1px 8px var(--ink); position:relative; }
+.return b { font:clamp(30px,7cqw,64px) var(--serif); }
+.return small { color:var(--paper); font:clamp(12px,1.8cqw,16px) var(--mono); }
+.moon-day { position:absolute; font:clamp(11px,2.1cqw,22px) var(--mono); transform:translate(-50%,-50%); width:8%; height:8%; opacity:var(--intensity); color:#ceecff; }
+.moon-day.pinned,.moon-day:focus-visible { color:var(--gold); opacity:1; text-decoration:underline; text-underline-offset:5px; }
+.moon-day { -webkit-tap-highlight-color:transparent; }
+.lunar-motion .lunation:not([hidden]) .moon-day { animation:trace-days .48s .13s ease-out backwards; }
+@keyframes trace-days { from { opacity:0; filter:blur(3px); } }
+@media(max-width:740px) and (orientation:portrait),(max-aspect-ratio:4/5) {
+  .lunar { grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr); text-align:center; gap:1vh; }
+  .almanac { padding-top:1.2vh; }
+  .almanac .number { margin-left:0; }
+  .almanac .kicker { margin-bottom:6px; }
+  .lunar .verse { margin-top:1vh; font-size:clamp(14px,4.3vw,24px); line-height:1.55; }
+  .lunar .run { margin-top:1vh; font-size:12px; }
+  .moons { height:100%; }
+  .phases { grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(4,minmax(0,1fr)); width:min(100%,79cqh); height:min(92cqh,149cqw); gap:1.25cqh 2cqw; }
+  .moon-face { width:min(26cqw,17cqh); }
+  .phase { gap:.3cqh; }
+  .phase small { font-size:10px; }
+  .moon-readout { font-size:clamp(10px,2.75cqw,14px); min-height:2.9em; align-content:center; }
+}
+@media(max-height:570px) and (orientation:landscape) {
+  .lunar .verse { font-size:14px; margin-top:10px; }
+  .lunar .run { margin-top:12px; }
+  .phase small,.moon-readout { font-size:10px; }
+  .moon-face { width:20cqh; }
+}

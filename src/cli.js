@@ -96,7 +96,7 @@ function printHelp() {
       "  npx tokentracker [--debug] doctor [--json] [--out doctor.json] [--base-url <url>]",
       "  npx tokentracker [--debug] uninstall [--purge]",
       "  npx tokentracker [--debug] device-login [--json] [--base-url <url>]",
-      "  npx tokentracker [--debug] wrapped [--year 2026] [--json]",
+      "  npx tokentracker-cli [--debug] wrapped [--year 2026] [--account | --local] [--json | --html [--out file.html] [--open] [--handle name] [--lang en|zh|zh-CN|zh-TW|ja|ko|de|fr] [--utc]]",
       "  npx tokentracker ollama-proxy [enable|disable|status]   Count Ollama tokens via a local proxy",
       "  npx tokentracker sessions [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--format json|csv] [--out file] [--refresh] [--no-git]",
       "",

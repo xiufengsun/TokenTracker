@@ -18,12 +18,16 @@ import "@fontsource/geist-mono/900.css";
 import "./styles.css";
 import "./glass-controls.css";
 
-initSentry();
-initAnalytics();
+const sharedWrapped = /^\/wrapped\/share\/?$/.test(window.location.pathname);
+if (!sharedWrapped) {
+  initSentry();
+  initAnalytics();
+}
+const SharedWrappedPage = React.lazy(() => import("./pages/SharedWrappedPage.jsx"));
 
 // Use createElement so two adjacent JSX tags do not trip the rawText hardcode
 // scanner (/> ... < between siblings looks like JSX text).
-const router = createBrowserRouter([
+const router = sharedWrapped ? null : createBrowserRouter([
   {
     path: "*",
     element: React.createElement(App),
@@ -31,7 +35,12 @@ const router = createBrowserRouter([
   },
 ]);
 
-createRoot(document.getElementById("root")).render(
+// Visitors never enter the account providers, login gate or analytics.
+createRoot(document.getElementById("root")).render(sharedWrapped ? (
+  <LocaleProvider>
+    <React.Suspense fallback={null}><SharedWrappedPage /></React.Suspense>
+  </LocaleProvider>
+) : (
   <React.StrictMode>
     <LocaleProvider>
       <TokenFormatProvider>
@@ -46,5 +55,5 @@ createRoot(document.getElementById("root")).render(
         </CurrencyProvider>
       </TokenFormatProvider>
     </LocaleProvider>
-  </React.StrictMode>,
-);
+  </React.StrictMode>
+));

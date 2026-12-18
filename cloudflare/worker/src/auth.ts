@@ -332,9 +332,12 @@ export async function issueSession(
     { headers: responseHeaders(refresh, !mobile(req), lifetime) },
   );
 }
+/** Invalid JSON returns null. Oversize streams return undefined for callers reporting 413. */
 export async function jsonInput(
   req: Request,
-): Promise<Record<string, unknown> | null> {
+  maxBytes = 16384,
+): Promise<Record<string, unknown> | null | undefined> {
+  if (Number(req.headers.get("Content-Length")) > maxBytes) return undefined;
   const reader = req.body?.getReader();
   if (!reader) return {};
   const chunks: Uint8Array[] = [];
@@ -343,9 +346,9 @@ export async function jsonInput(
     const { done, value } = await reader.read();
     if (done) break;
     len += value.byteLength;
-    if (len > 16384) {
+    if (len > maxBytes) {
       await reader.cancel();
-      return null;
+      return undefined;
     }
     chunks.push(value);
   }

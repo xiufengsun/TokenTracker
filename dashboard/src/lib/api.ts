@@ -1015,6 +1015,7 @@ const ACCOUNT_PATHS = {
   heatmap: "tokentracker-account-heatmap",
   modelBreakdown: "tokentracker-account-model-breakdown",
   devices: "tokentracker-account-devices",
+  wrapped: "tokentracker-account-wrapped",
 } as const;
 
 async function fetchAccountFunction(
@@ -1077,6 +1078,41 @@ async function fetchAccountFunction(
   });
   assertInstance();
   return result;
+}
+
+export async function fetchCloudUsageWrapped({ year, tzOffsetMinutes, accessToken }: AnyRecord) {
+  return fetchAccountFunction(
+    ACCOUNT_PATHS.wrapped,
+    { year, ...buildTimeZoneParams({ tzOffsetMinutes }) },
+    accessToken,
+  );
+}
+
+// Unlike the usage GETs, share status must reflect a revocation immediately.
+export async function manageWrappedShare(
+  auth: { userId: string; getAccessToken: () => Promise<string | null> },
+  year: number,
+  body?: { action: "publish"; snapshot: unknown } | { action: "revoke"; year: number },
+) {
+  const base = getInsforgeRemoteUrl();
+  const key = getInsforgeAnonKey();
+  if (dataBaseUrlFor(base) !== CLOUDFLARE_API_URL) throw new Error("unsupported_share_host");
+  const token = await resolveAuthAccessToken(auth);
+  assertBackendInstance(base, key);
+  if (!token || !isValidJwtShape(token) || accountIdentity(token) !== auth.userId) {
+    throw new Error("wrapped_account_changed");
+  }
+  const url = new URL(functionUrlFor(CLOUDFLARE_API_URL, "tokentracker-wrapped-share"));
+  if (!body) url.searchParams.set("year", String(year));
+  const response = await fetch(url, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${token}`, ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body),
+    credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
+  });
+  assertBackendInstance(base, key);
+  if (!response.ok) throw new Error("wrapped_share_unavailable");
+  return response.json();
 }
 
 export async function fetchCloudUsageSummary({

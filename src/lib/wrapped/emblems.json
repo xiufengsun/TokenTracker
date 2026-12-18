@@ -1,0 +1,11 @@
+{
+  "token_titan": {"path":"token_titan.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "night_architect": {"path":"night_architect.webp","cx":0.492,"cy":0.498,"radius":0.403},
+  "polyglot_conductor": {"path":"polyglot_conductor.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "relentless_builder": {"path":"relentless_builder.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "deep_thinker": {"path":"deep_thinker.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "cache_whisperer": {"path":"cache_whisperer.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "weekend_alchemist": {"path":"weekend_alchemist.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "frontier_explorer": {"path":"frontier_explorer.webp","cx":0.494,"cy":0.498,"radius":0.405},
+  "flow_crafter": {"path":"flow_crafter.webp","cx":0.494,"cy":0.498,"radius":0.405}
+}

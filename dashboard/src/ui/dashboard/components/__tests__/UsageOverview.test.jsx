@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { copy } from "../../../../lib/copy";
 import { UsageOverview } from "../UsageOverview.jsx";
@@ -18,6 +19,28 @@ vi.mock("../../../../hooks/useTheme.js", () => ({
 }));
 
 describe("UsageOverview", () => {
+  it("links to the annual film beside share and refresh without changing their actions", async () => {
+    const user = userEvent.setup();
+    const onOpenShare = vi.fn();
+    const onRefresh = vi.fn();
+    const href = "/wrapped?from=dashboard";
+    render(
+      <MemoryRouter>
+        <UsageOverview periods={[]} wrappedHref={href} onOpenShare={onOpenShare} onRefresh={onRefresh} />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole("link", { name: copy("wrapped.open") });
+    expect(link).toHaveAttribute("href", href);
+    expect(link).toHaveAttribute("title", copy("wrapped.open"));
+    expect(link).toHaveAttribute("draggable", "false");
+    expect(link).toHaveTextContent(copy("wrapped.open"));
+    expect(link.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: copy("share.button.aria") }));
+    await user.click(screen.getByRole("button", { name: copy("usage.button.refresh") }));
+    expect(onOpenShare).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it("places the Cloud notice inside the usage card above the main number", () => {
     render(<UsageOverview periods={[]} summaryLabel="Total tokens" summaryValue="42"
       cloudNotice={<div role="status">{copy("cloud.notice.expired.title")}</div>} />);

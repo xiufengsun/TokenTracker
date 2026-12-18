@@ -11,6 +11,8 @@ import rollup from "../../migrations/0032_report_rollup.sql?raw";
 import moderation from "../../migrations/0034_report_moderation.sql?raw";
 import ambiguous from "../../migrations/0041_auth_ambiguous_email.sql?raw";
 import deletion from "../../migrations/0059_account_deletion.sql?raw";
+import wrappedShares from "../../migrations/0077_wrapped_shares.sql?raw";
+import shareDeletion from "../../migrations/0078_wrapped_share_deletion.sql?raw";
 import { accountDeletionRoute } from "../src/account-deletion";
 import { authError, getAccountId, issueSession, nonce, type Account } from "../src/auth";
 import { dispatchAuth } from "../src/auth-router";
@@ -28,7 +30,7 @@ beforeAll(async () => {
     const rows = schema.replace(/^--.*$/gm, "").split(";").filter((s) => s.trim());
     await db.batch(rows.map((s) => db.prepare(s)));
   }
-  for (const schema of [rollup, moderation, deletion]) {
+  for (const schema of [rollup, moderation, deletion, wrappedShares, shareDeletion]) {
     // Keep SQLite trigger bodies intact when applying the real migrations.
     const rows = schema.replace(/^--.*$/gm, "").split(/;\n+(?=CREATE |INSERT |$)/);
     for (const ddl of rows) {
@@ -69,6 +71,7 @@ async function seed(id: string) {
     sql("INSERT INTO tokentracker_device_codes(device_code,user_code,status,user_id,expires_at,created_at,cloud_environment) VALUES(?1,?1,'approved',?1,'later','now','sandbox')", id),
     sql("INSERT INTO tokentracker_user_settings(user_id,leaderboard_public,show_github_url,created_at,updated_at) VALUES(?,1,1,'now','now')", id),
     sql("INSERT INTO tokentracker_public_views VALUES(?,?,NULL,'now','now')", id, nonce()),
+    sql("INSERT INTO tt_wrapped_shares VALUES(?,2026,lower(hex(randomblob(16))),'{}')", id),
     sql("INSERT INTO tokentracker_leaderboard_snapshots(user_id,period,from_day,to_day,rank,generated_at) VALUES(?,'week','day','day',1,'now')", id),
     sql("INSERT INTO tokentracker_hourly(user_id,device_id,source,hour_start,created_at,updated_at) VALUES(?1,?1,'tool','hour','now','now')", id),
     sql("INSERT INTO tokentracker_cloud_accounts(user_id,environment) VALUES(?,'sandbox')", id),
@@ -83,6 +86,7 @@ async function state(id: string) {
     (SELECT count(*) FROM tokentracker_device_tokens WHERE user_id=?1 AND revoked_at IS NULL) AS tokens,
     (SELECT count(*) FROM tokentracker_device_codes WHERE user_id=?1 AND status='approved') AS grants,
     (SELECT count(*) FROM tokentracker_public_views WHERE user_id=?1 AND revoked_at IS NULL) AS links,
+    (SELECT count(*) FROM tt_wrapped_shares WHERE user_id=?1) AS annualLinks,
     (SELECT count(*) FROM tokentracker_leaderboard_snapshots WHERE user_id=?1) AS snapshots,
     (SELECT count(*) FROM tokentracker_hourly WHERE user_id=?1) AS usage,
     (SELECT count(*) FROM tokentracker_cloud_accounts WHERE user_id=?1) AS billing,
@@ -152,7 +156,7 @@ it("freezes only the caller, preserves history for processing and replays one re
   expect(await second!.json()).toEqual(result);
   expect((await queue(id))?.request_id).toBe(result.request_id);
   expect(await state(id)).toEqual({
-    sessions: 0, exchanges: 0, resets: 0, tokens: 0, grants: 0, links: 0, snapshots: 0,
+    sessions: 0, exchanges: 0, resets: 0, tokens: 0, grants: 0, links: 0, annualLinks: 0, snapshots: 0,
     usage: 1, billing: 1, leaderboard_public: 0, leaderboard_anonymous: 1, show_github_url: 0,
   });
   expect(await getAccountId(req, cfg)).toBeNull();
@@ -174,7 +178,8 @@ it("rejects late device approvals, active tokens and publication after intake", 
   await sql("UPDATE tokentracker_device_tokens SET revoked_at=NULL WHERE user_id=?", id).run();
   await sql("INSERT INTO tokentracker_device_tokens(id,user_id,device_id,token_hash,created_at,cloud_environment) VALUES(?1,?2,?2,?3,'now','sandbox')", nonce(), id, nonce()).run();
   await sql("INSERT INTO tokentracker_leaderboard_snapshots(user_id,period,from_day,to_day,rank,generated_at) VALUES(?,'week','day','day',1,'now')", id).run();
-  expect(await state(id)).toMatchObject({ grants: 0, tokens: 0, links: 0, snapshots: 0, leaderboard_public: 0 });
+  await sql("INSERT INTO tt_wrapped_shares VALUES(?,2026,lower(hex(randomblob(16))),'{}')", id).run();
+  expect(await state(id)).toMatchObject({ grants: 0, tokens: 0, links: 0, annualLinks: 0, snapshots: 0, leaderboard_public: 0 });
 });
 
 it("leaves credentials intact on provider rejection and never repeats a completed revocation", async () => {

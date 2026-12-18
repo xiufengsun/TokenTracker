@@ -307,6 +307,7 @@
   "settings.appearance.theme.label": "テーマ",
   "settings.appearance.glass.label": "Liquid Glass",
   "settings.appearance.glass.hint": "オフにすると従来のコントロールに戻り、GPU の負荷を軽減できます。",
+  "shared.dialog.close": "ダイアログを閉じる",
   "shared.input.clear": "入力をクリア",
   "settings.appearance.theme.hint": "Token Tracker のダッシュボードでの表示方法を選択します。",
   "settings.appearance.theme.light": "ライト",

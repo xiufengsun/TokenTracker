@@ -307,6 +307,7 @@
   "settings.appearance.theme.label": "테마",
   "settings.appearance.glass.label": "Liquid Glass",
   "settings.appearance.glass.hint": "끄면 기존 컨트롤로 돌아가 GPU 사용량이 줄어듭니다.",
+  "shared.dialog.close": "대화 상자 닫기",
   "shared.input.clear": "입력 지우기",
   "settings.appearance.theme.hint": "대시보드 전반에서 Token Tracker가 표시되는 방식을 선택하세요.",
   "settings.appearance.theme.light": "라이트",

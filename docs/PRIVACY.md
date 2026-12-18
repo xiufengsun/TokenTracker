@@ -78,6 +78,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 |---|---|---|---|
 | **Devin quota read** | `server.codeium.com` (Devin's official `GetPlanStatus` RPC) | An empty JSON body, authenticated with the Devin CLI session token already stored on your machine. The token is never persisted or logged by TokenTracker. | Off by default — only while the Devin provider switch in Settings → Usage & Limits → Providers is on, and only on a locally authenticated request |
 | **Cloud sync / leaderboard** | `api.tokentracker.cc` or your configured instance | Usage buckets and separate private quota snapshots (see §4) | Cloud sync enabled on a signed-in, authorized device. Quota updates follow regular desktop reads. |
+| **Annual recap links** | `api.tokentracker.cc` | A snapshot of the selected year's usage and badge | You choose to create or update a link while signed in to the official service. |
 | **Cloud billing** | TokenTracker backend | Signed-in account, plan, provider, order reference, and requests to read membership or payment history | Choosing trial, checkout, or account billing after launch |
 | **Payment checkout** | Waffo Pancake hosted checkout | Order and opaque account references, environment, plan and amount/currency to bind payment to membership. You enter your purchase email and payment/billing details in Waffo's interface. No usage buckets or AI provider credentials are sent | Explicitly choosing paid Cloud checkout after launch |
 | **Exchange rates** | `open.er-api.com` | Nothing but the request itself | Selecting a non-USD display currency |
@@ -118,6 +119,10 @@ Personal Cloud keeps only the latest snapshot per device for your account. Quota
 **Public visibility:** your profile appears on the public leaderboard only while `Settings → Account → Public profile` is on. Turning it off removes you from the leaderboard and turns badges into a "private" placeholder.
 
 To request account deletion on iPhone, open Settings, select your account and choose Delete account. For help contact [private support](mailto:rynnsun0509@gmail.com). Local computer data is managed separately.
+
+**Annual recap links.** Anyone with the link can view, download and forward the saved recap without signing in. It includes daily usage, an hourly distribution when available, aggregate token and conversation counts, tool and model names, cache hit ratio, the annual badge and optional community tool statistics. It excludes costs, device details, personal leaderboard position and account information. A distinctive usage pattern or custom model name may still identify you.
+
+Each year has its own link. Updating the snapshot keeps that link working. Open the recap's share menu to revoke it. Revocation and account deletion remove the hosted copy but cannot erase files that others saved. Changing your leaderboard visibility does not revoke a recap link. A private HTML export made directly from your own report may include additional details such as cost estimates.
 
 ### 4.1 Cloud billing and retention
 
