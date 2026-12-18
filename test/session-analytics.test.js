@@ -634,6 +634,24 @@ test("a ctime-only touch reuses the cached session; changed content or mtime res
   assert.equal(rescanned[0].title, null);
 });
 
+test("a grouped Claude scan that skips an unreadable file reports it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-partial-"));
+  const filePath = path.join(dir, "session-p.jsonl");
+  fs.writeFileSync(filePath, `${JSON.stringify({ type: "assistant", sessionId: "session-p", timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-partial", usage: { input_tokens: 3, output_tokens: 2 }, content: [] } })}\n`);
+  // A directory passes the stat check but fails to read (EISDIR) everywhere.
+  const unreadable = path.join(dir, "mirror");
+  fs.mkdirSync(unreadable);
+
+  const complete = await scanClaudeSession([filePath]);
+  assert.equal(complete.skippedFiles, undefined);
+  const partial = await scanClaudeSession([filePath, unreadable]);
+  assert.equal(partial.total_tokens, 5);
+  // The build withholds the content digest for this row, so a later
+  // ctime-only change rescans it. The count is never persisted.
+  assert.equal(partial.skippedFiles, 1);
+  assert.equal("skippedFiles" in JSON.parse(JSON.stringify(partial)), false);
+});
+
 test("Codex session without a session_index entry leaves the title null", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-notitle-"));
   const sessionsDir = path.join(home, ".codex", "sessions", "2026", "07", "18");

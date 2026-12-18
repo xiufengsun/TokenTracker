@@ -759,6 +759,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   // the metadata-only persistence contract.
   const priorRecordHashes = new Set();
   let scannedFiles = 0;
+  let skippedFiles = 0;
   for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Set();
     try {
@@ -852,6 +853,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
       scannedFiles += 1;
     } catch (error) {
       if (!isRecoverableSessionReadError(error)) throw error;
+      skippedFiles += 1;
     } finally {
       for (const recordHash of currentRecordHashes) priorRecordHashes.add(recordHash);
     }
@@ -859,7 +861,9 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
   closeTurn();
   const performance = performanceCollector.finish();
-  return finalizeRecord({
+  // A record that skipped a file is cached without a content digest, so a
+  // later ctime-only change rescans it instead of reusing partial totals.
+  return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("claude", rawSessionId),
     session_id: observedSessionId || null,
@@ -889,7 +893,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     subagent_types: Object.fromEntries([...subagentTypes.entries()].sort()),
     tokens,
     provenance: { source: "local-session-log", confidence: "observed", retry_confidence: "inferred", content_retained: false },
-  });
+  }), skippedFiles);
 }
 
 function createCodexDeliverySignalCollector() {
@@ -3037,9 +3041,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
         }
         const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
-        if (!BATCH_SESSION_SOURCES.has(entry.source)) {
-          // Record the digest only if the files did not change during the scan,
-          // so it describes the bytes the rows were parsed from.
+        if (!BATCH_SESSION_SOURCES.has(entry.source) && !(scanned?.skippedFiles > 0)) {
+          // Record the digest only if every file was read and none changed
+          // during the scan, so it describes the bytes the rows came from.
           const digest = transcriptDigest(entry.filePath);
           if (digest && analyticsEntryStatKey(entry.source, entry.filePath) === statKey) contentDigest = digest;
         }
