@@ -1,0 +1,29 @@
+{
+  "version": "1.5.59",
+  "items": [
+    {
+      "type": "new",
+      "en": "Track token usage and cost for FreePi CLI sessions",
+      "zh": "新增 FreePi CLI 会话的 Token 用量与费用追踪",
+      "zh-TW": "新增 FreePi CLI 工作階段的 Token 用量與費用追蹤"
+    },
+    {
+      "type": "fix",
+      "en": "Decode large DeepSeek Harness Zstd sessions without frame content size under the 128 MiB cap",
+      "zh": "修复 DeepSeek Harness 无内容大小头的 Zstd 大会话在 128 MiB 限制内被误跳过的问题",
+      "zh-TW": "修復 DeepSeek Harness 無內容大小標頭的 Zstd 大工作階段在 128 MiB 限制內被誤跳過的問題"
+    },
+    {
+      "type": "fix",
+      "en": "Ignore TOML comments when scanning multi-line Codex notify arrays",
+      "zh": "修复扫描多行 Codex notify 数组时被 TOML 注释内引号或括号干扰的问题",
+      "zh-TW": "修復掃描多行 Codex notify 陣列時受 TOML 註解內引號或括號干擾的問題"
+    },
+    {
+      "type": "fix",
+      "en": "Show only the GitHub star count in the dashboard when you have already starred the repo",
+      "zh": "已为仓库加星时，仪表盘仅显示 GitHub 星标数量",
+      "zh-TW": "已為倉庫加星時，儀表板僅顯示 GitHub 星標數量"
+    }
+  ]
+}
