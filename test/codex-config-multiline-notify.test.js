@@ -388,3 +388,44 @@ test("restoreNotify reports no backup when notify is not installed", async () =>
   assert.equal(result.skippedReason, "no-backup-not-installed");
   assert.equal(fs.readFileSync(configPath, "utf8"), 'model = "gpt-5"\n');
 });
+
+test("multi-line notify arrays with comments keep their quotes and brackets out of the parse", async () => {
+  const dir = tmpDir("tokentracker-codex-comments-");
+  const configPath = path.join(dir, "config.toml");
+  const notifyOriginalPath = path.join(dir, "codex_notify_original.json");
+
+  fs.writeFileSync(
+    configPath,
+    [
+      'model = "gpt-5.3-codex"',
+      "notify = [",
+      '  "python3", # the user\'s hook runner',
+      '  "/home/me/hook.py", # first array item is argv[0] ]',
+      "]",
+      "",
+      "[tui]",
+      "notifications = true",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  assert.deepEqual(await readNotify(configPath), ["python3", "/home/me/hook.py"]);
+
+  const notifyCmd = ["node", "/tmp/tokentracker/notify.cjs"];
+  await upsertNotify({ configPath, notifyCmd, notifyOriginalPath, configLabel: "Codex config" });
+
+  assert.equal(
+    fs.readFileSync(configPath, "utf8"),
+    [
+      'model = "gpt-5.3-codex"',
+      'notify = ["node", "/tmp/tokentracker/notify.cjs"]',
+      "",
+      "[tui]",
+      "notifications = true",
+      "",
+    ].join("\n"),
+  );
+  const saved = JSON.parse(fs.readFileSync(notifyOriginalPath, "utf8"));
+  assert.deepEqual(saved.notify, ["python3", "/home/me/hook.py"]);
+});
