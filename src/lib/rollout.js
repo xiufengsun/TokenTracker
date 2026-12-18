@@ -6988,7 +6988,13 @@ function resolveQoderCnDbPaths({
 }
 
 async function readQoderDbMessages(dbPath, sqliteOptions = {}) {
-  if (!dbPath || !fssync.existsSync(dbPath)) return [];
+  if (!dbPath) return [];
+  try {
+    fssync.statSync(dbPath);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
+    throw error;
+  }
   return readSqliteJsonRowsAsync(dbPath, QODER_USAGE_SQL, {
     label: "Qoder",
     ...sqliteOptions,

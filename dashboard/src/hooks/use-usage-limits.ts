@@ -9,7 +9,9 @@ import {
   hiddenProviderIds,
   isDevinProviderSelected,
   isLimitsPrefsStorageKey,
+  isNativeLimitsPrefsHydrated,
   LIMITS_PREFS_CHANGED_EVENT,
+  subscribeNativeLimitsPrefsHydrated,
 } from "./use-limits-display-prefs.js";
 
 /**
@@ -221,6 +223,7 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
   // latest-request guard below and re-renders with the new selection.
   const [devinSelected, setDevinSelected] = useState(isDevinProviderSelected);
   const [hiddenProviders, setHiddenProviders] = useState<readonly string[]>(hiddenProviderIds);
+  const [nativeReady, setNativeReady] = useState(isNativeLimitsPrefsHydrated);
   // Latest getter by ref: the request path always consults the caller's
   // current view of the effective hidden set without re-subscribing effects.
   const getHiddenRef = useRef(options?.getHiddenProviders);
@@ -336,7 +339,7 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
   }, [applyHidden, beginRequest, currentHidden, localEnabled, publishSuccessfulState]);
 
   const refreshFromServerCache = useCallback(async () => {
-    if (!localEnabled) return;
+    if (!localEnabled || !nativeReady) return;
     const isCurrent = beginRequest();
     try {
       // Non-forcing read: serve from the server's cache rather than hitting
@@ -357,7 +360,7 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
       setError((err as Error)?.message || String(err));
       setIsLoading(false);
     }
-  }, [applyHidden, beginRequest, currentHidden, localEnabled, publishSuccessfulState]);
+  }, [applyHidden, beginRequest, currentHidden, localEnabled, nativeReady, publishSuccessfulState]);
 
   useEffect(() => {
     if (!localEnabled || typeof window === "undefined") return;
@@ -395,13 +398,28 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
   // selection.
   const previousSelectionKey = useRef(`${isDevinProviderSelected()}|${hiddenProviderIds().join(",")}`);
   useEffect(() => {
+    if (nativeReady) return undefined;
+    return subscribeNativeLimitsPrefsHydrated(() => {
+      const nextDevin = isDevinProviderSelected();
+      const nextHidden = hiddenProviderIds();
+      previousSelectionKey.current = `${nextDevin}|${nextHidden.join(",")}`;
+      setDevinSelected(nextDevin);
+      setHiddenProviders(nextHidden);
+      const effectiveHidden = getHiddenRef.current?.() ?? nextHidden;
+      const stripIds = nextDevin ? effectiveHidden : ["devin", ...effectiveHidden];
+      setData((current) => withoutHiddenProviders(current, stripIds));
+      setNativeReady(true);
+    });
+  }, [nativeReady]);
+  useEffect(() => {
+    if (!nativeReady) return;
     const selectionKey = `${devinSelected}|${hiddenProviders.join(",")}`;
     if (previousSelectionKey.current === selectionKey) return;
     previousSelectionKey.current = selectionKey;
     if (!localEnabled) return;
     setData((current) => withoutHiddenProviders(current, applyHidden()));
     void refreshFromServerCache();
-  }, [applyHidden, devinSelected, hiddenProviders, localEnabled, refreshFromServerCache]);
+  }, [applyHidden, devinSelected, hiddenProviders, localEnabled, nativeReady, refreshFromServerCache]);
 
   useEffect(() => {
     if (!localEnabled) {
@@ -410,6 +428,7 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
       setIsLoading(false);
       return;
     }
+    if (!nativeReady) return;
     if (hasInitialState && !initialRefresh) return;
     const isCurrent = beginRequest();
     (async () => {
@@ -433,7 +452,7 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
         if (isCurrent()) setIsLoading(false);
       }
     })();
-  }, [beginRequest, hasInitialState, initialRefresh, localEnabled, publishSuccessfulState]);
+  }, [beginRequest, hasInitialState, initialRefresh, localEnabled, nativeReady, publishSuccessfulState]);
 
   return { data, error, isLoading, refresh };
 }

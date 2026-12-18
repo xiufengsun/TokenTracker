@@ -145,7 +145,10 @@ export function useUsageModelBreakdown({
       }
     } catch (e) {
       if (!isCurrent()) return;
-      if (cacheAllowed) {
+      const err = e as any;
+      const status = Number(err?.status ?? err?.statusCode);
+      const accessDenied = status === 401 || status === 402 || status === 403;
+      if (cacheAllowed && !accessDenied) {
         const cached = readCache();
         if (cached?.breakdown) {
           setBreakdown(cached.breakdown);
@@ -154,13 +157,12 @@ export function useUsageModelBreakdown({
         } else {
           setBreakdown(null);
           setSource("edge");
-          const err = e as any;
           setError(err?.message || String(err));
         }
       } else {
+        if (accessDenied) clearCache();
         setBreakdown(null);
         setSource("edge");
-        const err = e as any;
         setError(err?.message || String(err));
       }
     } finally {

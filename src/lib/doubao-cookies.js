@@ -179,6 +179,20 @@ function decryptProfileCookies(rows, key) {
 //      hold .doubao.com cookies), and the keychain unlocks the values.
 // Returns { ok:true, cookieHeader, source } or { ok:false, reason } with
 // reason ∈ no-data-dir | no-session | keychain-unavailable | decrypt-failed.
+const DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const keychainFailureCooldownUntil = new Map();
+const inFlightKeychainByDataDir = new Map();
+
+function resetDoubaoKeychainCooldown() {
+  keychainFailureCooldownUntil.clear();
+  inFlightKeychainByDataDir.clear();
+}
+
+function isDoubaoKeychainInCooldown(dataDir, nowMs = Date.now()) {
+  if (!dataDir) return false;
+  return (keychainFailureCooldownUntil.get(dataDir) || 0) > nowMs;
+}
+
 async function readDoubaoCookieSession({
   home = os.homedir(),
   env = process.env,
@@ -186,6 +200,9 @@ async function readDoubaoCookieSession({
   securityRunner,
   sqliteReader,
   keychainReader,
+  nowMs = Date.now(),
+  allowKeychain = true,
+  forceRefresh = false,
 } = {}) {
   const manualCookie = typeof env.DOUBAO_COOKIE === "string" ? env.DOUBAO_COOKIE.trim() : "";
   if (manualCookie) {
@@ -221,20 +238,41 @@ async function readDoubaoCookieSession({
       return { ok: false, reason: "no-session", dataDir };
     }
 
-    const readSecret = keychainReader || defaultKeychainReader();
-    let secret = null;
-    try {
-      secret = await readSecret({
-        service: DOUBAO_KEYCHAIN_SERVICE,
-        account: DOUBAO_KEYCHAIN_ACCOUNT,
-        securityRunner,
-      });
-    } catch (_error) {
-      secret = null;
+    if (!allowKeychain) {
+      return { ok: false, reason: "keychain-skipped", dataDir };
     }
+    if (forceRefresh) {
+      keychainFailureCooldownUntil.delete(dataDir);
+    } else {
+      const cooldownUntil = keychainFailureCooldownUntil.get(dataDir) || 0;
+      if (cooldownUntil > nowMs) {
+        return { ok: false, reason: "keychain-unavailable", dataDir, cachedCooldown: true };
+      }
+    }
+
+    const readSecret = keychainReader || defaultKeychainReader();
+    let secretPromise = inFlightKeychainByDataDir.get(dataDir);
+    if (!secretPromise) {
+      secretPromise = Promise.resolve()
+        .then(() => readSecret({
+          service: DOUBAO_KEYCHAIN_SERVICE,
+          account: DOUBAO_KEYCHAIN_ACCOUNT,
+          securityRunner,
+        }))
+        .catch(() => null)
+        .finally(() => {
+          if (inFlightKeychainByDataDir.get(dataDir) === secretPromise) {
+            inFlightKeychainByDataDir.delete(dataDir);
+          }
+        });
+      inFlightKeychainByDataDir.set(dataDir, secretPromise);
+    }
+    const secret = await secretPromise;
     if (!secret) {
+      keychainFailureCooldownUntil.set(dataDir, nowMs + DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS);
       return { ok: false, reason: "keychain-unavailable", dataDir };
     }
+    keychainFailureCooldownUntil.delete(dataDir);
 
     const cookies = decryptProfileCookies(best.rows, deriveDoubaoKey(secret));
     const hasSessionCookie = [...DOUBAO_SESSION_COOKIE_NAMES].some((name) => cookies.has(name));
@@ -254,9 +292,12 @@ async function readDoubaoCookieSession({
 module.exports = {
   DOUBAO_COOKIE_HOST_SUFFIX,
   DOUBAO_COOKIE_SQL,
+  DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS,
   DOUBAO_KEYCHAIN_SERVICE,
   DOUBAO_KEYCHAIN_ACCOUNT,
   DOUBAO_SESSION_COOKIE_NAMES,
+  isDoubaoKeychainInCooldown,
+  resetDoubaoKeychainCooldown,
   resolveDoubaoDataDir,
   doubaoCookieDbPaths,
   deriveDoubaoKey,

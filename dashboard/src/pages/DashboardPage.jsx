@@ -7,6 +7,7 @@ import { useProjectUsageSummary } from "../hooks/use-project-usage-summary";
 import { useTrendData } from "../hooks/use-trend-data";
 import { useUsageData } from "../hooks/use-usage-data";
 import { useUsageLimits } from "../hooks/use-usage-limits";
+import { useLimitsDisplayPrefs } from "../hooks/use-limits-display-prefs.js";
 import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown";
 import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
@@ -68,7 +69,11 @@ import {
   unifiedDeviceFilterValue,
 } from "../lib/unified-device-filter.js";
 import { CLOUD_USAGE_SYNCED_EVENT, getCurrentDeviceId } from "../lib/cloud-sync-prefs";
-import { recordCloudPromptIntent } from "../lib/cloud-prompt-policy.js";
+import {
+  cloudContextualPromptDecision,
+  recordCloudPromptIntent,
+} from "../lib/cloud-prompt-policy.js";
+import { useCloudPromptState } from "../components/cloud/CloudContextualPrompt.jsx";
 import { ShareModal } from "../ui/share/ShareModal";
 import { useShareCardData } from "../ui/share/use-share-card-data";
 import { runSingleFlight } from "../lib/single-flight";
@@ -543,6 +548,7 @@ export function DashboardPage({
     source: usageSource,
     loading: usageLoading,
     error: usageError,
+    errorCode: usageErrorCode,
     refresh: refreshUsage,
   } = useUsageData({
     timeWindow,
@@ -566,6 +572,8 @@ export function DashboardPage({
   const {
     daily: dailyBreakdownDaily,
     loading: dailyBreakdownLoading,
+    error: dailyBreakdownError,
+    errorCode: dailyBreakdownErrorCode,
     refresh: refreshDailyBreakdown,
   } = useUsageData({
     timeWindow,
@@ -730,6 +738,7 @@ export function DashboardPage({
     profile: selectedProfile,
   });
 
+  useLimitsDisplayPrefs();
   const {
     data: usageLimits,
     refresh: refreshUsageLimits,
@@ -1448,16 +1457,63 @@ export function DashboardPage({
     onMainContentVisible?.();
   }, [onMainContentVisible, showAuthGate, showExpiredGate, usageLoadingState]);
 
+  const overviewPromptState = useCloudPromptState(auth?.userId);
+  const overviewNoticeScene = accountView && !publicMode
+    ? cloudContextualPromptDecision({
+        ...overviewPromptState,
+        userId: auth?.userId,
+        scene: overviewPromptState.intent,
+        intentional: Boolean(overviewPromptState.intent),
+        overview: true,
+      })?.scene
+    : null;
+  const overviewNoticeAlreadyRendered = overviewNoticeScene === "sync_expired" || overviewNoticeScene === "sync_free";
+  const effectiveCloudErrorCode = usageErrorCode || dailyBreakdownErrorCode;
+  const isCloudAccessDenied = Boolean(accountView && !publicMode && (
+    effectiveCloudErrorCode === "cloud_read_only_expired" || effectiveCloudErrorCode === "cloud_membership_required"
+  ));
+  const isExpiredCloudError = effectiveCloudErrorCode === "cloud_read_only_expired";
+  const showCloudAccessDenied = Boolean(isCloudAccessDenied && (!overviewNoticeAlreadyRendered || accountScopeSwitchable));
+  const showSyncWarnings = Boolean(isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length);
+
   return (
     <>
     <DashboardView
-      cloudNotice={isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length ? (
+      cloudNotice={(showCloudAccessDenied || showSyncWarnings) ? (
         <>
           {cloudNotice}
-          <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
-            {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
-            {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
-          </div>
+          {showCloudAccessDenied && (
+            <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-100">
+              {!overviewNoticeAlreadyRendered && (
+                <div>
+                  <span className="font-medium">
+                    {copy(isExpiredCloudError ? "cloud.notice.expired.title" : "cloud.notice.free.title")}
+                  </span>
+                  <span className="ml-2 text-amber-800/90 dark:text-amber-200/90">
+                    {copy(isExpiredCloudError ? "cloud.notice.expired.body" : "cloud.notice.free.body")}
+                  </span>
+                </div>
+              )}
+              {accountScopeSwitchable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountScopeOverride("local");
+                    setSelectedDevice(null);
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-400/50 dark:bg-amber-900/50 dark:text-amber-50 dark:hover:bg-amber-900"
+                >
+                  {copy("cloud.prompt.local")}
+                </button>
+              )}
+            </div>
+          )}
+          {showSyncWarnings && (
+            <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+              {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
+              {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+            </div>
+          )}
         </>
       ) : cloudNotice}
       copy={copy}
@@ -1511,11 +1567,11 @@ export function DashboardPage({
       onCustomRangeOpenChange={handleCustomRangeOpenChange}
       metricsRows={metricsRows}
       summaryLabel={summaryLabel}
-      summaryValue={summaryValue}
+      summaryValue={!hasSummary && usageError ? "—" : summaryValue}
       hasSummary={hasSummary}
       summaryLoading={usageLoading}
       providersLoading={modelBreakdownLoading}
-      summaryFullValue={displayTotalTokens}
+      summaryFullValue={hasSummary ? displayTotalTokens : undefined}
       onToggleSummaryFormat={toggleSummaryFormat}
       summaryTotalTokensRaw={toFiniteNumber(summaryTotalTokens) || 0}
       summaryCostValue={summaryCostValue}
@@ -1534,7 +1590,7 @@ export function DashboardPage({
       usageLoadingState={usageLoadingState}
       announceUsageLoading={manualSyncLoading}
       initialDashboardLoading={initialDashboardLoading}
-      usageError={usageError}
+      usageError={dailyBreakdownError || usageError}
       rangeLabel={rangeLabel}
       timeZoneRangeLabel={timeZoneRangeLabel}
       usageSourceLabel={usageSourceLabel}

@@ -30,6 +30,7 @@ final class MenuBarAnimator {
     private weak var button: NSStatusBarButton?
     private var animationTimer: Timer?
     private var blinkTimer: Timer?
+    private var blinkRestoreWorkItem: DispatchWorkItem?
     private var sprintTimer: Timer?
     private var frameIndex = 0
     private var loopFrames: [NSImage] = []
@@ -57,7 +58,7 @@ final class MenuBarAnimator {
     // Pre-rendered frames
     /// The current icon image (for external use, e.g. stats rendering)
     var currentImage: NSImage { renderedImage }
-    var onImageUpdated: ((NSImage) -> Void)?
+    var onImageUpdated: ((NSImage) -> Bool)?
     /// False while the status item is hidden (island-only setup). Frames still
     /// reach `onImageUpdated` for the island; only the invisible button's
     /// `image` set (a status-bar layout pass per tick) is skipped.
@@ -84,13 +85,15 @@ final class MenuBarAnimator {
 
     // MARK: - Init
 
-    init(button: NSStatusBarButton) {
+    init(button: NSStatusBarButton, deferInitialRender: Bool = false) {
         self.button = button
         let icon = NSImage(named: "MenuBarIcon") ?? NSImage()
         icon.isTemplate = true
         self.fallbackIcon = icon
         self.renderedImage = icon
-        applyCurrentState()
+        if !deferInitialRender {
+            applyCurrentState()
+        }
     }
 
     // MARK: - Public
@@ -305,18 +308,24 @@ final class MenuBarAnimator {
     private func cancelBlink() {
         blinkTimer?.invalidate()
         blinkTimer = nil
+        blinkRestoreWorkItem?.cancel()
+        blinkRestoreWorkItem = nil
     }
 
     private func playBlink() {
         guard currentState == .idle || currentState == .sleeping,
               !reduceMotion, iconStyle == .clawd else { return }
         setButtonImage(blinkFrame)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.currentState == .idle || self.currentState == .sleeping,
-                  self.iconStyle == .clawd else { return }
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.blinkRestoreWorkItem = nil
+            guard self.currentState == .idle || self.currentState == .sleeping,
+                  !self.reduceMotion, self.iconStyle == .clawd else { return }
             self.setButtonImage(self.idleFrame)
             self.scheduleNextBlink()
         }
+        blinkRestoreWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: workItem)
     }
 
     // MARK: - Sync Frames
@@ -519,8 +528,13 @@ final class MenuBarAnimator {
 
     private func setButtonImage(_ image: NSImage) {
         renderedImage = image
-        if updatesButton { button?.image = image }
-        onImageUpdated?(image)
+        let handled = onImageUpdated?(image) ?? false
+        if MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
+            updatesButton: updatesButton,
+            handledByObserver: handled
+        ) {
+            button?.image = image
+        }
     }
 
     private var reduceMotion: Bool {

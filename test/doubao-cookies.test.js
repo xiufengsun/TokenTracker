@@ -237,3 +237,95 @@ test("cookie SQL filters to doubao hosts and exposes hex values", () => {
   assert.ok(DOUBAO_COOKIE_SQL.includes(DOUBAO_COOKIE_HOST_SUFFIX));
   assert.ok(/hex\(encrypted_value\)/.test(DOUBAO_COOKIE_SQL));
 });
+
+test("readDoubaoCookieSession cools down keychain failures and honors allowKeychain=false", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-cd-"));
+  try {
+    writeDoubaoHome({ home, profileCookies: [[]] });
+    let calls = 0;
+    const sqliteReader = {
+      readJsonRowsAsync: async () => [
+        { name: "sessionid", encrypted_value_hex: encryptDoubaoValue("s", "secret-pw"), last_access_utc: 5 },
+      ],
+    };
+    const baseMs = Date.parse("2030-07-29T00:00:00.000Z");
+    const first = await readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs,
+      keychainReader: async () => { calls += 1; return null; },
+    });
+    assert.equal(first.reason, "keychain-unavailable");
+    assert.equal(calls, 1);
+
+    const cooled = await readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs + 60_000,
+      keychainReader: async () => { calls += 1; return "secret-pw"; },
+    });
+    assert.equal(cooled.reason, "keychain-unavailable");
+    assert.equal(cooled.cachedCooldown, true);
+    assert.equal(calls, 1);
+
+    const skipped = await readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs + 60_000,
+      allowKeychain: false,
+      forceRefresh: true,
+      keychainReader: async () => { calls += 1; return "secret-pw"; },
+    });
+    assert.equal(skipped.reason, "keychain-skipped");
+    assert.equal(calls, 1);
+
+    const retried = await readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs + 60_000,
+      forceRefresh: true,
+      keychainReader: async () => { calls += 1; return "secret-pw"; },
+    });
+    assert.equal(retried.ok, true);
+    assert.equal(calls, 2);
+
+    // Concurrent reads for the same dataDir share a single keychain invocation.
+    let resolveSecret;
+    const sharedReader = () => {
+      calls += 1;
+      return new Promise((resolve) => { resolveSecret = resolve; });
+    };
+    const p1 = readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs + 120_000,
+      keychainReader: sharedReader,
+    });
+    const p2 = readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader,
+      nowMs: baseMs + 120_000,
+      keychainReader: sharedReader,
+    });
+    await new Promise((r) => setImmediate(r));
+    resolveSecret("secret-pw");
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(calls, 3);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

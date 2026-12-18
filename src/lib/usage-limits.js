@@ -4343,7 +4343,7 @@ async function getUsageLimits(options = {}) {
   const nowMs = Date.now();
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
-  if (!requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
+  if (!options.forceRefresh && !requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
     const overlappedInFlight = inFlightSelectionsAtStart.has(selection);
     const recordedIntl = !hiddenSet.has("qoder")
       ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: !overlappedInFlight })
@@ -4997,14 +4997,20 @@ async function fetchUsageLimitsUncached({
     // keyed by the desktop app's local session (DOUBAO_COOKIE env or decrypted
     // Chromium cookies). Limits-only — Doubao exposes no token accounting.
     hiddenSet.has("doubao") ? hiddenSentinel : withProviderTimeout(
-      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs }),
+      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs, forceRefresh }),
       "Doubao",
       providerTimeoutMs,
     ).catch(async (reason) => {
-      // The timeout race discards fetchDoubaoLimits' own cache fallback, so
-      // re-serve it here (readDoubaoLimitsFallback binds it to the active
-      // session); otherwise the error result keeps the section actionable.
-      const cached = await readDoubaoLimitsFallback({ home, env, platform, securityRunner, nowMs });
+      // Never re-prompt the macOS keychain after a timeout or rejection — only
+      // consult the cache fallback when a manual cookie can identify the session.
+      const cached = await readDoubaoLimitsFallback({
+        home,
+        env,
+        platform,
+        securityRunner,
+        nowMs,
+        allowKeychain: false,
+      });
       return cached || { configured: true, error: reason?.message || "Unknown error" };
     }),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
@@ -5312,7 +5318,7 @@ async function fetchUsageLimitsUncached({
     // read path re-derives it from the local state DB.
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
-      : resolveCursorCacheIdentity({ home, env }),
+      : resolveCursorCacheIdentity({ home, env, trackerDir }),
     resolveReadIdentity: () => {
       if (typeof cursorIdentity !== "string") cursorIdentity = resolveCursorCacheIdentity({ home, env, trackerDir });
       return cursorIdentity;

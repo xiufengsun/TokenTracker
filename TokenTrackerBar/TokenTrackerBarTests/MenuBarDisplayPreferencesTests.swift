@@ -233,6 +233,74 @@ final class MenuBarDisplayPreferencesTests: XCTestCase {
         )
     }
 
+    func testStatusItemMutationPlanSkipsUnchangedWrites() {
+        let plan = MenuBarStatusItemMutationPlan.evaluate(
+            currentTitleIsEmpty: true,
+            currentAttributedTitleIsEmpty: true,
+            currentImagePositionIsImageOnly: true,
+            currentLength: 92.0,
+            targetLength: 92.004
+        )
+        XCTAssertEqual(
+            plan,
+            MenuBarStatusItemMutationPlan(
+                shouldClearTitle: false,
+                shouldClearAttributedTitle: false,
+                shouldSetImageOnly: false,
+                shouldSetLength: false
+            )
+        )
+    }
+
+    func testStatusItemMutationPlanFlagsChangedFieldsAndSkipsLengthWhenFrozen() {
+        let resized = MenuBarStatusItemMutationPlan.evaluate(
+            currentTitleIsEmpty: false,
+            currentAttributedTitleIsEmpty: false,
+            currentImagePositionIsImageOnly: false,
+            currentLength: 22.0,
+            targetLength: 92.0
+        )
+        XCTAssertEqual(
+            resized,
+            MenuBarStatusItemMutationPlan(
+                shouldClearTitle: true,
+                shouldClearAttributedTitle: true,
+                shouldSetImageOnly: true,
+                shouldSetLength: true
+            )
+        )
+
+        let frozen = MenuBarStatusItemMutationPlan.evaluate(
+            currentTitleIsEmpty: true,
+            currentAttributedTitleIsEmpty: true,
+            currentImagePositionIsImageOnly: true,
+            currentLength: 22.0,
+            targetLength: nil
+        )
+        XCTAssertFalse(frozen.shouldSetLength)
+    }
+
+    func testAnimatorSkipsButtonWriteWhenObserverHandlesComposite() {
+        XCTAssertFalse(
+            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
+                updatesButton: true,
+                handledByObserver: true
+            )
+        )
+        XCTAssertTrue(
+            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
+                updatesButton: true,
+                handledByObserver: false
+            )
+        )
+        XCTAssertFalse(
+            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
+                updatesButton: false,
+                handledByObserver: false
+            )
+        )
+    }
+
     private func decodeResponse(overrides: [String: Any] = [:]) throws -> UsageLimitsResponse {
         var payload: [String: Any] = [
             "fetched_at": "2026-07-01T00:00:00Z",

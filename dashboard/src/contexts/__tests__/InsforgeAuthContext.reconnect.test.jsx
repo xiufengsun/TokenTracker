@@ -113,10 +113,43 @@ describe("desktop startup recovery", () => {
     auth.refreshSession.mockResolvedValue(fail(401));
     const { result } = mount();
     await tick(0);
-    expect(result.current).toMatchObject({ signedIn: false, loading: false, reconnecting: false });
+    expect(result.current).toMatchObject({ signedIn: false, loading: false, reconnecting: false, reconnectError: null });
     window.dispatchEvent(new Event("online"));
     await tick(60_000);
     expect(auth.getCurrentUser).toHaveBeenCalledTimes(1);
     expect(auth.refreshSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("exits reconnecting and surfaces permanent local config or auth_rejected errors", async () => {
+    auth.getCurrentUser.mockResolvedValue({
+      data: { user: null },
+      error: { statusCode: 503, code: "invalid_local_config", message: "Invalid local config" },
+    });
+    const { result } = mount();
+    await tick(0);
+    expect(result.current).toMatchObject({
+      signedIn: false,
+      loading: false,
+      reconnecting: false,
+      reconnectError: "HTTP 503: Invalid local config",
+    });
+    await tick(60_000);
+    expect(auth.getCurrentUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps retrying 502 auth_proxy_error while exposing reconnectError", async () => {
+    auth.getCurrentUser.mockResolvedValueOnce({
+      data: { user: null },
+      error: { statusCode: 502, code: "auth_proxy_error", message: "Auth proxy error: upstream 503" },
+    });
+    const { result } = mount();
+    await tick(0);
+    expect(result.current).toMatchObject({
+      reconnecting: true,
+      loading: true,
+      reconnectError: "HTTP 502: Auth proxy error: upstream 503",
+    });
+    await tick(1000);
+    expect(result.current).toMatchObject({ signedIn: true, loading: false, reconnecting: false, reconnectError: null });
   });
 });

@@ -25,7 +25,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { resolveDoubaoDataDir, readDoubaoCookieSession, DOUBAO_SESSION_COOKIE_NAMES } = require("./doubao-cookies");
+const {
+  DOUBAO_SESSION_COOKIE_NAMES,
+  isDoubaoKeychainInCooldown,
+  readDoubaoCookieSession,
+  resolveDoubaoDataDir,
+} = require("./doubao-cookies");
+
+const lastKnownFingerprintByDataDir = new Map();
 
 const DOUBAO_ORIGIN = "https://www.doubao.com";
 // Doubao's commerce endpoints key their response shape on the web client's
@@ -340,6 +347,7 @@ async function fetchDoubaoLimits({
   sqliteReader,
   keychainReader,
   nowMs = Date.now(),
+  forceRefresh = false,
 } = {}) {
   // Gate on Doubao's data directory before anything else (and before any
   // keychain prompt): without it Doubao has never run on this machine and the
@@ -350,8 +358,18 @@ async function fetchDoubaoLimits({
     return { configured: false };
   }
 
-  const session = await readDoubaoCookieSession({ home, env, platform, securityRunner, sqliteReader, keychainReader });
+  const session = await readDoubaoCookieSession({
+    home,
+    env,
+    platform,
+    securityRunner,
+    sqliteReader,
+    keychainReader,
+    nowMs,
+    forceRefresh,
+  });
   if (!session.ok) {
+    if (session.dataDir) lastKnownFingerprintByDataDir.delete(session.dataDir);
     if (session.reason === "no-data-dir") return { configured: false };
     if (session.reason === "keychain-unavailable") {
       return {
@@ -369,6 +387,7 @@ async function fetchDoubaoLimits({
   }
 
   const fingerprint = doubaoCookieFingerprint(session.cookieHeader);
+  if (session.dataDir) lastKnownFingerprintByDataDir.set(session.dataDir, fingerprint);
   try {
     const summaryData = await postDoubaoEndpoint(DOUBAO_QUOTA_SUMMARY_URL, session.cookieHeader, fetchImpl);
     const usageData = await postDoubaoEndpoint(DOUBAO_USAGE_DETAIL_URL, session.cookieHeader, fetchImpl);
@@ -383,6 +402,7 @@ async function fetchDoubaoLimits({
     return result;
   } catch (error) {
     if (error?.code === "AUTH_EXPIRED") {
+      if (session.dataDir) lastKnownFingerprintByDataDir.delete(session.dataDir);
       return { configured: true, error: error.message, auth_action_required: "reauth" };
     }
     const cached = readDoubaoLimitsCache({ home, nowMs, fingerprint });
@@ -403,11 +423,34 @@ async function readDoubaoLimitsFallback({
   sqliteReader,
   keychainReader,
   nowMs = Date.now(),
+  allowKeychain = true,
 } = {}) {
   try {
-    const session = await readDoubaoCookieSession({ home, env, platform, securityRunner, sqliteReader, keychainReader });
-    if (!session.ok) return null;
-    return readDoubaoLimitsCache({ home, nowMs, fingerprint: doubaoCookieFingerprint(session.cookieHeader) });
+    const session = await readDoubaoCookieSession({
+      home,
+      env,
+      platform,
+      securityRunner,
+      sqliteReader,
+      keychainReader,
+      nowMs,
+      allowKeychain,
+    });
+    if (session.ok) {
+      return readDoubaoLimitsCache({ home, nowMs, fingerprint: doubaoCookieFingerprint(session.cookieHeader) });
+    }
+    if (
+      !allowKeychain
+      && session.reason === "keychain-skipped"
+      && session.dataDir
+      && !isDoubaoKeychainInCooldown(session.dataDir, nowMs)
+    ) {
+      const remembered = lastKnownFingerprintByDataDir.get(session.dataDir);
+      if (remembered) {
+        return readDoubaoLimitsCache({ home, nowMs, fingerprint: remembered });
+      }
+    }
+    return null;
   } catch (_error) {
     return null;
   }

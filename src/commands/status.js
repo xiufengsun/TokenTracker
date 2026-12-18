@@ -650,13 +650,18 @@ async function cmdStatus(argv = []) {
   });
   const qoderActive = formatResolvedPaths(qoderPaths);
   // New JSONL location (com.qoder.app.stable + ~/.qoder/projects)
-  const qoderProjectsDirResolved = resolveQoderProjectsDir({ home, env: process.env });
+  const qoderUnreadable = [];
+  const qoderProjectsDirResolved = resolveQoderProjectsDir({ home, env: process.env, unreadable: qoderUnreadable });
   let qoderNewFiles = [];
   try {
-    qoderNewFiles = await listQoderNewSessionFiles(qoderProjectsDirResolved);
-  } catch (_e) {
+    qoderNewFiles = await listQoderNewSessionFiles(qoderProjectsDirResolved, { unreadable: qoderUnreadable });
+  } catch (e) {
     qoderNewFiles = [];
+    if (e?.code) qoderUnreadable.push({ path: qoderProjectsDirResolved, code: e.code });
   }
+  const qoderDiscoveryError = qoderUnreadable.length > 0
+    ? `unreadable: ${qoderUnreadable[0].code || "error"}`
+    : null;
   const qoderNewInstalled = qoderNewFiles.length > 0;
   const qoderInstalled = qoderActive.length > 0 || qoderNewInstalled;
   const qoderDbPath = qoderActive.join(" | ");
@@ -675,18 +680,23 @@ async function cmdStatus(argv = []) {
   // but sync only parses the CN dir when it diverges from the international
   // one (same files must not count under two sources). Only report CN JSONL
   // when the dirs diverge.
-  const qoderCnProjectsDirResolved = resolveQoderCnProjectsDir({ home, env: process.env });
+  const qoderCnUnreadable = [];
+  const qoderCnProjectsDirResolved = resolveQoderCnProjectsDir({ home, env: process.env, unreadable: qoderCnUnreadable });
   const qoderCnSharesIntlDir = path.normalize(qoderCnProjectsDirResolved) === path.normalize(qoderProjectsDirResolved)
     || (process.platform === "win32"
       && path.normalize(qoderCnProjectsDirResolved).toLowerCase() === path.normalize(qoderProjectsDirResolved).toLowerCase());
   let qoderCnNewFiles = [];
   if (!qoderCnSharesIntlDir) {
     try {
-      qoderCnNewFiles = await listQoderNewSessionFiles(qoderCnProjectsDirResolved);
-    } catch (_e) {
+      qoderCnNewFiles = await listQoderNewSessionFiles(qoderCnProjectsDirResolved, { unreadable: qoderCnUnreadable });
+    } catch (e) {
       qoderCnNewFiles = [];
+      if (e?.code) qoderCnUnreadable.push({ path: qoderCnProjectsDirResolved, code: e.code });
     }
   }
+  const qoderCnDiscoveryError = !qoderCnSharesIntlDir && qoderCnUnreadable.length > 0
+    ? `unreadable: ${qoderCnUnreadable[0].code || "error"}`
+    : null;
   const qoderCnNewInstalled = qoderCnNewFiles.length > 0;
   const qoderCnInstalled = qoderCnActive.length > 0 || qoderCnNewInstalled;
   const qoderCnDbPath = qoderCnActive.join(" | ");
@@ -1251,11 +1261,23 @@ async function cmdStatus(argv = []) {
           ? { installed: true, detail: zcodeDbPath }
           : { installed: false },
         qoder: qoderInstalled
-          ? { installed: true, detail: summarizeQoderDetail(qoderDbPath, qoderNewPath) }
-          : { installed: false },
+          ? {
+              installed: true,
+              detail: summarizeQoderDetail(qoderDbPath, qoderNewPath),
+              ...(qoderDiscoveryError ? { error: qoderDiscoveryError } : {}),
+            }
+          : qoderDiscoveryError
+            ? { installed: false, error: qoderDiscoveryError }
+            : { installed: false },
         "qoder-cn": qoderCnInstalled
-          ? { installed: true, detail: summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) }
-          : { installed: false },
+          ? {
+              installed: true,
+              detail: summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath),
+              ...(qoderCnDiscoveryError ? { error: qoderCnDiscoveryError } : {}),
+            }
+          : qoderCnDiscoveryError
+            ? { installed: false, error: qoderCnDiscoveryError }
+            : { installed: false },
         "claude-science": claudeScienceInstalled
           ? { installed: true, detail: claudeScienceDbPath }
           : { installed: false },
@@ -1467,11 +1489,15 @@ async function cmdStatus(argv = []) {
         ? `- ZCode: passive reader (${zcodeDbPath})`
         : null,
       qoderInstalled
-        ? `- Qoder: passive reader (${[qoderDbPath, qoderNewPath].filter(Boolean).join(" + ") || "not found"}${qoderNewInstalled && qoderActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderNewInstalled && qoderActive.length === 0 ? " [new JSONL only]" : ""})`
-        : null,
+        ? `- Qoder: passive reader (${[qoderDbPath, qoderNewPath].filter(Boolean).join(" + ") || "not found"}${qoderNewInstalled && qoderActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderNewInstalled && qoderActive.length === 0 ? " [new JSONL only]" : ""}${qoderDiscoveryError ? ` [${qoderDiscoveryError}]` : ""})`
+        : qoderDiscoveryError
+          ? `- Qoder: unavailable (${qoderDiscoveryError})`
+          : null,
       qoderCnInstalled
-        ? `- Qoder CN: passive reader (${summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) || "not found"}${qoderCnNewInstalled && qoderCnActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderCnNewInstalled && qoderCnActive.length === 0 ? " [new JSONL only]" : ""})`
-        : null,
+        ? `- Qoder CN: passive reader (${summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) || "not found"}${qoderCnNewInstalled && qoderCnActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderCnNewInstalled && qoderCnActive.length === 0 ? " [new JSONL only]" : ""}${qoderCnDiscoveryError ? ` [${qoderCnDiscoveryError}]` : ""})`
+        : qoderCnDiscoveryError
+          ? `- Qoder CN: unavailable (${qoderCnDiscoveryError})`
+          : null,
       claudeScienceInstalled
         ? `- Claude Science: passive reader (${claudeScienceDbPath})`
         : null,

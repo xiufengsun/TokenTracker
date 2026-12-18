@@ -294,18 +294,24 @@ final class StatusBarController: NSObject {
         button.target = self
         updateMenuBarIconVisibility()
 
-        animator = MenuBarAnimator(button: button)
+        animator = MenuBarAnimator(button: button, deferInitialRender: true)
         animator?.updatesButton = statusItem.isVisible
         animator?.onImageUpdated = { [weak self] image in
-            guard let self else { return }
+            guard let self else { return false }
             // Hidden status item (island-only setup): the composite is never
             // seen, so skip rebuilding it every frame. `updateMenuBarIconVisibility`
             // re-composites when the item comes back.
-            if self.statusItem.isVisible, self.showStats, !self.buildMenuBarDisplayValues().isEmpty {
+            let handled = !self.isUpdatingDisplay
+                && self.statusItem.isVisible
+                && self.showStats
+                && !self.buildMenuBarDisplayValues().isEmpty
+            if handled {
                 self.updateStatsDisplay()
             }
             NotificationCenter.default.post(name: .menuBarIconFrameUpdated, object: image)
+            return handled
         }
+        animator?.applyCurrentState()
 
         // Real-time activity: queue.jsonl appends make the runner icon sprint.
         queueActivityMonitor.onActivity = { [weak self] in
@@ -436,6 +442,7 @@ final class StatusBarController: NSObject {
     }
 
     private func updateStatsDisplay() {
+        guard statusItem.isVisible else { return }
         guard !isUpdatingDisplay else { return }
         isUpdatingDisplay = true
         defer { isUpdatingDisplay = false }
@@ -450,35 +457,69 @@ final class StatusBarController: NSObject {
 
         if showStats && !displayItems.isEmpty {
             let signature = statsTextSignature(displayItems)
+            let appearanceName = button.effectiveAppearance.name.rawValue
             let textLayer: (image: NSImage, width: CGFloat)
-            if let cached = statsTextCache, cached.signature == signature {
+            if let cached = statsTextCache,
+               cached.signature == signature,
+               cached.appearanceName == appearanceName {
                 textLayer = (cached.image, cached.width)
             } else {
                 let rendered = makeStatsTextImage(items: displayItems)
-                statsTextCache = (signature, rendered.image, rendered.width)
+                statsTextCache = (signature, appearanceName, rendered.image, rendered.width)
                 textLayer = rendered
             }
-            let compositeImage = makeDisplayMenuBarImage(
-                icon: animator?.currentImage ?? button.image,
-                textImage: textLayer.image,
-                textWidth: textLayer.width
-            )
+            let icon = animator?.currentImage ?? button.image
+            let iconID = icon.map(ObjectIdentifier.init)
+            let iconStyle = animator?.iconStyle
+            let compositeImage: NSImage
+            if let cachedComposite = compositeImageCache,
+               cachedComposite.signature == signature,
+               cachedComposite.iconID == iconID,
+               cachedComposite.iconStyle == iconStyle,
+               cachedComposite.appearanceName == appearanceName {
+                compositeImage = cachedComposite.image
+            } else {
+                let renderedComposite = makeDisplayMenuBarImage(
+                    icon: icon,
+                    textImage: textLayer.image,
+                    textWidth: textLayer.width
+                )
+                compositeImageCache = (signature, iconID, iconStyle, appearanceName, renderedComposite)
+                compositeImage = renderedComposite
+            }
 
-            button.title = ""
-            button.attributedTitle = emptyAttributedTitle
-            button.imagePosition = .imageOnly
-            button.image = compositeImage
-            if canResizeStatusItem {
+            let plan = MenuBarStatusItemMutationPlan.evaluate(
+                currentTitleIsEmpty: button.title.isEmpty,
+                currentAttributedTitleIsEmpty: button.attributedTitle.length == 0,
+                currentImagePositionIsImageOnly: button.imagePosition == .imageOnly,
+                currentLength: statusItem.length,
+                targetLength: canResizeStatusItem ? compositeImage.size.width : nil
+            )
+            if plan.shouldClearTitle { button.title = "" }
+            if plan.shouldClearAttributedTitle { button.attributedTitle = emptyAttributedTitle }
+            if plan.shouldSetImageOnly { button.imagePosition = .imageOnly }
+            if button.image !== compositeImage { button.image = compositeImage }
+            if plan.shouldSetLength {
                 statusItem.length = compositeImage.size.width
             }
         } else {
-            button.title = ""
-            button.attributedTitle = emptyAttributedTitle
-            button.imagePosition = .imageOnly
-            if canResizeStatusItem {
+            let plan = MenuBarStatusItemMutationPlan.evaluate(
+                currentTitleIsEmpty: button.title.isEmpty,
+                currentAttributedTitleIsEmpty: button.attributedTitle.length == 0,
+                currentImagePositionIsImageOnly: button.imagePosition == .imageOnly,
+                currentLength: statusItem.length,
+                targetLength: canResizeStatusItem ? NSStatusItem.squareLength : nil
+            )
+            if plan.shouldClearTitle { button.title = "" }
+            if plan.shouldClearAttributedTitle { button.attributedTitle = emptyAttributedTitle }
+            if plan.shouldSetImageOnly { button.imagePosition = .imageOnly }
+            if plan.shouldSetLength {
                 statusItem.length = NSStatusItem.squareLength
             }
-            animator?.applyCurrentState()
+            compositeImageCache = nil
+            if let currentImage = animator?.currentImage, button.image !== currentImage {
+                button.image = currentImage
+            }
         }
     }
 
@@ -706,7 +747,8 @@ final class StatusBarController: NSObject {
     /// 12.5fps) and every frame re-composites the menu bar image, but the text
     /// only changes when a displayed value does — re-laying it out per frame
     /// was the menu bar's steady-state main-thread cost.
-    private var statsTextCache: (signature: String, image: NSImage, width: CGFloat)?
+    private var statsTextCache: (signature: String, appearanceName: String, image: NSImage, width: CGFloat)?
+    private var compositeImageCache: (signature: String, iconID: ObjectIdentifier?, iconStyle: MenuBarIconStyle?, appearanceName: String, image: NSImage)?
 
     private func statsTextSignature(_ items: [MenuBarDisplayValue]) -> String {
         items.map { "\($0.id)\u{1f}\($0.label)\u{1f}\($0.value)" }.joined(separator: "\u{1e}")

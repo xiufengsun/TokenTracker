@@ -2,17 +2,37 @@ const OAUTH_CALLBACK_SETTLE_MS = 150;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const PERMANENT_CONFIG_ERROR_CODES = new Set([
+  "invalid_insforge_base_url",
+  "invalid_insforge_anon_key",
+  "invalid_dashboard_url",
+  "custom_insforge_anon_key_required",
+  "invalid_local_config",
+  "instance_cleanup_failed",
+]);
+
+export function isPermanentConfigSessionError(error) {
+  return Boolean(error && typeof error.code === "string" && PERMANENT_CONFIG_ERROR_CODES.has(error.code));
+}
+
 export function isTemporarySessionFailure(error) {
   if (!error) return false;
+  if (isPermanentConfigSessionError(error)) {
+    return false;
+  }
   const status = Number(error.statusCode ?? error.status);
   if (status === 401 || status === 403) return false;
-  return status === 0 || status === 408 || status === 429 || status >= 500 ||
-    error instanceof TypeError || error.name === "TimeoutError" ||
+  if (status === 0 || status === 408 || status === 429 || status >= 500) {
+    return true;
+  }
+  if (error.code === "auth_rejected") return false;
+  return error instanceof TypeError || error.name === "TimeoutError" ||
     ["NETWORK_ERROR", "REQUEST_TIMEOUT", "auth_network", "auth_timeout"].includes(error.code);
 }
 
 function canRecoverSession(error) {
   if (!error) return true;
+  if (error.code === "auth_rejected") return false;
   const status = Number(error.statusCode ?? error.status);
   return status === 401 || status === 403;
 }

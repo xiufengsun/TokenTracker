@@ -47,6 +47,7 @@ export function useUsageData({
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const mockEnabled = isMockEnabled();
   const tokenReady = isAccessTokenReady(accessToken);
   const cacheAllowed = !guestAllowed && !mockEnabled;
@@ -75,6 +76,7 @@ export function useUsageData({
     setSource("edge");
     setFetchedAt(null);
     setError(null);
+    setErrorCode(null);
     setLoading(true);
   }, [scopeKey]);
 
@@ -157,6 +159,7 @@ export function useUsageData({
       // also dead). Surface an explicit error + stop loading instead of a bare
       // return, which previously left the panel stuck in a silent spinner.
       setError("Your session expired. Please sign in again to view account data.");
+      setErrorCode("session_expired");
       setLoading(false);
       return;
     }
@@ -165,6 +168,7 @@ export function useUsageData({
     const tokenForFetch = useCloud ? cloudToken : resolvedToken;
     setLoading(true);
     setError(null);
+    setErrorCode(null);
     try {
       let dailyRes = null;
       let summaryRes = null;
@@ -286,7 +290,10 @@ export function useUsageData({
       }
     } catch (e) {
       if (!isCurrent()) return;
-      if (cacheAllowed) {
+      const err = e as any;
+      const status = Number(err?.status ?? err?.statusCode);
+      const accessDenied = status === 401 || status === 402 || status === 403;
+      if (cacheAllowed && !accessDenied) {
         const cached = readCache();
         if (cached?.summary || (!includeSummary && Array.isArray(cached?.daily))) {
           setSummary(cached.summary);
@@ -303,9 +310,10 @@ export function useUsageData({
           setSource("cache");
           setFetchedAt(cached.fetchedAt || null);
           setError(null);
+          setErrorCode(null);
         } else {
-          const err = e as any;
           setError(err?.message || String(err));
+          setErrorCode(typeof err?.code === "string" ? err.code : null);
           setDaily([]);
           setSummary(null);
           setRolling(null);
@@ -313,8 +321,9 @@ export function useUsageData({
           setFetchedAt(null);
         }
       } else {
-        const err = e as any;
+        if (accessDenied) clearCache();
         setError(err?.message || String(err));
+        setErrorCode(typeof err?.code === "string" ? err.code : null);
         setDaily([]);
         setSummary(null);
         setRolling(null);
@@ -365,6 +374,7 @@ export function useUsageData({
       setSummary(null);
       setRolling(null);
       setError(null);
+      setErrorCode(null);
       setLoading(false);
       setSource("edge");
       setFetchedAt(null);
@@ -376,6 +386,7 @@ export function useUsageData({
       setSummary(null);
       setRolling(null);
       setError(null);
+      setErrorCode(null);
       setSource("edge");
       setFetchedAt(null);
     } else {
@@ -395,6 +406,7 @@ export function useUsageData({
         setSource("cache");
         setFetchedAt(cached.fetchedAt || null);
         setError(null);
+        setErrorCode(null);
       } else {
         // The selected range has no matching cache. Remove the previous
         // range immediately so its numbers never render under the new tab.
@@ -404,6 +416,7 @@ export function useUsageData({
         setSource("edge");
         setFetchedAt(null);
         setError(null);
+        setErrorCode(null);
       }
     }
     setLoading(true);
@@ -458,6 +471,7 @@ export function useUsageData({
     fetchedAt,
     loading,
     error,
+    errorCode,
     refresh,
   };
 }

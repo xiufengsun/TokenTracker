@@ -21,13 +21,40 @@ function AccountProfileSection({ settings }) {
   if (settings.loading) {
     return (
       <SectionCard title={copy("settings.section.account")}>
-        <p role="status" className="py-3 text-sm text-oai-gray-500">
-          {copy(settings.reconnecting ? "auth.reconnect.pending" : "auth.callback.processing")}
-        </p>
+        <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p role="status" className="text-sm text-oai-gray-500">
+              {copy(settings.reconnecting ? "auth.reconnect.pending" : "auth.callback.processing")}
+            </p>
+            {settings.reconnectError && (
+              <p className="mt-1 break-all text-xs text-oai-gray-400">{settings.reconnectError}</p>
+            )}
+          </div>
+          {settings.reconnecting && typeof settings.retryRestore === "function" && (
+            <button
+              type="button"
+              onClick={settings.retryRestore}
+              className="cursor-pointer self-start rounded-md border border-oai-gray-300 px-2.5 py-1 text-xs text-oai-gray-700 hover:bg-oai-gray-100 dark:border-oai-gray-700 dark:text-oai-gray-200 dark:hover:bg-oai-gray-800 sm:self-auto"
+            >
+              {copy("auth.reconnect.retry")}
+            </button>
+          )}
+        </div>
       </SectionCard>
     );
   }
-  if (!settings.signedIn) { return <SignedOutAccountSection />; }
+  if (!settings.signedIn) {
+    return (
+      <>
+        {settings.reconnectError && (
+          <div role="status" className="mb-3 rounded-md border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
+            <span className="break-all">{settings.reconnectError}</span>
+          </div>
+        )}
+        <SignedOutAccountSection />
+      </>
+    );
+  }
 
   return (
     <SectionCard

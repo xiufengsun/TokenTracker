@@ -16,7 +16,7 @@ import { getPublicVisibility, invalidateAccountResponseCache } from "../lib/api"
 import { clearLocalApiAuthToken } from "../lib/local-api-auth";
 import { copy } from "../lib/copy";
 import { getNativeOAuthBridge, isNativeApp, isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "../lib/native-bridge.js";
-import { isTemporarySessionFailure, restoreInsforgeUser } from "../lib/insforge-session-recovery.mjs";
+import { isPermanentConfigSessionError, isTemporarySessionFailure, restoreInsforgeUser } from "../lib/insforge-session-recovery.mjs";
 import { isLocalDashboardHost } from "../lib/host-mode.mjs";
 import { clearCloudPromptBackendState, cloudPromptOwnerFromToken } from "../lib/cloud-prompt-policy.js";
 
@@ -78,16 +78,32 @@ export async function resolveInsforgeClientAccessToken(client, options = {}) {
   return token || null;
 }
 
+function formatReconnectError(error) {
+  if (!error) return null;
+  const status = Number(error.statusCode ?? error.status);
+  const raw = typeof error.message === "string" && error.message.trim()
+    ? error.message.trim()
+    : typeof error.error === "string" && error.error.trim()
+      ? error.error.trim()
+      : String(error);
+  if (Number.isFinite(status) && status > 0 && !raw.includes(String(status))) {
+    return `HTTP ${status}: ${raw}`;
+  }
+  return raw;
+}
+
 export function InsforgeAuthProvider({ children }) {
   const [client, setClient] = useState(null);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectError, setReconnectError] = useState(null);
   const recovery = useRef(null);
-  const retryRestore = useCallback(() => recovery.current?.retry(), []);
+  const retryRestore = useCallback(() => recovery.current?.retry({ manual: true }), []);
   const finishRestore = useCallback(() => {
     recovery.current?.stop();
     setReconnecting(false);
+    setReconnectError(null);
     setLoading(false);
   }, []);
 
@@ -132,15 +148,26 @@ export function InsforgeAuthProvider({ children }) {
     let timer;
     const local = isLocalDashboardHost();
     const isActive = () => active && isCurrentInsforgeClient(client);
+    const onOnline = () => {
+      void retry();
+    };
     const stop = () => {
       active = false;
       window.clearTimeout(timer);
-      window.removeEventListener("online", retry);
+      window.removeEventListener("online", onOnline);
       if (recovery.current?.stop === stop) recovery.current = null;
     };
-    async function retry() {
+    async function retry({ manual = false } = {}) {
       if (!isActive() || pending) return;
       window.clearTimeout(timer);
+      if (manual) {
+        failures = 0;
+        if (local) {
+          setLoading(true);
+          setReconnecting(true);
+        }
+        setReconnectError(null);
+      }
       pending = true;
       let result;
       try {
@@ -152,19 +179,40 @@ export function InsforgeAuthProvider({ children }) {
       }
       if (!isActive()) return;
       if (local && result?.error && isTemporarySessionFailure(result.error)) {
+        setReconnectError(formatReconnectError(result.error));
         setReconnecting(true);
         // Keep the existing session and local data. Never start an OAuth flow
         // or issue parallel refreshes when the network comes back.
         const delay = Math.min(30, 2 ** failures++) * 1000;
-        timer = window.setTimeout(retry, delay);
+        timer = window.setTimeout(() => void retry(), delay);
         return;
       }
-      setUser(result?.data?.user ?? null);
+      const nextUser = result?.data?.user ?? null;
+      setUser(nextUser);
+      const errStatus = Number(result?.error?.statusCode ?? result?.error?.status);
+      const shouldSurfacePermanentError = Boolean(
+        local
+        && !nextUser
+        && result?.error
+        && (
+          isPermanentConfigSessionError(result.error)
+          || result.error.code === "auth_rejected"
+          || (errStatus !== 401 && errStatus !== 403)
+        ),
+      );
+      if (shouldSurfacePermanentError) {
+        stop();
+        setReconnecting(false);
+        setReconnectError(formatReconnectError(result.error));
+        setLoading(false);
+        return;
+      }
       finishRestore();
     }
     setLoading(true);
+    setReconnectError(null);
     recovery.current = { stop, retry };
-    if (local) window.addEventListener("online", retry);
+    if (local) window.addEventListener("online", onOnline);
     void retry();
     return stop;
   }, [client, finishRestore]);
@@ -174,7 +222,11 @@ export function InsforgeAuthProvider({ children }) {
     if (recovery.current) return retryRestore();
     try {
       const { data, error } = await restoreInsforgeUser(client.auth, { isActive: () => isCurrentInsforgeClient(client) });
-      if (isCurrentInsforgeClient(client) && !isTemporarySessionFailure(error)) setUser(data?.user ?? null);
+      if (isCurrentInsforgeClient(client) && !isTemporarySessionFailure(error)) {
+        const nextUser = data?.user ?? null;
+        setUser(nextUser);
+        if (nextUser) setReconnectError(null);
+      }
     } catch {
       // A transport failure cannot establish that the current session expired.
     }
@@ -373,6 +425,7 @@ export function InsforgeAuthProvider({ children }) {
       signedIn: Boolean(user),
       loading,
       reconnecting,
+      reconnectError,
       retryRestore,
       displayName,
       refreshUser,
@@ -392,6 +445,7 @@ export function InsforgeAuthProvider({ children }) {
     user,
     loading,
     reconnecting,
+    reconnectError,
     retryRestore,
     displayName,
     refreshUser,

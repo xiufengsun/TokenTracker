@@ -21,6 +21,7 @@ vi.mock("../hooks/use-usage-limits", () => ({
 vi.mock("../hooks/use-limits-display-prefs.js", () => ({
   useLimitsDisplayPrefs: useLimitsDisplayPrefsMock,
   hiddenProviderIds: hiddenProviderIdsMock,
+  isNativeLimitsPrefsHydrated: () => true,
 }));
 
 vi.mock("../lib/subscription-manager-api", () => ({

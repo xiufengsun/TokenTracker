@@ -2843,6 +2843,20 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
               json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
               return true;
             }
+            if (
+              error?.code === "auth_rejected"
+              && error.status >= 400
+              && error.status < 500
+              && error.status !== 408
+              && error.status !== 429
+            ) {
+              json(res, {
+                code: error.code,
+                error: "AUTH_REJECTED",
+                message: error.message || `Auth request rejected (${error.status})`,
+              }, error.status);
+              return true;
+            }
             throw error;
           }
           if (rejectIfRefreshContextChanged()) return true;
@@ -3006,7 +3020,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         }
         res.end(resBody);
       } catch (e) {
-        json(res, { error: `Auth proxy error: ${e?.message || e}` }, 502);
+        const proxyCode = e?.code === "auth_network" || e?.code === "auth_timeout"
+          ? e.code
+          : "auth_proxy_error";
+        json(res, {
+          code: proxyCode,
+          error: "AUTH_PROXY_ERROR",
+          message: `Auth proxy error: ${e?.message || e}`,
+        }, 502);
       }
       return true;
     }
@@ -5083,6 +5104,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const forceRefresh = refreshParam === "1" || refreshParam === "true";
         if (forceRefresh) {
           resetUsageLimitsCache();
+          require("./doubao-cookies").resetDoubaoKeychainCooldown();
         }
         const data = await getUsageLimits({
           home: os.homedir(),

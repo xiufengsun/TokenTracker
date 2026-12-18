@@ -174,6 +174,7 @@ export function DashboardView(props) {
     usageLoadingState,
     announceUsageLoading,
     initialDashboardLoading,
+    usageError,
     fleetData,
     hasDetailsActual,
     dailyEmptyPrefix,
@@ -391,6 +392,7 @@ export function DashboardView(props) {
               dailyEmptyPrefix={dailyEmptyPrefix}
               installSyncCmd={installSyncCmd}
               dailyEmptySuffix={dailyEmptySuffix}
+              usageError={usageError}
               detailsColumns={detailsColumns}
               ariaSortFor={ariaSortFor}
               toggleSort={toggleSort}

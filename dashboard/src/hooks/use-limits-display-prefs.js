@@ -41,6 +41,58 @@ const NATIVE_DISPLAY_MODE_KEY = "limitsDisplayMode";
  */
 export const LIMITS_PREFS_CHANGED_EVENT = "tt:limits-prefs-changed";
 
+const NATIVE_PREFS_HYDRATION_TIMEOUT_MS = 1500;
+let nativeLimitsPrefsHydrated = false;
+let nativePrefsFallbackTimer = null;
+const nativePrefsHydratedListeners = new Set();
+
+function ensureNativePrefsHydrationFallbackTimer() {
+  if (nativeLimitsPrefsHydrated || nativePrefsFallbackTimer !== null) return;
+  if (typeof window === "undefined") return;
+  nativePrefsFallbackTimer = window.setTimeout(() => {
+    nativePrefsFallbackTimer = null;
+    markNativeLimitsPrefsHydrated();
+  }, NATIVE_PREFS_HYDRATION_TIMEOUT_MS);
+}
+
+export function isNativeLimitsPrefsHydrated() {
+  return !isNativeEmbed() || nativeLimitsPrefsHydrated;
+}
+
+export function markNativeLimitsPrefsHydrated() {
+  if (nativePrefsFallbackTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(nativePrefsFallbackTimer);
+    nativePrefsFallbackTimer = null;
+  }
+  if (nativeLimitsPrefsHydrated) return;
+  nativeLimitsPrefsHydrated = true;
+  for (const listener of [...nativePrefsHydratedListeners]) {
+    listener();
+  }
+}
+
+export function resetNativeLimitsPrefsHydratedForTests() {
+  if (nativePrefsFallbackTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(nativePrefsFallbackTimer);
+    nativePrefsFallbackTimer = null;
+  }
+  nativeLimitsPrefsHydrated = false;
+  nativePrefsHydratedListeners.clear();
+}
+
+export function subscribeNativeLimitsPrefsHydrated(listener) {
+  if (typeof listener !== "function") return () => {};
+  if (isNativeLimitsPrefsHydrated()) {
+    listener();
+    return () => {};
+  }
+  ensureNativePrefsHydrationFallbackTimer();
+  nativePrefsHydratedListeners.add(listener);
+  return () => {
+    nativePrefsHydratedListeners.delete(listener);
+  };
+}
+
 export const LIMIT_DISPLAY_MODES = Object.freeze({
   USED: "used",
   REMAINING: "remaining",
@@ -397,12 +449,14 @@ export function useLimitsDisplayPrefs() {
   // remains only for compatibility.
   useEffect(() => {
     if (!isNativeEmbed()) return undefined;
+    ensureNativePrefsHydrationFallbackTimer();
     const unsubscribe = onNativeSettings((detail) => {
       const nativePrefs = detail?.[NATIVE_PREFERENCES_KEY];
       if (nativePrefs && typeof nativePrefs === "object") {
         const nativeSnapshot = normalizeSnapshot(nativePrefs);
         if (!hasLocalLimitsPreferenceKeys()) {
           applySnapshot(nativeSnapshot, { writeLocal: true });
+          markNativeLimitsPrefsHydrated();
           return;
         }
         const dashboardSnapshot = readLocalSnapshot();
@@ -414,9 +468,11 @@ export function useLimitsDisplayPrefs() {
             sendNativeSnapshot(dashboard);
           }
         }
+        markNativeLimitsPrefsHydrated();
         return;
       }
       applyLegacyDisplayMode(detail?.[NATIVE_DISPLAY_MODE_KEY]);
+      markNativeLimitsPrefsHydrated();
     });
     requestNativeSettings();
     return unsubscribe;

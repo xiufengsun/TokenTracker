@@ -57,7 +57,7 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
   // Subscribe to locale so labels re-render on language switch.
   useLocale();
   const isSidebar = variant === "sidebar";
-  const { enabled, loading, reconnecting, retryRestore, signedIn, user, displayName } = useInsforgeAuth();
+  const { enabled, loading, reconnecting, reconnectError, retryRestore, signedIn, user, displayName } = useInsforgeAuth();
   const billing = useCloudAccount({ enabled: isSidebar && enabled && !loading && signedIn && isOfficialInsforgeInstance() });
   const proActive = isSidebar && !billing.error && isCurrentProAccount(billing.account);
   const { openLoginModal } = useLoginModal();
@@ -73,9 +73,10 @@ export function InsforgeUserHeaderControls({ className, variant = "header", coll
   if (!enabled) return null;
 
   if (reconnecting) {
+    const title = reconnectError || copy("auth.reconnect.retry");
     return (
       <button type="button" onClick={retryRestore} aria-label={copy("auth.reconnect.retry")}
-        title={copy("auth.reconnect.retry")}
+        title={title}
         className={cn("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-oai-gray-500 hover:text-oai-black dark:hover:text-white", className)}>
         <RefreshCw size={15} aria-hidden />
         {!collapsed && <span role="status">{copy("auth.reconnect.pending")}</span>}

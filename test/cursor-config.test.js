@@ -1150,3 +1150,21 @@ it("a stalled Cursor export aborts during the body, including after a trusted re
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+it("strips a UTF-8 BOM from Cursor CSV headers and flags redirected 401/403 as AUTH_EXPIRED", async () => {
+  const bomCsv = `\uFEFFDate,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n2026-07-01T00:00:00.000Z,Included,claude-sonnet-4,No,0,10,0,5,15,0.01\n`;
+  const rows = parseCursorCsv(bomCsv);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].inputTokens, 10);
+
+  await assert.rejects(
+    fetchCursorUsageCsv({
+      cookie: CURSOR_CSV_COOKIE,
+      fetchImpl: async (url) => {
+        if (url === CURSOR_CSV_URL) return jsonLikeResponse({ status: 308, headers: { Location: "/export" } });
+        return jsonLikeResponse({ status: 403 });
+      },
+    }),
+    (err) => err.code === "AUTH_EXPIRED" && /session expired/i.test(err.message),
+  );
+});

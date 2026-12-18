@@ -101,6 +101,7 @@ export function DataDetails({
   dailyEmptyPrefix,
   installSyncCmd,
   dailyEmptySuffix,
+  usageError = null,
   detailsColumns,
   ariaSortFor,
   toggleSort,
@@ -226,13 +227,19 @@ export function DataDetails({
       {activeTab === "daily" && (
         <div>
           {dailyBreakdownRows?.length === 0 ? (
-            <div className="oai-text-body-sm text-oai-gray-500 dark:text-oai-gray-300 mb-4">
-              {dailyEmptyPrefix}
-              <code className="mx-1 rounded border border-oai-gray-300 dark:border-oai-gray-700 oai-bg-elevated px-1.5 py-0.5 font-mono oai-text-caption">
-                {installSyncCmd}
-              </code>
-              {dailyEmptySuffix}
-            </div>
+            usageError ? (
+              <div role="status" className="oai-text-body-sm text-oai-gray-500 dark:text-oai-gray-300 mb-4">
+                {usageError}
+              </div>
+            ) : (
+              <div className="oai-text-body-sm text-oai-gray-500 dark:text-oai-gray-300 mb-4">
+                {dailyEmptyPrefix}
+                <code className="mx-1 rounded border border-oai-gray-300 dark:border-oai-gray-700 oai-bg-elevated px-1.5 py-0.5 font-mono oai-text-caption">
+                  {installSyncCmd}
+                </code>
+                {dailyEmptySuffix}
+              </div>
+            )
           ) : (
           <div className="overflow-auto max-h-[384px] -mx-4 oai-scrollbar">
             <table className="w-full border-collapse">

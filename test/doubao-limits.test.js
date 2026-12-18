@@ -245,6 +245,7 @@ test("fetchDoubaoLimits reports sign-in, keychain and decrypt failures distinctl
       platform: "darwin",
       sqliteReader: sessionSqliteReader(),
       keychainReader: async () => "unrelated-secret",
+      forceRefresh: true,
     });
     assert.match(decryptFailed.error, /Could not decrypt/);
   } finally {
@@ -616,6 +617,53 @@ test("readDoubaoLimitsCache honors reset-based and unknown-reset TTLs", () => {
     );
     assert.ok(readDoubaoLimitsCache({ home, nowMs: nowMs + 11 * 60 * 60 * 1000 }));
     assert.equal(readDoubaoLimitsCache({ home, nowMs: nowMs + 13 * 60 * 60 * 1000 }), null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("readDoubaoLimitsFallback with allowKeychain=false reuses remembered fingerprint cache without prompting", async () => {
+  const home = makeDoubaoHome();
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  try {
+    let keychainCalls = 0;
+    const fetchImpl = async (url) => {
+      if (url === DOUBAO_QUOTA_SUMMARY_URL) {
+        return jsonResponse({ code: 0, data: { current_subscription: { display: { product_name: "Doubao Pro" } } } });
+      }
+      return jsonResponse({
+        code: 0,
+        data: {
+          window_limit_groups: [
+            { window_type: "5h", used_quota: 20, total_quota: 100, reset_time: nowMs + 3600_000 },
+          ],
+        },
+      });
+    };
+    const live = await fetchDoubaoLimits({
+      home,
+      env: {},
+      platform: "darwin",
+      nowMs,
+      fetchImpl,
+      sqliteReader: sessionSqliteReader(),
+      keychainReader: async () => { keychainCalls += 1; return KW_SECRET; },
+    });
+    assert.equal(live.error, null);
+    assert.equal(keychainCalls, 1);
+
+    const fallback = await readDoubaoLimitsFallback({
+      home,
+      env: {},
+      platform: "darwin",
+      nowMs: nowMs + 60_000,
+      allowKeychain: false,
+      sqliteReader: sessionSqliteReader(),
+      keychainReader: async () => { keychainCalls += 1; return KW_SECRET; },
+    });
+    assert.equal(keychainCalls, 1);
+    assert.equal(fallback?.source, "disk-cache");
+    assert.equal(fallback?.primary_window?.used_percent, 20);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

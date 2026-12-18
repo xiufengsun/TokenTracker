@@ -231,7 +231,9 @@ function fetchCursorUsageCsv({ cookie, timeoutMs = 90000, fetchImpl = fetch, sin
     signal: transfer.signal,
   }).then(async (res) => {
     if (res.status === 401 || res.status === 403) {
-      throw new Error("Cursor session expired — re-login in Cursor to refresh");
+      const err = new Error("Cursor session expired — re-login in Cursor to refresh");
+      err.code = "AUTH_EXPIRED";
+      throw err;
     }
     if (res.status === 308 || res.status === 301 || res.status === 302) {
       // Follow redirect once. Keep this hop on redirect:"manual" so the
@@ -716,7 +718,9 @@ async function fetchCursorProtoRpc({ url, accessToken, timeoutMs = 15000, fetchI
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (res.status === 401 || res.status === 403) {
-    throw new Error("Cursor session expired — re-login in Cursor to refresh");
+    const err = new Error("Cursor session expired — re-login in Cursor to refresh");
+    err.code = "AUTH_EXPIRED";
+    throw err;
   }
   if (res.status !== 200) throw new Error(`Cursor API returned ${res.status}`);
   const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
@@ -767,6 +771,11 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
     redirect: "manual",
     signal: transfer.signal,
   }).then(async (res) => {
+    if (res.status === 401 || res.status === 403) {
+      const err = new Error("Cursor session expired — re-login in Cursor to refresh");
+      err.code = "AUTH_EXPIRED";
+      throw err;
+    }
     if (res.status !== 200) {
       throw new Error(`Cursor API returned ${res.status} after redirect`);
     }
@@ -806,7 +815,8 @@ function assertCursorCsvBody(firstLine) {
 }
 
 function parseCursorCsv(csvText) {
-  const lines = csvText.split("\n").filter((l) => l.trim().length > 0);
+  const normalizedText = String(csvText || "").replace(/^\uFEFF/, "");
+  const lines = normalizedText.split("\n").filter((l) => l.trim().length > 0);
   if (lines.length > 0) assertCursorCsvBody(lines[0]);
   if (lines.length < 2) return [];
 

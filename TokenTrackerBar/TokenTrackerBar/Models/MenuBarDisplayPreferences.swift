@@ -421,3 +421,42 @@ enum MenuBarSurfacePolicy {
             && isIconVisible(hideRequested: hideRequested, islandEnabled: islandEnabled)
     }
 }
+
+/// Decides which NSStatusBarButton / NSStatusItem setters actually need to run
+/// so unchanged ticks (especially clawd blink frames) do not churn AppKit
+/// layout and WindowServer scene constraints on macOS 26.
+struct MenuBarStatusItemMutationPlan: Equatable {
+    let shouldClearTitle: Bool
+    let shouldClearAttributedTitle: Bool
+    let shouldSetImageOnly: Bool
+    let shouldSetLength: Bool
+
+    static func evaluate(
+        currentTitleIsEmpty: Bool,
+        currentAttributedTitleIsEmpty: Bool,
+        currentImagePositionIsImageOnly: Bool,
+        currentLength: CGFloat,
+        targetLength: CGFloat?,
+        lengthTolerance: CGFloat = 0.01
+    ) -> MenuBarStatusItemMutationPlan {
+        let shouldSetLength: Bool
+        if let targetLength {
+            shouldSetLength = abs(currentLength - targetLength) > lengthTolerance
+        } else {
+            shouldSetLength = false
+        }
+        return MenuBarStatusItemMutationPlan(
+            shouldClearTitle: !currentTitleIsEmpty,
+            shouldClearAttributedTitle: !currentAttributedTitleIsEmpty,
+            shouldSetImageOnly: !currentImagePositionIsImageOnly,
+            shouldSetLength: shouldSetLength
+        )
+    }
+
+    static func shouldAnimatorWriteButtonImage(
+        updatesButton: Bool,
+        handledByObserver: Bool
+    ) -> Bool {
+        updatesButton && !handledByObserver
+    }
+}

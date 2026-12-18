@@ -6,6 +6,10 @@ export declare const LIMIT_DISPLAY_MODES: {
 export declare const LIMIT_PROVIDER_ICON_KEYS: readonly string[];
 
 export declare function isLimitsPrefsStorageKey(key: string | null): boolean;
+export declare function isNativeLimitsPrefsHydrated(): boolean;
+export declare function markNativeLimitsPrefsHydrated(): void;
+export declare function resetNativeLimitsPrefsHydratedForTests(): void;
+export declare function subscribeNativeLimitsPrefsHydrated(listener: () => void): () => void;
 export declare function isDevinProviderSelected(): boolean;
 export declare function visibleProviderIds(): string[];
 export declare function hiddenProviderIds(): string[];

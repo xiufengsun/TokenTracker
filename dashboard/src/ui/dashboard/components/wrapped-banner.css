@@ -71,8 +71,8 @@
   background: radial-gradient(circle at 13% 16.5%, #fff 1px, #ffd999 2px, #eda95740 4px, transparent 10px);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .tt-wrapped-orbit::after { animation: tt-wrapped-orbit 24s linear infinite; }
   .tt-wrapped-orbit, .tt-wrapped-heading span svg { transition: transform .55s cubic-bezier(.19,.8,.22,1); }
+  .tt-wrapped-banner:is(:hover,:focus-visible) .tt-wrapped-orbit::after { animation: tt-wrapped-orbit 24s linear infinite; }
   .tt-wrapped-banner:is(:hover,:focus-visible) .tt-wrapped-orbit { transform: translateY(-50%) rotate(-3deg) scale(1.06); }
   .tt-wrapped-banner:is(:hover,:focus-visible) .tt-wrapped-heading span svg { transform: translate(2px,-2px); }
 }
