@@ -607,6 +607,7 @@ async function parseCodexRolloutFile(filePath, {
   ledgerUsage = false,
   onObject = null,
   onUsage = null,
+  onSkippedFile = null,
 } = {}) {
   const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(Boolean);
   const primaryFilePath = filePaths[0] || String(filePath || "");
@@ -1064,6 +1065,7 @@ async function parseCodexRolloutFile(filePath, {
     readProgress,
     contentHasher,
     sourceHandle,
+    onSkippedFile,
   })) {
     if (ledgerUsage && obj?.type === "turn_context" && typeof obj?.payload?.current_date === "string") {
       ledgerCurrentDate = obj.payload.current_date.trim().match(/^(\d{4}-\d{2}-\d{2})/)?.[1] || null;
@@ -1474,6 +1476,7 @@ async function* iterateCodexObjects(filePaths, diagnostics, options = {}) {
       scannedFiles += 1;
     } catch (error) {
       if (!isRecoverableGroupedReadError(error)) throw error;
+      if (typeof options.onSkippedFile === "function") options.onSkippedFile(filePaths[fileIndex]);
     }
   }
   if (!scannedFiles) {

@@ -634,7 +634,7 @@ test("a ctime-only touch reuses the cached session; changed content or mtime res
   assert.equal(rescanned[0].title, null);
 });
 
-test("a grouped Claude scan that skips an unreadable file reports it", async () => {
+test("grouped Claude and Codex scans that skip an unreadable file report it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-partial-"));
   const filePath = path.join(dir, "session-p.jsonl");
   fs.writeFileSync(filePath, `${JSON.stringify({ type: "assistant", sessionId: "session-p", timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-partial", usage: { input_tokens: 3, output_tokens: 2 }, content: [] } })}\n`);
@@ -650,6 +650,14 @@ test("a grouped Claude scan that skips an unreadable file reports it", async () 
   // ctime-only change rescans it. The count is never persisted.
   assert.equal(partial.skippedFiles, 1);
   assert.equal("skippedFiles" in JSON.parse(JSON.stringify(partial)), false);
+
+  const rolloutPath = path.join(dir, "rollout-partial.jsonl");
+  fs.writeFileSync(rolloutPath, `${[
+    { timestamp: "2026-07-18T06:00:00Z", type: "session_meta", payload: { id: "partial-codex", cwd: dir, model_provider: "openai" } },
+    { timestamp: "2026-07-18T06:00:01Z", type: "turn_context", payload: { turn_id: "turn-1", cwd: dir, model: "gpt-partial" } },
+  ].map(JSON.stringify).join("\n")}\n`);
+  assert.equal((await scanCodexSession([rolloutPath])).skippedFiles, undefined);
+  assert.equal((await scanCodexSession([rolloutPath, unreadable])).skippedFiles, 1);
 });
 
 test("Codex session without a session_index entry leaves the title null", async () => {

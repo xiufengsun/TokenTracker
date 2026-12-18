@@ -861,8 +861,9 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
   closeTurn();
   const performance = performanceCollector.finish();
-  // A record that skipped a file is cached without a content digest, so a
-  // later ctime-only change rescans it instead of reusing partial totals.
+  // Files skipped after a read error are counted in scan health, and the
+  // record is cached without a content digest, so a later ctime-only change
+  // rescans it instead of reusing partial totals. Same for Codex groups.
   return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("claude", rawSessionId),
@@ -989,7 +990,9 @@ async function scanCodexSession(filePath) {
   const signalCollector = createCodexDeliverySignalCollector();
   const performanceCollector = createCodexPerformanceCollector();
   const usageBuckets = new Map();
+  let skippedFiles = 0;
   const parsed = await parseCodexRolloutFile(filePaths, {
+    onSkippedFile() { skippedFiles += 1; },
     seenTokenEvents: new Set(),
     collectBreakdowns: false,
     collectModelUsage: true,
@@ -1045,7 +1048,7 @@ async function scanCodexSession(filePath) {
   // metadata, keyed by session id). Null when Codex never named the thread —
   // the UI then falls back to the project name.
   const title = codexTitleFor(filePaths, parsed.sessionId);
-  return finalizeRecord({
+  return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("codex", parsed.sessionId || primaryFilePath),
     session_id: parsed.sessionId || null,
@@ -1080,7 +1083,7 @@ async function scanCodexSession(filePath) {
     subagent_types: signals.subagentTypes,
     tokens: parsed.totals || emptyTotals(),
     provenance: { source: "local-session-log", confidence: "observed", retry_confidence: "inferred", content_retained: false },
-  });
+  }), skippedFiles);
 }
 
 // Grok Build sessions live at:
@@ -3048,11 +3051,11 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           if (digest && analyticsEntryStatKey(entry.source, entry.filePath) === statKey) contentDigest = digest;
         }
         rows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
-        // Batch sources count the files they had to give up on themselves.
+        // Scanners count the files they had to give up on themselves.
         // A dsh batch is one deduplicated inventory, so a single unreadable log
         // makes the whole batch partial: flag it incomplete and keep the last
         // complete rows instead of caching a silently smaller inventory.
-        if (Array.isArray(scanned) && Number.isFinite(scanned.skippedFiles)) {
+        if (Number.isFinite(scanned?.skippedFiles)) {
           health.failed_units += scanned.skippedFiles;
           skippedFiles += scanned.skippedFiles;
           if (entry.source === "dsh" && scanned.skippedFiles > 0) {
