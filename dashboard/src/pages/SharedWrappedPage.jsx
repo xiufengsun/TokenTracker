@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { listenToFilm, wrappedEvent } from "../lib/wrapped-events";
 import { copy } from "../lib/copy";
 import { CLOUDFLARE_API_URL } from "../lib/insforge-deployment-config.mjs";
 import { restoreWrappedSnapshot } from "../lib/wrapped-snapshot";
@@ -41,9 +42,16 @@ export default function SharedWrappedPage() {
     return () => controller.abort();
   }, [id, attempt]);
   const current = result?.id === id && result?.attempt === attempt ? result : null;
+  const frame = useRef(null);
+  useEffect(() => {
+    if (!frame.current || !current?.html) return;
+    wrappedEvent("visitor", "share");
+    return listenToFilm(frame.current, true);
+  }, [current]);
   if (current?.html) {
     return (
       <iframe
+        ref={frame}
         className="block h-dvh w-full border-0"
         title={copy("wrapped.kicker")}
         referrerPolicy="no-referrer"

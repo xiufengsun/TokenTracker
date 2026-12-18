@@ -11,6 +11,7 @@ import { reportJob } from "./report-jobs";
 import { telemetry } from "./report-telemetry";
 import { likes, visibility } from "./report-social";
 import { wrappedShare } from "./report-wrapped-share";
+import { wrappedEvent } from "./report-wrapped-event";
 
 const accountKinds = new Set([
   "summary",
@@ -46,6 +47,7 @@ export async function dispatchReports(
   );
   if (!match) return null;
   const name = match[1];
+  if (name === "wrapped-event") return wrappedEvent(req, env.DB);
   const kind = name.startsWith("account-") ? name.slice(8) : "";
   if (
     !accountKinds.has(kind) &&

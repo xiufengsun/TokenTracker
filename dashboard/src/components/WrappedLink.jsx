@@ -2,6 +2,7 @@ import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useWrappedSource } from "../hooks/use-wrapped-report";
 import { getCopyLocale } from "../lib/copy";
+import { wrappedEvent } from "../lib/wrapped-events";
 import { isLoopbackHostname } from "../lib/host-mode";
 import {
   isNativeEmbed,
@@ -54,8 +55,12 @@ function NativeWrappedLink({ to, onClick, ...props }) {
   return <Link {...props} to={to} onClick={open} />;
 }
 
-export function WrappedLink(props) {
+export function WrappedLink({ onClick, ...props }) {
+  const click = event => {
+    onClick?.(event);
+    if (!event.defaultPrevented) wrappedEvent("open", props.to.includes("from=achievements") ? "achievements" : "dashboard");
+  };
   return isNativeEmbed() || isNativeWindowsApp() || isNativeLinuxApp()
-    ? <NativeWrappedLink {...props} />
-    : <Link {...props} />;
+    ? <NativeWrappedLink {...props} onClick={click} />
+    : <Link {...props} onClick={click} />;
 }

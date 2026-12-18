@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copy } from "../lib/copy";
+import { wrappedGithubClick } from "../lib/wrapped-events";
 import { clearLocalApiAuthToken, getLocalApiAuthHeaders } from "../lib/local-api-auth";
 import { isNativeApp } from "../lib/native-bridge.js";
 import { shouldFetchGithubStars } from "../ui/dashboard/util/should-fetch-github-stars.js";
@@ -310,6 +311,7 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
 
   const handleStarClick = useCallback(
     (event) => {
+      if (repo === DEFAULT_REPO) wrappedGithubClick();
       // The status request can take a few seconds (`gh auth token` plus GitHub).
       // Hold the click until it returns, otherwise the first tap only opens the repo.
       if (!readyRef.current && repo === DEFAULT_REPO) {

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { listenToFilm, wrappedEvent } from "../lib/wrapped-events";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { normalizeResolvedLocale } from "../lib/locale";
 import { createWrappedLinks, supportsWrappedLinks } from "../lib/wrapped-links";
@@ -37,6 +38,11 @@ function WrappedViewer({ source, search }) {
   const { summary: data, html, status, scope, retry, error } = useWrappedReport(source, {
     year: selectedYear, localOnly, lang, handle, startAtAward,
   });
+  const frame = useRef(null);
+  const tracked = useRef(null);
+  useEffect(() => {
+    if (frame.current) return listenToFilm(frame.current, false);
+  }, [status, data?.year]);
 
   if (status === "loading") {
     return (
@@ -108,6 +114,12 @@ function WrappedViewer({ source, search }) {
   // timeline and the file saved by the viewer must work without the dashboard.
   function installControls(event) {
     const doc = event.currentTarget.contentDocument;
+    if (doc?.getElementById("btn-enter") || doc?.getElementById("award-png")) {
+      if (tracked.current !== activeYear) {
+        tracked.current = activeYear;
+        wrappedEvent("ready");
+      }
+    }
     const linkButton = doc?.getElementById("btn-public-link");
     const signIn = doc?.getElementById("btn-sign-in-to-share");
     if (linkButton && supportsWrappedLinks()) {
@@ -143,6 +155,7 @@ function WrappedViewer({ source, search }) {
 
   return (
     <iframe
+      ref={frame}
       key={activeYear}
       src={iframeSrc}
       srcDoc={html}

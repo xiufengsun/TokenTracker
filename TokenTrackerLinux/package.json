@@ -1,6 +1,6 @@
 {
   "name": "tokentracker-linux",
-  "version": "1.5.59",
+  "version": "1.5.60",
   "private": true,
   "type": "module",
   "scripts": {

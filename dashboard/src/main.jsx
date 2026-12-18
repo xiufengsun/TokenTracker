@@ -19,10 +19,8 @@ import "./styles.css";
 import "./glass-controls.css";
 
 const sharedWrapped = /^\/wrapped\/share\/?$/.test(window.location.pathname);
-if (!sharedWrapped) {
-  initSentry();
-  initAnalytics();
-}
+if (!sharedWrapped) initSentry();
+initAnalytics({ sharedWrapped });
 const SharedWrappedPage = React.lazy(() => import("./pages/SharedWrappedPage.jsx"));
 
 // Use createElement so two adjacent JSX tags do not trip the rawText hardcode
@@ -35,7 +33,7 @@ const router = sharedWrapped ? null : createBrowserRouter([
   },
 ]);
 
-// Visitors never enter the account providers, login gate or analytics.
+// Visitors never enter the account providers, login gate or pageview SDK.
 createRoot(document.getElementById("root")).render(sharedWrapped ? (
   <LocaleProvider>
     <React.Suspense fallback={null}><SharedWrappedPage /></React.Suspense>

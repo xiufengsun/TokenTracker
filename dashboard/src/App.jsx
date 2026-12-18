@@ -11,6 +11,7 @@ import { cloudLoginNextPath } from "./lib/login-return-path.js";
 import { getBackendBaseUrl, getLeaderboardBaseUrl } from "./lib/config";
 import { isLocalDashboardHost } from "./lib/host-mode";
 import { isMockEnabled } from "./lib/mock-mode";
+import { wrappedSignup } from "./lib/wrapped-events";
 import { isScreenshotModeEnabled } from "./lib/screenshot-mode";
 import { useCloudUsageSync } from "./hooks/use-cloud-usage-sync";
 import { CloudContextualPrompt } from "./components/cloud/CloudContextualPrompt.jsx";
@@ -128,6 +129,9 @@ export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
   const insforge = useInsforgeAuth();
+  useEffect(() => {
+    if (insforge.signedIn) wrappedSignup(insforge.user);
+  }, [insforge.signedIn, insforge.user]);
   useCloudUsageSync();
   const lastPromptOwnerRef = useRef(null);
   useEffect(() => {

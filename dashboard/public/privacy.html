@@ -87,6 +87,12 @@
 <td>While the dashboard is open</td>
 </tr>
 <tr>
+<td><strong>Annual recap analytics</strong></td>
+<td><code>api.tokentracker.cc</code> and PostHog</td>
+<td>Anonymous counts by action, entry point and platform. The browser checks for a new registration within seven days of a campaign click. No account, share URL, usage data or GitHub identity is sent in these events.</td>
+<td>When analytics is enabled, including the anonymous recap viewer.</td>
+</tr>
+<tr>
 <td><strong>Error reporting</strong></td>
 <td><code>*.ingest.sentry.io</code> (Sentry)</td>
 <td>Crash and exception events from the dashboard: stack traces, release, environment, and shell tag. <strong>Off unless a DSN is configured.</strong> Session Replay and performance tracing are off; common secret patterns are scrubbed and console breadcrumbs are dropped. Browser Do-Not-Track / Global Privacy Control is respected on the hosted site.</td>

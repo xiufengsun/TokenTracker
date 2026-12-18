@@ -1,0 +1,15 @@
+{
+  "version": "1.5.60",
+  "items": [
+    {
+      "type": "new",
+      "en": "Explore your year in AI, save your badge and share an interactive recap with a link you can revoke",
+      "zh": "查看你的 AI 年度回顾，保存专属徽章，用可撤销的链接分享互动年鉴",
+      "zh-TW": "查看你的 AI 年度回顧，儲存專屬徽章，用可撤銷的連結分享互動年鑑",
+      "ja": "AI と過ごした一年を振り返り、バッジを保存。共有リンクはいつでも無効にできます",
+      "ko": "AI와 함께한 한 해를 돌아보고 배지를 저장하세요. 공유 링크는 언제든지 취소할 수 있어요",
+      "de": "Entdecke deinen KI-Jahresrückblick, speichere dein Abzeichen und teile ihn mit einem widerrufbaren Link",
+      "fr": "Découvre ton bilan IA, enregistre ton badge et partage ton année avec un lien révocable"
+    }
+  ]
+}

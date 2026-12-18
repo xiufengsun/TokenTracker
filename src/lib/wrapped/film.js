@@ -81,6 +81,9 @@ const audio = {
 const $ = (selector) => document.querySelector(selector);
 const { data, handle, brands } = window.__TOKENTRACKER_WRAPPED__;
 const shared = data.scope === "shared";
+function signalAction(action) {
+  if (window.parent !== window) window.parent.postMessage({ttWrapped:action}, "*");
+}
 const { year, totals, monthly, daily, hourly, weekday, peakHour, longest_streak } = data;
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const pad = (n) => String(n).padStart(2, "0");
@@ -403,7 +406,10 @@ function installLinkDialog() {
     pending=true;
     show([],tr("link.wait"));
     try {
+      const updating=Boolean(field.value);
       const url=await window.wrappedLinks[action]();
+      if(action==="publish") signalAction(updating?"share_update":"share_create");
+      if(action==="revoke") signalAction("share_revoke");
       field.value=action==="revoke" ? "" : url || "";
       ready(action==="publish" ? tr("link.ready") : action==="revoke" ? tr("link.revoked") : "");
     } catch {
@@ -434,6 +440,7 @@ function installLinkDialog() {
   $("#link-copy").onclick=async()=>{
     try {
       await navigator.clipboard.writeText(field.value);
+      signalAction("share_copy");
       status.textContent=tr("share.copied");
     } catch {
       field.focus();
@@ -711,6 +718,7 @@ function enterChapter() {
   leaving?.cancel();
   leaving=null;
   const next=destination;
+  if(next===last && scene!==last) signalAction("complete");
   if (scene!==next) {
     morph=reduced || !hasSculpture() || [2,3].includes(next) ? 1 : 0;
     audio.chime(next);
@@ -749,6 +757,7 @@ function download(blob, ext, prefix="wrapped") {
   a.href = URL.createObjectURL(blob);
   document.body.appendChild(a);
   a.click();
+  signalAction(ext==="html"?"html":prefix==="award"?"badge":"poster");
   a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),10000);
   setMenu(false);
@@ -868,6 +877,11 @@ function animate(now) {
 }
 
 document.addEventListener("DOMContentLoaded",()=>{
+  document.addEventListener("click",event=>{
+    const link=event.target.closest("a");
+    if(link?.href===repository) signalAction("github_click");
+    if(shared && link?.href===homepage+"wrapped") signalAction("create_click");
+  });
   original=document.documentElement.cloneNode(true);
   sculpture=createSculpture($("#sculpture"),data);
   if(hasSculpture()) sculpture.setScene(chapters[scene]);

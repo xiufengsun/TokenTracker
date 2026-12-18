@@ -9,6 +9,7 @@ import { useLoginModal } from "../../contexts/LoginModalContext.jsx";
 import { STATUSPAGE_URL } from "../../lib/config";
 import { LV3_CSS_VARS } from "./v3/palette.js";
 import { REPO_URL } from "../../lib/config";
+import { wrappedGithubClick } from "../../lib/wrapped-events";
 import { LegalLinks } from "../components/LegalLinks.jsx";
 import { useCommunityStats } from "../../hooks/use-community-stats.js";
 import { HeroSection } from "./v3/HeroSection.jsx";
@@ -202,6 +203,7 @@ export function MarketingLanding({
             </a>
             <a
               href={REPO_URL}
+              onClick={wrappedGithubClick}
               className="font-medium text-oai-gray-400 transition-colors hover:text-white"
               target="_blank"
               rel="noopener noreferrer"

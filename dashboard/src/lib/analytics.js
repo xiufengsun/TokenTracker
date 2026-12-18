@@ -1,5 +1,8 @@
 import { isLocalDashboardHost } from "./host-mode";
 import { isNativeEmbed, isNativeWindowsApp } from "./native-bridge.js";
+import { anonymousCapture, enableWrappedEvents } from "./wrapped-events";
+import { isMockEnabled } from "./mock-mode";
+import { isOfficialInsforgeInstance } from "./insforge-config";
 
 /**
  * Anonymous product analytics (PostHog), covering all four dashboard
@@ -46,19 +49,38 @@ async function startPosthog(shell) {
     disable_session_recording: true,
     respect_dnt: true,
     persistence: "localStorage",
+    before_send(event) {
+      // Do not retain a report handle, login return URL or fragment.
+      for (const key of ["$current_url", "$referrer", "$initial_current_url", "$initial_referrer"]) {
+        const value = event?.properties?.[key];
+        if (typeof value === "string" && /\/wrapped|%2fwrapped/i.test(value)) {
+          event.properties[key] = value.split(/[?#]/)[0];
+        }
+      }
+      return event;
+    },
   });
   posthog.register({ shell });
 }
 
-export function initAnalytics() {
+export function initAnalytics({ sharedWrapped = false } = {}) {
   if (typeof window === "undefined") return;
   // Vite dev server (5173 mock mode) and vitest must never emit events.
   if (import.meta.env.DEV || import.meta.env.MODE === "test") return;
 
   try {
+    if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl || isMockEnabled()
+      || new URLSearchParams(window.location.search).get("screenshot") === "1") return;
     const shell = resolveAnalyticsShell();
+    const start = () => {
+      if (isOfficialInsforgeInstance()) {
+        enableWrappedEvents(window.__TAURI_INTERNALS__ ? "linux-app" : shell,
+          anonymousCapture(POSTHOG_HOST, POSTHOG_KEY));
+      }
+      if (!sharedWrapped) return startPosthog(shell);
+    };
     if (shell === "web") {
-      void startPosthog(shell).catch(() => {
+      void Promise.resolve(start()).catch(() => {
         /* analytics must never break the app */
       });
       return;
@@ -68,7 +90,7 @@ export function initAnalytics() {
       .then((res) => (res.ok ? res.json() : null))
       .then((pref) => {
         if (pref && pref.disabled === false) {
-          return startPosthog(shell);
+          return start();
         }
         return undefined;
       })

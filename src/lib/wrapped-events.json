@@ -1,0 +1,5 @@
+{
+  "actions": ["open", "ready", "complete", "share_create", "share_update", "share_copy", "share_revoke", "visitor", "create_click", "download_click", "signup", "github_click", "poster", "badge", "html"],
+  "sources": ["share", "homepage", "dashboard", "achievements", "direct"],
+  "shells": ["web", "mac-app", "win-app", "linux-app", "cli-localhost"]
+}
