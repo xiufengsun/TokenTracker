@@ -11,10 +11,16 @@ on:
 permissions:
   contents: read
 
+# Superseded PR analyses add nothing; main pushes always finish.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze (javascript-typescript)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       security-events: write
       actions: read
@@ -30,6 +36,10 @@ jobs:
           # 100+ lint-grade alerts (unused variables etc.) that ESLint already
           # covers in CI. Security alerts stay; maintainability noise goes.
           queries: security-extended
+          # TRAP caching saved a ~225 MB entry for every main commit (15 live
+          # entries, 3.4 GB), pushing the repo past the 10 GB Actions cache
+          # limit and evicting the npm/Node caches CI actually depends on.
+          trap-caching: false
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4

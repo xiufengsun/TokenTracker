@@ -20,6 +20,7 @@ jobs:
   ci:
     name: test + validate + build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -30,10 +31,16 @@ jobs:
           # 22.18+) and exercises undici 8 (needs webidl.markAsUncloneable), so
           # Node 20 cannot run the suite even though the published CLI targets it.
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
+
+      # setup-node's built-in npm cache has no restore-keys: every release
+      # commit rewrites the lockfile version, so each OS fell back to a full
+      # network install. The prefix fallback reuses the previous tarballs.
+      - name: Restore npm download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: Install root dependencies
         run: npm ci
@@ -80,6 +87,7 @@ jobs:
   linux-client:
     name: Linux client (Rust)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,16 +133,20 @@ jobs:
     name: macOS unit tests
     # Release commits can opt into the Intel pool when hosted arm64 runners are unavailable.
     runs-on: "${{ github.event_name == 'push' && contains(github.event.head_commit.message, 'CI macOS runner: intel') && 'macos-26-intel' || 'macos-26' }}"
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
+
+      - name: Restore npm download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: Install root dependencies
         run: npm ci
@@ -158,7 +170,12 @@ jobs:
       - name: Test suite on macOS
         run: npm test
 
+      # Without these, brew may refresh every tap first; that has taken over
+      # seven minutes on a hosted runner for a seven-second install.
       - name: Install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode project
@@ -176,9 +193,15 @@ jobs:
             -scheme TokenTrackerBarTests \
             -destination 'platform=macOS'
 
+  # Windows is split into two parallel jobs that together keep the previous
+  # coverage: this one runs .NET checks plus the full suite on the Node24
+  # build toolchain, and windows-package builds the review package and runs
+  # the full suite again on the bundled Node22 runtime. Run serially they made
+  # one 15-18 minute job that bounded the whole CI run.
   windows-build:
     name: Windows build
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,7 +214,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+
+      - name: Restore npm download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: Install Windows root dependencies
         run: npm ci
@@ -224,8 +253,6 @@ jobs:
       - name: Build TokenTrackerWin
         run: dotnet build TokenTrackerWin/TokenTrackerWin.csproj --configuration Release
 
-      # Build review artifacts before a release so package/installer failures
-      # are caught without publishing a tag or changing public assets.
       - name: Install Windows dashboard dependencies
         run: npm ci --prefix dashboard --no-audit --no-fund
 
@@ -246,8 +273,79 @@ jobs:
       - name: Test suite on Windows
         run: node --test --test-timeout=120000 --test-concurrency=4 test/*.test.js
 
+  # Build review artifacts before a release so package/installer failures
+  # are caught without publishing a tag or changing public assets.
+  windows-package:
+    name: Windows package
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Restore npm download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+
+      - name: Install Windows root dependencies
+        run: npm ci
+
+      # Same pinned, checksum-verified SQLite CLI as windows-build: the WAL
+      # fixtures in the bundled-runtime suite launch it too.
+      - name: Install SQLite for Windows test fixtures
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'sqlite-tools-win-x64-3540000.zip'
+          Invoke-WebRequest 'https://www.sqlite.org/2026/sqlite-tools-win-x64-3540000.zip' -OutFile $archive
+          $verify = @'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const bytes = fs.readFileSync(process.argv[1]);
+          if (bytes.length !== 6982216 || crypto.createHash('sha3-256').update(bytes).digest('hex') !== '8d1ccff873455c7f83c6e03ee253e81406d0e432ca9e7247ed6183929a824b33') throw Error('SQLite fixture tool checksum mismatch');
+          '@
+          node -e $verify $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tools = Join-Path $env:RUNNER_TEMP 'tokentracker-sqlite-test-tools'
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $tools 'sqlite3.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Windows dashboard dependencies
+        run: npm ci --prefix dashboard --no-audit --no-fund
+
+      - name: Build Windows dashboard with pet and quota
+        env:
+          VITE_INSFORGE_BASE_URL: https://srctyff5.us-east.insforge.app
+          VITE_INSFORGE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3OC0xMjM0LTU2NzgtOTBhYi1jZGVmMTIzNDU2NzgiLCJlbWFpbCI6ImFub25AaW5zZm9yZ2UuY29tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODExNDU5NDd9.T0auta_IrVIh0uXW1bob5QSnzvsnJmN28r5XkSGEuQY
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          TOKENTRACKER_BUILD_PET: "1"
+        run: npm run dashboard:build
+
+      # Same key and path as release-windows.yml, so main's entry also serves
+      # release runs (tag refs can restore default-branch caches).
+      - name: Cache Node.js binary for EmbeddedServer
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}\ttnode-22.22.2
+          key: node-win-x64-22.22.2
+
       - name: Bundle and verify Windows review package
         shell: pwsh
+        env:
+          NODE_CACHE_DIR: ${{ runner.temp }}\ttnode-22.22.2
         run: |
           powershell -ExecutionPolicy Bypass -File TokenTrackerWin/scripts/bundle-node.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -299,6 +397,8 @@ jobs:
             TokenTrackerWin/installer/Output/TokenTracker-Setup-v*.exe
             windows-package-manifest.json
 
+  # Keep this job last: test/cloud-cancel-native-fixture.test.js scans from
+  # here to the end of the file and requires that region to reference no secrets.
   billing-native-postgres:
     name: Billing cancellation native PostgreSQL${{ matrix.postgres }}
     runs-on: ubuntu-latest
@@ -327,7 +427,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+      # Shares the Linux key with the main job instead of saving a second
+      # root-lockfile-only entry per lockfile change.
+      - name: Restore npm download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
       - run: npm ci
       - name: Native concurrent cancellation and payment persistence
         env:

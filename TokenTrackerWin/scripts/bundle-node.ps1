@@ -1,4 +1,4 @@
-# ──────────────────────────────────────────────
+﻿# ──────────────────────────────────────────────
 # bundle-node.ps1  (Windows counterpart of TokenTrackerBar/scripts/bundle-node.sh)
 #
 # Downloads the pinned Node.js win-x64 binary and bundles the tokentracker CLI
@@ -41,9 +41,13 @@ New-Item -ItemType Directory -Force -Path $EmbedDir | Out-Null
 $zipName = "node-v$NodeVersion-win-x64.zip"
 $url = "https://nodejs.org/dist/v$NodeVersion/$zipName"
 
-# Use cache directory if available (CI caches pinned Node.js downloads)
+# Use cache directory if available (CI caches pinned Node.js downloads).
+# Create it on a cache miss: actions/cache only restores an existing entry, so
+# requiring the directory to pre-exist meant the download never landed there
+# and the post-job save never had anything to store.
 $cacheDir = $env:NODE_CACHE_DIR
-$tmp = if ($cacheDir -and (Test-Path $cacheDir)) { $cacheDir } else {
+if ($cacheDir) { New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null }
+$tmp = if ($cacheDir) { $cacheDir } else {
     $t = Join-Path ([System.IO.Path]::GetTempPath()) "ttnode-$NodeVersion"
     if (Test-Path $t) { Remove-Item -Recurse -Force $t }
     New-Item -ItemType Directory -Force -Path $t | Out-Null

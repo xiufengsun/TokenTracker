@@ -93,17 +93,6 @@ APP_SIZE_KB=$(du -sk "$STAGING/${APP_NAME}.app" | cut -f1)
 DMG_SIZE_KB=$(( APP_SIZE_KB + 20480 ))  # app + 20MB headroom
 echo "==> App size: ${APP_SIZE_KB}KB, DMG allocation: ${DMG_SIZE_KB}KB"
 
-# --- Create temporary read-write DMG ---
-echo "==> Creating temporary DMG..."
-hdiutil create \
-    -srcfolder "$STAGING" \
-    -volname "$VOLUME_NAME" \
-    -fs HFS+ \
-    -fsargs "-c c=64,a=16,e=16" \
-    -format UDRW \
-    -size "${DMG_SIZE_KB}k" \
-    "$TEMP_DMG"
-
 # --- CI mode: bypass our hdiutil pipeline entirely and use the Homebrew
 #     `create-dmg` tool, which writes the .DS_Store directly (no Finder/AppleScript
 #     needed). This is the only way to get the background + icon layout on a
@@ -145,9 +134,19 @@ if [[ "${CI:-}" == "true" ]]; then
     echo "  Output: $FINAL_DMG"
     echo "  Size:   $FINAL_SIZE"
     echo "================================================"
-    rm -f "$TEMP_DMG"
     exit 0
 fi
+
+# --- Create temporary read-write DMG (local path only; CI never used it) ---
+echo "==> Creating temporary DMG..."
+hdiutil create \
+    -srcfolder "$STAGING" \
+    -volname "$VOLUME_NAME" \
+    -fs HFS+ \
+    -fsargs "-c c=64,a=16,e=16" \
+    -format UDRW \
+    -size "${DMG_SIZE_KB}k" \
+    "$TEMP_DMG"
 
 # --- Mount and customize ---
 echo "==> Mounting and customizing..."
