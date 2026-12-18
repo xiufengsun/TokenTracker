@@ -52,6 +52,7 @@ async function withCodexLimits({
     return await getUsageLimits({
       home: tmp,
       platform: "linux",
+      globalBinDirs: [],
       providerTimeoutMs,
       securityRunner: inactiveRunner,
       commandRunner: inactiveRunner,

@@ -539,6 +539,7 @@ describe("commandCode in getUsageLimits", () => {
       home,
       env: {},
       platform: "linux",
+      globalBinDirs: [],
       providerTimeoutMs: 1000,
       commandRunner() {
         return { status: 1, stdout: "" };

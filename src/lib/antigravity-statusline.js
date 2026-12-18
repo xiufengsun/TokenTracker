@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
-const { createLimitsCache, parseTimeMs } = require("./limits-cache");
+const { createLimitsCache, parseTimeMs, readCacheJson } = require("./limits-cache");
 
 const WINDOWS = {
   "3p-weekly": "primary_window",
@@ -10,6 +10,7 @@ const WINDOWS = {
   "gemini-5h": "quaternary_window",
 };
 const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
+const STATUSLINE_FRESH_MS = 2 * 60 * 1000;
 
 // Use a new file so an upgrade cannot display data from the removed OAuth path.
 const cache = createLimitsCache({
@@ -18,17 +19,29 @@ const cache = createLimitsCache({
   dirOverride: "trackerDir",
   windowKeys: Object.values(WINDOWS),
   maxAgeMs: MAX_SNAPSHOT_AGE_MS,
-  freshTtlMs: 2 * 60 * 1000,
+  freshTtlMs: STATUSLINE_FRESH_MS,
   stale: "byAge",
   cachedFlag: true,
   source: { const: "local-statusline" },
 });
 
+function readAntigravityStatusline(options = {}) {
+  const raw = readCacheJson(cache.path(options));
+  const snapshot = cache.normalize(raw, options);
+  // A surviving weekly bucket is useful on failure, but must not suppress a
+  // refresh of the 5h bucket that just rolled over.
+  if (snapshot && Object.values(WINDOWS).some((key) => raw[key] && !snapshot[key])) {
+    snapshot.stale = true;
+  }
+  return snapshot;
+}
+
 function antigravityStatuslineExpiresAt(snapshot) {
   if (snapshot?.source !== "local-statusline") return Infinity;
   const capturedAt = parseTimeMs(snapshot.cached_at);
   const resets = Object.values(WINDOWS).map((key) => parseTimeMs(snapshot[key]?.reset_at) ?? Infinity);
-  return Math.min(capturedAt === null ? Infinity : capturedAt + MAX_SNAPSHOT_AGE_MS, ...resets);
+  const ttl = snapshot.stale ? MAX_SNAPSHOT_AGE_MS : STATUSLINE_FRESH_MS;
+  return Math.min(capturedAt === null ? Infinity : capturedAt + ttl, ...resets);
 }
 
 function normalizeAntigravityQuota(quota, nowMs) {
@@ -65,4 +78,10 @@ if (require.main === module) {
   }
 }
 
-module.exports = { antigravityStatuslineExpiresAt, normalizeAntigravityQuota, readAntigravityStatusline: cache.read, recordAntigravityStatusline };
+module.exports = {
+  antigravityStatuslineExpiresAt,
+  clearAntigravityStatusline: cache.clear,
+  normalizeAntigravityQuota,
+  readAntigravityStatusline,
+  recordAntigravityStatusline,
+};

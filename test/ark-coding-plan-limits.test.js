@@ -273,7 +273,7 @@ test("fetchArkCodingPlanLimits accepts a global-bin arkcli without config-dir ev
   // install evidence, resolved spawn-free.
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ark-plan-bindir-"));
   const fakeArkcli = path.join(binDir, "arkcli");
-  fs.writeFileSync(fakeArkcli, "#!/bin/sh\n");
+  fs.writeFileSync(fakeArkcli, "#!/bin/sh\n", { mode: 0o755 });
   t.after(() => fs.rmSync(binDir, { recursive: true, force: true }));
 
   const calls = [];
