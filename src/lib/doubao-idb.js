@@ -802,23 +802,31 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         skipEvents > 0 && prev && typeof prev.skipRecordHash === "string"
           ? prev.skipRecordHash
           : null;
+      let skipPrefixHash =
+        skipEvents > 0 && prev && typeof prev.skipPrefixHash === "string"
+          ? prev.skipPrefixHash
+          : null;
       if (skipEvents > 0 && !skipRecordHash) {
         // A partial checkpoint without a record identity cannot be matched
         // safely; replay through ordinary dedup instead of skipping blindly.
         skipEvents = 0;
+        skipPrefixHash = null;
       }
       if (stat.size < offset) {
         offset = 0;
         skipEvents = 0;
         skipRecordHash = null;
+        skipPrefixHash = null;
       }
-      const makeCursor = (offsetValue, skip, recordHash) => {
+      const makeCursor = (offsetValue, skip, recordHash, prefixHash) => {
         const cursor = { ...(prev || {}), offset: offsetValue, lastSeenAt: nowMs };
         delete cursor.skipEvents;
         delete cursor.skipRecordHash;
+        delete cursor.skipPrefixHash;
         if (skip > 0) {
           cursor.skipEvents = skip;
           if (recordHash) cursor.skipRecordHash = recordHash;
+          if (prefixHash) cursor.skipPrefixHash = prefixHash;
         }
         return cursor;
       };
@@ -826,7 +834,7 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         descriptors.push({
           filePath,
           events: [],
-          finalState: makeCursor(offset, skipEvents, skipRecordHash),
+          finalState: makeCursor(offset, skipEvents, skipRecordHash, skipPrefixHash),
         });
         continue;
       }
@@ -836,6 +844,31 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         const read = fs.readSync(fd, buffer, 0, length, startOffset);
         const chunk = buffer.subarray(0, read);
         const parsed = [];
+        let prefixHasher = null;
+        let prefixHashedTo = startOffset;
+        const prefixHashFor = (byteOffset) => {
+          if (!prefixHasher) {
+            prefixHasher = crypto.createHash("sha256");
+            if (startOffset > 0) {
+              const scratch = Buffer.allocUnsafe(Math.min(startOffset, 64 * 1024));
+              let pos = 0;
+              while (pos < startOffset) {
+                const want = Math.min(scratch.length, startOffset - pos);
+                const n = fs.readSync(fd, scratch, 0, want, pos);
+                if (n <= 0) break;
+                prefixHasher.update(scratch.subarray(0, n));
+                pos += n;
+              }
+            }
+          }
+          if (byteOffset > prefixHashedTo) {
+            const from = prefixHashedTo - startOffset;
+            const to = Math.min(byteOffset - startOffset, chunk.length);
+            if (to > from) prefixHasher.update(chunk.subarray(from, to));
+            prefixHashedTo = startOffset + to;
+          }
+          return prefixHasher.copy().digest("hex");
+        };
         const consumed = parseLevelDbLogChunk(
           chunk,
           (record, meta) => {
@@ -843,12 +876,16 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
             for (const value of writeBatchValues(record)) {
               doubaoValueUsageEvents(value, events);
             }
-            parsed.push({
+            const recordStart = meta ? meta.start : startOffset;
+            const recordEnd = meta ? meta.end : startOffset;
+            const entry = {
               data: record,
-              start: meta ? meta.start : startOffset,
-              end: meta ? meta.end : startOffset,
+              start: recordStart,
+              end: recordEnd,
               events,
-            });
+            };
+            if (events.length > 1) entry.prefixHash = prefixHashFor(recordStart);
+            parsed.push(entry);
           },
           startOffset,
         );
@@ -860,25 +897,51 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         }
         return record.hash;
       };
+      const hashFilePrefix = (length) => {
+        const hash = crypto.createHash("sha256");
+        if (length <= 0) return hash.digest("hex");
+        const scratch = Buffer.allocUnsafe(Math.min(length, 64 * 1024));
+        let pos = 0;
+        while (pos < length) {
+          const want = Math.min(scratch.length, length - pos);
+          const read = fs.readSync(fd, scratch, 0, want, pos);
+          if (read <= 0) break;
+          hash.update(scratch.subarray(0, read));
+          pos += read;
+        }
+        return hash.digest("hex");
+      };
       let { records, end } = readRecords(offset);
       let appliedSkip = 0;
       if (skipEvents > 0) {
         const first = records[0];
+        const prefixMatches =
+          skipPrefixHash !== null
+            ? hashFilePrefix(offset) === skipPrefixHash
+            : offset === 0;
         if (!first) {
-          // A short read does not show that the WAL changed. Preserve the
-          // partial checkpoint until a complete record can be compared.
-          descriptors.push({
-            filePath,
-            events: [],
-            finalState: makeCursor(offset, skipEvents, skipRecordHash),
-          });
-          continue;
-        }
-        const matches =
-          first.start === offset && recordHash(first) === skipRecordHash;
-        if (matches) {
+          if (prefixMatches) {
+            // A short read of the same WAL prefix is a genuine torn tail.
+            // Preserve the partial checkpoint until a complete record can be
+            // compared.
+            descriptors.push({
+              filePath,
+              events: [],
+              finalState: makeCursor(offset, skipEvents, skipRecordHash, skipPrefixHash),
+            });
+            continue;
+          }
+          // The bytes before offset changed, so this is a replaced/truncated
+          // WAL rather than a torn tail of the checkpointed file. Replay from
+          // byte 0 so complete records before offset are not hidden.
+        } else if (
+          prefixMatches &&
+          first.start === offset &&
+          recordHash(first) === skipRecordHash
+        ) {
           appliedSkip = skipEvents;
-        } else {
+        }
+        if (!first || appliedSkip === 0) {
           // The WAL at this offset is no longer the record that produced the
           // partial checkpoint. Replay from a valid WAL boundary instead;
           // ordinary event dedup absorbs anything already accepted.
@@ -888,6 +951,7 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
           }
           skipEvents = 0;
           skipRecordHash = null;
+          skipPrefixHash = null;
         }
       }
       const events = [];
@@ -909,7 +973,7 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
           const cursorBefore = progressCursor;
           const cursorAfter =
             j + 1 < recordEvents.length
-              ? makeCursor(record.start, j + 1, recordHash(record))
+              ? makeCursor(record.start, j + 1, recordHash(record), record.prefixHash)
               : makeCursor(record.end, 0);
           events.push({ event: recordEvents[j], cursorBefore, cursorAfter });
           progressCursor = cursorAfter;
