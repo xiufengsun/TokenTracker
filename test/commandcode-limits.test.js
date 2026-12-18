@@ -325,13 +325,14 @@ describe("deriveCommandcodeMonthlyWindow", () => {
 
   it("uses monthlyCredits when it exceeds the plan allowance (carry-over)", () => {
     const out = deriveCommandcodeMonthlyWindow({
-      credits: { monthlyCredits: 10, purchasedCredits: 0, freeCredits: 0 },
+      credits: { monthlyCredits: 11, purchasedCredits: 0, freeCredits: 0 },
       subscription: activeSub,
       planId: "individual-go",
       status: "active",
     });
-    // pool = max(10, 10) = 10, remaining = 10 -> 0% used.
-    assert.equal(out.limit_credits, 10);
+    // pool = max(11, 10) = 11, remaining = 11 -> 0% used.
+    assert.equal(out.limit_credits, 11);
+    assert.equal(out.remaining_credits, 11);
     assert.equal(out.used_percent, 0);
   });
 
