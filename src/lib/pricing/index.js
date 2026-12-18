@@ -313,6 +313,8 @@ function getRowPricing(row) {
 // again here would double-bill every reasoning token. Cline is the same: its
 // `outputTokens` is the AI SDK total (text + reasoning), so
 // reasoning_output_tokens is a subset marker, never a second line item.
+// free-pi follows the pi usage contract: `usage.reasoning` is a subset of
+// `output`, and its parser already excludes it from the fallback total.
 function reasoningFoldsIntoOutput(row) {
   return (
     row.source === "codex" ||
@@ -320,7 +322,8 @@ function reasoningFoldsIntoOutput(row) {
     row.source === "every-code" ||
     row.source === "omo" ||
     row.source === "cline" ||
-    row.source === "muse"
+    row.source === "muse" ||
+    row.source === "free-pi"
   );
 }
 

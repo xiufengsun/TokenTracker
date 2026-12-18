@@ -33,6 +33,17 @@ test("Claude 5.5 SKUs use official rates and Claude thinking is already billed i
   assert.deepEqual(pricing.getModelPricing("k3-256k"), pricing.getModelPricing("k3"));
 });
 
+test("free-pi reasoning is a subset of output and is never billed twice", () => {
+  pricing.resetPricingForTests();
+  const row = { source: "free-pi", model: "claude-sonnet-5", input_tokens: 0,
+    output_tokens: 60, reasoning_output_tokens: 20 };
+  assert.equal(
+    pricing.computeRowCost(row),
+    pricing.computeRowCost({ ...row, reasoning_output_tokens: 0 }),
+  );
+  assert.ok(pricing.computeRowCost(row) > 0);
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 
