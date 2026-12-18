@@ -3,6 +3,7 @@ import { gsap } from "./gsap.js";
 import { InstallCommand } from "./InstallCommand.jsx";
 import { DownloadButtons } from "./DownloadButtons.jsx";
 import { CliUpgradeNotice } from "../../../components/CliUpgradeNotice.jsx";
+import { detectOS } from "../../../lib/os";
 
 // Deterministic sparse starfield (CSS-only echo of the hero galaxy — no
 // second WebGL context for a closing section).
@@ -20,6 +21,7 @@ const STARS = Array.from({ length: 46 }, (_, i) => ({
  */
 export function DownloadSection({ copy, animate, installCommand, installCopied, onCopyInstallCommand, githubLabel }) {
   const sectionRef = useRef(null);
+  const isPhone = detectOS() === "iphone";
 
   useLayoutEffect(() => {
     if (!animate) return undefined;
@@ -129,23 +131,29 @@ export function DownloadSection({ copy, animate, installCommand, installCopied, 
 
       <div className="lv3-dl-inner relative z-10 mx-auto flex max-w-3xl flex-col items-center px-4 text-center sm:px-6">
         <h2 className="text-balance text-3xl font-semibold leading-tight tracking-tight text-white sm:text-5xl">
-          {copy("landing.v3.download.title")}
+          {isPhone ? copy("landing.v2.install.os_iphone") : copy("landing.v3.download.title")}
         </h2>
-        <p className="mt-4 max-w-xl text-base leading-relaxed text-oai-gray-400">
-          {copy("landing.v3.download.subtitle")}
-        </p>
-        <div className="mt-9 w-full">
-          <InstallCommand
-            copy={copy}
-            installCommand={installCommand}
-            installCopied={installCopied}
-            onCopyInstallCommand={onCopyInstallCommand}
-            reduceMotion={!animate}
-          />
-        </div>
+        {isPhone ? (
+          <p className="mt-4 max-w-xl text-base leading-relaxed text-oai-gray-400">{copy("iphone.sync")}</p>
+        ) : (
+          <>
+            <p className="mt-4 max-w-xl text-base leading-relaxed text-oai-gray-400">
+              {copy("landing.v3.download.subtitle")}
+            </p>
+            <div className="mt-9 w-full">
+              <InstallCommand
+                copy={copy}
+                installCommand={installCommand}
+                installCopied={installCopied}
+                onCopyInstallCommand={onCopyInstallCommand}
+                reduceMotion={!animate}
+              />
+            </div>
+          </>
+        )}
         <div className="mt-6 w-full">
-          <CliUpgradeNotice className="mb-6 text-oai-gray-200" />
-          <DownloadButtons copy={copy} githubLabel={githubLabel} />
+          {!isPhone && <CliUpgradeNotice className="mb-6 text-oai-gray-200" />}
+          <DownloadButtons copy={copy} githubLabel={githubLabel} source="footer" />
         </div>
       </div>
     </section>

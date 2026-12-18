@@ -1,0 +1,263 @@
+.tt-iphone-page, .tt-iphone {
+  --backdrop: #050507;
+  --soft: #b6bac8;
+  --muted: #9397a9;
+  color: #fafafa;
+  background: var(--backdrop);
+  color-scheme: dark;
+}
+.tt-iphone-page {
+  display: flex;
+  min-height: 100svh;
+  flex-direction: column;
+}
+.tt-iphone-page > header, .tt-iphone-page > footer {
+  display: flex;
+  width: min(90%, 72rem);
+  margin-inline: auto;
+  min-height: 5rem;
+  padding-block: .875rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  color: var(--soft);
+  font-size: .875rem;
+}
+.tt-iphone-page > main { display: grid; align-items: center; flex: 1; }
+.tt-iphone-page > footer {
+  border-top: 1px solid #ffffff1f;
+  color: var(--muted);
+  font-size: .8125rem;
+}
+.tt-iphone-page > footer nav { display: flex; align-items: center; gap: 1.5rem; }
+.tt-iphone-page a, .tt-iphone a, .tt-iphone button {
+  cursor: pointer;
+  text-decoration: none;
+  transition: color .2s ease, background-color .2s ease, transform .2s ease;
+}
+.tt-iphone-page > header a, .tt-iphone-page > footer a, .tt-iphone-setup a {
+  display: inline-flex;
+  min-height: 40px;
+  gap: .25rem;
+  align-items: center;
+  font-weight: 500;
+}
+.tt-iphone-page > header .tt-iphone-home {
+  color: #fafafa;
+  gap: .625rem;
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+.tt-iphone-page a:hover, .tt-iphone a:hover { color: white; }
+.tt-iphone-page a:focus-visible, .tt-iphone :is(a, button):focus-visible {
+  outline: 2px solid #a2d4ff;
+  outline-offset: 4px;
+}
+.tt-iphone {
+  container-type: inline-size;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  scroll-margin-top: 3.5rem;
+}
+.tt-iphone[data-source="landing"] { padding-block: clamp(2rem, 6vw, 6rem); }
+.tt-iphone-layout {
+  display: grid;
+  grid-template-columns: 47% minmax(0, 1fr);
+  grid-template-areas: ". art" "intro art" "demo art" "download art" "setup art" ". art";
+  grid-template-rows: 1fr auto auto auto auto 1fr;
+  align-items: center;
+  width: min(90%, 70rem);
+  margin-inline: auto;
+  padding-block: clamp(2rem, 3cqi, 3.5rem);
+}
+.tt-iphone-intro { grid-area: intro; align-self: end; }
+.tt-iphone-brand {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+.tt-iphone-brand img { border-radius: 24%; box-shadow: 0 0 0 1px #ffffff2b; }
+.tt-iphone-headline {
+  margin: 1.4rem 0 0;
+  font-size: clamp(2.625rem, 5.2cqi, var(--headline-max, 4.375rem));
+  font-weight: 630;
+  letter-spacing: -.05em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+.tt-iphone-headline:is(:lang(zh), :lang(ja), :lang(ko)) { letter-spacing: -.03em; line-height: 1.15; }
+.tt-iphone-headline:lang(de) { --headline-max: 4rem; }
+.tt-iphone-headline span {
+  display: block;
+  color: transparent;
+  background: linear-gradient(105deg, #e7f5ff 3%, #9ad3ff 34%, #b7a9ff 78%);
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+.tt-iphone-art { grid-area: art; position: relative; z-index: 0; }
+.tt-iphone-layout > :not(.tt-iphone-art) { z-index: 1; }
+.tt-iphone-demo { grid-area: demo; margin-top: 2rem; min-width: 0; }
+.tt-iphone-controls {
+  display: flex;
+  gap: clamp(.75rem, 2cqi, 1.75rem);
+  align-items: center;
+  max-width: 100%;
+  width: fit-content;
+}
+.tt-iphone-controls button {
+  position: relative;
+  appearance: none;
+  min-height: 42px;
+  padding: 0;
+  border: 0;
+  font-size: .9375rem;
+  font-weight: 550;
+  color: var(--muted);
+  background: transparent;
+  white-space: nowrap;
+}
+.tt-iphone-controls button:hover, .tt-iphone-controls button[aria-pressed="true"] { color: white; }
+.tt-iphone-controls button:active, .tt-iphone a:active { transform: scale(.97); }
+.tt-iphone-controls button[aria-pressed="true"]::after,
+.tt-iphone-progress {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: #b9d7ff;
+  border-radius: 2px;
+}
+.tt-iphone[data-animate="true"] button[aria-pressed="true"]::after { opacity: .26; }
+.tt-iphone-progress {
+  box-shadow: 0 0 10px #7fb8ff99;
+  transform-origin: left;
+  animation: tt-iphone-time 5.8s linear both;
+}
+@keyframes tt-iphone-time { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.tt-iphone[data-playing="false"] :is(.tt-iphone-progress, .tt-phone-signal) { animation-play-state: paused; }
+.tt-iphone-controls .tt-iphone-play {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  margin-left: -.5rem;
+}
+.tt-iphone-play::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 1px solid #ffffff38;
+  border-radius: 50%;
+}
+.tt-iphone-play:hover::before { background: #ffffff14; }
+.tt-iphone-captions {
+  display: grid;
+  max-width: 25rem;
+  margin-top: 1rem;
+  color: var(--soft);
+  font-size: 1.04rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.tt-iphone-captions p { grid-area: 1 / 1; margin: 0; transition: opacity .25s, transform .35s; }
+.tt-iphone-captions p[aria-hidden="true"] { opacity: 0; transform: translateY(4px); }
+.tt-iphone-download {
+  grid-area: download;
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  margin-block: 1.8rem 1.1rem;
+}
+.tt-iphone-qr {
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: .9rem;
+  background: white;
+  box-shadow: 0 0 0 1px #ffffff42, 0 0 30px -10px #909ad74d;
+}
+.tt-iphone-coming { font-size: 1.125rem; font-weight: 600; letter-spacing: -.025em; }
+.tt-iphone-scan { font-size: .875rem; color: var(--soft); margin-top: .45rem; }
+.tt-iphone-requires { font-size: .8rem; color: var(--muted); margin-top: .25rem; }
+.tt-iphone .tt-iphone-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55rem;
+  min-height: 46px;
+  padding: .6rem 1.25rem;
+  border-radius: 100px;
+  font-size: .9375rem;
+  font-weight: 620;
+  background: #fafafa;
+  color: #111118;
+}
+.tt-iphone .tt-iphone-button:hover { background: #dfebfd; color: #0a0a0a; transform: translateY(-1px); }
+.tt-iphone-setup {
+  grid-area: setup;
+  align-self: start;
+  font-size: .875rem;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 26rem;
+  text-wrap: pretty;
+}
+.tt-iphone-setup a { margin-top: .25rem; color: #c6ceff; }
+@container (max-width: 980px) {
+  .tt-iphone-layout { grid-template-columns: 51% minmax(0, 1fr); width: 91%; }
+  .tt-iphone-demo { margin-top: 1.2rem; }
+  .tt-iphone-controls button { font-size: .875rem; }
+  .tt-iphone-captions { font-size: .953rem; max-width: 22rem; }
+  .tt-iphone-download { margin-block: 1.25rem .875rem; }
+  .tt-iphone-brand img { width: 32px; height: 32px; }
+  .tt-iphone-setup { font-size: .8125rem; max-width: 22rem; }
+}
+@container (max-width: 760px) {
+  .tt-iphone-layout {
+    width: min(92%, 32rem);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "intro" "art" "demo" "download" "setup";
+    grid-template-rows: auto;
+    justify-items: center;
+    text-align: center;
+    padding-block: 1.65rem;
+  }
+  .tt-iphone-brand { justify-content: center; font-size: .9375rem; }
+  .tt-iphone-headline { font-size: clamp(2.15rem, 10cqi, 3.25rem); margin-top: 1rem; }
+  .tt-iphone-art { width: min(100%, 26rem); margin-top: 1.85rem; }
+  .tt-iphone-demo { margin-top: 1.15rem; }
+  .tt-iphone-controls { margin-inline: auto; justify-content: center; gap: 4cqi; }
+  .tt-iphone-captions { margin: .75rem auto 0; font-size: .9375rem; text-wrap: balance; }
+  .tt-iphone-setup { text-wrap: balance; }
+  .tt-iphone-download { text-align: left; }
+  .tt-iphone-download:not(:has(.tt-iphone-qr)) { text-align: center; }
+  .tt-iphone-layout:not(:has(.tt-iphone-qr)) {
+    grid-template-areas: "intro" "download" "art" "demo" "setup";
+  }
+  .tt-iphone-layout:not(:has(.tt-iphone-qr)) .tt-iphone-setup { margin-top: .75rem; }
+  .tt-iphone-layout:not(:has(.tt-iphone-qr)) .tt-iphone-art { margin-top: 1rem; }
+  .tt-iphone-qr { width: 96px; height: 96px; }
+}
+@container (max-width: 400px) {
+  .tt-iphone-controls { gap: 3.25cqi; }
+  .tt-iphone-controls button { font-size: .8125rem; }
+  .tt-iphone-download { gap: .8rem; }
+  .tt-iphone-coming { font-size: 1rem; }
+}
+@media (max-width: 639px) {
+  .tt-iphone-page .tt-iphone-brand { display: none; }
+  .tt-iphone-page .tt-iphone-headline { margin-top: 0; }
+  .tt-iphone-page .tt-iphone-layout { padding-top: 1.125rem; }
+  .tt-iphone-page .tt-iphone-download { margin-block: 1rem .35rem; }
+  .tt-iphone-page .tt-iphone-demo { margin-top: .75rem; }
+  .tt-iphone-page > header, .tt-iphone-page > footer { min-height: 3.5rem; padding-block: .5rem; }
+  .tt-iphone-page > footer { flex-direction: column; text-align: center; gap: .5rem; padding-top: 1.5rem; }
+  .tt-iphone-page > header a { font-size: .8125rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-iphone *, .tt-iphone-page a { animation: none !important; transition: none !important; }
+}

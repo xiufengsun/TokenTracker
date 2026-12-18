@@ -4,6 +4,7 @@ import { gsap, ScrollTrigger } from "./gsap.js";
 import { InstallCommand } from "./InstallCommand.jsx";
 import { DownloadButtons } from "./DownloadButtons.jsx";
 import { CountUp } from "../../components/CountUp.jsx";
+import { detectOS } from "../../../lib/os";
 
 // three.js (~150KB gzip) is decorative and below the hero copy — keep it out
 // of the landing critical path and hydrate the galaxy right after first paint.
@@ -81,6 +82,7 @@ export function HeroSection({
   // fetch calibrates the base on every page load.
   const tokensPerSec = (tokenTotal * 0.004) / 86400;
   const galaxyMode = animate && effectsReady ? "full" : "static";
+  const isPhone = detectOS() === "iphone";
 
   return (
     <section ref={sectionRef} className="relative">
@@ -90,20 +92,20 @@ export function HeroSection({
         {/* Upper stage: hero copy on clean black — no particles behind it. */}
         <div
           ref={copyRef}
-          className="relative z-20 mx-auto flex max-w-3xl flex-col items-center px-4 pt-28 text-center tall:pt-48 xtall:pt-56 sm:px-6 sm:pt-36 sm:xtall:pt-60"
+          className="relative z-20 mx-auto flex max-w-3xl flex-col items-center px-4 pt-28 text-center tall:pt-36 xtall:pt-44 sm:px-6 sm:pt-32 sm:tall:pt-36 sm:xtall:pt-44"
         >
           <motion.div
             initial={animate ? { opacity: 0, y: 24 } : false}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6 }}
-            className="flex flex-col items-center"
+            className="flex max-w-full flex-col items-center"
           >
-            <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-4 py-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-oai-gray-400 tall:mb-5">
+            <p className={`mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-4 py-1.5 text-[10px] font-bold tracking-[0.2em] text-oai-gray-400 tall:mb-5 ${isPhone ? "" : "uppercase"}`}>
               <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[color:var(--lv3-accent)] opacity-75" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[color:var(--lv3-accent)]" />
               </span>
-              {copy("landing.v3.hero.kicker")}
+              {isPhone ? copy("landing.v2.install.os_iphone") : copy("landing.v3.hero.kicker")}
             </p>
 
             <h1 className="text-balance text-4xl font-semibold leading-[1.08] tracking-tight text-white sm:text-[2.75rem] sm:tall:text-[3.25rem] sm:xtall:text-6xl lg:xtall:text-[4rem]">
@@ -117,18 +119,20 @@ export function HeroSection({
               </span>
             </h1>
 
-            <div className="mt-8 sm:mt-10 w-full xtall:mt-12">
-              <InstallCommand
-                copy={copy}
-                installCommand={installCommand}
-                installCopied={installCopied}
-                onCopyInstallCommand={onCopyInstallCommand}
-                reduceMotion={!animate}
-              />
-            </div>
+            {!isPhone && (
+              <div className="mt-8 sm:mt-10 w-full xtall:mt-12">
+                <InstallCommand
+                  copy={copy}
+                  installCommand={installCommand}
+                  installCopied={installCopied}
+                  onCopyInstallCommand={onCopyInstallCommand}
+                  reduceMotion={!animate}
+                />
+              </div>
+            )}
 
             <div className="mt-4 w-full xtall:mt-5">
-              <DownloadButtons copy={copy} githubLabel={githubLabel} />
+              <DownloadButtons copy={copy} githubLabel={githubLabel} source="hero" />
             </div>
           </motion.div>
         </div>
@@ -143,7 +147,7 @@ export function HeroSection({
 
           {/* Outer div owns the centering; GSAP animates the inner one so the
               -50% translate never gets clobbered by the tween's transform. */}
-          <div className="pointer-events-none absolute left-1/2 top-[68vh] z-10 -translate-x-1/2 -translate-y-1/2">
+          <div className="pointer-events-none absolute left-1/2 top-[max(68vh,36rem)] z-10 -translate-x-1/2 -translate-y-1/2">
             <div ref={statRef} className="flex flex-col items-center gap-2">
             {/* Frosted dark pad: blurs the particles directly behind the
                 counter and dims them, with a radial mask so it melts into the

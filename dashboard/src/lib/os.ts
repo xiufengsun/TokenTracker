@@ -1,13 +1,11 @@
 /**
  * Best-effort client-side OS detection for tailoring the landing page download
- * CTA ("Download for macOS" vs "Download for Windows"). Coarse on purpose — we
- * only branch on mac / windows / everything-else, and always keep an "other
- * platforms" escape hatch, so a wrong guess never blocks a download.
+ * CTA. Keep other platforms accessible even if detection is incorrect.
  *
  * SSR/build-safe: returns "other" when there is no navigator (e.g. during the
  * Vite build's module evaluation).
  */
-export type DetectedOS = "mac" | "windows" | "other";
+export type DetectedOS = "mac" | "windows" | "iphone" | "other";
 
 export function detectOS(): DetectedOS {
   if (typeof navigator === "undefined") return "other";
@@ -21,10 +19,10 @@ export function detectOS(): DetectedOS {
     navigator.platform ?? ""
   }`.toLowerCase();
 
-  // Check Windows before Mac: some Windows UA strings contain "like Mac".
+  // Mobile Safari's user agent also contains "like Mac OS X".
+  if (haystack.includes("iphone")) return "iphone";
   if (haystack.includes("win")) return "windows";
-  // "mac" covers macOS; iPhone/iPad are excluded — they can't run the app.
-  if (haystack.includes("mac") && !haystack.includes("iphone") && !haystack.includes("ipad")) {
+  if (haystack.includes("mac") && !haystack.includes("ipad")) {
     return "mac";
   }
   return "other";

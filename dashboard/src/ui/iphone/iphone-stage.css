@@ -1,0 +1,262 @@
+.tt-phone-stage {
+  --ice: #8dcfff;
+  --glow: #6661ee;
+  --tilt: 7deg;
+  --turn: -12deg;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  aspect-ratio: 1;
+  perspective: 1100px;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+.tt-phone-stage::before {
+  content: "";
+  position: absolute;
+  inset: -26% -42%;
+  transform: rotate(-28deg);
+  pointer-events: none;
+  background: radial-gradient(ellipse 50% 6%, var(--ice), transparent 83%),
+    radial-gradient(ellipse 47% 24%, var(--glow), transparent 85%),
+    radial-gradient(ellipse 37% 45%, var(--glow), transparent 90%);
+  opacity: .62;
+  filter: blur(22px);
+}
+.tt-phone-stage::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -17% -29%;
+  background-image: radial-gradient(1px 1px at 40px 26px, white, transparent),
+    radial-gradient(1.4px 1.4px at 20px 18px, var(--ice), transparent),
+    radial-gradient(1px 1px at 27px 7px, var(--ice), transparent);
+  background-size: 119px 97px, 89px 133px, 43px 67px;
+  mask-image: radial-gradient(closest-side, black 25%, transparent);
+  pointer-events: none;
+}
+.tt-phone-trails {
+  position: absolute;
+  width: 174%;
+  left: -37%;
+  top: -4%;
+  color: var(--ice);
+  pointer-events: none;
+  transform: rotate(-5deg);
+  mask-image: linear-gradient(90deg, transparent 1%, black 23%, black 86%, transparent);
+}
+.tt-phone-signal {
+  filter: drop-shadow(0 0 4px var(--ice)) drop-shadow(0 0 9px var(--ice));
+}
+.tt-phone-rig {
+  position: absolute;
+  left: 27%;
+  width: 46%;
+  top: 1.7%;
+  aspect-ratio: 1 / 2.1;
+  transform: translateX(var(--shift, 0%)) rotateY(var(--turn)) rotateZ(var(--tilt));
+  transition: transform .8s cubic-bezier(.22, 1, .36, 1);
+}
+.tt-phone-body {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  border-radius: 16.4% / 7.8%;
+  box-shadow: inset 0 0 0 1px #d5d8ec9c, -2px 2px 0 #383d4f, -4px 4px 0 #15171c,
+    0 36px 68px -8px #020310d9, 0 0 36px -7px #989bf288;
+  background: conic-gradient(from -20deg, #525867, #c6ccda 7%, #53545b 10%, #e6ecfd 19%, #949bab 22%,
+    #3a404f, #777b8a 39%, #ebeff9 47%, #696b72 50%, #dadce0 57%, #2f323a 63%, #91a2c0 71%,
+    #27293e 80%, #a4aec3 87%, #fcfdff 91%, #62697b 95%, #525867);
+}
+.tt-phone-body::before {
+  content: "";
+  position: absolute;
+  inset: .56% 1.2%;
+  border-radius: 15.8% / 7.5%;
+  background: #030405;
+  box-shadow: inset 0 1px 1px #becbed45, 0 0 1px #000a;
+}
+.tt-phone-body::after {
+  content: "";
+  position: absolute;
+  left: -1.5%;
+  width: 1.6%;
+  height: 8%;
+  top: 27%;
+  border-radius: 100px;
+  background: linear-gradient(#edf0ff, #888da5 9%, #3d4051 85%, #c6d5df);
+  box-shadow: 0 19cqw 0 -1px #9397a7;
+}
+.tt-phone-screen {
+  position: absolute;
+  inset: 1.5% 3.1%;
+  overflow: hidden;
+  border-radius: 14.3% / 6.6%;
+  background: #0a0a0a;
+  isolation: isolate;
+}
+.tt-phone-screen img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transform: scale(.98);
+  transition: opacity .35s ease, transform .6s cubic-bezier(.22, 1, .36, 1);
+}
+.tt-phone-screen img[data-active="true"] { opacity: 1; transform: none; }
+.tt-phone-camera {
+  position: absolute;
+  left: 37.75%;
+  width: 24.5%;
+  height: 3.35%;
+  top: 1.65%;
+  border-radius: 100px;
+  background: #010101;
+}
+.tt-phone-camera::after {
+  content: "";
+  position: absolute;
+  right: 10%;
+  top: 30%;
+  height: 40%;
+  aspect-ratio: 1;
+  background: radial-gradient(circle at 35% 30%, #1c2c4d, #050913 65%);
+  border-radius: 50%;
+}
+.tt-phone-layer {
+  position: absolute;
+  overflow: hidden;
+  isolation: isolate;
+  width: 48%;
+  transform: rotateY(var(--yaw, 0deg)) rotateZ(var(--roll, 0deg));
+  border-radius: 7.45% / 16%;
+  box-shadow: 0 0 0 1px #d9e3ff55, 0 2px 5px #0003, 0 18px 38px -8px #0009, 0 34px 75px -20px #040726bc;
+  pointer-events: none;
+}
+.tt-phone-layer img {
+  position: absolute;
+  max-width: none;
+  height: auto;
+}
+.tt-phone-depth[data-shot="usage"] .tt-phone-layer {
+  left: 1%;
+  top: 61%;
+  --yaw: 10deg;
+  --roll: -5deg;
+}
+.tt-phone-stage[data-scene="quota"] { --tilt: -6deg; --turn: 10deg; --ice: #bcb5ff; }
+.tt-phone-depth[data-shot="quota"] .tt-phone-layer {
+  width: 54%;
+  border-radius: 5.5% / 13%;
+  --yaw: -6deg;
+  --roll: 3deg;
+  top: 21%;
+  right: 4%;
+}
+.tt-phone-depth[data-shot="quota"] .tt-phone-layer[data-layer="1"] {
+  top: 48%;
+  right: 35%;
+  --yaw: 6deg;
+  --roll: -3deg;
+}
+.tt-phone-stage[data-scene="widgets"] { --tilt: 1deg; --turn: -6deg; --glow: #265cbd; }
+.tt-phone-depth[data-shot="widgets"] .tt-phone-layer { width: 50%; left: 12%; top: 15%; --yaw: 8deg; --roll: -3deg; }
+.tt-phone-depth[data-shot="widgets"] .tt-phone-layer[data-layer="1"] { left: 39%; top: 40%; --yaw: -7deg; --roll: 4deg; }
+.tt-phone-depth[data-shot="widgets"] .tt-phone-layer[data-layer="2"] { left: 9%; top: 65%; --yaw: 8deg; --roll: -4deg; }
+.tt-phone-stage[data-scene="orbit"] { --tilt: -8deg; --turn: 15deg; --ice: #85daff; --glow: #2e5dba; }
+.tt-phone-stage[data-scene="orbit"] .tt-phone-rig { --shift: -22%; }
+.tt-phone-depth[data-shot="orbit"] .tt-phone-layer {
+  width: 50%;
+  top: 21%;
+  left: 40%;
+  --yaw: -10deg;
+  --roll: 7deg;
+  border-radius: 3.4% / 2.5%;
+}
+@keyframes tt-signal-pass {
+  from { stroke-dashoffset: 2; }
+  to { stroke-dashoffset: -98; }
+}
+@keyframes tt-phone-lift {
+  from { opacity: 0; transform: translate3d(0, 15%, -210px) rotateY(-14deg) scale(.84); }
+  to { opacity: 1; transform: rotateY(var(--yaw, 0deg)) rotateZ(var(--roll, 0deg)); }
+}
+@keyframes tt-phone-arrive {
+  from { opacity: 0; transform: perspective(1100px) rotateY(38deg) rotateZ(-12deg) scale(.78) translateY(10%); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tt-iphone[data-animate="true"] .tt-phone-signal { animation: tt-signal-pass 4s linear infinite; }
+  .tt-iphone[data-animate="true"] .tt-phone-body { animation: tt-phone-arrive 1s cubic-bezier(.2, .8, .25, 1) both; }
+  .tt-iphone[data-animate="true"] .tt-phone-layer { animation: tt-phone-lift .76s var(--delay) cubic-bezier(.18, .9, .25, 1.07) both; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-phone-rig, .tt-phone-screen img { transition: none; }
+}
+.tt-phone-depth {
+  position: absolute;
+  inset: 0;
+  perspective: 1100px;
+  pointer-events: none;
+}
+.tt-phone-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--detail-screen, none) center / cover;
+  filter: blur(2px) brightness(.8);
+  mask-image: linear-gradient(transparent 12%, black 23%, black 78%, transparent 91%);
+  pointer-events: none;
+}
+.tt-phone-bars, .tt-phone-trace { display: none; }
+@keyframes tt-phone-bar-in {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes tt-phone-bar-finish {
+  0%, 86% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes tt-phone-trace {
+  0% { stroke-dashoffset: 20; opacity: 0; }
+  12%, 83% { opacity: 1; }
+  100% { stroke-dashoffset: -100; opacity: 0; }
+}
+@keyframes tt-phone-drift {
+  0%, 100% { translate: 0 0; }
+  48% { translate: 0 -2%; }
+}
+@keyframes tt-phone-current {
+  0%, 100% { transform: rotate(-5deg) scaleY(1); }
+  50% { transform: rotate(2deg) scaleY(.78); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tt-phone-bars, .tt-phone-trace {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .tt-phone-bars { animation: tt-phone-bar-finish 1.95s both; fill: #1c1c1e; }
+  .tt-phone-bars rect:not(:first-child) {
+    fill: #979798;
+    transform-box: fill-box;
+    transform-origin: bottom;
+    animation: tt-phone-bar-in .61s cubic-bezier(.21, .93, .32, 1) both;
+  }
+  .tt-phone-bars rect:nth-child(7) { fill: #75b0ff; }
+  .tt-phone-trace {
+    color: #b5f5ff;
+    stroke-dasharray: 17 110;
+    filter: drop-shadow(0 0 5px #1aacff);
+    animation: tt-phone-trace 2.3s 1.3s ease-in-out both;
+  }
+  .tt-iphone[data-animate="true"] .tt-phone-trails { animation: tt-phone-current 12s ease-in-out infinite; }
+  .tt-iphone[data-animate="true"] .tt-phone-depth { animation: tt-phone-drift 5.8s .4s ease-in-out both; }
+  .tt-iphone[data-visible="false"] .tt-phone-stage *,
+  .tt-iphone[data-playing="false"] :is(.tt-phone-trails, .tt-phone-depth, .tt-phone-trace) {
+    animation-play-state: paused;
+  }
+}

@@ -18,6 +18,8 @@ import { CapabilitiesSection } from "./v3/CapabilitiesSection.jsx";
 import { PrivacySection } from "./v3/PrivacySection.jsx";
 import { LeaderboardSection } from "./v3/LeaderboardSection.jsx";
 import { DownloadSection } from "./v3/DownloadSection.jsx";
+import { IPhoneShowcase } from "../iphone/IPhoneShowcase.jsx";
+import { trackIPhoneClick } from "../../lib/analytics.js";
 
 /**
  * Landing v3 — "token galaxy". A dark, deep-space purple marketing page:
@@ -76,8 +78,8 @@ export function MarketingLanding({
               className="flex items-center gap-3 no-underline outline-none rounded focus-visible:ring-2 focus-visible:ring-oai-brand-500 focus-visible:ring-offset-2 dark:ring-offset-oai-gray-950 transition-opacity hover:opacity-80"
             >
               <img src="/app-icon.png" alt="" width={24} height={24} className="rounded-md" />
-              <span className="whitespace-nowrap text-sm font-semibold uppercase tracking-wide text-white">
-                Token Tracker
+              <span className="whitespace-nowrap text-sm font-semibold tracking-tight text-white">
+                {copy("landing.meta.og_site_name")}
               </span>
             </Link>
             <div className="hidden sm:block">
@@ -85,6 +87,13 @@ export function MarketingLanding({
             </div>
           </div>
           <div className="flex items-center justify-end gap-3 sm:gap-5 md:gap-6">
+            <a
+              href="/app"
+              onClick={() => trackIPhoneClick("navigation", "preview")}
+              className="hidden min-h-10 shrink-0 items-center text-sm font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:underline lg:inline-flex"
+            >
+              {copy("landing.v2.install.os_iphone")}
+            </a>
             <Link
               to="/cloud"
               className="hidden min-h-10 items-center text-sm font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:underline sm:inline-flex"
@@ -161,6 +170,7 @@ export function MarketingLanding({
           screenshotSrc="/dashboard-dark.png"
           screenshotAlt={copy("landing.screenshot.alt")}
         />
+        <IPhoneShowcase animate={animate} source="landing" />
         <ToolsStrip copy={copy} animate={animate} />
         <HowItWorksSection copy={copy} animate={animate} />
         <PrivacySection copy={copy} animate={animate} />

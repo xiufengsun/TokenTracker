@@ -1,6 +1,7 @@
 interface ImportMetaEnv {
   readonly DEV: boolean;
   readonly VITE_APP_VERSION?: string;
+  readonly VITE_IPHONE_APP_STORE_ID?: string;
   readonly APP_VERSION?: string;
   readonly VITE_TOKENTRACKER_HTTP_TIMEOUT_MS?: string;
   readonly VITE_TOKENTRACKER_MOCK?: string;
