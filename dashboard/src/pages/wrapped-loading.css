@@ -1,4 +1,7 @@
 .tt-wrapped-loading {
+  --wl-gold: #e4c394;
+  --wl-paper: #f5f2e9;
+  --wl-cool: #94bde8;
   position: relative;
   display: flex;
   min-height: 100vh;
@@ -9,135 +12,65 @@
   overflow: hidden;
   padding: 2rem 1.5rem;
   color: #f5f2e9;
+  background: #06080c;
+  isolation: isolate;
+}
+
+.tt-wrapped-loader-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background:
-    radial-gradient(ellipse 56% 48% at 50% 45%, #1d32494a 0%, transparent 66%),
-    radial-gradient(ellipse 34% 28% at 50% 45%, #e4c39414 0%, transparent 72%),
-    #06080c;
+    radial-gradient(ellipse 48% 38% at 50% 44%, #1d355052 0%, transparent 68%),
+    radial-gradient(ellipse 30% 24% at 50% 44%, #e4c39420 0%, transparent 72%);
+  filter: blur(20px);
 }
 
 .tt-wrapped-loader-stage {
   position: relative;
+  width: min(400px, 84vw);
+  height: min(300px, 64vw);
   display: grid;
-  width: 168px;
-  height: 168px;
   place-items: center;
-  margin-bottom: 1.75rem;
+  margin-bottom: 1rem;
 }
 
-.tt-wrapped-loader-halo {
-  position: absolute;
-  inset: 22px;
-  border-radius: 50%;
-  background: radial-gradient(circle, #e4c3942e 0%, #3a5c801c 46%, transparent 74%);
-  filter: blur(8px);
-}
-
-.tt-wrapped-loader-ring {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-.tt-wrapped-loader-ring--outer {
-  inset: 0;
-  border: 1px dashed #cde4ff2e;
-}
-
-.tt-wrapped-loader-ring--mid {
-  inset: 18px;
-  border: 1px solid #e4c39445;
-  transform: rotate(-18deg);
-}
-
-.tt-wrapped-loader-ring--mid::after {
-  content: "";
-  position: absolute;
-  top: -3px;
-  left: 50%;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #f5f2e9;
-  transform: translateX(-50%);
-  box-shadow: 0 0 8px 1px #e4c394d9, 0 0 18px 4px #e4c39447;
-}
-
-.tt-wrapped-loader-ring--inner {
-  inset: 42px;
-  border: 1px solid #f5f2e91f;
-}
-
-.tt-wrapped-loader-ring--inner::after {
-  content: "";
-  position: absolute;
-  right: -2px;
-  top: 50%;
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 50%;
-  background: #b6d9fd;
-  transform: translateY(-50%);
-  box-shadow: 0 0 8px #b6d9fda6;
-}
-
-.tt-wrapped-loader-ring--arc {
-  inset: 30px;
-  border: 1px solid transparent;
-  border-top-color: #e4c394cc;
-  border-right-color: #e4c3943d;
-}
-
-.tt-wrapped-loader-core {
-  position: relative;
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  border: 1px solid #e4c39440;
-  background: radial-gradient(circle at 38% 30%, #24324766 0%, #0b0f17e6 78%);
-  box-shadow: inset 0 1px 0 #f5f2e926, 0 10px 28px #020408b8;
-  color: #e4c394;
-}
-
-.tt-wrapped-loader-bolt {
-  width: 19px;
-  height: 20px;
-  filter: drop-shadow(0 0 10px #e4c39470);
+.tt-wrapped-loader-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .tt-wrapped-loader-label {
   margin: 0;
-  font: 400 13px/1.6 Baskerville, "Iowan Old Style", "Times New Roman", "Songti SC", "PingFang SC", "Noto Serif CJK SC", sans-serif;
-  letter-spacing: 0.14em;
-  color: #f5f2e9d6;
+  font: 400 14px/1.6 Baskerville, "Iowan Old Style", "Times New Roman", "Songti SC", "PingFang SC", "Noto Serif CJK SC", serif;
+  letter-spacing: 0.16em;
   text-align: center;
-}
-
-.tt-wrapped-loader-track {
-  position: relative;
-  width: 132px;
-  height: 1px;
-  margin-top: 0.9rem;
-  overflow: hidden;
-  background: #f5f2e91f;
-}
-
-.tt-wrapped-loader-bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 52%;
-  background: linear-gradient(90deg, transparent, #e4c394, transparent);
+  color: #f5f2e9cc;
+  background: linear-gradient(
+    110deg,
+    #f5f2e9b8 28%,
+    #fff8eb 46%,
+    #e4c394 52%,
+    #fff8eb 58%,
+    #f5f2e9b8 74%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .tt-wrapped-loader-back {
   margin-top: 2rem;
   cursor: pointer;
-  padding: 6px 12px;
+  padding: 6px 14px;
   font: 400 12px/1 "SF Mono", Menlo, Consolas, monospace;
-  letter-spacing: 0.1em;
-  color: #939ba7;
-  transition: color 0.2s ease;
+  letter-spacing: 0.12em;
+  color: #939ba7a6;
+  transition: color 0.25s ease;
 }
 
 .tt-wrapped-loader-back:hover,
@@ -151,56 +84,28 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .tt-wrapped-loader-halo {
-    animation: tt-wl-breathe 3.6s ease-in-out infinite;
-  }
-  .tt-wrapped-loader-ring--outer {
-    animation: tt-wl-spin-rev 28s linear infinite;
-  }
-  .tt-wrapped-loader-ring--mid {
-    animation: tt-wl-spin 6.4s linear infinite;
-  }
-  .tt-wrapped-loader-ring--arc {
-    animation: tt-wl-spin 2.8s cubic-bezier(0.45, 0.08, 0.55, 0.92) infinite;
-  }
-  .tt-wrapped-loader-ring--inner {
-    animation: tt-wl-spin-rev 9.2s linear infinite;
-  }
-  .tt-wrapped-loader-bolt {
-    animation: tt-wl-pulse 2.4s ease-in-out infinite;
+  .tt-wrapped-loader-ambient {
+    animation: tt-wl-ambient 6s ease-in-out infinite;
   }
   .tt-wrapped-loader-label {
-    animation: tt-wl-label 2.6s ease-in-out infinite;
-  }
-  .tt-wrapped-loader-bar {
-    animation: tt-wl-sweep 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    animation: tt-wl-shimmer 3.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
   }
 }
 
-@keyframes tt-wl-spin {
-  to { transform: rotate(360deg); }
+@media (prefers-reduced-motion: reduce) {
+  .tt-wrapped-loader-label {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: #f5f2e9d6;
+  }
 }
 
-@keyframes tt-wl-spin-rev {
-  to { transform: rotate(-360deg); }
+@keyframes tt-wl-ambient {
+  0%, 100% { transform: scale(0.96); opacity: 0.78; }
+  50% { transform: scale(1.06); opacity: 1; }
 }
 
-@keyframes tt-wl-breathe {
-  0%, 100% { transform: scale(0.92); opacity: 0.72; }
-  50% { transform: scale(1.08); opacity: 1; }
-}
-
-@keyframes tt-wl-pulse {
-  0%, 100% { opacity: 0.82; transform: scale(0.96); }
-  50% { opacity: 1; transform: scale(1.06); }
-}
-
-@keyframes tt-wl-label {
-  0%, 100% { opacity: 0.78; }
-  50% { opacity: 1; }
-}
-
-@keyframes tt-wl-sweep {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(350%); }
+@keyframes tt-wl-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
 }
