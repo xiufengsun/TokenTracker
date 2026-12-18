@@ -812,6 +812,7 @@ test("parseAnnotationPbtxt handles UTF-8, octal escapes, nested titles, side que
     'side_question_cascade_ids: "sq-only"',
     'side_question_titles: { key: "sq-1" value: "First \\"Side\\"" }',
     'side_question_titles: { value: "Second \\346\\265\\213\\350\\257\\225" key: "sq-2" }',
+    'side_question_titles: { key: "sq-3"\n  value: "Real Value"\n  # value: "Commented Value"\n}',
     'side_question_cascade_ids: "sq-1"',
   ].join("\n");
   const parsed = parseAnnotationPbtxt(sample);
@@ -820,6 +821,7 @@ test("parseAnnotationPbtxt handles UTF-8, octal escapes, nested titles, side que
   assert.equal(sq.get("sq-only"), null);
   assert.equal(sq.get("sq-1"), 'First "Side"');
   assert.equal(sq.get("sq-2"), "Second 测试");
+  assert.equal(sq.get("sq-3"), "Real Value");
 
   const nestedOnly = parseAnnotationPbtxt('meta { title: "not_top_level" }');
   assert.equal(nestedOnly.title, null);
@@ -1154,4 +1156,101 @@ test("transcript-only Antigravity active_ms includes intermediate non-usage even
 
   const [row] = await readAntigravitySessions([file]);
   assert.equal(row.active_ms, 60 * 60_000);
+});
+
+test("btw child keeps DB title over parent fallback and oversized pbtxt read is byte-capped", async (t) => {
+  const { root, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const btwChildId = "88888888-8888-4888-8888-888888888888";
+  const childDb = path.join(root, "conversations", `${btwChildId}.db`);
+  fs.copyFileSync(db, childDb);
+
+  runSql(path.join(root, "conversation_summaries.db"), `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES ('${btwChildId}', 'Child DB Title', '', '');
+  `);
+
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(path.join(annDir, `${ID}.pbtxt`), [
+    'title: "Parent Title"',
+    `side_question_titles: { key: "${btwChildId}" value: "Parent Side Fallback" }`,
+  ].join("\n"));
+
+  const oversizedPath = path.join(annDir, `${btwChildId}.pbtxt`);
+  fs.writeFileSync(oversizedPath, `title: "Oversized Should Be Ignored"\n# ${"x".repeat(2 * 1024 * 1024 + 64)}\n`);
+
+  const origOpen = fs.promises.open;
+  t.mock.method(fs.promises, "open", async function (target, ...args) {
+    const realHandle = await origOpen.call(this, target, ...args);
+    if (path.resolve(String(target)) !== path.resolve(oversizedPath)) return realHandle;
+    return {
+      stat: async () => {
+        const s = await realHandle.stat();
+        return { isFile: () => s.isFile(), size: 16 };
+      },
+      read: (...readArgs) => realHandle.read(...readArgs),
+      close: () => realHandle.close(),
+    };
+  });
+
+  const meta = await loadAntigravityMetadata([file, childDb]);
+  const childMeta = meta.byKey.get(`antigravity:${btwChildId}`);
+  assert.equal(childMeta.title, "Child DB Title");
+  assert.equal(childMeta.parent_session_id, ID);
+});
+
+test("sibling pbtxt EACCES does not stall readable updates, and scannedRows retain lineage on corrupt summaries", async (t) => {
+  const { home, root, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const subId = "99999999-9999-4999-8999-999999999999";
+  const subFile = path.join(root, "brain", subId, ".system_generated", "logs", "transcript.jsonl");
+  const subDb = path.join(root, "conversations", `${subId}.db`);
+  fs.copyFileSync(db, subDb);
+  runSql(subDb, `UPDATE gen_metadata SET data = X'${generation(70, "sub-scan").toString("hex")}'`);
+  fs.mkdirSync(path.dirname(subFile), { recursive: true });
+  fs.writeFileSync(subFile, `${JSON.stringify({ type: "USER_INPUT", step_index: 0, created_at: AT, content: SECRET })}\n`);
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES
+      ('${ID}', 'Root Title', '', ''),
+      ('${subId}', '', '${ID}', 'sub-worker');
+  `);
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  const rootPbtxt = path.join(annDir, `${ID}.pbtxt`);
+  const siblingPbtxt = path.join(annDir, `${subId}.pbtxt`);
+  fs.writeFileSync(rootPbtxt, 'title: "Initial Root Title"\n');
+  fs.writeFileSync(siblingPbtxt, 'title: "Initial Sub Title"\n');
+
+  await buildSessionAnalytics({ home, force: true });
+  const metaPath = `${resolveSessionSidecarPath(home)}.meta.json`;
+
+  // Update root pbtxt while sibling pbtxt fails with EACCES: reused root row must still get its fresh title.
+  fs.writeFileSync(rootPbtxt, 'title: "Updated Despite Sibling Error"\n');
+  const origOpen = fs.promises.open;
+  t.mock.method(fs.promises, "open", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(siblingPbtxt)) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    return origOpen.call(this, target, ...args);
+  });
+  const siblingFail = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(siblingFail.find((r) => r.session_id === ID).title, "Updated Despite Sibling Error");
+  assert.equal(siblingFail.find((r) => r.session_id === subId).title, "Initial Sub Title");
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).signature, "");
+  t.mock.restoreAll();
+
+  // Rescan child transcript while summaries DB is corrupt: scannedRow must still retain parent_session_id and agent_nickname.
+  fs.writeFileSync(summariesDb, "corrupt sqlite");
+  fs.appendFileSync(subFile, `${JSON.stringify({ type: "USER_INPUT", step_index: 1, created_at: "2026-11-13T08:05:00Z", content: SECRET })}\n`);
+  const rescanned = await buildSessionAnalytics({ home, recheck: true });
+  const subRow = rescanned.find((r) => r.session_id === subId);
+  assert.equal(subRow.turns, 2);
+  assert.equal(subRow.parent_session_id, ID);
+  assert.equal(subRow.agent_nickname, "sub-worker");
+  assert.equal(subRow.title, "Initial Sub Title");
+  const browser = listSessionsForBrowser(rescanned);
+  const browserRoot = browser.sessions.find((r) => r.session_id === ID);
+  assert.equal(browser.sessions.find((r) => r.session_id === subId).parent_session_hash, browserRoot.session_hash);
 });

@@ -2256,6 +2256,75 @@ function defineSkippedFileCount(rows, skippedFiles) {
   return rows;
 }
 
+function reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata) {
+  const variant = row?.antigravity_variant;
+  const metaKey = variant && row?.session_id ? `${variant}:${row.session_id}` : null;
+  if (!metaKey) return;
+  const summaryUnreadable = Boolean(
+    variant && (
+      antigravityMetadata?.unreadableSummaryVariants?.has(variant) ??
+      antigravityMetadata?.unreadableVariants?.has(variant)
+    ),
+  );
+  const annotationDirUnreadable = Boolean(
+    variant && (
+      antigravityMetadata?.unreadableAnnotationDirVariants?.has(variant) ??
+      antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ??
+      antigravityMetadata?.unreadableVariants?.has(variant)
+    ),
+  );
+  const hasGranularAnnotationKeys = Boolean(antigravityMetadata?.unreadableAnnotationKeys);
+  const ownAnnotationUnreadable = annotationDirUnreadable || Boolean(
+    hasGranularAnnotationKeys
+      ? antigravityMetadata.unreadableAnnotationKeys.has(metaKey)
+      : (variant && (antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ?? antigravityMetadata?.unreadableVariants?.has(variant))),
+  );
+  const meta = antigravityMetadata?.byKey?.get(metaKey) || null;
+  const parentIdRef = meta?.parent_session_id || fallbackRow?.parent_session_id || null;
+  const parentAnnotationUnreadable = Boolean(
+    variant && parentIdRef && antigravityMetadata?.unreadableAnnotationKeys?.has(`${variant}:${parentIdRef}`),
+  );
+  const anyUnreadable = summaryUnreadable
+    || ownAnnotationUnreadable
+    || parentAnnotationUnreadable
+    || Boolean(variant && antigravityMetadata?.unreadableVariants?.has(variant));
+
+  if (meta?.title) {
+    const titleBlockedByAnnotationReadError = !meta.hasOwnAnnotationTitle && (ownAnnotationUnreadable || parentAnnotationUnreadable);
+    row.title = !titleBlockedByAnnotationReadError || !fallbackRow?.title
+      ? cleanSessionTitle(meta.title)
+      : fallbackRow.title;
+  } else if (!anyUnreadable) {
+    row.title = null;
+  } else if (fallbackRow) {
+    row.title = fallbackRow.title || null;
+  }
+
+  if (meta?.parent_session_id) {
+    row.parent_session_id = meta.parent_session_id;
+  } else if (!anyUnreadable) {
+    row.parent_session_id = null;
+  } else if (fallbackRow) {
+    row.parent_session_id = fallbackRow.parent_session_id || null;
+  }
+
+  if (meta?.agent_nickname) {
+    row.agent_nickname = meta.agent_nickname;
+  } else if (!summaryUnreadable) {
+    row.agent_nickname = null;
+  } else if (fallbackRow) {
+    row.agent_nickname = fallbackRow.agent_nickname || null;
+  }
+
+  if (meta?.agent_role) {
+    row.agent_role = meta.agent_role;
+  } else if (!summaryUnreadable) {
+    row.agent_role = null;
+  } else if (fallbackRow) {
+    row.agent_role = fallbackRow.agent_role || null;
+  }
+}
+
 async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false, antigravityMetadata = null } = {}) {
   files = Array.isArray(files) ? files : [files];
   const requiredDatabases = [...requiredAntigravityDatabases];
@@ -2960,6 +3029,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         unreadableVariants: new Set(),
         unreadableSummaryVariants: new Set(),
         unreadableAnnotationVariants: new Set(),
+        unreadableAnnotationDirVariants: new Set(),
+        unreadableAnnotationKeys: new Set(),
       };
       if (antigravityFiles.length > 0) {
         try {
@@ -2973,6 +3044,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
                 antigravityMetadata.unreadableVariants.add(variant);
                 antigravityMetadata.unreadableSummaryVariants.add(variant);
                 antigravityMetadata.unreadableAnnotationVariants.add(variant);
+                antigravityMetadata.unreadableAnnotationDirVariants.add(variant);
               }
             } catch { /* ignore */ }
           }
@@ -2981,6 +3053,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
               antigravityMetadata.unreadableVariants.add(row.antigravity_variant);
               antigravityMetadata.unreadableSummaryVariants.add(row.antigravity_variant);
               antigravityMetadata.unreadableAnnotationVariants.add(row.antigravity_variant);
+              antigravityMetadata.unreadableAnnotationDirVariants.add(row.antigravity_variant);
             }
           }
         }
@@ -3018,47 +3091,13 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       if (!antigravityFailed) {
         const currentPricingRev = getPricingRevision();
         const seenAntigravityHashes = new Set();
+        const prevAntigravityByHash = new Map(
+          prevAntigravityRows.filter((prevRow) => prevRow?.session_hash).map((prevRow) => [prevRow.session_hash, prevRow]),
+        );
         for (const row of reusedRows) {
           if (seenAntigravityHashes.has(row.session_hash)) continue;
           seenAntigravityHashes.add(row.session_hash);
-          const variant = row.antigravity_variant;
-          const metaKey = variant && row.session_id ? `${variant}:${row.session_id}` : null;
-          const summaryUnreadable = Boolean(
-            variant && (
-              antigravityMetadata?.unreadableSummaryVariants?.has(variant) ??
-              antigravityMetadata?.unreadableVariants?.has(variant)
-            ),
-          );
-          const annotationUnreadable = Boolean(
-            variant && (
-              antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ??
-              antigravityMetadata?.unreadableVariants?.has(variant)
-            ),
-          );
-          const anyUnreadable = summaryUnreadable || annotationUnreadable || Boolean(variant && antigravityMetadata?.unreadableVariants?.has(variant));
-          if (metaKey) {
-            const meta = antigravityMetadata?.byKey?.get(metaKey) || null;
-            if (meta?.title) {
-              if (!annotationUnreadable || !row.title) row.title = cleanSessionTitle(meta.title);
-            } else if (!anyUnreadable) {
-              row.title = null;
-            }
-            if (meta?.parent_session_id) {
-              row.parent_session_id = meta.parent_session_id;
-            } else if (!anyUnreadable) {
-              row.parent_session_id = null;
-            }
-            if (meta?.agent_nickname) {
-              row.agent_nickname = meta.agent_nickname;
-            } else if (!summaryUnreadable) {
-              row.agent_nickname = null;
-            }
-            if (meta?.agent_role) {
-              row.agent_role = meta.agent_role;
-            } else if (!summaryUnreadable) {
-              row.agent_role = null;
-            }
-          }
+          reconcileAntigravityRowMetadata(row, row, antigravityMetadata);
           if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           const perFileCacheKey = row._cache_key;
           if (reusedMetaByKey.has(perFileCacheKey)) {
@@ -3069,12 +3108,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         for (const row of scannedRows) {
           if (seenAntigravityHashes.has(row.session_hash)) continue;
           seenAntigravityHashes.add(row.session_hash);
-          if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           const sourceFile = row._source_file;
           const fallbackDeps = Array.isArray(row._fallback_deps) ? row._fallback_deps : [];
           const perFileCacheKey = sourceFile
             ? sessionFileCacheKey("antigravity", sourceFile)
             : `${cacheKey}#${sessionHash("antigravity", row.session_id || row.session_hash)}`;
+          const fallbackRow = previousRowsByFile.get(perFileCacheKey) || prevAntigravityByHash.get(row.session_hash) || null;
+          reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata);
+          if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           row._cache_key = perFileCacheKey;
           if (sourceFile) {
             const preStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps, preScanStatSnapshot);

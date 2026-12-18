@@ -238,6 +238,11 @@ function parseAnnotationPbtxt(text) {
         let j = 0;
         while (j < block.content.length) {
           const bch = block.content[j];
+          if (bch === "#") {
+            const nl = block.content.indexOf("\n", j);
+            j = nl === -1 ? block.content.length : nl + 1;
+            continue;
+          }
           if (bch === '"' || bch === "'") {
             const q = readPbtxtQuotedSequence(block.content, j);
             j = q ? q.nextIdx : j + 1;
@@ -301,11 +306,12 @@ function antigravityMetadataDependencies(files) {
 async function loadAntigravityMetadataForRoot(root) {
   const byId = new Map();
   let summariesReadable = true;
-  let annotationsReadable = true;
+  let annotationsDirReadable = true;
+  const unreadableAnnotationIds = new Set();
   const upsert = (id) => {
     let entry = byId.get(id);
     if (!entry) {
-      entry = { title: null, parent_session_id: null, agent_nickname: null, agent_role: null };
+      entry = { title: null, parent_session_id: null, agent_nickname: null, agent_role: null, hasOwnAnnotationTitle: false };
       byId.set(id, entry);
     }
     return entry;
@@ -356,10 +362,12 @@ async function loadAntigravityMetadataForRoot(root) {
   let dirents = [];
   try {
     dirents = await fs.promises.readdir(annotationsDir, { withFileTypes: true });
+    dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   } catch (err) {
-    if (err?.code !== "ENOENT") annotationsReadable = false;
+    if (err?.code !== "ENOENT") annotationsDirReadable = false;
   }
   const ownTitleIds = new Set();
+  const openFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
   for (const dirent of dirents) {
     if (!dirent.name.endsWith(".pbtxt")) continue;
     if (!dirent.isFile() && !dirent.isSymbolicLink()) continue;
@@ -368,34 +376,57 @@ async function loadAntigravityMetadataForRoot(root) {
     const filePath = path.join(annotationsDir, dirent.name);
     let text;
     let handle = null;
+    let oversized = false;
     try {
-      handle = await fs.promises.open(filePath, "r");
+      handle = await fs.promises.open(filePath, openFlags);
       const stat = await handle.stat();
       if (!stat.isFile() || stat.size > MAX_ANNOTATION_PBTXT_BYTES) continue;
-      text = await handle.readFile({ encoding: "utf8" });
+      const chunks = [];
+      let totalBytes = 0;
+      const chunkSize = Math.min(64 * 1024, Math.max(4096, (stat.size || 0) + 1));
+      const buf = Buffer.allocUnsafe(chunkSize);
+      while (true) {
+        const toRead = Math.min(buf.length, MAX_ANNOTATION_PBTXT_BYTES + 1 - totalBytes);
+        if (toRead <= 0) { oversized = true; break; }
+        const { bytesRead } = await handle.read(buf, 0, toRead, null);
+        if (!bytesRead) break;
+        totalBytes += bytesRead;
+        if (totalBytes > MAX_ANNOTATION_PBTXT_BYTES) {
+          oversized = true;
+          break;
+        }
+        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+      }
+      if (oversized) continue;
+      text = Buffer.concat(chunks, totalBytes).toString("utf8");
     } catch (err) {
-      if (err?.code !== "EISDIR") annotationsReadable = false;
+      if (err?.code !== "EISDIR") unreadableAnnotationIds.add(cid);
       continue;
     } finally {
       if (handle) await handle.close().catch(() => {});
     }
     const parsed = parseAnnotationPbtxt(text);
     if (parsed.title) {
-      upsert(cid).title = parsed.title;
+      const ownEntry = upsert(cid);
+      ownEntry.title = parsed.title;
+      ownEntry.hasOwnAnnotationTitle = true;
       ownTitleIds.add(cid);
     }
     for (const { id: sqId, title: sqTitle } of parsed.sideQuestions) {
       if (!sqId || sqId === cid) continue;
       const sq = upsert(sqId);
-      if (sqTitle && !ownTitleIds.has(sqId)) sq.title = sqTitle;
+      if (sqTitle && !ownTitleIds.has(sqId) && !sq.title) sq.title = sqTitle;
       if (!sq.parent_session_id) sq.parent_session_id = cid;
     }
   }
+  const annotationsReadable = annotationsDirReadable && unreadableAnnotationIds.size === 0;
   return {
     byId,
     readable: summariesReadable && annotationsReadable,
     summariesReadable,
     annotationsReadable,
+    annotationsDirReadable,
+    unreadableAnnotationIds,
   };
 }
 
@@ -418,6 +449,8 @@ async function loadAntigravityMetadata(files) {
   const unreadableVariants = new Set();
   const unreadableSummaryVariants = new Set();
   const unreadableAnnotationVariants = new Set();
+  const unreadableAnnotationDirVariants = new Set();
+  const unreadableAnnotationKeys = new Set();
   for (const { root, variant } of rootVariantPairs.values()) {
     let rootData = rootCache.get(root);
     if (!rootData) {
@@ -426,6 +459,10 @@ async function loadAntigravityMetadata(files) {
     }
     if (!rootData.summariesReadable) unreadableSummaryVariants.add(variant);
     if (!rootData.annotationsReadable) unreadableAnnotationVariants.add(variant);
+    if (!rootData.annotationsDirReadable) unreadableAnnotationDirVariants.add(variant);
+    for (const cid of rootData.unreadableAnnotationIds || []) {
+      unreadableAnnotationKeys.add(`${variant}:${cid}`);
+    }
     if (!rootData.readable) unreadableVariants.add(variant);
     for (const [id, meta] of rootData.byId) {
       const fullKey = `${variant}:${id}`;
@@ -433,14 +470,24 @@ async function loadAntigravityMetadata(files) {
       if (!prev) {
         byKey.set(fullKey, { ...meta });
       } else {
-        if (meta.title && !prev.title) prev.title = meta.title;
+        if (meta.title && !prev.title) {
+          prev.title = meta.title;
+          prev.hasOwnAnnotationTitle = Boolean(meta.hasOwnAnnotationTitle);
+        }
         if (meta.parent_session_id && !prev.parent_session_id) prev.parent_session_id = meta.parent_session_id;
         if (meta.agent_nickname && !prev.agent_nickname) prev.agent_nickname = meta.agent_nickname;
         if (meta.agent_role && !prev.agent_role) prev.agent_role = meta.agent_role;
       }
     }
   }
-  return { byKey, unreadableVariants, unreadableSummaryVariants, unreadableAnnotationVariants };
+  return {
+    byKey,
+    unreadableVariants,
+    unreadableSummaryVariants,
+    unreadableAnnotationVariants,
+    unreadableAnnotationDirVariants,
+    unreadableAnnotationKeys,
+  };
 }
 
 function antigravityDirectoryKey(file) {

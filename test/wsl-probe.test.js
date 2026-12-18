@@ -312,3 +312,21 @@ test("resetWslProbeCache clears module-level cache", () => {
   // resetWslProbeCache should not throw
   assert.doesNotThrow(() => resetWslProbeCache());
 });
+
+test("snapshotSqliteDb cleans up its temporary directory when copying fails", (t) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const origMkdtempSync = fs.mkdtempSync;
+  const createdDirs = [];
+  t.mock.method(fs, "mkdtempSync", function (...args) {
+    const dir = origMkdtempSync.apply(this, args);
+    createdDirs.push(dir);
+    return dir;
+  });
+
+  const missingDb = path.join(os.tmpdir(), `missing-wsl-db-${Date.now()}.db`);
+  assert.throws(() => snapshotSqliteDb(missingDb));
+  assert.equal(createdDirs.length, 1);
+  assert.equal(fs.existsSync(createdDirs[0]), false, "failed snapshot must remove its temp directory");
+});
