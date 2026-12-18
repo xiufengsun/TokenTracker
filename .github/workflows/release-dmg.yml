@@ -39,6 +39,7 @@ jobs:
   # every asset is attached. Cheap (~10s on ubuntu).
   create-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -156,6 +157,7 @@ jobs:
     # source rendered fine locally. Pinning to macos-26 keeps the SDK in
     # sync with local builds.
     runs-on: ${{ inputs.macos_runner }}
+    timeout-minutes: 45
     permissions:
       contents: write
     steps:
@@ -234,7 +236,12 @@ jobs:
             ~/Library/Caches/Homebrew/api
           key: homebrew-${{ runner.os }}-xcodegen-create-dmg
 
+      # Skip brew's tap refresh: it has turned this seven-second install into
+      # a seven-minute step on a hosted runner.
       - name: Install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode project
@@ -339,6 +346,9 @@ jobs:
 
       # 5. Create DMG (uses Homebrew `create-dmg` for headless background + layout)
       - name: Install create-dmg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install create-dmg
 
       - name: Create DMG
@@ -390,6 +400,7 @@ jobs:
   linux:
     needs: create-release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write
     steps:
@@ -657,6 +668,7 @@ jobs:
   publish:
     needs: [build, windows, linux]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       actions: read
