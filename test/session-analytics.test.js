@@ -483,6 +483,38 @@ test("Claude session title uses the ai-title record, never the prompt body", asy
   assert.equal(browser.sessions[0].resume_command, resumeCommandFor("claude", session.session_id));
 });
 
+test("Claude session custom-title (/rename) overrides ai-title and stays local-only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-custom-title-"));
+  try {
+    for (const [idx, order] of [[1, "ai-then-custom"], [2, "custom-then-ai"]]) {
+      const filePath = path.join(dir, `session-${idx}.jsonl`);
+      const titleRecords = order === "ai-then-custom"
+        ? [
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", aiTitle: "Auto AI Title" },
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", customTitle: "Manual Rename Title" },
+          ]
+        : [
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", customTitle: "Manual Rename Title" },
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", aiTitle: "Auto AI Title" },
+          ];
+      const rows = [
+        { type: "user", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:00Z", message: { content: "hi" } },
+        { type: "assistant", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:01Z", message: { id: `m${idx}`, model: "claude-test", usage: { input_tokens: 10, output_tokens: 2 }, content: [] } },
+        ...titleRecords,
+      ];
+      fs.writeFileSync(filePath, `${rows.map(JSON.stringify).join("\n")}\n`);
+
+      const session = await scanClaudeSession(filePath);
+      assert.equal(session.title, "Manual Rename Title");
+      const summary = summarizeSessions([session]);
+      assert.equal(Object.hasOwn(summary.sessions[0], "title"), false);
+      assert.equal(`${JSON.stringify(summary)}\n${sessionsToCsv(summary.sessions)}`.includes("Manual Rename Title"), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Claude session without an ai-title leaves the title null", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-notitle-"));
   const filePath = path.join(dir, "session.jsonl");

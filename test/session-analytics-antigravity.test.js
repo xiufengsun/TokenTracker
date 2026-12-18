@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const { runSql } = require("./helpers/sqlite-write");
 const { buildSessionAnalytics, discoverSessionFiles, listSessionsForBrowser, resolveSessionSidecarPath, summarizeSessions, sessionsToCsv, resumeCommandFor } = require("../src/lib/session-analytics");
 const { parseAntigravityIncremental, listAntigravityTranscripts, extractAntigravityGenInfo } = require("../src/lib/rollout");
-const { readAntigravitySessions } = require("../src/lib/antigravity-session");
+const { readAntigravitySessions, parseAnnotationPbtxt, loadAntigravityMetadata } = require("../src/lib/antigravity-session");
 
 const ID = "12345678-1234-4234-8234-123456789abc";
 const AT = "2026-11-13T08:00:00Z";
@@ -803,3 +803,200 @@ for (const invalidAt of [undefined, "invalid"]) {
     assert.equal(fs.readFileSync(result.queuePath, "utf8"), before);
   });
 }
+
+test("parseAnnotationPbtxt handles UTF-8, octal escapes, nested titles, side questions, and unterminated quotes", () => {
+  const sample = [
+    'nested { title: "ignored_nested" }',
+    'title: "Alpha \\"Quoted\\" " "\\344\\270\\255\\346\\226\\207"',
+    'last_user_view_time: { seconds: 1797581882 nanos: 741000000 }',
+    'side_question_cascade_ids: "sq-only"',
+    'side_question_titles: { key: "sq-1" value: "First \\"Side\\"" }',
+    'side_question_titles: { value: "Second \\346\\265\\213\\350\\257\\225" key: "sq-2" }',
+    'side_question_cascade_ids: "sq-1"',
+  ].join("\n");
+  const parsed = parseAnnotationPbtxt(sample);
+  assert.equal(parsed.title, 'Alpha "Quoted" 中文');
+  const sq = new Map(parsed.sideQuestions.map((item) => [item.id, item.title]));
+  assert.equal(sq.get("sq-only"), null);
+  assert.equal(sq.get("sq-1"), 'First "Side"');
+  assert.equal(sq.get("sq-2"), "Second 测试");
+
+  const nestedOnly = parseAnnotationPbtxt('meta { title: "not_top_level" }');
+  assert.equal(nestedOnly.title, null);
+  assert.deepEqual(nestedOnly.sideQuestions, []);
+
+  const unterminated = parseAnnotationPbtxt('title: "unterminated');
+  assert.equal(unterminated.title, "unterminated");
+});
+
+test("Antigravity loads legacy summary titles, prefers live pbtxt renames incrementally, and cleans WSL snapshots", async (t) => {
+  const { home, root, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  // Legacy 2-column schema without parent_conversation_id or agent_name, plus preview that must never leak.
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT);
+    INSERT INTO conversation_summaries VALUES ('${ID}', 'Summary DB Title', '${SECRET}');
+  `);
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const initialRow = initial.find((row) => row.source === "antigravity");
+  assert.equal(initialRow.title, "Summary DB Title");
+  assert.equal(JSON.stringify(initial).includes(SECRET), false);
+
+  // Adding annotations/<id>.pbtxt overrides summary DB and updates cached title on recheck without re-reading transcript.
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  const annFile = path.join(annDir, `${ID}.pbtxt`);
+  fs.writeFileSync(annFile, 'title: "Live Renamed Title"\n');
+
+  const origReadFile = fs.promises.readFile;
+  let transcriptReads = 0;
+  t.mock.method(fs.promises, "readFile", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(file)) transcriptReads += 1;
+    return origReadFile.call(this, target, ...args);
+  });
+
+  const renamed = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(transcriptReads, 0, "Title rename must reuse cached transcript parse");
+  assert.equal(renamed.find((row) => row.source === "antigravity").title, "Live Renamed Title");
+
+  // WSL UNC snapshot cleanup on both success and failure for conversation_summaries.db.
+  const wsl = require("../src/lib/wsl-probe");
+  let cleaned = 0;
+  t.mock.method(wsl, "isUncPath", (p) => path.resolve(String(p)) === path.resolve(summariesDb));
+  t.mock.method(wsl, "snapshotSqliteDb", (source) => {
+    assert.equal(path.resolve(source), path.resolve(summariesDb));
+    return { path: summariesDb, cleanup() { cleaned += 1; } };
+  });
+  const metaOk = await loadAntigravityMetadata([file]);
+  assert.equal(metaOk.unreadableVariants.size, 0);
+  assert.equal(metaOk.byKey.get(`antigravity:${ID}`).title, "Live Renamed Title");
+  assert.equal(cleaned, 1);
+
+  fs.writeFileSync(summariesDb, "corrupt sqlite");
+  const metaErr = await loadAntigravityMetadata([file]);
+  assert.equal(metaErr.unreadableVariants.has("antigravity"), true);
+  assert.equal(cleaned, 2);
+
+  // Corrupt summary DB during incremental recheck retains valid usage and cached title instead of wiping it.
+  t.mock.restoreAll();
+  const afterCorrupt = await buildSessionAnalytics({ home, recheck: true });
+  const retainedRow = afterCorrupt.find((row) => row.source === "antigravity");
+  assert.equal(retainedRow.total_tokens, 335);
+  assert.equal(retainedRow.title, "Live Renamed Title");
+});
+
+test("workspace-less Antigravity sessions fall back to variant instead of logs", async (t) => {
+  const { home, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  runSql(db, "DELETE FROM trajectory_metadata_blob");
+  const rows = await buildSessionAnalytics({ home, force: true });
+  const row = rows.find((item) => item.source === "antigravity");
+  assert.equal(row.project_ref, null);
+  assert.equal(row.project_key, "antigravity");
+  const browser = listSessionsForBrowser(rows);
+  assert.equal(browser.sessions[0].project_key, "antigravity");
+  assert.notEqual(browser.sessions[0].project_key, "logs");
+  assert.ok(file.includes("logs"));
+});
+
+test("Antigravity threads subagents and /btw side questions while keeping summaries private", async (t) => {
+  const { home, root, db } = fixture(t, { variant: "antigravity", transcript: true });
+  const subId = "22222222-2222-4222-8222-222222222222";
+  const btwId = "33333333-3333-4333-8333-333333333333";
+  const ownBtwId = "44444444-4444-4444-8444-444444444444";
+
+  for (const [idx, cid] of [[1, subId], [2, btwId], [3, ownBtwId]]) {
+    const childDb = path.join(root, "conversations", `${cid}.db`);
+    fs.copyFileSync(db, childDb);
+    runSql(childDb, `UPDATE gen_metadata SET data = X'${generation(50 + idx, `resp-${idx}`).toString("hex")}'`);
+  }
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      parent_conversation_id TEXT,
+      agent_name TEXT
+    );
+    INSERT INTO conversation_summaries VALUES
+      ('${ID}', 'Root Session Title', '', 'self'),
+      ('${subId}', '', '${ID}', 'researcher'),
+      ('${btwId}', '', '', ''),
+      ('${ownBtwId}', 'DB Title Ignored', '', '');
+  `);
+
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(path.join(annDir, `${ID}.pbtxt`), [
+    'title: "Root Session Title"',
+    `side_question_titles: { key: "${btwId}" value: "Side Question Topic" }`,
+    `side_question_titles: { key: "${ownBtwId}" value: "Parent Fallback Should Not Override" }`,
+  ].join("\n"));
+  fs.writeFileSync(path.join(annDir, `${ownBtwId}.pbtxt`), 'title: "Child Own Title"\n');
+
+  const rows = await buildSessionAnalytics({ home, force: true });
+  const browser = listSessionsForBrowser(rows);
+  const byId = new Map(browser.sessions.map((s) => [s.session_id, s]));
+
+  const rootRow = byId.get(ID);
+  assert.equal(rootRow.title, "Root Session Title");
+  assert.equal(rootRow.agent_nickname, null, "Top-level row with empty parent_conversation_id must not get agent_nickname");
+  assert.equal(rootRow.direct_subagent_count, 3);
+
+  const subRow = byId.get(subId);
+  assert.equal(subRow.parent_session_hash, rootRow.session_hash);
+  assert.equal(subRow.agent_nickname, "researcher");
+  assert.equal(subRow.agent_role, null);
+
+  const btwRow = byId.get(btwId);
+  assert.equal(btwRow.parent_session_hash, rootRow.session_hash);
+  assert.equal(btwRow.title, "Side Question Topic");
+  assert.equal(btwRow.agent_nickname, null);
+  assert.equal(btwRow.agent_role, null);
+
+  const ownBtwRow = byId.get(ownBtwId);
+  assert.equal(ownBtwRow.parent_session_hash, rootRow.session_hash);
+  assert.equal(ownBtwRow.title, "Child Own Title");
+
+  assert.equal(browser.sessions.some((s) => s.parent_link_conflict), false);
+
+  const exported = JSON.stringify(summarizeSessions(rows)) + "\n" + sessionsToCsv(rows);
+  for (const sensitive of [
+    "Root Session Title", "Side Question Topic", "Child Own Title",
+    "researcher", ID, subId, btwId, ownBtwId, "/repo/antigravity", home,
+  ]) {
+    assert.equal(exported.includes(sensitive), false, `Sensitive value leaked: ${sensitive}`);
+  }
+  const metaPath = `${resolveSessionSidecarPath(home)}.meta.json`;
+  assert.equal(fs.readFileSync(metaPath, "utf8").includes(home), false);
+});
+
+test("Antigravity active_ms accumulates gaps <= 30m and stays 0 when timestamps are estimated", async (t) => {
+  const { home, db } = fixture(t);
+  const t0 = Date.parse("2026-11-13T08:00:00Z");
+  const stepBlob = (ms) => bytes(1, number(1, Math.floor(ms / 1000)));
+  // Steps at +0m, +10m (kept: +10m), +55m (gap 45m > 30m dropped), +65m (kept: +10m) => 20m active.
+  runSql(db, `INSERT INTO steps VALUES
+    (0, X'${stepBlob(t0).toString("hex")}'),
+    (1, X'${stepBlob(t0 + 10 * 60_000).toString("hex")}'),
+    (2, X'${stepBlob(t0 + 55 * 60_000).toString("hex")}'),
+    (3, X'${stepBlob(t0 + 65 * 60_000).toString("hex")}')
+  `);
+  const [measured] = await readAntigravitySessions([db]);
+  assert.equal(measured.active_ms, 20 * 60_000);
+
+  // Generation without step or event timestamp forces timestampEstimated = true => active_ms = 0.
+  const estDb = path.join(path.dirname(db), "55555555-5555-4555-8555-555555555555.db");
+  fs.copyFileSync(db, estDb);
+  const genNoTs = bytes(1, Buffer.concat([
+    bytes(19, "claude-opus-4-6"),
+    bytes(4, Buffer.concat([number(1, 1026), number(2, 100), number(3, 30), number(4, 5),
+      number(5, 200), number(9, 10), number(10, 20), bytes(11, "est-resp")])),
+    bytes(20, Buffer.concat([bytes(1, "last_step_index"), bytes(2, "99")])),
+  ]));
+  runSql(estDb, `DELETE FROM gen_metadata; INSERT INTO gen_metadata VALUES (0, X'${genNoTs.toString("hex")}')`);
+  const [estimated] = await readAntigravitySessions([estDb]);
+  assert.equal(estimated.provenance.timing, "estimated");
+  assert.equal(estimated.active_ms, 0);
+});

@@ -44,7 +44,7 @@ const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = req
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
 const { discoverPiSessionFiles, piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("./pi-session");
 const { discoverDshSessionFiles, readDshSessions } = require("./dsh-session");
-const { antigravityDependencyKey, antigravityDirectoryKey, antigravitySessionIdentityKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions } = require("./antigravity-session");
+const { antigravityDependencyKey, antigravityDirectoryKey, antigravityMetadataDependencies, antigravitySessionIdentityKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, loadAntigravityMetadata, readAntigravitySessions } = require("./antigravity-session");
 const {
   appendUniqueDirs,
   dedupeDirsByRealpath,
@@ -128,7 +128,7 @@ const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
 const CLAUDE_DEDUP_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
-const ANTIGRAVITY_SESSION_VERSION = 2;
+const ANTIGRAVITY_SESSION_VERSION = 3;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
 const EDIT_TOOLS = new Set([
   "apply_patch",
@@ -735,6 +735,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let cwd = null;
   let model = "unknown";
   let aiTitle = null;
+  let customTitle = null;
   let turns = 0;
   let editTurns = 0;
   let retryTurns = 0;
@@ -792,6 +793,12 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         if (obj.type === "ai-title" && typeof obj.aiTitle === "string") {
           const cleaned = cleanSessionTitle(obj.aiTitle);
           if (cleaned) aiTitle = cleaned;
+          continue;
+        }
+        // Manual Claude `/rename` writes a `custom-title` record; prefer the latest over ai-title.
+        if (obj.type === "custom-title" && typeof obj.customTitle === "string") {
+          const cleaned = cleanSessionTitle(obj.customTitle);
+          if (cleaned) customTitle = cleaned;
           continue;
         }
         if (obj.type === "user") {
@@ -872,7 +879,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     // authored metadata, never the raw prompt body. Local-only: stripped in
     // summarizeSessions before any cloud/CSV export. Null when Claude never
     // wrote one — the UI then falls back to the project name.
-    title: aiTitle,
+    title: customTitle || aiTitle,
     source: "claude",
     ...sessionStorageUsage(filePaths),
     project_key: projectKey(cwd, primaryFilePath),
@@ -2247,7 +2254,7 @@ function defineSkippedFileCount(rows, skippedFiles) {
   return rows;
 }
 
-async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false } = {}) {
+async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false, antigravityMetadata = null } = {}) {
   files = Array.isArray(files) ? files : [files];
   const requiredDatabases = [...requiredAntigravityDatabases];
   // Migrate dependency knowledge from sidecars written before explicit tracking.
@@ -2259,13 +2266,13 @@ async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [
         && ["reported", "mixed"].includes(row.usage_precision))) requiredDatabases.push(db);
     }
   }
-  const rows = await readAntigravitySessions(files, { requiredDatabases });
+  const rows = await readAntigravitySessions(files, { requiredDatabases, metadataIndex: antigravityMetadata });
   return rows.map((rawRow) => {
     const { identity, files: dependencies, title, ...row } = rawRow;
     const record = finalizeRecord({
       ...row, title: cleanSessionTitle(title), version: SIDECAR_VERSION, source: "antigravity",
       session_hash: sessionHash("antigravity", identity),
-      project_key: projectKey(row.project_ref, dependencies[0]), ...sessionStorageUsage(dependencies),
+      project_key: row.project_ref ? projectKey(row.project_ref, dependencies[0]) : (row.antigravity_variant || "antigravity"), ...sessionStorageUsage(dependencies),
     });
     if (rawRow._source_file) {
       Object.defineProperty(record, "_source_file", { value: rawRow._source_file, enumerable: false });
@@ -2813,6 +2820,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...ompSessionDependencies(discovered.omp),
     ...discovered.pi,
     ...antigravitySessionDependencies(discovered.antigravity),
+    ...antigravityMetadataDependencies(discovered.antigravity),
     ...piSessionDependencies(discovered.pi),
     ...discovered.dsh,
     ...discovered.grok,
@@ -2944,6 +2952,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           changedFiles.push(file);
         }
       }
+      const antigravityMetadata = antigravityFiles.length > 0
+        ? await loadAntigravityMetadata(antigravityFiles)
+        : { byKey: new Map(), unreadableVariants: new Set() };
       let scannedRows = [];
       let antigravityFailed = false;
       const preScanStatSnapshot = new Map();
@@ -2958,6 +2969,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
             requiredAntigravityDatabases: provenanceMeta?.antigravity_observed_databases || [],
             previousAntigravityRows: prevAntigravityRows.length ? prevAntigravityRows : readSidecar(sidecarPath),
             hasObservedDatabaseTracking: hasObservedDbTracking,
+            antigravityMetadata,
           });
           scannedRows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
         } catch (error) {
@@ -2976,6 +2988,20 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         for (const row of reusedRows) {
           if (seenAntigravityHashes.has(row.session_hash)) continue;
           seenAntigravityHashes.add(row.session_hash);
+          const variant = row.antigravity_variant;
+          const metaKey = variant && row.session_id ? `${variant}:${row.session_id}` : null;
+          if (metaKey && antigravityMetadata?.byKey?.has(metaKey)) {
+            const meta = antigravityMetadata.byKey.get(metaKey);
+            row.title = cleanSessionTitle(meta.title);
+            row.parent_session_id = meta.parent_session_id || null;
+            row.agent_nickname = meta.agent_nickname || null;
+            row.agent_role = meta.agent_role || null;
+          } else if (metaKey && !antigravityMetadata?.unreadableVariants?.has(variant)) {
+            row.title = null;
+            row.parent_session_id = null;
+            row.agent_nickname = null;
+            row.agent_role = null;
+          }
           if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           const perFileCacheKey = row._cache_key;
           if (reusedMetaByKey.has(perFileCacheKey)) {
@@ -3826,10 +3852,14 @@ function annotateThreadUsage(rows) {
   const byId = new Map();
   const childrenById = new Map();
   const linkedParentById = new Map();
-  const identity = (row, id = row.session_id) => `${row.source}\u0000${id}`;
+  const identity = (row, id = row.session_id) => (
+    row.source === "antigravity"
+      ? `${row.source}\u0000${row.antigravity_variant || ""}\u0000${id}`
+      : `${row.source}\u0000${id}`
+  );
 
   for (const row of rows || []) {
-    if ((row?.source !== "codex" && row?.source !== "zcode" && row?.source !== "opencode" && row?.source !== "dsh") || typeof row.session_id !== "string" || !row.session_id) continue;
+    if ((row?.source !== "codex" && row?.source !== "zcode" && row?.source !== "opencode" && row?.source !== "dsh" && row?.source !== "antigravity") || typeof row.session_id !== "string" || !row.session_id) continue;
     const existing = byId.get(identity(row));
     if (existing && existing !== row) {
       existing.parent_link_conflict = true;
@@ -3908,7 +3938,7 @@ function annotateThreadUsage(rows) {
 
   for (const row of rows || []) {
     const threadAware = (row.source === "codex" || row.source === "zcode"
-      || row.source === "opencode" || row.source === "dsh")
+      || row.source === "opencode" || row.source === "dsh" || row.source === "antigravity")
       && typeof row.session_id === "string" && row.session_id;
     row.own_total_tokens = finite(row.total_tokens);
     row.own_cost_usd = finite(row.cost_usd);

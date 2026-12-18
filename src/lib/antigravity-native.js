@@ -91,7 +91,8 @@ async function readAntigravityNativeSnapshot(dbPath, originalPath) {
     }
     events.push({ type: "PLANNER_RESPONSE", step_index: stepIndex, created_at: at, generation_identity: identity, native_usage: info });
   }
-  return { events, cwd, createdAt, timestampEstimated };
+  const stepTimes = [...steps.values()].filter(Boolean);
+  return { events, cwd, createdAt, timestampEstimated, stepTimes };
 }
 
 module.exports = { readAntigravityNativeSession };
