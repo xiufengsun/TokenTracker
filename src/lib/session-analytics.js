@@ -759,6 +759,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   // the metadata-only persistence contract.
   const priorRecordHashes = new Set();
   let scannedFiles = 0;
+  let skippedFiles = 0;
   for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Set();
     try {
@@ -852,6 +853,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
       scannedFiles += 1;
     } catch (error) {
       if (!isRecoverableSessionReadError(error)) throw error;
+      skippedFiles += 1;
     } finally {
       for (const recordHash of currentRecordHashes) priorRecordHashes.add(recordHash);
     }
@@ -859,7 +861,10 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
   closeTurn();
   const performance = performanceCollector.finish();
-  return finalizeRecord({
+  // Files skipped after a read error are counted in scan health, and the
+  // record is cached without a content digest, so a later ctime-only change
+  // rescans it instead of reusing partial totals. Same for Codex groups.
+  return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("claude", rawSessionId),
     session_id: observedSessionId || null,
@@ -889,7 +894,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     subagent_types: Object.fromEntries([...subagentTypes.entries()].sort()),
     tokens,
     provenance: { source: "local-session-log", confidence: "observed", retry_confidence: "inferred", content_retained: false },
-  });
+  }), skippedFiles);
 }
 
 function createCodexDeliverySignalCollector() {
@@ -985,7 +990,9 @@ async function scanCodexSession(filePath) {
   const signalCollector = createCodexDeliverySignalCollector();
   const performanceCollector = createCodexPerformanceCollector();
   const usageBuckets = new Map();
+  let skippedFiles = 0;
   const parsed = await parseCodexRolloutFile(filePaths, {
+    onSkippedFile() { skippedFiles += 1; },
     seenTokenEvents: new Set(),
     collectBreakdowns: false,
     collectModelUsage: true,
@@ -1040,10 +1047,8 @@ async function scanCodexSession(filePath) {
   // Codex's own thread title from session_index.jsonl (Codex-authored
   // metadata, keyed by session id). Null when Codex never named the thread —
   // the UI then falls back to the project name.
-  const title = parsed.sessionId
-    ? filePaths.map(loadCodexTitleIndex).map((index) => index.get(parsed.sessionId)).find(Boolean) || null
-    : null;
-  return finalizeRecord({
+  const title = codexTitleFor(filePaths, parsed.sessionId);
+  return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("codex", parsed.sessionId || primaryFilePath),
     session_id: parsed.sessionId || null,
@@ -1078,7 +1083,7 @@ async function scanCodexSession(filePath) {
     subagent_types: signals.subagentTypes,
     tokens: parsed.totals || emptyTotals(),
     provenance: { source: "local-session-log", confidence: "observed", retry_confidence: "inferred", content_retained: false },
-  });
+  }), skippedFiles);
 }
 
 // Grok Build sessions live at:
@@ -2593,6 +2598,84 @@ function analyticsEntryStatKey(source, filePath) {
   return sessionStat;
 }
 
+// The files each single-session scanner counts in session_store_bytes.
+const SESSION_STORAGE_FILES = {
+  claude: (filePath) => [filePath].flat().filter(Boolean),
+  codex: (filePath) => [filePath].flat().filter(Boolean),
+  grok: (filePath) => [filePath, grokSummaryPathFor(filePath), grokSignalsPathFor(filePath)],
+};
+
+const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
+
+// A bare `size:mtimeMs:ctimeMs` part, as written by sessionFileStatKey().
+const FILE_STAT_PART = /^(\d+):([\d.]+):[\d.]+$/;
+
+// Decide whether a cached sidecar entry can be reused for the current stat key.
+// The first `primaryCount` parts of a key are the session's own transcript
+// files. Returns null to rescan, or { title, verify }:
+// - title: only the Codex title index changed; re-read the thread title.
+// - verify: a transcript kept its size and mtime but its ctime moved. Mirrors
+//   (rsync --inplace -t), backup tools and xattr writers do that to files whose
+//   bytes never changed, and one such pass used to re-parse hundreds of MB from
+//   byte 0. A restore can also rewrite a file and put its mtime back, so reuse
+//   the row only if the transcript content digest still matches.
+function cachedEntryReuse(source, previous, current, primaryCount) {
+  if (typeof previous !== "string" || typeof current !== "string") return null;
+  if (previous === current) return { title: false, verify: false };
+  // Batch sources (a database or a whole inventory per entry) keep the exact
+  // key: their identity also covers WAL and metadata files.
+  if (BATCH_SESSION_SOURCES.has(source)) return null;
+  const before = previous.split("|");
+  const after = current.split("|");
+  if (before.length !== after.length || primaryCount < 1 || primaryCount > after.length) return null;
+  let verify = false;
+  for (let index = 0; index < primaryCount; index += 1) {
+    if (before[index] === after[index]) continue;
+    const left = FILE_STAT_PART.exec(before[index]);
+    const right = FILE_STAT_PART.exec(after[index]);
+    if (!left || !right || left[1] !== right[1] || left[2] !== right[2]) return null;
+    verify = true;
+  }
+  const rest = (parts) => parts.slice(primaryCount).join("|");
+  if (rest(before) === rest(after)) return { title: false, verify };
+  // A Codex key ends in `title-index:<index stats>`. The index is shared by
+  // every rollout, so naming one thread changed the key of all of them. Only
+  // the title depends on it; the usage in the rollout does not.
+  if (source === "codex" && rest(before).startsWith("title-index:") && rest(after).startsWith("title-index:")) {
+    return { title: true, verify };
+  }
+  return null;
+}
+
+// Content identity of a session's transcript files, for cachedEntryReuse().
+// Hashing is far cheaper than parsing; it only runs for scanned entries and
+// for entries whose ctime alone changed.
+function transcriptDigest(filePath) {
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1 << 20);
+  for (const file of [filePath].flat().filter(Boolean)) {
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      let read;
+      while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, read));
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null;
+      hash.update("missing");
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function codexTitleFor(filePath, sessionId) {
+  if (!sessionId) return null;
+  const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(Boolean);
+  return filePaths.map(loadCodexTitleIndex).map((index) => index.get(sessionId)).find(Boolean) || null;
+}
+
 // The sidecar is a local, append-only JSONL snapshot that can be several MB.
 // Re-reading and reparsing it on every cache-hit request showed up as ~150ms on
 // a real 7.5MB sidecar. Cache the parsed+repriced rows by file identity and
@@ -2940,16 +3023,34 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
     let rows = null;
+    let reuse = null;
+    let contentDigest = null;
+    // Files a grouped Claude/Codex scan had to skip. The entry keeps the count,
+    // so reusing it still reports the row as partial, and a refresh rescans it.
+    let partialFiles = 0;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+      (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
         const cached = previousRows.filter((row) => row?.source === entry.source);
         rows = cached.length ? cached : null;
       } else {
-        const row = previousRowsByFile.get(cacheKey) || null;
+        let row = previousRowsByFile.get(cacheKey) || null;
+        if (row && reuse.title) row = { ...row, title: codexTitleFor(entry.filePath, row.session_id) };
+        // Same bytes, but a ctime change can come with a new block allocation
+        // (compression, clone, copy), so re-read the storage size from stat.
+        if (row && reuse.verify && SESSION_STORAGE_FILES[entry.source]) {
+          row = { ...row, ...sessionStorageUsage(SESSION_STORAGE_FILES[entry.source](entry.filePath)) };
+        }
         rows = row ? [row] : null;
+      }
+      if (rows) {
+        contentDigest = previousFiles[cacheKey]?.content_digest || null;
+        partialFiles = Number(previousFiles[cacheKey]?.skipped_files) || 0;
+        health.failed_units += partialFiles;
+        skippedFiles += partialFiles;
       }
     }
     if (!rows) {
@@ -2964,12 +3065,19 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
         }
         const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
+        if (!BATCH_SESSION_SOURCES.has(entry.source) && !(scanned?.skippedFiles > 0)) {
+          // Record the digest only if every file was read and none changed
+          // during the scan, so it describes the bytes the rows came from.
+          const digest = transcriptDigest(entry.filePath);
+          if (digest && analyticsEntryStatKey(entry.source, entry.filePath) === statKey) contentDigest = digest;
+        }
         rows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
-        // Batch sources count the files they had to give up on themselves.
+        // Scanners count the files they had to give up on themselves.
         // A dsh batch is one deduplicated inventory, so a single unreadable log
         // makes the whole batch partial: flag it incomplete and keep the last
         // complete rows instead of caching a silently smaller inventory.
-        if (Array.isArray(scanned) && Number.isFinite(scanned.skippedFiles)) {
+        if (!Array.isArray(scanned) && scanned?.skippedFiles > 0) partialFiles = scanned.skippedFiles;
+        if (Number.isFinite(scanned?.skippedFiles)) {
           health.failed_units += scanned.skippedFiles;
           skippedFiles += scanned.skippedFiles;
           if (entry.source === "dsh" && scanned.skippedFiles > 0) {
@@ -3007,7 +3115,11 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         : cacheKey;
       sessions.push(row);
     }
-    if (rows.length > 0) nextFiles[cacheKey] = { stat_key: statKey };
+    if (rows.length > 0) {
+      nextFiles[cacheKey] = { stat_key: statKey };
+      if (contentDigest) nextFiles[cacheKey].content_digest = contentDigest;
+      if (partialFiles > 0) nextFiles[cacheKey].skipped_files = partialFiles;
+    }
   }
   if (incompleteZcodeScan) {
     await writeAtomic(incompleteZcodePath, "1\n");
