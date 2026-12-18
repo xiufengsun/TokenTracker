@@ -284,6 +284,13 @@ extension UsageLimitsResponse {
                 ("secondary", "Weekly", commandCode.secondaryWindow),
             ])
         }
+        if let openkodo {
+            addGeneric("openkodo", openkodo.configured, openkodo.error, [
+                ("primary", "5h", openkodo.primaryWindow),
+                ("secondary", "Weekly", openkodo.secondaryWindow),
+                ("tertiary", "Monthly", openkodo.tertiaryWindow),
+            ])
+        }
         if let qoder {
             addGeneric("qoder", qoder.configured, qoder.error, [
                 ("primary", Strings.qoderPlanLabel, qoder.primaryWindow),

@@ -1637,6 +1637,11 @@ struct ClawdCompanionView: View {
                 ("5h", commandCode.primaryWindow), ("Weekly", commandCode.secondaryWindow)
             ])
         }
+        if let openkodo = limits.openkodo {
+            generic("openkodo", configured: openkodo.configured, error: openkodo.error, windows: [
+                ("5h", openkodo.primaryWindow), ("Weekly", openkodo.secondaryWindow), ("Monthly", openkodo.tertiaryWindow)
+            ])
+        }
         if let qoder = limits.qoder {
             // Empty 0/0 buckets (no active plan / no add-on pack) show no
             // quota — keep this card in step with the popover, which drops

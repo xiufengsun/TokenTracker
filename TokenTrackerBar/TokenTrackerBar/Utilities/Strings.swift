@@ -228,6 +228,14 @@ enum Strings {
         let time = codexResetBankExpiryDateTime(date)
         return t("Resets \(time)", "重置于 \(time)", "重置於 \(time)", "\(time) にリセット", "\(time)에 초기화", "Réinitialisation \(time)")
     }
+    /// Exact local expiry instant appended to an explain-popover window line for
+    /// rolling credit windows, e.g. "Expires 7/7 11:11". Those windows carry no
+    /// period start, so their reset column and popover use expiry wording (the
+    /// dashboard's `timeKind: "expiry"` rows).
+    static func limitExpiresAt(_ date: Date) -> String {
+        let time = codexResetBankExpiryDateTime(date)
+        return t("Expires \(time)", "\(time) 到期", "\(time) 到期", "\(time) に期限切れ", "\(time) 만료", "Expire \(time)")
+    }
     /// How long ago a limits snapshot was last fetched, e.g. "Updated 2h ago" or
     /// "Updated just now". Shown in the provider info popover; rendered amber when
     /// the data is a stale fallback (a 429 cool-down suppressed the live refresh).
@@ -627,9 +635,12 @@ enum Strings {
         , ["👆 Cliquez pour en voir plus !", "📋 Je compte pour vous éviter de le faire", "✨ Chaque token raconte une histoire", "🤝 Votre compagnon de dépenses IA", "👋 Salut~"])
     }
 
-    static func limitAccessibility(toolName: String, label: String, percent: Int, reset: String?, modeSuffix: String) -> String {
+    static func limitAccessibility(toolName: String, label: String, percent: Int, reset: String?, modeSuffix: String, expires: Bool = false) -> String {
         let base = t("\(toolName) \(label) limit, \(percent)% \(modeSuffix)", "\(toolName) \(label) 限额，\(percent)% \(modeSuffix)", "\(toolName) \(label) 限額，\(percent)% \(modeSuffix)", "\(toolName) \(label) 上限、\(percent)% \(modeSuffix)", "\(toolName) \(label) 한도, \(percent)% \(modeSuffix)", "Limite \(toolName) \(label), \(percent)% \(modeSuffix)")
         guard let reset else { return base }
+        if expires {
+            return t("\(base), expires in \(reset)", "\(base)，\(reset) 后到期", "\(base)，\(reset) 後到期", "\(base)、\(reset) 後に期限切れ", "\(base), \(reset) 후 만료", "\(base), expire dans \(reset)")
+        }
         return t("\(base), resets in \(reset)", "\(base)，\(reset) 后重置", "\(base)，\(reset) 後重置", "\(base)、\(reset) 後にリセット", "\(base), \(reset) 후 초기화", "\(base), réinitialisation dans \(reset)")
     }
 

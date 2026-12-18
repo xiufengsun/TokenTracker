@@ -284,6 +284,7 @@ test("maps a rejected key to a reauth signal and keeps 429 distinct", async () =
     (error) => {
       assert.equal(error.code, "AUTH_EXPIRED");
       assert.match(error.message, /ok auth login/);
+      assert.equal(error.credential_source, "env");
       return true;
     },
   );
@@ -293,6 +294,7 @@ test("maps a rejected key to a reauth signal and keeps 429 distinct", async () =
     (error) => {
       assert.equal(error.code, "RATE_LIMITED");
       assert.match(error.message, /rate limited/);
+      assert.equal(error.credential_source, "env");
       return true;
     },
   );
@@ -302,7 +304,11 @@ test("maps a rejected key to a reauth signal and keeps 429 distinct", async () =
       ...base,
       fetchImpl: stubFetch({ status: 200, payload: { plan: "Pro" } }),
     }),
-    /missing quota fields/,
+    (error) => {
+      assert.match(error.message, /missing quota fields/);
+      assert.equal(error.credential_source, "env");
+      return true;
+    },
   );
 });
 

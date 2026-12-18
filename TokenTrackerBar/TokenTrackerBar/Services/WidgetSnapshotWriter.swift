@@ -476,6 +476,25 @@ enum WidgetSnapshotWriter {
             }
         }
 
+        // OpenKodo
+        if let openkodo = limits.openkodo, openkodo.configured {
+            if let w = openkodo.primaryWindow {
+                out.append(LimitProvider(source: "openkodo", label: "OpenKodo",
+                                         fraction: w.usedPercent / 100.0,
+                                         resetsAt: parseISO(w.resetAt)))
+            }
+            if let w = openkodo.secondaryWindow {
+                out.append(LimitProvider(source: "openkodo", label: "OpenKodo · Weekly",
+                                         fraction: w.usedPercent / 100.0,
+                                         resetsAt: parseISO(w.resetAt)))
+            }
+            if let w = openkodo.tertiaryWindow {
+                out.append(LimitProvider(source: "openkodo", label: "OpenKodo · Monthly",
+                                         fraction: w.usedPercent / 100.0,
+                                         resetsAt: parseISO(w.resetAt)))
+            }
+        }
+
         // Devin
         if let devin = limits.devin, devin.configured {
             if let w = devin.primaryWindow {

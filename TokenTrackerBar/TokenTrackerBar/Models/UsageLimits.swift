@@ -14,6 +14,7 @@ struct UsageLimitsResponse: Codable, Equatable {
     let zcode: ZcodeLimits?
     let opencodeGo: OpencodeGoLimits?
     let commandCode: CommandCodeLimits?
+    let openkodo: OpenKodoLimits?
     let qoder: QoderLimits?
     let qoderCn: QoderLimits?
     let codingPlan: CodingPlanLimits?
@@ -31,6 +32,7 @@ struct UsageLimitsResponse: Codable, Equatable {
         case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, doubao
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
+        case openkodo
         case deepseek, muse, customCredits
     }
 }
@@ -698,6 +700,33 @@ struct CommandCodeLimits: Codable, Equatable {
     }
 }
 
+/// OpenKodo (openkodo.dev): rolling 5h + 7d caps and a plan-month pool read by
+/// the local server from the official OpenKodo API using the CLI's login. The
+/// rolling windows only know when their oldest unit ages out — no period start
+/// — so the view labels those two rows with expiry wording and draws no pace
+/// mark; the monthly pool keeps reset wording.
+struct OpenKodoLimits: Codable, Equatable {
+    let configured: Bool
+    let error: String?
+    let planLabel: String?
+    let primaryWindow: GenericLimitWindow?
+    let secondaryWindow: GenericLimitWindow?
+    let tertiaryWindow: GenericLimitWindow?
+    let cachedAt: String?
+    let stale: Bool?
+    let authActionRequired: String?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, error, stale
+        case planLabel = "plan_label"
+        case primaryWindow = "primary_window"
+        case secondaryWindow = "secondary_window"
+        case tertiaryWindow = "tertiary_window"
+        case cachedAt = "cached_at"
+        case authActionRequired = "auth_action_required"
+    }
+}
+
 struct QoderLimits: Codable, Equatable {
     let configured: Bool
     let error: String?
@@ -1009,6 +1038,7 @@ extension UsageLimitsResponse {
             (zcode?.configured ?? false, zcode?.error),
             (opencodeGo?.configured ?? false, opencodeGo?.error),
             (commandCode?.configured ?? false, commandCode?.error),
+            (openkodo?.configured ?? false, openkodo?.error),
             (qoder?.configured ?? false, qoder?.error),
             (qoderCn?.configured ?? false, qoderCn?.error),
             (codingPlan?.configured ?? false, codingPlan?.error),
@@ -1061,6 +1091,7 @@ extension UsageLimitsResponse {
             zcode: zcode,
             opencodeGo: opencodeGo,
             commandCode: commandCode,
+            openkodo: openkodo,
             qoder: qoder,
             qoderCn: qoderCn,
             codingPlan: codingPlan,

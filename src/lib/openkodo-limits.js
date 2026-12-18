@@ -375,6 +375,15 @@ async function fetchOpenkodoUsage({ origin, apiKey, fetchImpl }) {
   }
 }
 
+// Errors stay readable on their own; the aggregator also reads this property to
+// carry the credential source onto the panel row when a fetch fails.
+function attachCredentialSource(error, source) {
+  if (error && typeof error === "object" && !error.credential_source) {
+    error.credential_source = source;
+  }
+  return error;
+}
+
 // Returns `{ configured: false }` without credentials, or the normalized limits
 // object on success. Auth expiry throws with `code: "AUTH_EXPIRED"` and every
 // other transport/schema failure throws a readable Error — the aggregator in
@@ -396,12 +405,26 @@ async function fetchOpenkodoLimits({
     baseUrl || (isNonEmptyString(envBaseUrl) ? envBaseUrl : null) || credential.baseUrl,
   );
 
-  const payload = await fetchOpenkodoUsage({
-    origin,
-    apiKey: credential.apiKey,
-    fetchImpl,
-  });
-  const normalized = normalizeOpenkodoUsage(payload, { nowMs });
+  let payload;
+  try {
+    payload = await fetchOpenkodoUsage({
+      origin,
+      apiKey: credential.apiKey,
+      fetchImpl,
+    });
+  } catch (error) {
+    // Keep the credential provenance on transport/auth failures too so the
+    // panel can still explain an env-supplied key when the request fails.
+    attachCredentialSource(error, credential.source);
+    throw error;
+  }
+  let normalized;
+  try {
+    normalized = normalizeOpenkodoUsage(payload, { nowMs });
+  } catch (error) {
+    attachCredentialSource(error, credential.source);
+    throw error;
+  }
   if (!normalized.primary_window && !normalized.secondary_window && !normalized.tertiary_window) {
     // Every cap was present but unusable (0 / negative). Keep the row without
     // bars rather than inventing one; the panel shows its no-data state.

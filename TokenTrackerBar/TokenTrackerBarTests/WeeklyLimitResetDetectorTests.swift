@@ -196,6 +196,14 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
             "subscription_status": "active",
             "primary_window": { "used_percent": 15, "reset_at": "2026-07-22T05:00:00Z" },
             "secondary_window": { "used_percent": 25, "reset_at": "2026-07-29T00:00:00Z" }
+          },
+          "openkodo": {
+            "configured": true,
+            "error": null,
+            "plan_label": "Pro",
+            "primary_window": { "used_percent": 40, "reset_at": "2026-07-22T05:00:00Z" },
+            "secondary_window": { "used_percent": 50, "reset_at": "2026-07-29T00:00:00Z" },
+            "tertiary_window": { "used_percent": 60, "reset_at": "2026-08-22T00:00:00Z" }
           }
         }
         """
@@ -208,6 +216,7 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
                 "zcode.5h", "zcode.Weekly", "zcode.Tools",
                 "opencodeGo.5h", "opencodeGo.Weekly", "opencodeGo.Monthly",
                 "commandCode.5h", "commandCode.Weekly",
+                "openkodo.5h", "openkodo.Weekly", "openkodo.Monthly",
             ]
         )
     }

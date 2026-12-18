@@ -5258,9 +5258,12 @@ async function fetchUsageLimitsUncached({
       (reason?.code === "AUTH_EXPIRED" ||
         /rejected the API key|ok auth login|Not authenticated/i.test(reason?.message || "")),
     );
-    openkodoObj = authExpired
-      ? { configured: true, error: reason?.message || "Unknown error", auth_action_required: "reauth" }
-      : { configured: true, error: reason?.message || "Unknown error" };
+    const baseObj = {
+      configured: true,
+      error: reason?.message || "Unknown error",
+      ...(reason?.credential_source ? { credential_source: reason.credential_source } : {}),
+    };
+    openkodoObj = authExpired ? { ...baseObj, auth_action_required: "reauth" } : baseObj;
   }
 
   // Devin: server-owned quota windows like CommandCode — a fulfilled

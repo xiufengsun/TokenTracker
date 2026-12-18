@@ -119,6 +119,52 @@ describe("desktop pet limit dialogue", () => {
     }
   });
 
+  it("labels OpenKodo rolling caps with expiry wording while the month keeps reset wording", () => {
+    const limits = {
+      openkodo: {
+        configured: true,
+        error: null,
+        primary_window: {
+          used_percent: 42,
+          reset_at: Math.floor(Date.parse("2099-01-01T00:00:00Z") / 1000),
+        },
+        secondary_window: {
+          used_percent: 3,
+          reset_at: Math.floor(Date.parse("2099-01-02T00:00:00Z") / 1000),
+        },
+        tertiary_window: {
+          used_percent: 8,
+          reset_at: Math.floor(Date.parse("2099-02-01T00:00:00Z") / 1000),
+        },
+      },
+    };
+
+    const prevLocale = getCopyLocale();
+    try {
+      const readings = buildPetLimitSummaries(limits);
+      const rolling = readings.find((reading) => reading.window === "5h");
+      const weekly = readings.find((reading) => reading.window === "Weekly");
+      const monthly = readings.find((reading) => reading.window === "Monthly");
+
+      expect(rolling).toMatchObject({ provider: "OpenKodo", timeKind: "expiry" });
+      expect(weekly).toMatchObject({ provider: "OpenKodo", timeKind: "expiry" });
+      expect(formatPetLimitSummary("en", rolling)).toContain(" · expires in ");
+      expect(formatPetLimitSummary("en", rolling)).not.toContain(" · in ");
+      expect(formatPetLimitSummary("en", weekly)).toContain(" · expires in ");
+
+      // The monthly plan pool is a real billing period, so it keeps reset wording.
+      expect(monthly).not.toHaveProperty("timeKind");
+      expect(formatPetLimitSummary("en", monthly)).toContain(" · in ");
+      expect(formatPetLimitSummary("en", monthly)).not.toContain("expires in");
+
+      setCopyLocale(ZH_CN_LOCALE);
+      expect(formatPetLimitSummary("zh-CN", rolling)).toContain("后到期");
+      expect(formatPetLimitSummary("zh-CN", monthly)).toContain("后重置");
+    } finally {
+      setCopyLocale(prevLocale);
+    }
+  });
+
   it("surfaces Devin daily/weekly windows with localized labels", () => {
     const prevLocale = getCopyLocale();
     try {

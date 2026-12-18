@@ -1216,6 +1216,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
         {id === "openkodo" ? <SetupHint title={copy("limits.openkodo.setupHint.title")}><OpenkodoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "openkodo" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
       </>,
       expanded,
       onToggle,
