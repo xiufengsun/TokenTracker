@@ -660,6 +660,36 @@ test("grouped Claude and Codex scans that skip an unreadable file report it", as
   assert.equal((await scanCodexSession([rolloutPath, unreadable])).skippedFiles, 1);
 });
 
+test("a cached partial scan stays partial until a refresh rescans it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-partial-cache-"));
+  const projectDir = path.join(home, ".claude", "projects", "project-a");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, "session-a.jsonl"), `${JSON.stringify({ type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-partial", usage: { input_tokens: 3, output_tokens: 2 }, content: [] } })}\n`);
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const metaPath = `${sidecarPath}.meta.json`;
+  // Simulate a grouped scan that skipped one unreadable file: the stored entry
+  // carries the count and no digest, and the stat key is unchanged.
+  const rows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  rows[0].title = "cached-proof";
+  fs.writeFileSync(sidecarPath, `${rows.map(JSON.stringify).join("\n")}\n`);
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  const [entry] = Object.values(meta.files);
+  delete entry.content_digest;
+  entry.skipped_files = 1;
+  meta.skipped_files = 1;
+  meta.signature = "stale";
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+
+  const reused = await buildSessionAnalytics({ home, cacheTtlMs: 0, recheck: false });
+  assert.equal(reused[0].title, "cached-proof");
+  assert.equal(reused.skippedFiles, 1);
+
+  const refreshed = await buildSessionAnalytics({ home, cacheTtlMs: 0, recheck: true });
+  assert.equal(refreshed[0].title, null);
+  assert.equal(refreshed.skippedFiles, 0);
+});
+
 test("Codex session without a session_index entry leaves the title null", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-notitle-"));
   const sessionsDir = path.join(home, ".codex", "sessions", "2026", "07", "18");

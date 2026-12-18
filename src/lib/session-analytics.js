@@ -3018,8 +3018,11 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     let rows = null;
     let reuse = null;
     let contentDigest = null;
+    // Files a grouped Claude/Codex scan had to skip. The entry keeps the count,
+    // so reusing it still reports the row as partial, and a refresh rescans it.
+    let partialFiles = 0;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
       (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
@@ -3030,7 +3033,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         const row = previousRowsByFile.get(cacheKey) || null;
         rows = row ? [reuse.title ? { ...row, title: codexTitleFor(entry.filePath, row.session_id) } : row] : null;
       }
-      if (rows) contentDigest = previousFiles[cacheKey]?.content_digest || null;
+      if (rows) {
+        contentDigest = previousFiles[cacheKey]?.content_digest || null;
+        partialFiles = Number(previousFiles[cacheKey]?.skipped_files) || 0;
+        health.failed_units += partialFiles;
+        skippedFiles += partialFiles;
+      }
     }
     if (!rows) {
       if (scannedEntriesSinceYield > 0 && scannedEntriesSinceYield % 64 === 0) {
@@ -3055,6 +3063,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // A dsh batch is one deduplicated inventory, so a single unreadable log
         // makes the whole batch partial: flag it incomplete and keep the last
         // complete rows instead of caching a silently smaller inventory.
+        if (!Array.isArray(scanned) && scanned?.skippedFiles > 0) partialFiles = scanned.skippedFiles;
         if (Number.isFinite(scanned?.skippedFiles)) {
           health.failed_units += scanned.skippedFiles;
           skippedFiles += scanned.skippedFiles;
@@ -3094,7 +3103,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       sessions.push(row);
     }
     if (rows.length > 0) {
-      nextFiles[cacheKey] = contentDigest ? { stat_key: statKey, content_digest: contentDigest } : { stat_key: statKey };
+      nextFiles[cacheKey] = { stat_key: statKey };
+      if (contentDigest) nextFiles[cacheKey].content_digest = contentDigest;
+      if (partialFiles > 0) nextFiles[cacheKey].skipped_files = partialFiles;
     }
   }
   if (incompleteZcodeScan) {
