@@ -601,11 +601,17 @@ test("a ctime-only touch reuses the cached session; changed content or mtime res
   const parts = (key) => key.split(":");
   const moveStoredCtime = (key) => { const [size, mtime] = parts(key); return `${size}:${mtime}:1`; };
 
-  // Mirrors, backups and xattr writers change ctime but never the bytes.
+  // Mirrors, backups and xattr writers change ctime but never the bytes. The
+  // storage size is still re-read from stat, as the allocation can change.
   markCached();
+  const cachedRows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  const storedBytes = cachedRows[0].session_store_bytes;
+  cachedRows[0].session_store_bytes = 1;
+  fs.writeFileSync(sidecarPath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
   setStoredKey(moveStoredCtime);
   const touched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
   assert.equal(touched[0].title, "cached-proof");
+  assert.equal(touched[0].session_store_bytes, storedBytes);
 
   // A restore can rewrite the file in place and put size and mtime back. The
   // content digest catches it. Force the ctime difference in the stored key

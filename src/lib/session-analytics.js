@@ -2598,6 +2598,13 @@ function analyticsEntryStatKey(source, filePath) {
   return sessionStat;
 }
 
+// The files each single-session scanner counts in session_store_bytes.
+const SESSION_STORAGE_FILES = {
+  claude: (filePath) => [filePath].flat().filter(Boolean),
+  codex: (filePath) => [filePath].flat().filter(Boolean),
+  grok: (filePath) => [filePath, grokSummaryPathFor(filePath), grokSignalsPathFor(filePath)],
+};
+
 const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
 
 // A bare `size:mtimeMs:ctimeMs` part, as written by sessionFileStatKey().
@@ -3030,8 +3037,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         const cached = previousRows.filter((row) => row?.source === entry.source);
         rows = cached.length ? cached : null;
       } else {
-        const row = previousRowsByFile.get(cacheKey) || null;
-        rows = row ? [reuse.title ? { ...row, title: codexTitleFor(entry.filePath, row.session_id) } : row] : null;
+        let row = previousRowsByFile.get(cacheKey) || null;
+        if (row && reuse.title) row = { ...row, title: codexTitleFor(entry.filePath, row.session_id) };
+        // Same bytes, but a ctime change can come with a new block allocation
+        // (compression, clone, copy), so re-read the storage size from stat.
+        if (row && reuse.verify && SESSION_STORAGE_FILES[entry.source]) {
+          row = { ...row, ...sessionStorageUsage(SESSION_STORAGE_FILES[entry.source](entry.filePath)) };
+        }
+        rows = row ? [row] : null;
       }
       if (rows) {
         contentDigest = previousFiles[cacheKey]?.content_digest || null;
