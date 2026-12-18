@@ -1,0 +1,45 @@
+{
+  "version": "1.5.61",
+  "items": [
+    {
+      "type": "new",
+      "en": "Add the Command Code monthly credit window on the Limits page",
+      "zh": "限额页新增 Command Code 月度额度窗口",
+      "zh-TW": "限額頁新增 Command Code 月度額度視窗",
+      "ja": "上限ページに Command Code の月間クレジット枠を追加しました",
+      "ko": "한도 페이지에 Command Code 월간 크레딧 구간을 추가했습니다",
+      "de": "Monatliches Credit-Fenster für Command Code auf der Limits-Seite hinzugefügt",
+      "fr": "Ajout de la fenêtre mensuelle de crédits Command Code sur la page Limites"
+    },
+    {
+      "type": "fix",
+      "en": "Stop Doubao keychain re-prompts after hiding Doubao and clear stale Cloud cache when read-only access expires",
+      "zh": "修复隐藏豆包后仍弹钥匙串提示，以及云端只读过期时账号级首页显示 0 的问题",
+      "zh-TW": "修復隱藏豆包後仍跳出鑰匙圈提示，以及雲端唯讀過期時帳號級首頁顯示 0 的問題",
+      "ja": "Doubao を非表示にした後のキーチェーン再確認と、クラウド閲覧期限切れ時のキャッシュ不整合を修正しました",
+      "ko": "Doubao 숨김 후 키체인 재요청 및 클라우드 읽기 전용 만료 시 캐시 불일치를 수정했습니다",
+      "de": "Wiederholte Doubao-Schlüsselbundabfragen nach dem Ausblenden und veralteten Cloud-Cache nach Ablauf behoben",
+      "fr": "Correction des demandes répétées du trousseau Doubao après masquage et du cache Cloud obsolète après expiration"
+    },
+    {
+      "type": "improve",
+      "en": "Skip re-parsing unchanged transcripts on startup and reduce redundant macOS menu bar icon updates",
+      "zh": "启动时跳过未变更会话的重复解析，并减少 macOS 菜单栏眨眼帧的冗余重绘",
+      "zh-TW": "啟動時略過未變更工作階段的重複解析，並減少 macOS 選單列眨眼幀的冗餘重繪",
+      "ja": "起動時の未変更ログ再解析を省略し、macOS メニューバーの不要な再描画を削減しました",
+      "ko": "시작 시 변경되지 않은 세션 재파싱을 생략하고 macOS 메뉴 막대의 불필요한 갱신을 줄였습니다",
+      "de": "Erneutes Parsen unveränderter Sitzungen beim Start übersprungen und unnötige macOS-Menüleisten-Updates reduziert",
+      "fr": "Ignorer la ré-analyse des sessions inchangées au démarrage et réduire les mises à jour redondantes de la barre de menus macOS"
+    },
+    {
+      "type": "fix",
+      "en": "Surface specific Cloud reconnection errors and improve Qoder and Cursor sync diagnostics",
+      "zh": "云端重连失败时透出具体原因，并完善 Qoder 与 Cursor 同步诊断",
+      "zh-TW": "雲端重連失敗時顯示具體原因，並完善 Qoder 與 Cursor 同步診斷",
+      "ja": "クラウド再接続エラーの原因表示を追加し、Qoder と Cursor の同期診断を改善しました",
+      "ko": "클라우드 재연결 실패 원인을 표시하고 Qoder 및 Cursor 동기화 진단을 개선했습니다",
+      "de": "Konkrete Cloud-Wiederverbindungsfehler anzeigen und die Synchronisationsdiagnose für Qoder und Cursor verbessern",
+      "fr": "Afficher la cause exacte des erreurs de reconnexion Cloud et améliorer les diagnostics Qoder et Cursor"
+    }
+  ]
+}
