@@ -20843,12 +20843,22 @@ function evictOldestEvictableDoubaoConversation(state, protectedConversations) {
   return false;
 }
 
-function doubaoConversationAdmissionBudget(state, protectedConversations) {
-  let budget = DOUBAO_IDB_CONVERSATION_CAP - state.conversationOrder.length;
+function createDoubaoConversationReservation(state, protectedConversations) {
+  let freeSlots = Math.max(
+    0,
+    DOUBAO_IDB_CONVERSATION_CAP - state.conversationOrder.length,
+  );
+  let neededEvictions = Math.max(
+    0,
+    state.conversationOrder.length - DOUBAO_IDB_CONVERSATION_CAP,
+  );
+  const evictable = new Set();
   for (const convKey of state.conversationOrder) {
-    if (doubaoConversationIsEvictable(state, convKey, protectedConversations)) budget += 1;
+    if (doubaoConversationIsEvictable(state, convKey, protectedConversations)) {
+      evictable.add(convKey);
+    }
   }
-  return Math.max(0, budget);
+  return { freeSlots, neededEvictions, evictable };
 }
 
 // A conversation that still owns unresolved held calls, or that was billed by
@@ -20856,14 +20866,31 @@ function doubaoConversationAdmissionBudget(state, protectedConversations) {
 // metadata. Admission must also stay non-destructive while the scan still has
 // events to route: deleting an estimate authority/fence here could make a
 // later exact copy bill input that was already estimated. Each new
-// conversation reserves one slot from the pre-pass budget (free capacity plus
-// pre-pass evictable entries), so newly created conversations never count as
+// conversation reserves one slot from free capacity or from an unreserved
+// pre-pass evictable entry, so newly created conversations never count as
 // their own eviction witnesses; if no reserved slot remains, return false so
 // the caller can leave the new event retryable.
 function ensureDoubaoConversationSlot(state, convKey, reservation) {
   if (state.conversations[convKey]) return true;
-  if (reservation.remaining <= 0) return false;
-  reservation.remaining -= 1;
+  if (reservation.freeSlots > 0) {
+    reservation.freeSlots -= 1;
+    return true;
+  }
+  if (reservation.evictable.size > reservation.neededEvictions) {
+    reservation.neededEvictions += 1;
+    return true;
+  }
+  return false;
+}
+
+// A pre-pass evictable conversation that takes its first hold stops being an
+// eviction witness. Allow it only if its slot is still surplus (not already
+// needed for existing overflow or an earlier admission); otherwise defer the
+// hold so the file keeps a retryable checkpoint before the event.
+function releaseDoubaoEvictableWitness(reservation, convKey) {
+  if (!reservation.evictable.has(convKey)) return true;
+  if (reservation.evictable.size <= reservation.neededEvictions) return false;
+  reservation.evictable.delete(convKey);
   return true;
 }
 
@@ -21052,9 +21079,10 @@ async function parseDoubaoUsageIncremental({
   for (const list of Object.values(usageState.pending)) {
     if (Array.isArray(list)) pendingTotal += list.length;
   }
-  const conversationReservation = {
-    remaining: doubaoConversationAdmissionBudget(usageState, protectedConversations),
-  };
+  const conversationReservation = createDoubaoConversationReservation(
+    usageState,
+    protectedConversations,
+  );
 
   // Bill or hold back per conversation (see the section comment). A deferral
   // stops only the file containing that event; its cursor points just before
@@ -21080,6 +21108,9 @@ async function parseDoubaoUsageIncremental({
       return "handled";
     }
     if (needsHold) {
+      if (!releaseDoubaoEvictableWitness(conversationReservation, convKey)) {
+        return "defer";
+      }
       acceptFreshEvent(item);
       let list = usageState.pending[convKey];
       if (!list) {

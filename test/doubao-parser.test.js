@@ -3624,3 +3624,191 @@ test("conversation-cap admission reserves one pre-pass slot per new conversation
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an unreserved pre-pass evictable conversation releases its slot when it takes a hold", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-witness-yield-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const conversations = {};
+  const conversationOrder = [];
+  const pending = {};
+  const pendingOrder = [];
+  const sessionFiles = [];
+  for (let i = 0; i < 5000; i += 1) {
+    const convKey = i === 0 ? "conv-witness" : `conv-hold-${i}`;
+    conversations[convKey] = { counted: true };
+    conversationOrder.push(convKey);
+    sessionFiles.push(
+      path.join(
+        workspace,
+        ".sessions",
+        convKey,
+        "agents",
+        "agent-a",
+        "system",
+        "trajectory.jsonl",
+      ),
+    );
+    if (i > 0) {
+      pending[convKey] = [
+        {
+          conversationId: convKey,
+          sessionId: `sid-${i}`,
+          messageId: `p-${i}`,
+          createTimeMs: FIXED_T,
+          usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+        },
+      ];
+      pendingOrder.push(convKey);
+    }
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations,
+      conversationOrder,
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending,
+      pendingOrder,
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    const logPath = writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-witness",
+            messageId: "w1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+          usageStateValue({
+            conversationId: "conv-new",
+            messageId: "n1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles,
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.pending["conv-witness"].length, 1);
+    assert.equal(cursors.doubaoUsage.conversations["conv-new"], undefined);
+    assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    assert.match(cursors.doubaoUsage.files[logPath].skipPrefixHash, /^[0-9a-f]{64}$/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a reserved pre-pass evictable slot defers its first hold and preserves new exact state", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-witness-reserved-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const conversations = {};
+  const conversationOrder = [];
+  const pending = {};
+  const pendingOrder = [];
+  const sessionFiles = [];
+  for (let i = 0; i < 5000; i += 1) {
+    const convKey = i === 0 ? "conv-witness" : `conv-hold-${i}`;
+    conversations[convKey] = { counted: true };
+    conversationOrder.push(convKey);
+    sessionFiles.push(
+      path.join(
+        workspace,
+        ".sessions",
+        convKey,
+        "agents",
+        "agent-a",
+        "system",
+        "trajectory.jsonl",
+      ),
+    );
+    if (i > 0) {
+      pending[convKey] = [
+        {
+          conversationId: convKey,
+          sessionId: `sid-${i}`,
+          messageId: `p-${i}`,
+          createTimeMs: FIXED_T,
+          usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+        },
+      ];
+      pendingOrder.push(convKey);
+    }
+  }
+  const cursors = {
+    doubaoUsage: {
+      files: {},
+      events: {},
+      eventOrder: [],
+      conversations,
+      conversationOrder,
+      convEvents: {},
+      convEventTimes: {},
+      authority: {},
+      pending,
+      pendingOrder,
+      estimateInputThrough: {},
+      legacyFenceSeeded: true,
+    },
+  };
+  try {
+    const logPath = writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-new",
+            messageId: "n1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+          usageStateValue({
+            conversationId: "conv-witness",
+            messageId: "w1",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+    const result = await parseDoubaoUsageIncremental({
+      sessionFiles,
+      discoveryComplete: true,
+      cursors,
+      queuePath,
+      env,
+    });
+    assert.equal(result.eventsAggregated, 1);
+    assert.equal(cursors.doubaoUsage.authority["conv-new"], "exact");
+    assert.ok(cursors.doubaoUsage.conversations["conv-new"]);
+    assert.equal(cursors.doubaoUsage.conversations["conv-witness"], undefined);
+    assert.equal(cursors.doubaoUsage.pending["conv-witness"], undefined);
+    assert.equal(cursors.doubaoUsage.conversationOrder.length, 5000);
+    assert.equal(cursors.doubaoUsage.files[logPath].offset, 0);
+    assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, 1);
+    assert.match(cursors.doubaoUsage.files[logPath].skipPrefixHash, /^[0-9a-f]{64}$/);
+    const row = readRows(queuePath).filter((r) => r.source === "doubao").at(-1);
+    assert.equal(row.input_tokens, 380);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
