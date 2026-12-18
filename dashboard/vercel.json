@@ -18,6 +18,7 @@
       "caseSensitive": true
     },
     { "handle": "filesystem" },
+    { "src": "^/app/?$", "dest": "/app.html", "caseSensitive": true },
     { "src": "^/ip-check/?$", "dest": "/ip-check.html", "caseSensitive": true },
     { "src": "^/leaderboard/?$", "dest": "/leaderboard.html", "caseSensitive": true },
     { "src": "^/u/[A-Za-z0-9_-]+/?$", "dest": "/profile.html", "caseSensitive": true },

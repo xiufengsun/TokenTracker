@@ -78,6 +78,7 @@ const AchievementsPage = lazy(() => import("./pages/AchievementsPage.jsx"));
 const LandingPage = lazy(() =>
   import("./pages/LandingPage.jsx").then((m) => ({ default: m.LandingPage })),
 );
+const IPhonePage = lazy(() => import("./pages/IPhonePage.jsx"));
 const LeaderboardPage = lazy(() =>
   import("./pages/LeaderboardPage.jsx").then((m) => ({ default: m.LeaderboardPage })),
 );
@@ -249,7 +250,7 @@ export default function App() {
   }, [cloudAuthSignedIn, insforge]);
 
   let gate = isLocalMode || mockEnabled || screenshotMode ? "dashboard" : "landing";
-  if (normalizedPath === "/landing") gate = "landing";
+  if (normalizedPath === "/landing" || normalizedPath === "/app") gate = "landing";
   if (normalizedPath === "/dashboard") gate = "dashboard";
   if (isLeaderboardPath) gate = "dashboard";
   if (profileUserId) gate = "dashboard";
@@ -367,6 +368,9 @@ export default function App() {
     // Year-end Wrapped page. Reads from /functions/tokentracker-wrapped
     // (provided by the local CLI server) — no auth required.
     content = <WrappedPage />;
+  } else if (normalizedPath === "/app") {
+    content = <IPhonePage animate={!screenshotMode} />;
+    hasLandingFooter = true;
   } else if (gate === "landing") {
     content = <LandingPage signInUrl="/login" signUpUrl="/login" />;
     hasLandingFooter = true;

@@ -15,6 +15,11 @@ export const RELEASES_URL = `${REPO_URL}/releases/latest`;
 export const MAC_DMG_URL = `${RELEASES_URL}/download/TokenTrackerBar.dmg`;
 export const WIN_SETUP_URL = `${RELEASES_URL}/download/TokenTracker-Setup.exe`;
 
+// QR codes in pre-release desktop builds must keep working after launch.
+export const IPHONE_PREVIEW_URL = "https://www.tokentracker.cc/app";
+const appStoreId = import.meta.env.VITE_IPHONE_APP_STORE_ID;
+export const IPHONE_STORE_URL = appStoreId ? `https://apps.apple.com/app/id${appStoreId}` : null;
+
 /**
  * 仪表盘/用量等：本地 localhost 一律用空字符串（相对路径走 CLI 内置 API），不访问云端。
  */

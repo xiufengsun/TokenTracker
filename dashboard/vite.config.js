@@ -232,6 +232,30 @@ function richLinkMetaPlugin() {
 // route-specific document.
 const ROUTE_SEO_PAGES = [
   {
+    file: "app.html",
+    url: "https://www.tokentracker.cc/app",
+    title: "TokenTracker APP | AI usage, costs and limits",
+    description: "Check AI token usage, estimated costs and quota resets on your phone. See your latest synced data in four Home Screen widgets and share usage reports.",
+    image: "https://www.tokentracker.cc/iphone-app/social.jpg",
+    jsonld: {
+      "@context": "https://schema.org",
+      "@type": "MobileApplication",
+      name: "TokenTracker APP",
+      url: "https://www.tokentracker.cc/app",
+      operatingSystem: "iOS 26 or later",
+      applicationCategory: "DeveloperApplication",
+    },
+    seed: `<main class="aeo-seed-content">
+      <h1>TokenTracker APP</h1>
+      <p>Review the latest synced AI usage and estimated costs by hour, tool and model.
+        Check remaining quotas and reset times, add Home Screen widgets or share a usage poster.</p>
+      <p>Requires iOS 26 or later. Enable Cloud sync on your computer and sign in with the same account.
+        One computer can sync once a day for free. Code and prompts stay on your computer.</p>
+      <a href="/iphone-support.html">App support</a>
+      <a href="/iphone-privacy.html">App privacy</a>
+    </main>`,
+  },
+  {
     file: "ip-check.html",
     url: "https://www.tokentracker.cc/ip-check",
     title: "Claude IP Check — Exit IP Reputation, Geo & Risk Score",
@@ -378,7 +402,7 @@ const ROUTE_SEO_PAGES = [
   },
 ];
 
-function routeSeoPagesPlugin() {
+function routeSeoPagesPlugin(appStoreId) {
   let basePath;
   let distDir;
   let modules = [];
@@ -420,6 +444,12 @@ function routeSeoPagesPlugin() {
           .replace(/(<meta property="og:description" content=")[^"]*(")/, `$1${description}$2`)
           .replace(/(<meta name="twitter:description" content=")[^"]*(")/, `$1${description}$2`)
           .replace(/<main class="aeo-seed-content"[\s\S]*?<\/main>/, () => route.seed);
+        if (route.image) {
+          html = html.replace(/(<meta (?:property="og:image"|name="twitter:image") content=")[^"]*(")/g, `$1${route.image}$2`);
+        }
+        if (route.file === "app.html" && appStoreId) {
+          html = html.replace("</head>", `  <meta name="apple-itunes-app" content="app-id=${appStoreId}" />\n  </head>`);
+        }
         if (route.jsonld) {
           const ldMarkup = `<script type="application/ld+json">\n${JSON.stringify(route.jsonld, null, 2)}\n    </script>`;
           html = html.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, () => ldMarkup);
@@ -1324,6 +1354,13 @@ export default defineConfig(({ mode, command }) => {
   const fallbackVersion = loadAppVersion();
   const define = {};
 
+  // One public ID drives the Safari banner, website and embedded Dashboards.
+  const appStoreId = (env.VITE_IPHONE_APP_STORE_ID || "").trim();
+  if (appStoreId && !/^[1-9]\d{8,9}$/.test(appStoreId)) {
+    throw new Error("VITE_IPHONE_APP_STORE_ID must be a numeric App Store ID or empty for preview.");
+  }
+  define["import.meta.env.VITE_IPHONE_APP_STORE_ID"] = JSON.stringify(appStoreId);
+
   if (!env.VITE_APP_VERSION && fallbackVersion) {
     define["import.meta.env.VITE_APP_VERSION"] = JSON.stringify(fallbackVersion);
   }
@@ -1365,7 +1402,7 @@ export default defineConfig(({ mode, command }) => {
       },
       react(),
       richLinkMetaPlugin(),
-      routeSeoPagesPlugin(),
+      routeSeoPagesPlugin(appStoreId),
       ...(command === "serve" ? [localDataApiPlugin()] : []),
     ],
     ...(Object.keys(define).length ? { define } : {}),

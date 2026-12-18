@@ -65,9 +65,9 @@ landing.nav.signup,landing,LandingPage,LandingPage,nav_signup,"SIGN UP",,active
 landing.install.command,landing,LandingPage,LandingPage,install_command,"npx --yes tokentracker-cli",,active
 landing.install.action.copy,landing,LandingPage,LandingPage,install_copy,"COPY COMMAND",,active
 landing.install.action.copied,landing,LandingPage,LandingPage,install_copied,"COPIED",,active
-landing.meta.title,landing,LandingPage,Meta,title,"Token Tracker — AI Token Usage & Cost Tracker for Coding CLIs",,active
+landing.meta.title,landing,LandingPage,Meta,title,"TokenTracker — AI Token Usage & Cost Tracker for Coding CLIs",,active
 landing.meta.description,landing,LandingPage,Meta,description,"Free, open-source, local-first tracker that monitors AI token usage and cost across Claude Code, Codex, Cursor, Gemini and 27 CLIs. One-command install, privacy-first.",,active
-landing.meta.og_site_name,landing,LandingPage,Meta,og_site_name,"Token Tracker",,active
+landing.meta.og_site_name,landing,LandingPage,Meta,og_site_name,"TokenTracker",,active
 landing.meta.og_type,landing,LandingPage,Meta,og_type,"website",,active
 landing.meta.og_image,landing,LandingPage,Meta,og_image,"https://www.tokentracker.cc/dashboard-dark.png",,active
 landing.meta.og_url,landing,LandingPage,Meta,og_url,"https://www.tokentracker.cc/",,active
@@ -88,10 +88,39 @@ landing.v2.install.win_cta,landing,LandingPage,MarketingLanding,win_cta,"Downloa
 landing.v2.install.desktop_cta,landing,LandingPage,MarketingLanding,desktop_cta,"Download desktop app",,active
 landing.v2.install.os_macos,landing,LandingPage,MarketingLanding,os_macos,"macOS",,active
 landing.v2.install.os_windows,landing,LandingPage,MarketingLanding,os_windows,"Windows",,active
+landing.v2.install.os_iphone,shared,*,IPhoneShowcase,os_iphone,"TokenTracker APP",,active
+iphone.title,shared,*,IPhoneShowcase,title,"Your AI usage.",,active
+iphone.subtitle,shared,*,IPhoneShowcase,subtitle,"In your pocket.",,active
+iphone.demo,shared,*,IPhoneShowcase,demo,"App demo",,active
+iphone.usage,shared,*,IPhoneShowcase,usage,"Usage",,active
+iphone.usage_detail,shared,*,IPhoneShowcase,usage_detail,"Check today’s token count and estimated cost. See which tools and models used the most.",,active
+iphone.limits,shared,*,IPhoneShowcase,limits,"Limits",,active
+iphone.limits_detail,shared,*,IPhoneShowcase,limits_detail,"See what’s left in Claude Code and Codex, when each limit resets and how much of your budget you’ve used.",,active
+iphone.widgets,shared,*,IPhoneShowcase,widgets,"Widgets",,active
+iphone.widgets_detail,shared,*,IPhoneShowcase,widgets_detail,"Put usage, activity, quotas or your most-used models right on your Home Screen.",,active
+iphone.share,shared,*,IPhoneShowcase,share,"Share",,active
+iphone.share_detail,shared,*,IPhoneShowcase,share_detail,"Turn your usage into a poster on your phone. Hide the cost before you share it.",,active
+iphone.play,shared,*,IPhoneShowcase,play,"Play demo",,active
+iphone.pause,shared,*,IPhoneShowcase,pause,"Pause demo",,active
+iphone.download,shared,*,IPhoneShowcase,download,"Download on the App Store",,active
+iphone.preview,shared,*,IPhoneShowcase,preview,"Preview the app",,active
+iphone.coming,shared,*,IPhoneShowcase,coming,"Coming to the App Store",,active
+iphone.scan_preview,shared,*,IPhoneShowcase,scan_preview,"Scan to preview on your phone",,active
+iphone.scan_download,shared,*,IPhoneShowcase,scan_download,"Scan to download the app",,active
+iphone.requires,shared,*,IPhoneShowcase,requires,"Requires iOS 26 or later",,active
+iphone.sync,shared,*,IPhoneShowcase,sync,"Enable Cloud sync on your computer, then sign in on your phone with the same account.",,active
+iphone.sync_settings,shared,*,IPhoneShowcase,sync_settings,"Open Cloud sync settings",,active
+iphone.free_sync,shared,*,IPhoneShowcase,free_sync,"One computer can sync once a day for free. Prompts and code stay on your computer.",,active
+iphone.details,shared,*,IPhoneShowcase,details,"Explore TokenTracker APP",,active
+iphone.desktop,shared,*,IPhoneShowcase,desktop,"Desktop app",,active
+iphone.card_description,shared,*,IPhoneShowcase,card_description,"Check usage, costs and limits on the go.",,active
+iphone.card_demo,shared,*,IPhoneShowcase,card_demo,"Watch demo",,active
+iphone.card_download,shared,*,IPhoneShowcase,card_download,"Get the app",,active
+iphone.card_dismiss,shared,*,IPhoneShowcase,card_dismiss,"Dismiss app introduction",,active
 landing.v2.install.availability,landing,LandingPage,MarketingLanding,availability,"Available for macOS and Windows",,active
 landing.v2.models.title,landing,LandingPage,MarketingLanding,models_title,"SUPPORTED AI CLI TOOLS",,active
 landing.v2.distill.body,landing,LandingPage,MarketingLanding,distill_body,"Token Tracker processes usage locally. Optional Cloud sync shares usage and quota readings across your devices.",,active
-landing.v2.footer.line,landing,LandingPage,MarketingLanding,footer_line,"Token Tracker — Made for everyone working with AI.",,active
+landing.v2.footer.line,landing,LandingPage,MarketingLanding,footer_line,"TokenTracker — Made for everyone working with AI.",,active
 landing.v2.nav.status,landing,LandingPage,MarketingLanding,nav_status,"Status",,active
 landing.v2.nav.github,landing,LandingPage,MarketingLanding,nav_github,"GitHub",,active
 landing.v2.nav.privacy,landing,LandingPage,MarketingLanding,nav_privacy,"Privacy",,active

@@ -1,5 +1,5 @@
 import { Control } from "../../components/GlassControls.jsx";
-import React, { useCallback } from "react";
+import React, { useCallback, useState } from "react";
 import { motion } from "motion/react";
 import {
   DndContext,
@@ -26,11 +26,16 @@ import { SessionInsightsCard } from "../components/SessionInsightsCard.jsx";
 import { LoginCard } from "../../../components/LoginCard.jsx";
 import { DashboardSkeleton } from "../../../components/DashboardSkeleton.jsx";
 import { cn } from "../../../lib/cn";
+import { isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "../../../lib/native-bridge.js";
+import { isMockEnabled } from "../../../lib/mock-mode";
+import { safeGetItem, safeSetItem } from "../../../lib/safe-browser";
 import { LogoCarousel } from "../../marketing/LogoCarousel.jsx";
 import { AGENT_LOGOS } from "../../marketing/agent-logos.js";
 
 // Curated subset of the canonical agent list for the gate carousel.
 const GATE_LOGOS = AGENT_LOGOS.slice(0, 10);
+const IPHONE_DISMISSED_KEY = "tokentracker.dashboard.iphoneDismissed.v1";
+const IPhoneOnboardingCard = React.lazy(() => import("../components/IPhoneOnboardingCard.jsx"));
 
 // Entrance stagger timing — computed from each column's *rendered* index so
 // the waterfall still looks right after a user drags cards into a new order.
@@ -214,9 +219,12 @@ export function DashboardView(props) {
   const header = null;
   const footer = null;
 
+  const [iphoneDismissed, setIPhoneDismissed] = useState(() => safeGetItem(IPHONE_DISMISSED_KEY) === "1");
   // Ignore removed promotional cards in older saved layouts before registering sortable items.
   const leftVisible = {
     statsPanel: true,
+    iphoneApp: isLocalMode && !screenshotMode && !publicMode && !iphoneDismissed && !isNativeLinuxApp() &&
+      (isNativeEmbed() || isNativeWindowsApp() || (import.meta.env.DEV && isMockEnabled())),
     installCopy: shouldShowInstall,
     activityHeatmap: Boolean(activityHeatmapBlock),
     deviceUsage: Boolean(deviceUsageBlock),
@@ -253,6 +261,16 @@ export function DashboardView(props) {
               topModels={topModels}
             />
           </FadeIn>
+        );
+      }
+      case "iphoneApp": {
+        return (
+          <React.Suspense fallback={null}>
+            <IPhoneOnboardingCard enterDelay={delay} onDismiss={() => {
+              safeSetItem(IPHONE_DISMISSED_KEY, "1");
+              setIPhoneDismissed(true);
+            }} />
+          </React.Suspense>
         );
       }
       case "installCopy": {

@@ -25,6 +25,16 @@ import { isNativeEmbed, isNativeWindowsApp } from "./native-bridge.js";
 const POSTHOG_KEY =
   import.meta.env.VITE_POSTHOG_KEY || "phc_nXhUfFbyrW9gNvp8iBL83eWPUhAuAYJgcgqUJxwUbBgj";
 const POSTHOG_HOST = "https://us.i.posthog.com";
+let activeClient;
+
+// Reuse the consent-gated client. Never delay a link navigation to load it.
+export function trackIPhoneClick(source, action) {
+  try {
+    activeClient?.capture("iphone_cta_clicked", { source, action });
+  } catch {
+    // Tracking is optional.
+  }
+}
 
 export function resolveAnalyticsShell() {
   if (typeof window === "undefined") return "web";
@@ -48,6 +58,7 @@ async function startPosthog(shell) {
     persistence: "localStorage",
   });
   posthog.register({ shell });
+  activeClient = posthog;
 }
 
 export function initAnalytics() {

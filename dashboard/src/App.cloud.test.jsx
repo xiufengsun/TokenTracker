@@ -90,6 +90,12 @@ describe("Cloud public routing", () => {
     expect(await screen.findByRole("heading", { name: path })).toBeInTheDocument();
     expect(sessionStorage.getItem("tt.cloud.return")).toBeNull();
   });
+  it("opens the app preview from a QR code without a login or the dashboard shell", async () => {
+    render(<MemoryRouter initialEntries={["/app"]}><App /></MemoryRouter>);
+    expect(await screen.findByRole("region", { name: "TokenTracker APP" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(labels.shell)).toBeNull();
+    expect(screen.getByRole("link", { name: "Desktop app" })).toHaveAttribute("href", "/");
+  });
   it("shows expired Cloud access on Dashboard without a prior manual action", async () => {
     auth.signedIn = true;
     auth.user = { id: "expired-account" };

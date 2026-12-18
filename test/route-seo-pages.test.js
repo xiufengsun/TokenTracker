@@ -16,6 +16,7 @@ function read(relativePath) {
 // routes into the homepage and drops them from the index — which is exactly the
 // organic traffic these tests protect.
 const ROUTE_PAGES = [
+  { route: "/app", file: "/app.html", canonical: "https://www.tokentracker.cc/app" },
   { route: "/ip-check", file: "/ip-check.html", canonical: "https://www.tokentracker.cc/ip-check" },
   { route: "/leaderboard", file: "/leaderboard.html", canonical: "https://www.tokentracker.cc/leaderboard" },
 ];
@@ -38,7 +39,7 @@ test("vercel.json rewrites map route SEO pages before the SPA catch-all", () => 
 
 test("vite.config.js registers the route SEO plugin and defines each route page", () => {
   const config = read("dashboard/vite.config.js");
-  assert.ok(config.includes("routeSeoPagesPlugin()"), "route SEO plugin should be registered in plugins array");
+  assert.match(config, /plugins:\s*\[[\s\S]*?routeSeoPagesPlugin\(appStoreId\),/, "route SEO plugin should be registered in plugins array");
   assert.ok(config.includes("ROUTE_SEO_PAGES"), "ROUTE_SEO_PAGES config should exist");
 
   for (const { file, canonical } of ROUTE_PAGES) {
