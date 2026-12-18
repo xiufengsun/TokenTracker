@@ -1040,9 +1040,7 @@ async function scanCodexSession(filePath) {
   // Codex's own thread title from session_index.jsonl (Codex-authored
   // metadata, keyed by session id). Null when Codex never named the thread —
   // the UI then falls back to the project name.
-  const title = parsed.sessionId
-    ? filePaths.map(loadCodexTitleIndex).map((index) => index.get(parsed.sessionId)).find(Boolean) || null
-    : null;
+  const title = codexTitleFor(filePaths, parsed.sessionId);
   return finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash("codex", parsed.sessionId || primaryFilePath),
@@ -2593,6 +2591,56 @@ function analyticsEntryStatKey(source, filePath) {
   return sessionStat;
 }
 
+const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
+
+// A bare `size:mtimeMs:ctimeMs` part, as written by sessionFileStatKey().
+const FILE_STAT_PART = /^(\d+):([\d.]+):[\d.]+$/;
+
+function sameFileStatParts(previous, current) {
+  const a = previous.split("|");
+  const b = current.split("|");
+  if (a.length !== b.length) return false;
+  return a.every((part, index) => {
+    if (part === b[index]) return true;
+    // Compare file content identity (size + mtime) and ignore ctime. Mirrors,
+    // backup tools and xattr writers bump ctime on transcripts whose bytes never
+    // changed; with ctime in the comparison, one such pass over a mirrored
+    // directory re-parsed hundreds of MB from byte 0 on the next build.
+    const left = FILE_STAT_PART.exec(part);
+    const right = FILE_STAT_PART.exec(b[index]);
+    return Boolean(left && right && left[1] === right[1] && left[2] === right[2]);
+  });
+}
+
+// Decide whether a cached sidecar entry can be reused for the current stat key:
+// "same" reuses the row as is, "codex-title" reuses it with the thread title
+// re-read from session_index.jsonl, null rescans the session.
+function cachedEntryReuse(source, previous, current) {
+  if (typeof previous !== "string" || typeof current !== "string") return null;
+  if (previous === current) return "same";
+  // Batch sources (a database or a whole inventory per entry) keep the exact
+  // key: their identity also covers WAL and metadata files.
+  if (BATCH_SESSION_SOURCES.has(source)) return null;
+  if (sameFileStatParts(previous, current)) return "same";
+  if (source !== "codex") return null;
+  // A Codex key is `<rollout stats>|title-index:<index stats>`. The index is
+  // shared by every rollout, so naming one thread changed the key of all of
+  // them. Only the title depends on it; the usage in the rollout does not.
+  const split = (key) => {
+    const at = key.indexOf("|title-index:");
+    return at === -1 ? null : key.slice(0, at);
+  };
+  const before = split(previous);
+  const after = split(current);
+  return before !== null && after !== null && sameFileStatParts(before, after) ? "codex-title" : null;
+}
+
+function codexTitleFor(filePath, sessionId) {
+  if (!sessionId) return null;
+  const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(Boolean);
+  return filePaths.map(loadCodexTitleIndex).map((index) => index.get(sessionId)).find(Boolean) || null;
+}
+
 // The sidecar is a local, append-only JSONL snapshot that can be several MB.
 // Re-reading and reparsing it on every cache-hit request showed up as ~150ms on
 // a real 7.5MB sidecar. Cache the parsed+repriced rows by file identity and
@@ -2940,8 +2988,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
     let rows = null;
+    let reuse = null;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
@@ -2949,7 +2998,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         rows = cached.length ? cached : null;
       } else {
         const row = previousRowsByFile.get(cacheKey) || null;
-        rows = row ? [row] : null;
+        rows = row ? [reuse === "codex-title" ? { ...row, title: codexTitleFor(entry.filePath, row.session_id) } : row] : null;
       }
     }
     if (!rows) {

@@ -540,6 +540,66 @@ test("incremental rebuild refreshes a Codex title when only session_index change
   assert.equal(refreshed[0].title, "Renamed title with more detail");
 });
 
+test("a Codex title rename reuses the cached rollout instead of re-parsing it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-title-reuse-"));
+  const sessionsDir = path.join(home, ".codex", "sessions", "2026", "07", "18");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const sessionId = "abababab-cdcd-4efe-8a0a-121212121212";
+  fs.writeFileSync(path.join(sessionsDir, `rollout-${sessionId}.jsonl`), `${[
+    { timestamp: "2026-07-18T06:00:00Z", type: "session_meta", payload: { id: sessionId, cwd: home, model_provider: "openai" } },
+    { timestamp: "2026-07-18T06:00:01Z", type: "turn_context", payload: { turn_id: "turn-1", cwd: home, model: "gpt-5.6-sol" } },
+  ].map(JSON.stringify).join("\n")}\n`);
+  const indexPath = path.join(home, ".codex", "session_index.jsonl");
+  fs.writeFileSync(indexPath, `${JSON.stringify({ id: sessionId, thread_name: "Original title" })}\n`);
+
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const cachedRows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  cachedRows[0].turns = 4242;
+  fs.writeFileSync(sidecarPath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+
+  // session_index.jsonl is shared by every rollout. Naming one thread must
+  // update that title without re-parsing each rollout's usage.
+  fs.writeFileSync(indexPath, `${JSON.stringify({ id: sessionId, thread_name: "Renamed title with more detail" })}\n`);
+  const refreshed = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(refreshed[0].title, "Renamed title with more detail");
+  assert.equal(refreshed[0].turns, 4242);
+});
+
+test("a ctime-only touch reuses the cached session, an mtime change rescans it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-ctime-"));
+  const projectDir = path.join(home, ".claude", "projects", "project-a");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const filePath = path.join(projectDir, "session-a.jsonl");
+  fs.writeFileSync(filePath, `${[
+    { type: "user", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:00Z", message: { content: "build" } },
+    { type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-ctime", usage: { input_tokens: 10, output_tokens: 2 }, content: [] } },
+  ].map(JSON.stringify).join("\n")}\n`);
+
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const markCached = () => {
+    const rows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+    rows[0].title = "cached-proof";
+    fs.writeFileSync(sidecarPath, `${rows.map(JSON.stringify).join("\n")}\n`);
+  };
+  markCached();
+
+  // Mirrors, backups and xattr writers change ctime but never the bytes.
+  const before = fs.statSync(filePath);
+  fs.chmodSync(filePath, 0o600);
+  fs.chmodSync(filePath, before.mode & 0o777);
+  assert.notEqual(fs.statSync(filePath).ctimeMs, before.ctimeMs);
+  const touched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(touched[0].title, "cached-proof");
+
+  // A new mtime still means new content, even at the same size.
+  markCached();
+  fs.utimesSync(filePath, before.atime, new Date(before.mtimeMs + 5_000));
+  const rescanned = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(rescanned[0].title, null);
+});
+
 test("Codex session without a session_index entry leaves the title null", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-notitle-"));
   const sessionsDir = path.join(home, ".codex", "sessions", "2026", "07", "18");
