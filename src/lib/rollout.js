@@ -24852,6 +24852,7 @@ async function parseAntigravityFile({
   let transcriptUserTurns = 0;
   let minTranscriptAtMs = Infinity;
   let maxTranscriptAtMs = -Infinity;
+  const transcriptEventTimesMs = [];
 
   for (let i = scanStart; i < lines.length; i++) {
     const line = lines[i];
@@ -24869,6 +24870,9 @@ async function parseAntigravityFile({
       if (Number.isFinite(parsedAtMs)) {
         if (parsedAtMs < minTranscriptAtMs) minTranscriptAtMs = parsedAtMs;
         if (parsedAtMs > maxTranscriptAtMs) maxTranscriptAtMs = parsedAtMs;
+        if (transcriptEventTimesMs[transcriptEventTimesMs.length - 1] !== parsedAtMs) {
+          transcriptEventTimesMs.push(parsedAtMs);
+        }
       }
       if (parsed.type === "USER_INPUT") transcriptUserTurns += 1;
     }
@@ -25104,6 +25108,9 @@ async function parseAntigravityFile({
       turns: transcriptUserTurns,
       minAtMs: Number.isFinite(minTranscriptAtMs) ? minTranscriptAtMs : null,
       maxAtMs: Number.isFinite(maxTranscriptAtMs) ? maxTranscriptAtMs : null,
+      eventTimesMs: transcriptEventTimesMs.length > 1
+        ? [...transcriptEventTimesMs].sort((a, b) => a - b)
+        : transcriptEventTimesMs,
     } : null,
     ...(supplementedSteps ? { supplementedSteps } : {}),
     contributions,

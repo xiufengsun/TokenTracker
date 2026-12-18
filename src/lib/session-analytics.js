@@ -127,6 +127,8 @@ const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
 const CLAUDE_DEDUP_VERSION = 1;
+// Invalidate Claude session rows when title resolution changes (prefer /rename custom-title).
+const CLAUDE_TITLE_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
 const ANTIGRAVITY_SESSION_VERSION = 3;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
@@ -2779,7 +2781,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
         Boolean(previousMeta.signature) &&
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2835,7 +2837,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -2881,6 +2883,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteDshScan = false;
   let incompletePiScan = false;
   let incompleteAntigravityScan = false;
+  let incompleteAntigravityMetadata = false;
   let unstableAntigravityFiles = false;
   let scannedEntriesSinceYield = 0;
   for (const entry of entries) {
@@ -2952,9 +2955,39 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           changedFiles.push(file);
         }
       }
-      const antigravityMetadata = antigravityFiles.length > 0
-        ? await loadAntigravityMetadata(antigravityFiles)
-        : { byKey: new Map(), unreadableVariants: new Set() };
+      let antigravityMetadata = {
+        byKey: new Map(),
+        unreadableVariants: new Set(),
+        unreadableSummaryVariants: new Set(),
+        unreadableAnnotationVariants: new Set(),
+      };
+      if (antigravityFiles.length > 0) {
+        try {
+          antigravityMetadata = await loadAntigravityMetadata(antigravityFiles);
+        } catch {
+          incompleteAntigravityMetadata = true;
+          for (const file of antigravityFiles) {
+            try {
+              const variant = antigravitySessionIdentityKey(file).split(":")[0];
+              if (variant) {
+                antigravityMetadata.unreadableVariants.add(variant);
+                antigravityMetadata.unreadableSummaryVariants.add(variant);
+                antigravityMetadata.unreadableAnnotationVariants.add(variant);
+              }
+            } catch { /* ignore */ }
+          }
+          for (const row of reusedRows) {
+            if (row?.antigravity_variant) {
+              antigravityMetadata.unreadableVariants.add(row.antigravity_variant);
+              antigravityMetadata.unreadableSummaryVariants.add(row.antigravity_variant);
+              antigravityMetadata.unreadableAnnotationVariants.add(row.antigravity_variant);
+            }
+          }
+        }
+        if (antigravityMetadata?.unreadableVariants?.size > 0) {
+          incompleteAntigravityMetadata = true;
+        }
+      }
       let scannedRows = [];
       let antigravityFailed = false;
       const preScanStatSnapshot = new Map();
@@ -2990,17 +3023,41 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           seenAntigravityHashes.add(row.session_hash);
           const variant = row.antigravity_variant;
           const metaKey = variant && row.session_id ? `${variant}:${row.session_id}` : null;
-          if (metaKey && antigravityMetadata?.byKey?.has(metaKey)) {
-            const meta = antigravityMetadata.byKey.get(metaKey);
-            row.title = cleanSessionTitle(meta.title);
-            row.parent_session_id = meta.parent_session_id || null;
-            row.agent_nickname = meta.agent_nickname || null;
-            row.agent_role = meta.agent_role || null;
-          } else if (metaKey && !antigravityMetadata?.unreadableVariants?.has(variant)) {
-            row.title = null;
-            row.parent_session_id = null;
-            row.agent_nickname = null;
-            row.agent_role = null;
+          const summaryUnreadable = Boolean(
+            variant && (
+              antigravityMetadata?.unreadableSummaryVariants?.has(variant) ??
+              antigravityMetadata?.unreadableVariants?.has(variant)
+            ),
+          );
+          const annotationUnreadable = Boolean(
+            variant && (
+              antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ??
+              antigravityMetadata?.unreadableVariants?.has(variant)
+            ),
+          );
+          const anyUnreadable = summaryUnreadable || annotationUnreadable || Boolean(variant && antigravityMetadata?.unreadableVariants?.has(variant));
+          if (metaKey) {
+            const meta = antigravityMetadata?.byKey?.get(metaKey) || null;
+            if (meta?.title) {
+              if (!annotationUnreadable || !row.title) row.title = cleanSessionTitle(meta.title);
+            } else if (!anyUnreadable) {
+              row.title = null;
+            }
+            if (meta?.parent_session_id) {
+              row.parent_session_id = meta.parent_session_id;
+            } else if (!anyUnreadable) {
+              row.parent_session_id = null;
+            }
+            if (meta?.agent_nickname) {
+              row.agent_nickname = meta.agent_nickname;
+            } else if (!summaryUnreadable) {
+              row.agent_nickname = null;
+            }
+            if (meta?.agent_role) {
+              row.agent_role = meta.agent_role;
+            } else if (!summaryUnreadable) {
+              row.agent_role = null;
+            }
           }
           if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           const perFileCacheKey = row._cache_key;
@@ -3055,7 +3112,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // so reusing it still reports the row as partial, and a refresh rescans it.
     let partialFiles = 0;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && (previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION || previousMeta?.claude_title_version !== CLAUDE_TITLE_VERSION)) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
       (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
@@ -3200,6 +3257,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       version: SIDECAR_VERSION,
       codex_usage_version: CODEX_USAGE_VERSION,
       claude_dedup_version: CLAUDE_DEDUP_VERSION,
+      claude_title_version: CLAUDE_TITLE_VERSION,
       antigravity_session_version: ANTIGRAVITY_SESSION_VERSION,
       performance_windows: 1,
       antigravity_files: [...new Set(discovered.antigravity.map(antigravityDirectoryKey))],
@@ -3208,7 +3266,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         ...antigravitySessionDependencies(discovered.antigravity)
           .filter((file) => file.endsWith(".db") && fs.existsSync(file)).map(antigravityDependencyKey),
       ])],
-      signature: unstableAntigravityFiles ? "" : signature,
+      signature: (unstableAntigravityFiles || incompleteAntigravityMetadata) ? "" : signature,
       generated_at: generatedAt,
       checked_at: generatedAt,
       skipped_files: skippedFiles,
@@ -3262,6 +3320,7 @@ function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_0
     meta.version !== SIDECAR_VERSION ||
     meta.codex_usage_version !== CODEX_USAGE_VERSION ||
     meta.claude_dedup_version !== CLAUDE_DEDUP_VERSION ||
+    meta.claude_title_version !== CLAUDE_TITLE_VERSION ||
     meta.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION ||
     meta.performance_windows !== 1
   ) {

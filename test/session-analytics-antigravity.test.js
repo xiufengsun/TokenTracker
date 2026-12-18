@@ -1000,3 +1000,158 @@ test("Antigravity active_ms accumulates gaps <= 30m and stays 0 when timestamps 
   assert.equal(estimated.provenance.timing, "estimated");
   assert.equal(estimated.active_ms, 0);
 });
+
+test("orphaned parent pbtxt updates and deletes child /btw title without transcript re-read", async (t) => {
+  const { home, root, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const parentId = "66666666-6666-4666-8666-666666666666";
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  const parentPbtxt = path.join(annDir, `${parentId}.pbtxt`);
+  fs.writeFileSync(parentPbtxt, `title: "Orphan Parent"\nside_question_titles: { key: "${ID}" value: "Initial Orphan /btw" }\n`);
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const firstChild = initial.find((r) => r.session_id === ID);
+  assert.equal(firstChild.title, "Initial Orphan /btw");
+  assert.equal(firstChild.parent_session_id, parentId);
+
+  const origReadFile = fs.promises.readFile;
+  let transcriptReads = 0;
+  t.mock.method(fs.promises, "readFile", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(file)) transcriptReads += 1;
+    return origReadFile.call(this, target, ...args);
+  });
+
+  fs.writeFileSync(parentPbtxt, `title: "Orphan Parent"\nside_question_titles: { key: "${ID}" value: "Renamed Orphan /btw Title v2" }\n`);
+  const renamed = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(transcriptReads, 0);
+  assert.equal(renamed.find((r) => r.session_id === ID).title, "Renamed Orphan /btw Title v2");
+
+  fs.unlinkSync(parentPbtxt);
+  const removed = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(transcriptReads, 0);
+  const cleared = removed.find((r) => r.session_id === ID);
+  assert.equal(cleared.title, null);
+  assert.equal(cleared.parent_session_id, null);
+});
+
+test("Antigravity survives snapshotSqliteDb failure, preserves partial lineage, and retries incomplete metadata", async (t) => {
+  const { home, root, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const subId = "77777777-7777-4777-8777-777777777777";
+  const subDb = path.join(root, "conversations", `${subId}.db`);
+  fs.copyFileSync(db, subDb);
+  runSql(subDb, `UPDATE gen_metadata SET data = X'${generation(60, "sub-resp").toString("hex")}'`);
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      parent_conversation_id TEXT,
+      agent_name TEXT
+    );
+    INSERT INTO conversation_summaries VALUES
+      ('${ID}', 'Root Title', '', ''),
+      ('${subId}', '', '${ID}', 'worker');
+  `);
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  const subPbtxt = path.join(annDir, `${subId}.pbtxt`);
+  fs.writeFileSync(subPbtxt, 'title: "Initial Subagent Title"\n');
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const initialSub = initial.find((r) => r.session_id === subId);
+  assert.equal(initialSub.total_tokens, 295);
+  assert.equal(initialSub.agent_nickname, "worker");
+  const metaPath = `${resolveSessionSidecarPath(home)}.meta.json`;
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, "utf8")).signature.length > 0);
+
+  // When metadata changes and snapshotSqliteDb throws EACCES, refresh must not crash and must mark metadata incomplete.
+  const wsl = require("../src/lib/wsl-probe");
+  t.mock.method(wsl, "isUncPath", (p) => path.resolve(String(p)) === path.resolve(summariesDb));
+  t.mock.method(wsl, "snapshotSqliteDb", () => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  });
+  runSql(summariesDb, `UPDATE conversation_summaries SET agent_name = 'worker-pending' WHERE conversation_id = '${subId}'`);
+  const snapshotErr = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(snapshotErr.find((r) => r.session_id === subId).total_tokens, 295);
+  assert.equal(snapshotErr.find((r) => r.session_id === subId).agent_nickname, "worker");
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).signature, "");
+  t.mock.restoreAll();
+
+  // While summaries DB is corrupt, a live .pbtxt rename still updates title while preserving cached lineage.
+  const validDbBytes = fs.readFileSync(summariesDb);
+  const origReadFile = fs.promises.readFile;
+  let transcriptReads = 0;
+  t.mock.method(fs.promises, "readFile", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(file)) transcriptReads += 1;
+    return origReadFile.call(this, target, ...args);
+  });
+
+  fs.writeFileSync(summariesDb, "corrupt sqlite");
+  fs.writeFileSync(subPbtxt, 'title: "Renamed During Corrupt DB"\n');
+  const partial = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(transcriptReads, 0);
+  const partialSub = partial.find((r) => r.session_id === subId);
+  assert.equal(partialSub.title, "Renamed During Corrupt DB");
+  assert.equal(partialSub.parent_session_id, ID);
+  assert.equal(partialSub.agent_nickname, "worker");
+  const partialBrowser = listSessionsForBrowser(partial);
+  const partialRoot = partialBrowser.sessions.find((r) => r.session_id === ID);
+  assert.equal(partialBrowser.sessions.find((r) => r.session_id === subId).parent_session_hash, partialRoot.session_hash);
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).signature, "");
+
+  // Once the summary DB recovers, a normal (non-force) build retries metadata without re-reading transcripts.
+  fs.writeFileSync(summariesDb, validDbBytes);
+  runSql(summariesDb, `UPDATE conversation_summaries SET agent_name = 'worker-v2' WHERE conversation_id = '${subId}'`);
+  const recovered = await buildSessionAnalytics({ home });
+  assert.equal(transcriptReads, 0);
+  const recoveredSub = recovered.find((r) => r.session_id === subId);
+  assert.equal(recoveredSub.agent_nickname, "worker-v2");
+  assert.equal(recoveredSub.title, "Renamed During Corrupt DB");
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, "utf8")).signature.length > 0);
+});
+
+test("loadAntigravityMetadata keeps first root metadata and backfills only missing fields", async (t) => {
+  const f1 = fixture(t, { variant: "antigravity" });
+  const f2 = fixture(t, { variant: "antigravity" });
+
+  fs.mkdirSync(path.join(f1.root, "annotations"), { recursive: true });
+  fs.writeFileSync(path.join(f1.root, "annotations", `${ID}.pbtxt`), 'title: "Primary Root Title"\n');
+  runSql(path.join(f1.root, "conversation_summaries.db"), `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES ('${ID}', 'Primary DB Title', 'parent-root-1', '');
+  `);
+
+  fs.mkdirSync(path.join(f2.root, "annotations"), { recursive: true });
+  fs.writeFileSync(path.join(f2.root, "annotations", `${ID}.pbtxt`), 'title: "Secondary Root Title"\n');
+  runSql(path.join(f2.root, "conversation_summaries.db"), `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES ('${ID}', 'Secondary DB Title', 'parent-root-2', 'fallback-agent');
+  `);
+
+  const meta = await loadAntigravityMetadata([f1.file, f2.file]);
+  const entry = meta.byKey.get(`antigravity:${ID}`);
+  assert.equal(entry.title, "Primary Root Title");
+  assert.equal(entry.parent_session_id, "parent-root-1");
+  assert.equal(entry.agent_nickname, "fallback-agent");
+});
+
+test("transcript-only Antigravity active_ms includes intermediate non-usage event timestamps", async (t) => {
+  const { db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  fs.unlinkSync(db);
+  const t0 = Date.parse("2026-11-13T08:00:00Z");
+  const atMin = (m) => new Date(t0 + m * 60_000).toISOString();
+  fs.writeFileSync(file, [
+    { type: "USER_INPUT", step_index: 0, created_at: atMin(0), content: SECRET },
+    { type: "PLANNER_RESPONSE", step_index: 1, created_at: atMin(0), content: SECRET },
+    { type: "USER_INPUT", step_index: 2, created_at: atMin(10), content: SECRET },
+    { type: "USER_INPUT", step_index: 3, created_at: atMin(20), content: SECRET },
+    { type: "USER_INPUT", step_index: 4, created_at: atMin(30), content: SECRET },
+    { type: "USER_INPUT", step_index: 5, created_at: atMin(40), content: SECRET },
+    { type: "USER_INPUT", step_index: 6, created_at: atMin(50), content: SECRET },
+    { type: "PLANNER_RESPONSE", step_index: 7, created_at: atMin(60), content: SECRET },
+  ].map(JSON.stringify).join("\n") + "\n");
+
+  const [row] = await readAntigravitySessions([file]);
+  assert.equal(row.active_ms, 60 * 60_000);
+});

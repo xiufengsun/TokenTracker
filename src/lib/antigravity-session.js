@@ -278,7 +278,17 @@ function antigravityMetadataDependencies(files) {
     if (!roots.has(root)) {
       roots.add(root);
       const summariesDb = path.join(root, "conversation_summaries.db");
-      deps.push(summariesDb, `${summariesDb}-wal`);
+      const annotationsDir = path.join(root, "annotations");
+      deps.push(summariesDb, `${summariesDb}-wal`, annotationsDir);
+      try {
+        const names = fs.readdirSync(annotationsDir, { withFileTypes: true })
+          .filter((dirent) => dirent.name.endsWith(".pbtxt") && (dirent.isFile() || dirent.isSymbolicLink()))
+          .map((dirent) => dirent.name)
+          .sort();
+        for (const name of names) {
+          deps.push(path.join(annotationsDir, name));
+        }
+      } catch { /* missing or unreadable annotations dir */ }
     }
     try {
       const { id } = identity(file);
@@ -290,7 +300,8 @@ function antigravityMetadataDependencies(files) {
 
 async function loadAntigravityMetadataForRoot(root) {
   const byId = new Map();
-  let readable = true;
+  let summariesReadable = true;
+  let annotationsReadable = true;
   const upsert = (id) => {
     let entry = byId.get(id);
     if (!entry) {
@@ -301,9 +312,16 @@ async function loadAntigravityMetadataForRoot(root) {
   };
 
   const summariesDb = path.join(root, "conversation_summaries.db");
-  if (fs.existsSync(summariesDb)) {
-    const snapshot = wsl.isUncPath(summariesDb) ? wsl.snapshotSqliteDb(summariesDb) : null;
+  let summariesExists = false;
+  try {
+    summariesExists = fs.existsSync(summariesDb);
+  } catch {
+    summariesReadable = false;
+  }
+  if (summariesExists) {
+    let snapshot = null;
     try {
+      snapshot = wsl.isUncPath(summariesDb) ? wsl.snapshotSqliteDb(summariesDb) : null;
       const targetDb = snapshot?.path || summariesDb;
       const sqliteOpts = { readOnly: true, throwOnReadFailure: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024, label: "Antigravity summaries" };
       const colRows = await readSqliteJsonRowsAsync(targetDb, "PRAGMA table_info(conversation_summaries)", sqliteOpts);
@@ -326,9 +344,11 @@ async function loadAntigravityMetadataForRoot(root) {
         }
       }
     } catch {
-      readable = false;
+      summariesReadable = false;
     } finally {
-      if (snapshot) snapshot.cleanup();
+      if (snapshot) {
+        try { snapshot.cleanup(); } catch { /* ignore cleanup failure */ }
+      }
     }
   }
 
@@ -337,7 +357,7 @@ async function loadAntigravityMetadataForRoot(root) {
   try {
     dirents = await fs.promises.readdir(annotationsDir, { withFileTypes: true });
   } catch (err) {
-    if (err?.code !== "ENOENT") readable = false;
+    if (err?.code !== "ENOENT") annotationsReadable = false;
   }
   const ownTitleIds = new Set();
   for (const dirent of dirents) {
@@ -347,13 +367,17 @@ async function loadAntigravityMetadataForRoot(root) {
     if (!cid) continue;
     const filePath = path.join(annotationsDir, dirent.name);
     let text;
+    let handle = null;
     try {
-      const stat = await fs.promises.stat(filePath);
+      handle = await fs.promises.open(filePath, "r");
+      const stat = await handle.stat();
       if (!stat.isFile() || stat.size > MAX_ANNOTATION_PBTXT_BYTES) continue;
-      text = await fs.promises.readFile(filePath, "utf8");
-    } catch {
-      readable = false;
+      text = await handle.readFile({ encoding: "utf8" });
+    } catch (err) {
+      if (err?.code !== "EISDIR") annotationsReadable = false;
       continue;
+    } finally {
+      if (handle) await handle.close().catch(() => {});
     }
     const parsed = parseAnnotationPbtxt(text);
     if (parsed.title) {
@@ -367,7 +391,12 @@ async function loadAntigravityMetadataForRoot(root) {
       if (!sq.parent_session_id) sq.parent_session_id = cid;
     }
   }
-  return { byId, readable };
+  return {
+    byId,
+    readable: summariesReadable && annotationsReadable,
+    summariesReadable,
+    annotationsReadable,
+  };
 }
 
 async function loadAntigravityMetadata(files) {
@@ -387,12 +416,16 @@ async function loadAntigravityMetadata(files) {
   const rootCache = new Map();
   const byKey = new Map();
   const unreadableVariants = new Set();
+  const unreadableSummaryVariants = new Set();
+  const unreadableAnnotationVariants = new Set();
   for (const { root, variant } of rootVariantPairs.values()) {
     let rootData = rootCache.get(root);
     if (!rootData) {
       rootData = await loadAntigravityMetadataForRoot(root);
       rootCache.set(root, rootData);
     }
+    if (!rootData.summariesReadable) unreadableSummaryVariants.add(variant);
+    if (!rootData.annotationsReadable) unreadableAnnotationVariants.add(variant);
     if (!rootData.readable) unreadableVariants.add(variant);
     for (const [id, meta] of rootData.byId) {
       const fullKey = `${variant}:${id}`;
@@ -400,14 +433,14 @@ async function loadAntigravityMetadata(files) {
       if (!prev) {
         byKey.set(fullKey, { ...meta });
       } else {
-        if (meta.title) prev.title = meta.title;
-        if (meta.parent_session_id) prev.parent_session_id = meta.parent_session_id;
-        if (meta.agent_nickname) prev.agent_nickname = meta.agent_nickname;
-        if (meta.agent_role) prev.agent_role = meta.agent_role;
+        if (meta.title && !prev.title) prev.title = meta.title;
+        if (meta.parent_session_id && !prev.parent_session_id) prev.parent_session_id = meta.parent_session_id;
+        if (meta.agent_nickname && !prev.agent_nickname) prev.agent_nickname = meta.agent_nickname;
+        if (meta.agent_role && !prev.agent_role) prev.agent_role = meta.agent_role;
       }
     }
   }
-  return { byKey, unreadableVariants };
+  return { byKey, unreadableVariants, unreadableSummaryVariants, unreadableAnnotationVariants };
 }
 
 function antigravityDirectoryKey(file) {
@@ -513,18 +546,24 @@ async function readAntigravitySessions(files, { requiredDatabases = [], yieldEve
     let turns = 0;
     if (transcript && result.transcriptStats) {
       turns = result.transcriptStats.turns || 0;
-      if (Number.isFinite(result.transcriptStats.minAtMs)) activityTimes.push(result.transcriptStats.minAtMs);
-      if (Number.isFinite(result.transcriptStats.maxAtMs)) activityTimes.push(result.transcriptStats.maxAtMs);
+      if (Array.isArray(result.transcriptStats.eventTimesMs) && result.transcriptStats.eventTimesMs.length) {
+        for (const atMs of result.transcriptStats.eventTimesMs) {
+          if (Number.isFinite(atMs)) activityTimes.push(atMs);
+        }
+      } else {
+        if (Number.isFinite(result.transcriptStats.minAtMs)) activityTimes.push(result.transcriptStats.minAtMs);
+        if (Number.isFinite(result.transcriptStats.maxAtMs)) activityTimes.push(result.transcriptStats.maxAtMs);
+      }
     }
     let activeMs = 0;
     if (!native?.timestampEstimated && activityTimes.length > 1) {
-      const orderedTimes = [...activityTimes].sort((a, b) => a - b);
+      const orderedTimes = activityTimes.slice().sort((a, b) => a - b);
       for (let i = 1; i < orderedTimes.length; i++) {
         const gap = orderedTimes[i] - orderedTimes[i - 1];
         if (gap > 0 && gap <= IDLE_GAP_MS) activeMs += gap;
       }
     }
-    const times = [...activityTimes];
+    const times = activityTimes.slice();
     if (!times.length) times.push(Date.parse(native?.createdAt) || fs.statSync(file).mtimeMs);
     let startedAt = times[0], endedAt = times[0];
     for (const at of times) {
