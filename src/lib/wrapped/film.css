@@ -479,7 +479,23 @@ dialog textarea + button { color:var(--gold); min-height:44px; }
 .about-links a:hover svg { transform:translate(2px,-2px); }
 #link-dialog { overscroll-behavior:contain; }
 #link-title { margin-bottom:12px; }
-#link-url { background:transparent; color:var(--paper); width:100%; padding:10px 0; border:0; border-bottom:1px solid var(--line); font:16px var(--mono); }
+#btn-quick-link { color:var(--gold); }
+#btn-quick-link svg { width:18px; }
+#btn-quick-link:hover { color:var(--paper); }
+@media(max-width:960px),(pointer:coarse),(max-aspect-ratio:4/5) {
+  #btn-quick-link span { display:none; }
+}
+@media(max-width:540px) {
+  header:has(#btn-quick-link:not([hidden])) #brand .brand-name { display:none; }
+}
+@media(max-width:365px) {
+  header:has(#btn-quick-link:not([hidden])) .tools { gap:0; }
+  header:has(#btn-quick-link:not([hidden])) .tools>button { width:31px; min-width:31px; }
+}
+.link-field { display:flex; align-items:center; gap:12px; }
+#link-preview { color:var(--gold); white-space:nowrap; font-size:13px; text-decoration:none; }
+#link-preview:hover { text-decoration:underline; }
+#link-url { min-width:0; background:transparent; color:var(--paper); width:100%; padding:10px 0; border:0; border-bottom:1px solid var(--line); font:16px var(--mono); }
 #link-url:not(:focus) { text-overflow:ellipsis; }
 #link-url:focus { outline:0; border-color:var(--gold); }
 #link-status { color:var(--gold); font-size:13px; margin:10px 0; }

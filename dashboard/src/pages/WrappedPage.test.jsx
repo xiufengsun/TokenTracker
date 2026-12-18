@@ -33,7 +33,7 @@ vi.mock("../lib/api", () => ({
 vi.mock("../lib/mock-data", () => ({ isMockEnabled: () => false }));
 vi.mock("../ui/achievements/AchievementsSection.jsx", () => ({ AchievementsSection: () => null }));
 vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => fixtures.local }));
-vi.mock("../lib/insforge-config", () => ({ getInsforgeInstanceFingerprint: () => "https://test.invalid" }));
+vi.mock("../lib/insforge-config", () => ({ getInsforgeInstanceFingerprint: () => "https://test.invalid", isOfficialInsforgeInstance: () => false }));
 vi.mock("../lib/mock-mode", () => ({ isMockEnabled: () => false }));
 vi.mock("../lib/wrapped-cloud", () => ({ fetchWrappedCloud: fixtures.cloud }));
 vi.mock("../lib/copy", () => ({
@@ -264,7 +264,9 @@ describe("account-wide annual report", () => {
     const view = render(announcement());
     const link = await screen.findByRole("link");
     expect(link.getAttribute("href")).toEqual("/wrapped?year="+year+"&from=dashboard");
-    expect(screen.getByText("wrapped.account_announcement "+year)).toBeInTheDocument();
+    expect(link).toHaveTextContent(year+" wrapped.open");
+    expect(link).toHaveTextContent("Flame");
+    expect(screen.queryByText("wrapped.account_announcement "+year)).toBeNull();
     view.rerender(announcement("de"));
     expect(fixtures.cloud).toHaveBeenCalledTimes(1);
     view.unmount();

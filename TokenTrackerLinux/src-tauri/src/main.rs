@@ -11,8 +11,6 @@ use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 
 static SERVER: Lazy<Mutex<Option<TokenTrackerServer>>> = Lazy::new(|| Mutex::new(None));
 
-mod wrapped;
-
 const WEBKIT_DMABUF_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 
 const NATIVE_OAUTH_BRIDGE: &str = r#"
@@ -290,7 +288,6 @@ fn start_dashboard(app: AppHandle, window: WebviewWindow, zoom: f64) {
         .window("main")
         .local(false)
         .remote(origin)
-        .permission("allow-open-wrapped")
         .permission("allow-save-cloud-usage-export");
     if app.add_capability(dashboard_capability).is_err() {
         report_startup_failure(&app, &window, "dashboard permissions unavailable");
@@ -459,7 +456,6 @@ fn main() {
         .manage(DashboardBaseUrl::default())
         .invoke_handler(tauri::generate_handler![
             oauth::open_oauth,
-            wrapped::open_wrapped,
             pet::pet_bridge,
             cloud_export::save_cloud_usage_export,
             set_ui_zoom

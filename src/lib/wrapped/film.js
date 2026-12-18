@@ -386,10 +386,14 @@ function installLinkDialog() {
   const dialog=$("#link-dialog"), field=$("#link-url"), notice=$("#link-notice");
   const status=$("#link-status");
   const buttons=dialog.querySelectorAll(".link-actions button");
+  const preview=$("#link-preview"), quick=$("#btn-quick-link");
   let pending=false;
   function show(actions,message="") {
     const confirming=actions.includes("confirm");
     field.hidden=!actions.includes("copy");
+    preview.hidden=field.hidden;
+    if (field.hidden) preview.removeAttribute("href");
+    else preview.href=field.value;
     notice.textContent=tr(confirming?"link.confirmation":"link.notice");
     status.textContent=message;
     for (const button of buttons) {
@@ -401,33 +405,53 @@ function installLinkDialog() {
   function ready(message) {
     show(field.value ? ["copy","update","revoke"] : ["create"],message);
   }
-  async function request(action) {
+  async function copyLink(url, shortcut=false) {
+    try {
+      await navigator.clipboard.writeText(url);
+      signalAction("share_copy");
+      if(shortcut) toast(tr("share.copied"));
+      else status.textContent=tr("share.copied");
+    } catch {
+      if (!dialog.open) dialog.showModal();
+      field.focus();
+      field.select();
+      status.textContent=tr("link.manual");
+    }
+  }
+  async function request(action, shortcut=false) {
     if(pending) return;
     pending=true;
     show([],tr("link.wait"));
     try {
-      const updating=Boolean(field.value);
+      const updating=action==="publish" && Boolean(field.value);
       const url=await window.wrappedLinks[action]();
       if(action==="publish") signalAction(updating?"share_update":"share_create");
       if(action==="revoke") signalAction("share_revoke");
       field.value=action==="revoke" ? "" : url || "";
       ready(action==="publish" ? tr("link.ready") : action==="revoke" ? tr("link.revoked") : "");
+      if(shortcut && !url) dialog.showModal();
+      if((shortcut && url) || (action==="publish" && !updating && dialog.open)) await copyLink(url,shortcut);
     } catch {
       // A failed response does not imply that the mutation failed. Read back first.
       show(["retry"],tr("link.error"));
+      if(shortcut && !dialog.open) dialog.showModal();
     } finally {
       pending=false;
     }
   }
-  $("#btn-public-link").onclick=()=>{
-    if(!window.wrappedLinks) return;
+  function openLinks(shortcut) {
+    if(!window.wrappedLinks || pending) return;
+    if(auto) toggle();
     setMenu(false);
     $("#link-title").textContent=tr("link.menu");
     $("#link-close").setAttribute("aria-label",tr("about.close"));
     field.setAttribute("aria-label",tr("link.menu"));
-    request("status");
-    dialog.showModal();
-  };
+    preview.textContent=tr("link.preview");
+    if(!shortcut) dialog.showModal();
+    request("status",shortcut);
+  }
+  quick.onclick=()=>openLinks(true);
+  $("#btn-public-link").onclick=()=>openLinks(false);
   $("#link-create").onclick=$("#link-update").onclick=()=>request("publish");
   $("#link-revoke").onclick=()=>{
     show(["cancel","confirm"]);
@@ -437,17 +461,7 @@ function installLinkDialog() {
   $("#link-confirm").onclick=()=>request("revoke");
   $("#link-retry").onclick=()=>request("status");
   field.onclick=()=>field.select();
-  $("#link-copy").onclick=async()=>{
-    try {
-      await navigator.clipboard.writeText(field.value);
-      signalAction("share_copy");
-      status.textContent=tr("share.copied");
-    } catch {
-      field.focus();
-      field.select();
-      status.textContent=tr("link.manual");
-    }
-  };
+  $("#link-copy").onclick=()=>copyLink(field.value);
   $("#link-close").onclick=()=>dialog.close();
   dialog.onclose=()=>$("#btn-share").focus();
 }
@@ -574,7 +588,7 @@ function updateChrome() {
   for (const [sel,key] of [
     ["#btn-audio",audio.enabled?"nav.mute":"nav.unmute"],["#btn-lang","nav.language"],
     ["#btn-prev","nav.prev"],["#btn-next",scene===last?"nav.replay":"nav.next"],
-    ["#btn-share","share.menu"],["#years","nav.year"],["#swipe-hint","nav.swipe"],
+    ["#btn-quick-link","link.copy"],["#btn-share","share.menu"],["#years","nav.year"],["#swipe-hint","nav.swipe"],
     ["#app-back","nav.back"],["#brand","about.more"],["#about-close","about.close"],
   ]) label($(sel),tr(key));
   $("#rail").setAttribute("aria-label",tr("nav.chapters"));
@@ -582,7 +596,7 @@ function updateChrome() {
   $("#privacy").hidden=shared;
   for (const [sel,key] of [
     ["#btn-public-link","link.menu"],["#btn-sign-in-to-share","link.login"],
-    ["#btn-share span","share.menu"],["#btn-award","share.award"],["#btn-png","share.png"],
+    ["#btn-quick-link span","link.copy"],["#btn-share span","share.menu"],["#btn-award","share.award"],["#btn-png","share.png"],
     ["#btn-html","share.html"],["#btn-copy","share.caption"],["#btn-cmd","share.cmd"],
     ["#app-awards","nav.shelf"],["#btn-about","about.more"],["#privacy","share.privacy"],
   ]) $(sel).textContent=tr(key);

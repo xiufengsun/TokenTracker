@@ -159,6 +159,9 @@ function renderWrappedHtml(wrapped, opts = {}, resolveEmblem = inlineEmblem) {
           `<option value="${code}" lang="${code}">${languageNames[code]}</option>`
         ).join("")}</select>
       </label>
+      <button id="btn-quick-link" hidden aria-haspopup="dialog" aria-controls="link-dialog">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-3 3m-4 4-2 2a5 5 0 0 1-7-7l3-3"/></svg><span></span>
+      </button>
       <button id="btn-share" aria-expanded="false" aria-controls="menu">
         <svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2"/></svg><span></span>
       </button>
@@ -204,7 +207,10 @@ function renderWrappedHtml(wrapped, opts = {}, resolveEmblem = inlineEmblem) {
   <div class="about-sign"><span class="bolt">${brands.bolt}</span>TokenTracker<small>${data.year}</small></div>
   <h2 id="link-title"></h2>
   <p id="link-notice"></p>
-  <input id="link-url" type="url" dir="ltr" readonly hidden />
+  <div class="link-field">
+    <input id="link-url" type="url" dir="ltr" readonly hidden />
+    <a id="link-preview" hidden target="_blank" rel="noopener noreferrer"></a>
+  </div>
   <p id="link-status" role="status"></p>
   <div class="link-actions">
     <button id="link-create" hidden></button>

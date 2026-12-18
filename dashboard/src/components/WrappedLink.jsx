@@ -1,66 +1,40 @@
 import React from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useWrappedSource } from "../hooks/use-wrapped-report";
+import { Link } from "react-router-dom";
 import { getCopyLocale } from "../lib/copy";
 import { wrappedEvent } from "../lib/wrapped-events";
-import { isLoopbackHostname } from "../lib/host-mode";
-import {
-  isNativeEmbed,
-  isNativeLinuxApp,
-  isNativeWindowsApp,
-  postNativeMessage,
-} from "../lib/native-bridge.js";
+import { isLocalDashboardHost } from "../lib/host-mode";
+import { isOfficialInsforgeInstance } from "../lib/insforge-config";
+import { isNativeEmbed, isNativeWindowsApp, postNativeMessage } from "../lib/native-bridge.js";
 
-// A WebView and the system browser can have different sign-in states.
-// Pass only the requested view and scope, never the host page's query.
-function browserTarget(to, scope) {
-  if (scope !== "account" && scope !== "local") return null;
-  if (!isLoopbackHostname(window.location.hostname)) return null;
-  const target = new URL("/wrapped", window.location.origin);
+// Build a clean owner URL. The public capability is created separately,
+// only when the owner chooses to share the report.
+function hostedUrl(to) {
+  const target = new URL("https://www.tokentracker.cc/wrapped");
   const params = new URL(to, target).searchParams;
   const year = params.get("year");
   if (/^(20\d\d|2100)$/.test(year)) target.searchParams.set("year", year);
   target.searchParams.set("from", params.get("from") === "achievements" ? "achievements" : "dashboard");
   if (params.get("scene") === "6") target.searchParams.set("scene", "6");
   target.searchParams.set("lang", getCopyLocale());
-  target.searchParams.set("scope", scope);
-  return target;
+  return target.href;
 }
 
-function NativeWrappedLink({ to, onClick, ...props }) {
-  const { scope } = useWrappedSource();
-  const navigate = useNavigate();
+export function WrappedLink({ to, onClick, ...props }) {
+  const external = isLocalDashboardHost() && isOfficialInsforgeInstance() && navigator.onLine !== false;
+  const href = external ? hostedUrl(to) : null;
 
-  function open(event) {
+  function click(event) {
     onClick?.(event);
     if (event.defaultPrevented) return;
-    const target = browserTarget(to, scope);
-    if (!target) return;
-    if (isNativeLinuxApp()) {
-      // Keep the click synchronous. Older Linux clients reject this command.
-      try {
-        const opened = window.__TAURI_INTERNALS__.invoke("open_wrapped", {
-          query: target.searchParams.toString(),
-        });
-        Promise.resolve(opened).catch(() => navigate(to));
-        event.preventDefault();
-      } catch {
-        // Let the original router link open in the app.
-      }
-    } else if (postNativeMessage({ type: "action", name: "openURL", value: target.href })) {
+    if (href && (isNativeEmbed() || isNativeWindowsApp()) &&
+        postNativeMessage({ type: "action", name: "openURL", value: href })) {
       event.preventDefault();
     }
+    wrappedEvent("open", to.includes("from=achievements") ? "achievements" : "dashboard");
   }
 
-  return <Link {...props} to={to} onClick={open} />;
-}
-
-export function WrappedLink({ onClick, ...props }) {
-  const click = event => {
-    onClick?.(event);
-    if (!event.defaultPrevented) wrappedEvent("open", props.to.includes("from=achievements") ? "achievements" : "dashboard");
-  };
-  return isNativeEmbed() || isNativeWindowsApp() || isNativeLinuxApp()
-    ? <NativeWrappedLink {...props} onClick={click} />
-    : <Link {...props} onClick={click} />;
+  // Tauri routes normal external HTTPS links to the system browser.
+  return href
+    ? <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={click} />
+    : <Link {...props} to={to} onClick={click} />;
 }

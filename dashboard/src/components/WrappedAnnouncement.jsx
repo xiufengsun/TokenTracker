@@ -33,37 +33,37 @@ function AccountNotice({ source, inline = false, onReview }) {
   }, [inline, award, seenYear, key]);
 
   if (!award?.emblem || !Number.isInteger(award.year) || award.year <= seenYear) return null;
+  const to = `/wrapped?year=${award.year}&from=dashboard`;
+  const name = award.titles?.[locale] || (locale.startsWith("zh") ? award.title_zh : award.title_en);
+  const review = () => {
+    setOpen(false);
+    onReview?.();
+  };
+  const action = copy("wrapped.announcement.action");
+  if (inline) {
+    return (
+      <WrappedLink
+        to={to}
+        onClick={review}
+        aria-label={`${award.year} · ${action} · ${name}`}
+        className="group mb-4 flex cursor-pointer items-center gap-3 border-b border-oai-gray-200/80 pb-4 no-underline focus-visible:outline-offset-4 dark:border-oai-gray-800/80"
+      >
+        <AnnualCoin className="size-11 shrink-0 motion-safe:transition-transform motion-safe:duration-500 group-hover:rotate-6" design={award} />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold leading-5 text-oai-black dark:text-white">
+            {award.year} {copy("wrapped.open")}
+          </span>
+          <span className="mt-0.5 block text-xs leading-4 text-oai-gray-500 dark:text-oai-gray-400">{name}</span>
+        </span>
+        <ArrowUpRight aria-hidden size={17} className="shrink-0 text-oai-gray-500 motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5 motion-safe:group-hover:translate-x-0.5 dark:text-oai-gray-400" />
+      </WrappedLink>
+    );
+  }
+
   const title = copy("wrapped.announcement.title", { year: award.year });
   const description = scope === "account"
     ? copy("wrapped.account_announcement", { year: award.year })
     : copy("wrapped.announcement.description", { year: award.year });
-  const action = (
-    <WrappedLink
-      to={`/wrapped?year=${award.year}&from=dashboard`}
-      onClick={() => {
-        setOpen(false);
-        onReview?.();
-      }}
-      className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-oai-gray-950 no-underline transition-colors hover:bg-oai-gray-200 focus-visible:outline focus-visible:outline-offset-4 focus-visible:outline-white"
-    >
-      {copy("wrapped.announcement.action")}
-      <ArrowUpRight aria-hidden size={16} />
-    </WrappedLink>
-  );
-
-  if (inline) {
-    return (
-      <section className="mb-5 flex items-center gap-4 rounded-xl bg-oai-gray-950 p-4 text-white">
-        <AnnualCoin className="size-16 shrink-0 sm:size-24" design={award} />
-        <div>
-          <h3 className="font-semibold">{title}</h3>
-          <p className="mt-1 mb-3 text-xs leading-relaxed text-oai-gray-300">{description}</p>
-          {action}
-        </div>
-      </section>
-    );
-  }
-
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
@@ -87,15 +87,23 @@ function AccountNotice({ source, inline = false, onReview }) {
               <AnnualCoin design={award} className="size-4/5 motion-safe:transition-transform motion-safe:duration-700 motion-safe:hover:rotate-6" />
             </div>
             <div className="text-balance break-words font-mono text-xs tracking-widest" style={{ color: award.accent }}>
-              {award.year} · {award.titles?.[locale] || (locale.startsWith("zh") ? award.title_zh : award.title_en)}
+              {award.year} · {name}
             </div>
             <Dialog.Title className="mt-3 text-balance text-[27px] font-semibold leading-tight tracking-tight">
               {title}
             </Dialog.Title>
-            <Dialog.Description className="mx-auto mb-6 mt-3 max-w-xs text-pretty text-sm leading-relaxed text-oai-gray-300">
+            <Dialog.Description className="mx-auto mb-3 mt-3 max-w-xs text-pretty text-sm leading-relaxed text-oai-gray-300">
               {description}
             </Dialog.Description>
-            {action}
+            <WrappedLink
+              to={to}
+              onClick={review}
+              className="group inline-flex min-h-11 cursor-pointer items-center gap-1.5 text-sm font-medium no-underline hover:underline underline-offset-4 focus-visible:outline-offset-4"
+              style={{ color: award.accent }}
+            >
+              {action}
+              <ArrowUpRight aria-hidden size={15} className="motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5 motion-safe:group-hover:translate-x-0.5" />
+            </WrappedLink>
           </Dialog.Popup>
         </Dialog.Viewport>
       </Dialog.Portal>

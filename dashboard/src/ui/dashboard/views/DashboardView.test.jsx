@@ -46,13 +46,13 @@ it("retains an annual entry after the announcement or an empty period without ex
     localStorage.setItem(seen, String(year - 1));
     vi.stubEnv("VITE_TOKENTRACKER_MOCK", "0");
     const view = render(page());
-    expect(banner()).toHaveAttribute("href", "/wrapped?from=dashboard");
+    expect(banner().href).toMatch(/^https:\/\/www\.tokentracker\.cc\/wrapped\?from=dashboard&lang=/);
     expect(banner()).toHaveTextContent(String(year - 1));
     localStorage.setItem(seen, String(year));
     act(() => window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED)));
     expect(banner()).toHaveTextContent(String(year));
     view.rerender(page({ isLocalMode: false, accountView: true }));
-    expect(banner()).toHaveAttribute("href", "/wrapped?from=dashboard");
+    expect(banner().href).toMatch(/^https:\/\/www\.tokentracker\.cc\/wrapped\?from=dashboard&lang=/);
     for (const hidden of [{ publicMode: true }, { screenshotMode: true }, { isLocalMode: false }]) {
       view.rerender(page(hidden));
       expect(banner()).toBeNull();

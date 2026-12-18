@@ -6,6 +6,7 @@ import { createWrappedLinks, supportsWrappedLinks } from "../lib/wrapped-links";
 import { useLocale } from "../hooks/useLocale.js";
 import { useWrappedReport, useWrappedSource } from "../hooks/use-wrapped-report";
 import { copy } from "../lib/copy";
+import "./wrapped-loading.css";
 
 export default function WrappedPage() {
   const source = useWrappedSource();
@@ -46,9 +47,26 @@ function WrappedViewer({ source, search }) {
 
   if (status === "loading") {
     return (
-      <div className="min-h-screen bg-oai-gray-950 flex flex-col items-center justify-center gap-5 text-sm">
-        <p className="text-oai-gray-400 font-mono">{copy("wrapped.loading")}</p>
-        <button type="button" onClick={back} className="cursor-pointer text-oai-gray-200 underline">
+      <div className="tt-wrapped-loading">
+        <div className="tt-wrapped-loader-stage" aria-hidden="true">
+          <div className="tt-wrapped-loader-halo" />
+          <div className="tt-wrapped-loader-ring tt-wrapped-loader-ring--outer" />
+          <div className="tt-wrapped-loader-ring tt-wrapped-loader-ring--mid" />
+          <div className="tt-wrapped-loader-ring tt-wrapped-loader-ring--arc" />
+          <div className="tt-wrapped-loader-ring tt-wrapped-loader-ring--inner" />
+          <div className="tt-wrapped-loader-core">
+            <svg className="tt-wrapped-loader-bolt" viewBox="224 208 576 608" fill="currentColor">
+              <path d="M297.714 590.108 C257.738 590.108 235.231 544.152 259.741 512.570 L468.978 242.978 C483.016 224.891 511.998 234.818 511.998 257.714 L511.998 433.891 L726.279 433.891 C766.256 433.891 788.761 479.848 764.251 511.428 L555.015 781.022 C540.977 799.109 511.998 789.181 511.998 766.285 L511.998 590.108 L297.714 590.108 Z" />
+            </svg>
+          </div>
+        </div>
+        <p role="status" aria-live="polite" className="tt-wrapped-loader-label">
+          {copy("wrapped.loading")}
+        </p>
+        <div className="tt-wrapped-loader-track" aria-hidden="true">
+          <div className="tt-wrapped-loader-bar" />
+        </div>
+        <button type="button" onClick={back} className="tt-wrapped-loader-back">
           {copy("wrapped.back")}
         </button>
       </div>
@@ -126,6 +144,8 @@ function WrappedViewer({ source, search }) {
       if (source.auth) {
         doc.defaultView.wrappedLinks = createWrappedLinks(source.auth, data, () => doc.documentElement.lang);
         linkButton.hidden = false;
+        const quickLink = doc.getElementById("btn-quick-link");
+        if (quickLink) quickLink.hidden = false;
       } else if (signIn && scope === "local") {
         signIn.hidden = false;
         signIn.onclick = () => {

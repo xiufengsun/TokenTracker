@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { copy, getCopyLocale, setCopyLocale } from "../lib/copy";
 import { WrappedLink } from "./WrappedLink.jsx";
 
-const source = vi.hoisted(() => ({ scope: "account" }));
-vi.mock("../hooks/use-wrapped-report", () => ({ useWrappedSource: () => source }));
+const source = vi.hoisted(() => ({ local: true, official: true }));
+vi.mock("../lib/insforge-config", () => ({ isOfficialInsforgeInstance: () => source.official }));
+vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => source.local }));
 const originalLocale = getCopyLocale();
 const review = "/wrapped?from=dashboard";
 const medal = "/wrapped?year=2026&from=achievements&scene=6";
@@ -28,7 +29,7 @@ const path = () => screen.getByRole("status").textContent;
 const mac = (postMessage) => vi.stubGlobal("webkit", { messageHandlers: { nativeBridge: { postMessage } } });
 
 beforeEach(() => {
-  source.scope = "account";
+  source.local = source.official = true;
   setCopyLocale("zh-TW");
 });
 
@@ -41,6 +42,7 @@ afterEach(() => {
 });
 
 it("keeps ordinary browser navigation in the router even with a remembered desktop flag", () => {
+  source.local = false;
   localStorage.setItem("tokentracker_native_app", "1");
   const open = vi.spyOn(window, "open");
   fireEvent.click(mount(medal));
@@ -62,43 +64,34 @@ it.each(["mac", "windows"])("hands off only approved view options on %s in the c
   const message = post.mock.calls[0][0];
   expect(platform === "mac" ? message : JSON.parse(message)).toEqual({
     type: "action", name: "openURL",
-    value: window.location.origin + medal + "&lang=zh-TW&scope=account",
+    value: "https://www.tokentracker.cc" + medal + "&lang=zh-TW",
   });
   expect(onReview).toHaveBeenCalledTimes(1);
   expect(path()).toBe("/dashboard");
   expect(open).not.toHaveBeenCalled();
 });
 
-it("sends a local calendar through the dedicated Linux command, never OAuth", () => {
-  source.scope = "local";
+it.each(["linux", "browser"])("uses the official HTTPS link from a local %s dashboard", platform => {
+  const invoke = vi.fn();
+  if (platform === "linux") vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
   setCopyLocale("de");
-  const invoke = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-  fireEvent.click(mount(review + "&year=invalid&scene=57"));
-  expect(invoke).toHaveBeenCalledTimes(1);
-  expect(invoke).toHaveBeenCalledWith("open_wrapped", {
-    query: "from=dashboard&lang=de&scope=local",
-  });
-  expect(path()).toBe("/dashboard");
+  const link = mount(review + "&year=invalid&scene=57&handle=alice&account=private");
+  expect(link.href).toBe("https://www.tokentracker.cc/wrapped?from=dashboard&lang=de");
+  expect(link.target).toBe("_blank");
+  expect(link.rel).toBe("noopener noreferrer");
+  expect(invoke).not.toHaveBeenCalled();
 });
 
-it("falls back to the in-app film if an older Linux build rejects the command", async () => {
-  const invoke = vi.fn().mockRejectedValue(new Error("Unknown command"));
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-  fireEvent.click(mount());
-  expect(invoke).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(path()).toBe(review));
-});
-
-it("keeps the original route on a synchronous bridge failure or pending sign-in", () => {
-  const post = vi.fn(() => { throw new Error("unavailable"); });
-  vi.spyOn(console, "warn").mockImplementation(() => {});
+it("keeps offline and self-hosted reports on their original instance", () => {
+  const post = vi.fn();
   mac(post);
-  fireEvent.click(mount());
-  expect(path()).toBe(review);
-  cleanup();
-  source.scope = "loading";
+  source.official = false;
   fireEvent.click(mount(medal));
   expect(path()).toBe(medal);
-  expect(post).toHaveBeenCalledTimes(1);
+  cleanup();
+  source.official = true;
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  fireEvent.click(mount());
+  expect(path()).toBe(review);
+  expect(post).not.toHaveBeenCalled();
 });

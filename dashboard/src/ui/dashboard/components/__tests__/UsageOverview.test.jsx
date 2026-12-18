@@ -30,7 +30,7 @@ describe("UsageOverview", () => {
       </MemoryRouter>,
     );
     const link = screen.getByRole("link", { name: copy("wrapped.open") });
-    expect(link).toHaveAttribute("href", href);
+    expect(link.href).toContain("https://www.tokentracker.cc" + href + "&lang=");
     expect(link).toHaveAttribute("title", copy("wrapped.open"));
     expect(link).toHaveAttribute("draggable", "false");
     expect(link).toHaveTextContent(copy("wrapped.open"));
