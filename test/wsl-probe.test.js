@@ -330,3 +330,28 @@ test("snapshotSqliteDb cleans up its temporary directory when copying fails", (t
   assert.equal(createdDirs.length, 1);
   assert.equal(fs.existsSync(createdDirs[0]), false, "failed snapshot must remove its temp directory");
 });
+
+test("snapshotSqliteDb reports walCopyFailed only on non-ENOENT WAL copy failures", (t) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const srcDir = fs.mkdtempSync(path.join(os.tmpdir(), "wsl-wal-flag-"));
+  t.after(() => fs.rmSync(srcDir, { recursive: true, force: true }));
+  const dbPath = path.join(srcDir, "test.db");
+  fs.writeFileSync(dbPath, "db");
+
+  const snapAbsentWal = snapshotSqliteDb(dbPath);
+  assert.equal(snapAbsentWal.walCopyFailed, false);
+  snapAbsentWal.cleanup();
+
+  const origCopyFileSync = fs.copyFileSync;
+  t.mock.method(fs, "copyFileSync", function (src, dest, ...rest) {
+    if (String(src).endsWith("-wal")) {
+      throw Object.assign(new Error("EACCES: wal locked"), { code: "EACCES" });
+    }
+    return origCopyFileSync.call(this, src, dest, ...rest);
+  });
+  const snapFailedWal = snapshotSqliteDb(dbPath);
+  assert.equal(snapFailedWal.walCopyFailed, true);
+  snapFailedWal.cleanup();
+});

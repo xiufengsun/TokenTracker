@@ -311,7 +311,14 @@ async function loadAntigravityMetadataForRoot(root) {
   const upsert = (id) => {
     let entry = byId.get(id);
     if (!entry) {
-      entry = { title: null, parent_session_id: null, agent_nickname: null, agent_role: null, hasOwnAnnotationTitle: false };
+      entry = {
+        title: null,
+        titleSource: null,
+        parent_session_id: null,
+        parentSource: null,
+        agent_nickname: null,
+        agent_role: null,
+      };
       byId.set(id, entry);
     }
     return entry;
@@ -328,25 +335,35 @@ async function loadAntigravityMetadataForRoot(root) {
     let snapshot = null;
     try {
       snapshot = wsl.isUncPath(summariesDb) ? wsl.snapshotSqliteDb(summariesDb) : null;
-      const targetDb = snapshot?.path || summariesDb;
-      const sqliteOpts = { readOnly: true, throwOnReadFailure: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024, label: "Antigravity summaries" };
-      const colRows = await readSqliteJsonRowsAsync(targetDb, "PRAGMA table_info(conversation_summaries)", sqliteOpts);
-      const cols = new Set(colRows.map((col) => col?.name).filter(Boolean));
-      if (cols.has("conversation_id") && cols.has("title")) {
-        const selectCols = ["conversation_id", "title"];
-        if (cols.has("parent_conversation_id")) selectCols.push("parent_conversation_id");
-        if (cols.has("agent_name")) selectCols.push("agent_name");
-        const rows = await readSqliteJsonRowsAsync(targetDb, `SELECT ${selectCols.join(", ")} FROM conversation_summaries`, sqliteOpts);
-        for (const row of rows) {
-          const cid = typeof row?.conversation_id === "string" ? row.conversation_id.trim() : "";
-          if (!cid) continue;
-          const entry = upsert(cid);
-          const dbTitle = typeof row.title === "string" ? row.title.trim() : "";
-          if (dbTitle) entry.title = dbTitle;
-          const parentId = typeof row.parent_conversation_id === "string" ? row.parent_conversation_id.trim() : "";
-          if (parentId && parentId !== cid) entry.parent_session_id = parentId;
-          const agentName = typeof row.agent_name === "string" ? row.agent_name.trim() : "";
-          if (parentId && agentName) entry.agent_nickname = agentName;
+      if (snapshot?.walCopyFailed) {
+        summariesReadable = false;
+      } else {
+        const targetDb = snapshot?.path || summariesDb;
+        const sqliteOpts = { readOnly: true, throwOnReadFailure: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024, label: "Antigravity summaries" };
+        const colRows = await readSqliteJsonRowsAsync(targetDb, "PRAGMA table_info(conversation_summaries)", sqliteOpts);
+        const cols = new Set(colRows.map((col) => col?.name).filter(Boolean));
+        if (cols.has("conversation_id") && cols.has("title")) {
+          const selectCols = ["conversation_id", "title"];
+          if (cols.has("parent_conversation_id")) selectCols.push("parent_conversation_id");
+          if (cols.has("agent_name")) selectCols.push("agent_name");
+          const rows = await readSqliteJsonRowsAsync(targetDb, `SELECT ${selectCols.join(", ")} FROM conversation_summaries`, sqliteOpts);
+          for (const row of rows) {
+            const cid = typeof row?.conversation_id === "string" ? row.conversation_id.trim() : "";
+            if (!cid) continue;
+            const entry = upsert(cid);
+            const dbTitle = typeof row.title === "string" ? row.title.trim() : "";
+            if (dbTitle) {
+              entry.title = dbTitle;
+              entry.titleSource = "summary_db";
+            }
+            const parentId = typeof row.parent_conversation_id === "string" ? row.parent_conversation_id.trim() : "";
+            if (parentId && parentId !== cid) {
+              entry.parent_session_id = parentId;
+              entry.parentSource = "summary_db";
+            }
+            const agentName = typeof row.agent_name === "string" ? row.agent_name.trim() : "";
+            if (parentId && agentName) entry.agent_nickname = agentName;
+          }
         }
       }
     } catch {
@@ -409,14 +426,20 @@ async function loadAntigravityMetadataForRoot(root) {
     if (parsed.title) {
       const ownEntry = upsert(cid);
       ownEntry.title = parsed.title;
-      ownEntry.hasOwnAnnotationTitle = true;
+      ownEntry.titleSource = "own_annotation";
       ownTitleIds.add(cid);
     }
     for (const { id: sqId, title: sqTitle } of parsed.sideQuestions) {
       if (!sqId || sqId === cid) continue;
       const sq = upsert(sqId);
-      if (sqTitle && !ownTitleIds.has(sqId) && !sq.title) sq.title = sqTitle;
-      if (!sq.parent_session_id) sq.parent_session_id = cid;
+      if (sqTitle && !ownTitleIds.has(sqId) && !sq.title) {
+        sq.title = sqTitle;
+        sq.titleSource = "parent_annotation";
+      }
+      if (!sq.parent_session_id) {
+        sq.parent_session_id = cid;
+        sq.parentSource = "parent_annotation";
+      }
     }
   }
   const annotationsReadable = annotationsDirReadable && unreadableAnnotationIds.size === 0;
@@ -472,9 +495,12 @@ async function loadAntigravityMetadata(files) {
       } else {
         if (meta.title && !prev.title) {
           prev.title = meta.title;
-          prev.hasOwnAnnotationTitle = Boolean(meta.hasOwnAnnotationTitle);
+          prev.titleSource = meta.titleSource || null;
         }
-        if (meta.parent_session_id && !prev.parent_session_id) prev.parent_session_id = meta.parent_session_id;
+        if (meta.parent_session_id && !prev.parent_session_id) {
+          prev.parent_session_id = meta.parent_session_id;
+          prev.parentSource = meta.parentSource || null;
+        }
         if (meta.agent_nickname && !prev.agent_nickname) prev.agent_nickname = meta.agent_nickname;
         if (meta.agent_role && !prev.agent_role) prev.agent_role = meta.agent_role;
       }

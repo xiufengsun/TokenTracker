@@ -1254,3 +1254,84 @@ test("sibling pbtxt EACCES does not stall readable updates, and scannedRows reta
   const browserRoot = browser.sessions.find((r) => r.session_id === ID);
   assert.equal(browser.sessions.find((r) => r.session_id === subId).parent_session_hash, browserRoot.session_hash);
 });
+
+test("corrupt summaries preserve DB title/parent provenance across recheck and force, while walCopyFailed rejects stale DB reads", async (t) => {
+  const { home, root, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const parentA = ID;
+  const parentB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const childId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+  const parentBDb = path.join(root, "conversations", `${parentB}.db`);
+  fs.copyFileSync(db, parentBDb);
+  runSql(parentBDb, `UPDATE gen_metadata SET data = X'${generation(75, "parent-b").toString("hex")}'`);
+
+  const childDb = path.join(root, "conversations", `${childId}.db`);
+  fs.copyFileSync(db, childDb);
+  runSql(childDb, `UPDATE gen_metadata SET data = X'${generation(80, "child-prov").toString("hex")}'`);
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES
+      ('${parentA}', 'Parent A', '', ''),
+      ('${parentB}', 'Parent B', '', ''),
+      ('${childId}', 'DB Title', '${parentA}', 'db-worker');
+  `);
+
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(path.join(annDir, `${parentB}.pbtxt`), [
+    'title: "Parent B"',
+    `side_question_titles: { key: "${childId}" value: "Annotation Fallback Title" }`,
+  ].join("\n"));
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const initialChild = initial.find((r) => r.session_id === childId);
+  assert.equal(initialChild.title, "DB Title");
+  assert.equal(initialChild.parent_session_id, parentA);
+  assert.equal(initialChild.agent_nickname, "db-worker");
+
+  // Corrupt summaries DB: lower-priority parentB annotation must not overwrite DB Title or parentA on recheck or force refresh.
+  fs.writeFileSync(summariesDb, "corrupt sqlite");
+  for (const opts of [{ recheck: true }, { force: true }]) {
+    const rows = await buildSessionAnalytics({ home, ...opts });
+    const row = rows.find((r) => r.session_id === childId);
+    assert.equal(row.title, "DB Title");
+    assert.equal(row.parent_session_id, parentA);
+    assert.equal(row.agent_nickname, "db-worker");
+  }
+
+  // An explicit higher-priority own annotation still updates title while retaining DB parentA during summary outage.
+  fs.writeFileSync(path.join(annDir, `${childId}.pbtxt`), 'title: "Own Annotation Title"\n');
+  const ownUpdated = await buildSessionAnalytics({ home, recheck: true });
+  const ownRow = ownUpdated.find((r) => r.session_id === childId);
+  assert.equal(ownRow.title, "Own Annotation Title");
+  assert.equal(ownRow.parent_session_id, parentA);
+  assert.equal(ownRow.agent_nickname, "db-worker");
+
+  const metaPath = `${resolveSessionSidecarPath(home)}.meta.json`;
+  const metaRaw = fs.readFileSync(metaPath, "utf8");
+  assert.equal(metaRaw.includes(home), false);
+  assert.equal(metaRaw.includes("DB Title"), false);
+  assert.equal(metaRaw.includes("Own Annotation Title"), false);
+
+  // walCopyFailed marks summaries unreadable and ignores stale pre-WAL pages while cleaning up the snapshot.
+  const staleDb = path.join(root, "conversation_summaries.db");
+  fs.unlinkSync(staleDb);
+  runSql(staleDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT);
+    INSERT INTO conversation_summaries VALUES ('${ID}', 'Pre-WAL Stale');
+  `);
+  const wsl = require("../src/lib/wsl-probe");
+  let walFailCleaned = 0;
+  t.mock.method(wsl, "isUncPath", (p) => path.resolve(String(p)) === path.resolve(staleDb));
+  t.mock.method(wsl, "snapshotSqliteDb", () => ({
+    path: staleDb,
+    walCopyFailed: true,
+    cleanup() { walFailCleaned += 1; },
+  }));
+  const walMeta = await loadAntigravityMetadata([file]);
+  assert.equal(walMeta.unreadableSummaryVariants.has("antigravity"), true);
+  assert.notEqual(walMeta.byKey.get(`antigravity:${ID}`)?.title, "Pre-WAL Stale");
+  assert.equal(walFailCleaned, 1);
+});

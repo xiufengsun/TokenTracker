@@ -2256,10 +2256,10 @@ function defineSkippedFileCount(rows, skippedFiles) {
   return rows;
 }
 
-function reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata) {
+function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, antigravityMetadata) {
   const variant = row?.antigravity_variant;
   const metaKey = variant && row?.session_id ? `${variant}:${row.session_id}` : null;
-  if (!metaKey) return;
+  if (!metaKey) return null;
   const summaryUnreadable = Boolean(
     variant && (
       antigravityMetadata?.unreadableSummaryVariants?.has(variant) ??
@@ -2289,23 +2289,71 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata) 
     || parentAnnotationUnreadable
     || Boolean(variant && antigravityMetadata?.unreadableVariants?.has(variant));
 
-  if (meta?.title) {
-    const titleBlockedByAnnotationReadError = !meta.hasOwnAnnotationTitle && (ownAnnotationUnreadable || parentAnnotationUnreadable);
-    row.title = !titleBlockedByAnnotationReadError || !fallbackRow?.title
-      ? cleanSessionTitle(meta.title)
-      : fallbackRow.title;
+  const prevTitleSource = fallbackProvenance?.title || null;
+  const prevParentSource = fallbackProvenance?.parent || null;
+  const freshTitle = meta?.title ? cleanSessionTitle(meta.title) : null;
+  const freshTitleSource = freshTitle
+    ? (meta.titleSource || (meta.hasOwnAnnotationTitle ? "own_annotation" : null))
+    : null;
+  let nextTitleSource = null;
+
+  if (freshTitleSource === "own_annotation") {
+    row.title = freshTitle;
+    nextTitleSource = "own_annotation";
+  } else if (freshTitleSource === "summary_db") {
+    const keepPriorOwnTitle = Boolean(fallbackRow?.title)
+      && ownAnnotationUnreadable
+      && (prevTitleSource === "own_annotation" || prevTitleSource === null);
+    if (keepPriorOwnTitle) {
+      row.title = fallbackRow.title;
+      nextTitleSource = prevTitleSource;
+    } else {
+      row.title = freshTitle;
+      nextTitleSource = "summary_db";
+    }
+  } else if (freshTitle) {
+    const blockedByHigherSource = Boolean(fallbackRow?.title) && (
+      (ownAnnotationUnreadable && prevTitleSource !== "parent_annotation") ||
+      (summaryUnreadable && prevTitleSource !== "parent_annotation") ||
+      (parentAnnotationUnreadable && prevTitleSource === "parent_annotation")
+    );
+    if (blockedByHigherSource) {
+      row.title = fallbackRow.title;
+      nextTitleSource = prevTitleSource;
+    } else {
+      row.title = freshTitle;
+      nextTitleSource = freshTitleSource;
+    }
   } else if (!anyUnreadable) {
     row.title = null;
   } else if (fallbackRow) {
     row.title = fallbackRow.title || null;
+    nextTitleSource = row.title ? prevTitleSource : null;
   }
 
-  if (meta?.parent_session_id) {
-    row.parent_session_id = meta.parent_session_id;
+  const freshParent = meta?.parent_session_id || null;
+  const freshParentSource = freshParent ? (meta.parentSource || null) : null;
+  let nextParentSource = null;
+
+  if (freshParentSource === "summary_db") {
+    row.parent_session_id = freshParent;
+    nextParentSource = "summary_db";
+  } else if (freshParent) {
+    const blockedByDbParent = Boolean(fallbackRow?.parent_session_id)
+      && summaryUnreadable
+      && prevParentSource !== "parent_annotation";
+    if (blockedByDbParent) {
+      row.parent_session_id = fallbackRow.parent_session_id;
+      nextParentSource = prevParentSource;
+    } else {
+      row.parent_session_id = freshParent;
+      nextParentSource = freshParentSource;
+    }
   } else if (!anyUnreadable) {
     row.parent_session_id = null;
   } else if (fallbackRow) {
     row.parent_session_id = fallbackRow.parent_session_id || null;
+    nextParentSource = row.parent_session_id ? prevParentSource : null;
   }
 
   if (meta?.agent_nickname) {
@@ -2323,6 +2371,12 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata) 
   } else if (fallbackRow) {
     row.agent_role = fallbackRow.agent_role || null;
   }
+
+  if (!nextTitleSource && !nextParentSource) return null;
+  return {
+    ...(nextTitleSource ? { title: nextTitleSource } : {}),
+    ...(nextParentSource ? { parent: nextParentSource } : {}),
+  };
 }
 
 async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false, antigravityMetadata = null } = {}) {
@@ -2954,6 +3008,10 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteAntigravityScan = false;
   let incompleteAntigravityMetadata = false;
   let unstableAntigravityFiles = false;
+  const prevAntigravityMetadataProvenance = provenanceMeta?.antigravity_metadata_provenance && typeof provenanceMeta.antigravity_metadata_provenance === "object"
+    ? provenanceMeta.antigravity_metadata_provenance
+    : {};
+  const nextAntigravityMetadataProvenance = {};
   let scannedEntriesSinceYield = 0;
   for (const entry of entries) {
     const health = sourceHealth[entry.source] ||= { status: "unknown", discovered_units: 0, failed_units: 0 };
@@ -3091,13 +3149,27 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       if (!antigravityFailed) {
         const currentPricingRev = getPricingRevision();
         const seenAntigravityHashes = new Set();
+        const fallbackAntigravityRows = incompleteAntigravityMetadata && prevAntigravityRows.length === 0
+          ? readSidecar(sidecarPath).filter((prevRow) => prevRow?.source === "antigravity" && SERVABLE_VERSIONS.has(prevRow.version))
+          : prevAntigravityRows;
+        const prevAntigravityByFile = new Map(
+          fallbackAntigravityRows
+            .filter((prevRow) => typeof prevRow?._cache_key === "string")
+            .map((prevRow) => [prevRow._cache_key, prevRow]),
+        );
         const prevAntigravityByHash = new Map(
-          prevAntigravityRows.filter((prevRow) => prevRow?.session_hash).map((prevRow) => [prevRow.session_hash, prevRow]),
+          fallbackAntigravityRows.filter((prevRow) => prevRow?.session_hash).map((prevRow) => [prevRow.session_hash, prevRow]),
         );
         for (const row of reusedRows) {
           if (seenAntigravityHashes.has(row.session_hash)) continue;
           seenAntigravityHashes.add(row.session_hash);
-          reconcileAntigravityRowMetadata(row, row, antigravityMetadata);
+          const prov = reconcileAntigravityRowMetadata(
+            row,
+            row,
+            prevAntigravityMetadataProvenance[row.session_hash] || null,
+            antigravityMetadata,
+          );
+          if (prov && row.session_hash) nextAntigravityMetadataProvenance[row.session_hash] = prov;
           if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           const perFileCacheKey = row._cache_key;
           if (reusedMetaByKey.has(perFileCacheKey)) {
@@ -3113,8 +3185,17 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           const perFileCacheKey = sourceFile
             ? sessionFileCacheKey("antigravity", sourceFile)
             : `${cacheKey}#${sessionHash("antigravity", row.session_id || row.session_hash)}`;
-          const fallbackRow = previousRowsByFile.get(perFileCacheKey) || prevAntigravityByHash.get(row.session_hash) || null;
-          reconcileAntigravityRowMetadata(row, fallbackRow, antigravityMetadata);
+          const fallbackRow = previousRowsByFile.get(perFileCacheKey)
+            || prevAntigravityByFile.get(perFileCacheKey)
+            || prevAntigravityByHash.get(row.session_hash)
+            || null;
+          const prov = reconcileAntigravityRowMetadata(
+            row,
+            fallbackRow,
+            prevAntigravityMetadataProvenance[row.session_hash] || null,
+            antigravityMetadata,
+          );
+          if (prov && row.session_hash) nextAntigravityMetadataProvenance[row.session_hash] = prov;
           if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
           row._cache_key = perFileCacheKey;
           if (sourceFile) {
@@ -3307,6 +3388,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         ...antigravitySessionDependencies(discovered.antigravity)
           .filter((file) => file.endsWith(".db") && fs.existsSync(file)).map(antigravityDependencyKey),
       ])],
+      ...(Object.keys(nextAntigravityMetadataProvenance).length
+        ? { antigravity_metadata_provenance: nextAntigravityMetadataProvenance }
+        : {}),
       signature: (unstableAntigravityFiles || incompleteAntigravityMetadata) ? "" : signature,
       generated_at: generatedAt,
       checked_at: generatedAt,

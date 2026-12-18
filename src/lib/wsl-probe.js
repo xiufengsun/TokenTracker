@@ -246,13 +246,18 @@ function snapshotSqliteDb(dbPath) {
     path.join(require("node:os").tmpdir(), "tokentracker-wsl-snap-"),
   );
   const target = path.join(tmpRoot, path.basename(dbPath));
+  let walCopyFailed = false;
   try {
     fssync.copyFileSync(dbPath, target);
     for (const suffix of ["-wal", "-shm", "-journal"]) {
       const src = dbPath + suffix;
       try {
-        if (fssync.existsSync(src)) fssync.copyFileSync(src, target + suffix);
-      } catch (_e) { }
+        fssync.copyFileSync(src, target + suffix);
+      } catch (copyErr) {
+        if (suffix === "-wal" && copyErr?.code !== "ENOENT" && copyErr?.code !== "ENOTDIR") {
+          walCopyFailed = true;
+        }
+      }
     }
   } catch (err) {
     try { fssync.rmSync(tmpRoot, { recursive: true, force: true }); } catch (_e) { }
@@ -260,6 +265,7 @@ function snapshotSqliteDb(dbPath) {
   }
   return {
     path: target,
+    walCopyFailed,
     cleanup() {
       try { fssync.rmSync(tmpRoot, { recursive: true, force: true }); } catch (_e) { }
     },
