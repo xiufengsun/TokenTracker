@@ -11,6 +11,8 @@ const {
   resolveCommandcodeAuthPath,
   resolveCommandcodeOrigin,
   deriveCommandcodePlanLabel,
+  resolveCommandcodePlan,
+  deriveCommandcodeMonthlyWindow,
   normalizeResetAt,
   normalizeCommandcodeWindowLimits,
 } = require("../src/lib/commandcode-limits");
@@ -285,6 +287,125 @@ describe("normalizeCommandcodeWindowLimits", () => {
   });
 });
 
+describe("deriveCommandcodeMonthlyWindow", () => {
+  const activeSub = {
+    planId: "individual-goat",
+    status: "active",
+    currentPeriodEnd: "2027-01-09T15:50:11Z",
+  };
+
+  it("derives the CLI's pool/used/remaining values for an active plan", () => {
+    const out = deriveCommandcodeMonthlyWindow({
+      credits: { monthlyCredits: 42.870062179, purchasedCredits: 0, freeCredits: 0 },
+      subscription: activeSub,
+      planId: activeSub.planId,
+      status: activeSub.status,
+    });
+    assert.ok(out, "expected a monthly window");
+    assert.ok(Math.abs(out.used_percent - ((70 - 42.870062179) / 70) * 100) < 1e-9);
+    assert.equal(out.limit_credits, 70);
+    assert.equal(out.remaining_credits, 42.870062179);
+    assert.ok(Math.abs(out.used_credits - (70 - 42.870062179)) < 1e-9);
+    assert.equal(out.reset_at, "2027-01-09T15:50:11.000Z");
+    assert.equal(out.unit, "credits");
+  });
+
+  it("adds purchased and free credits to the pool and remaining balance", () => {
+    const out = deriveCommandcodeMonthlyWindow({
+      credits: { monthlyCredits: 70, purchasedCredits: 5, freeCredits: 1 },
+      subscription: activeSub,
+      planId: "individual-goat",
+      status: "active",
+    });
+    // pool = max(70, 70) + 5 + 1 = 76, remaining = 70 + 5 + 1 = 76 -> 0% used.
+    assert.equal(out.limit_credits, 76);
+    assert.equal(out.remaining_credits, 76);
+    assert.equal(out.used_percent, 0);
+  });
+
+  it("uses monthlyCredits when it exceeds the plan allowance (carry-over)", () => {
+    const out = deriveCommandcodeMonthlyWindow({
+      credits: { monthlyCredits: 11, purchasedCredits: 0, freeCredits: 0 },
+      subscription: activeSub,
+      planId: "individual-go",
+      status: "active",
+    });
+    // pool = max(11, 10) = 11, remaining = 11 -> 0% used.
+    assert.equal(out.limit_credits, 11);
+    assert.equal(out.remaining_credits, 11);
+    assert.equal(out.used_percent, 0);
+  });
+
+  it("returns null for inactive, unknown-plan, malformed or missing data", () => {
+    const credits = { monthlyCredits: 10, purchasedCredits: 0, freeCredits: 0 };
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits,
+        subscription: { ...activeSub, status: "canceled" },
+        planId: activeSub.planId,
+        status: "canceled",
+      }),
+      null,
+    );
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits,
+        subscription: { ...activeSub, planId: "enterprise-custom" },
+        planId: "enterprise-custom",
+        status: "active",
+      }),
+      null,
+    );
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits: { purchasedCredits: 0 },
+        subscription: activeSub,
+        planId: activeSub.planId,
+        status: "active",
+      }),
+      null,
+    );
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits: { monthlyCredits: "oops" },
+        subscription: activeSub,
+        planId: activeSub.planId,
+        status: "active",
+      }),
+      null,
+    );
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits: null,
+        subscription: activeSub,
+        planId: activeSub.planId,
+        status: "active",
+      }),
+      null,
+    );
+    assert.equal(
+      deriveCommandcodeMonthlyWindow({
+        credits: { monthlyCredits: 10, purchasedCredits: 0, freeCredits: 0 },
+        subscription: activeSub,
+        planId: activeSub.planId,
+        status: undefined,
+      }),
+      null,
+    );
+  });
+
+  it("tolerates a missing currentPeriodEnd", () => {
+    const out = deriveCommandcodeMonthlyWindow({
+      credits: { monthlyCredits: 70, purchasedCredits: 0, freeCredits: 0 },
+      subscription: { planId: "individual-goat", status: "active" },
+      planId: "individual-goat",
+      status: "active",
+    });
+    assert.equal(out.reset_at, null);
+    assert.equal(out.used_percent, 0);
+  });
+});
+
 describe("fetchCommandcodeLimits", () => {
   it("returns { configured: false } without credentials and never fetches", async () => {
     let calls = 0;
@@ -333,6 +454,9 @@ describe("fetchCommandcodeLimits", () => {
       assert.equal(out.subscription_status, "active");
       assert.equal(out.primary_window.used_percent, 50);
       assert.equal(out.secondary_window.used_percent, 50);
+      assert.equal(out.tertiary_window.used_percent, 0);
+      assert.equal(out.tertiary_window.limit_credits, 85);
+      assert.equal(out.tertiary_window.remaining_credits, 85);
       assert.equal(out.stale, false);
       assert.ok(
         urls.some((u) => u.endsWith("/alpha/billing/credits?orgId=org-7")),

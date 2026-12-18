@@ -1825,6 +1825,7 @@ limits.agentPlan.setupHint.snippet_status,ui,LimitsPage,UsageLimitsPanel,agent_p
 limits.provider.command_code,ui,LimitsPage,UsageLimitsPanel,provider_command_code,"Command Code",,active
 limits.label.command_code_5h,ui,LimitsPage,UsageLimitsPanel,command_code_5h,"5h",,active
 limits.label.command_code_weekly,ui,LimitsPage,UsageLimitsPanel,command_code_weekly,"Weekly",,active
+limits.label.command_code_monthly,ui,LimitsPage,UsageLimitsPanel,command_code_monthly,"Monthly",,active
 limits.commandCode.setupHint.title,ui,LimitsPage,UsageLimitsPanel,command_code_hint_title,"Connect Command Code",,active
 limits.commandCode.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,command_code_hint_subtitle,"Reads your subscription usage from the official Command Code API with the same login as the cmd CLI.",,active
 limits.commandCode.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,command_code_hint_step1,"Option 1 — sign in with the Command Code CLI (recommended): run the login command below. TokenTracker reuses that login with no restart.",,active

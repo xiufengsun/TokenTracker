@@ -211,6 +211,7 @@
   "limits.provider.command_code": "Command Code",
   "limits.label.command_code_5h": "5h",
   "limits.label.command_code_weekly": "每週",
+  "limits.label.command_code_monthly": "每月",
   "limits.label.zcode_glm52": "GLM-5.2",
   "limits.label.zcode_glm5t": "GLM-5-Turbo",
   "limits.label.opencode_go_5h": "5h",

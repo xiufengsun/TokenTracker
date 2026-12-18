@@ -20,3 +20,20 @@ describe("PROVIDER_LIMIT_SPECS.antigravity", () => {
     ]);
   });
 });
+
+describe("PROVIDER_LIMIT_SPECS.commandCode", () => {
+  it("lists the derived monthly window after 5h and weekly with credit detail", () => {
+    const rows = PROVIDER_LIMIT_SPECS.commandCode.windows({
+      primary_window: { used_percent: 5 },
+      secondary_window: { used_percent: 20 },
+      tertiary_window: { used_percent: 38.5 },
+    });
+    expect(rows.map(({ key, labelKey, window }) => [key, labelKey, window.used_percent])).toEqual([
+      ["5h", "limits.label.command_code_5h", 5],
+      ["weekly", "limits.label.command_code_weekly", 20],
+      ["monthly", "limits.label.command_code_monthly", 38.5],
+    ]);
+    expect(rows[2]).toMatchObject({ showCreditDetail: true, creditPrecision: 2 });
+    expect(rows[0]).not.toHaveProperty("showCreditDetail");
+  });
+});

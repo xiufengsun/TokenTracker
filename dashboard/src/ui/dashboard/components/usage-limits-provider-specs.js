@@ -255,10 +255,14 @@ export const PROVIDER_LIMIT_SPECS = {
     // CommandCode subscription: 5h + weekly rolling windows over included
     // monthly credits. Server-defined caps (client-trusted used% only), so no
     // windowSeconds-based pacing projection — mirrors opencodeGo.
+    // The monthly row is derived client-side from the plan allowance + remaining
+    // credits (the billing API has no monthly windowLimits); reset comes from
+    // the subscription period end.
     windows(data) {
       return [
         { key: "5h", labelKey: "limits.label.command_code_5h", window: data.primary_window },
         { key: "weekly", labelKey: "limits.label.command_code_weekly", window: data.secondary_window },
+        { key: "monthly", labelKey: "limits.label.command_code_monthly", window: data.tertiary_window, showCreditDetail: true, creditPrecision: 2 },
       ];
     },
   },

@@ -151,25 +151,32 @@ function normalizeCommandcodeWindow(raw, windowSeconds) {
 // Plan tiers (longest prefix first, mirroring the CLI's own getPlanInfo
 // matching in command-code). Unknown ids -> null, so the Limits panel renders
 // the bare "Command Code" brand (cf. Kimi/Grok — a raw id like
-// `individual-pro-v1` reads as garbage).
+// `individual-pro-v1` reads as garbage). The third column is the plan's
+// monthly credit allowance, copied from the CLI's built-in plan table
+// (`Rr` in command-code 1.91.1); the server's billing API does not expose it,
+// so the CLI derives the monthly usage row client-side from it.
 const COMMANDCODE_PLAN_TIERS = [
-  ["individual-pro-v1", "Pro"],
-  ["individual-provider", "Provider"],
-  ["individual-goat", "GOAT"],
-  ["individual-go", "Go"],
-  ["individual-pro", "Pro"],
-  ["individual-max", "Max"],
-  ["individual-ultra", "Ultra"],
-  ["teams-pro", "Teams Pro"],
+  ["individual-pro-v1", "Pro", 80],
+  ["individual-provider", "Provider", 15],
+  ["individual-goat", "GOAT", 70],
+  ["individual-go", "Go", 10],
+  ["individual-pro", "Pro", 30],
+  ["individual-max", "Max", 150],
+  ["individual-ultra", "Ultra", 300],
+  ["teams-pro", "Teams Pro", 40],
 ];
 
-function deriveCommandcodePlanLabel(rawPlanId) {
+function resolveCommandcodePlan(rawPlanId) {
   if (!isNonEmptyString(rawPlanId)) return null;
   const normalized = rawPlanId.trim().toLowerCase().replace(/_/g, "-");
-  for (const [prefix, label] of COMMANDCODE_PLAN_TIERS) {
-    if (normalized.startsWith(prefix)) return label;
+  for (const [prefix, label, monthlyCredits] of COMMANDCODE_PLAN_TIERS) {
+    if (normalized.startsWith(prefix)) return { label, monthlyCredits };
   }
   return null;
+}
+
+function deriveCommandcodePlanLabel(rawPlanId) {
+  return resolveCommandcodePlan(rawPlanId)?.label ?? null;
 }
 
 function normalizeCommandcodeWindowLimits(windowLimits) {
@@ -185,6 +192,49 @@ function normalizeCommandcodeWindowLimits(windowLimits) {
   if (!fiveHour && !weekly) return null;
 
   return { fiveHour, weekly };
+}
+
+// The billing API carries no monthly window: only the 5h + weekly rolling caps
+// live in `windowLimits`, while `credits` is a remaining balance. The official
+// CLI therefore derives the monthly row client-side from its built-in plan
+// table (`projectUsageView` in command-code 1.91.1):
+//
+//   pool      = max(planMonthly, monthlyCredits) + purchasedCredits + freeCredits
+//   remaining = monthlyCredits + purchasedCredits + freeCredits
+//   used%     = (pool - remaining) / pool * 100
+//
+// and the period comes from the subscription's `currentPeriodEnd`. We only
+// derive it for an active subscription whose plan id maps to a known allowance;
+// an inactive subscription's pool depends on a summary spend figure the CLI
+// fetches separately, so we leave that window unknown rather than guess.
+function deriveCommandcodeMonthlyWindow({ credits, subscription, planId, status }) {
+  if (!credits || typeof credits !== "object") return null;
+  if (!isNonEmptyString(status) || status.trim().toLowerCase() !== "active") return null;
+  const plan = resolveCommandcodePlan(planId);
+  if (!plan || plan.monthlyCredits <= 0) return null;
+  const numeric = (value) => typeof value === "number"
+    || (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)));
+  if (!numeric(credits.monthlyCredits)) return null;
+  const readOptional = (value) => {
+    if (value === undefined || value === null) return 0;
+    return numeric(value) ? Math.max(0, Number(value)) : null;
+  };
+  const monthlyRemaining = Math.max(0, Number(credits.monthlyCredits));
+  const purchased = readOptional(credits.purchasedCredits);
+  const free = readOptional(credits.freeCredits);
+  if (purchased === null || free === null) return null;
+  const remaining = monthlyRemaining + purchased + free;
+  const pool = Math.max(plan.monthlyCredits, monthlyRemaining) + purchased + free;
+  const pct = clampPercent(((pool - remaining) / pool) * 100);
+  if (pct === null) return null;
+  return {
+    used_percent: pct,
+    reset_at: normalizeResetAt(subscription?.currentPeriodEnd ?? subscription?.current_period_end),
+    used_credits: Math.max(0, pool - remaining),
+    limit_credits: pool,
+    remaining_credits: remaining,
+    unit: "credits",
+  };
 }
 
 // The Bearer apiKey travels on every request, so the origin must be https.
@@ -299,6 +349,12 @@ async function fetchCommandcodeLimits({
   const planId = isNonEmptyString(subscription?.planId)
     ? subscription.planId.trim()
     : null;
+  const monthly = deriveCommandcodeMonthlyWindow({
+    credits: creditsBody?.credits,
+    subscription,
+    planId,
+    status: subscription?.status,
+  });
 
   return {
     configured: true,
@@ -310,6 +366,7 @@ async function fetchCommandcodeLimits({
       : null,
     primary_window: windows.fiveHour,
     secondary_window: windows.weekly,
+    tertiary_window: monthly,
     stale: false,
     cached_at: new Date().toISOString(),
   };
@@ -325,9 +382,11 @@ module.exports = {
   readCommandcodeApiKey,
   readCommandcodeCredential,
   deriveCommandcodePlanLabel,
+  resolveCommandcodePlan,
   normalizeResetAt,
   normalizeCommandcodeWindow,
   normalizeCommandcodeWindowLimits,
+  deriveCommandcodeMonthlyWindow,
   resolveCommandcodeOrigin,
   fetchCommandcodeLimits,
 };
