@@ -33,7 +33,11 @@ vi.mock("../lib/api", () => ({
 vi.mock("../lib/mock-data", () => ({ isMockEnabled: () => false }));
 vi.mock("../ui/achievements/AchievementsSection.jsx", () => ({ AchievementsSection: () => null }));
 vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => fixtures.local }));
-vi.mock("../lib/insforge-config", () => ({ getInsforgeInstanceFingerprint: () => "https://test.invalid", isOfficialInsforgeInstance: () => false }));
+vi.mock("../lib/insforge-config", () => ({
+  getInsforgeInstanceFingerprint: () => "https://test.invalid",
+  getInsforgeRemoteUrl: () => "https://test.invalid",
+  isOfficialInsforgeInstance: () => false,
+}));
 vi.mock("../lib/mock-mode", () => ({ isMockEnabled: () => false }));
 vi.mock("../lib/wrapped-cloud", () => ({ fetchWrappedCloud: fixtures.cloud }));
 vi.mock("../lib/copy", () => ({
@@ -167,14 +171,31 @@ describe("account-wide annual report", () => {
   });
 
   it("only loads local usage after explicit selection when an account is denied", async () => {
-    fixtures.cloud.mockRejectedValue({ status: 402 });
+    fixtures.cloud.mockRejectedValue({ status: 402, code: "cloud_read_only_expired" });
     render(wrappedPage());
     await screen.findByText("wrapped.account_error");
+    expect(screen.getByText("cloud.membership.expired_detail")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "cloud.action.view_plans" })).toHaveAttribute("href", "/cloud");
     expect(local).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("wrapped.local_action"));
     await waitFor(() => expect(film()).toBeTruthy());
     expect(film().getAttribute("src")).toMatch(/^\/functions\/tokentracker-wrapped-html\?/);
     expect(film()).not.toHaveAttribute("srcdoc");
+  });
+
+  it("redirects signed-out hosted visitors to login with a clean wrapped return path", async () => {
+    fixtures.local = false;
+    fixtures.auth = { enabled: true, signedIn: false };
+    function LoginTarget() {
+      return <output>{new URLSearchParams(useLocation().search).get("next")}</output>;
+    }
+    render(renderTree(<Routes>
+      <Route path="/wrapped" element={<WrappedPage />} />
+      <Route path="/login" element={<LoginTarget />} />
+    </Routes>, "?year=2026&from=achievements&scene=6&lang=zh-CN&extra=drop"));
+    expect(await screen.findByText("/wrapped?year=2026&from=achievements&scene=6&lang=zh-CN")).toBeInTheDocument();
+    expect(local).not.toHaveBeenCalled();
+    expect(fixtures.cloud).not.toHaveBeenCalled();
   });
 
   it("keeps the local viewer for a signed-out user", async () => {
@@ -185,11 +206,13 @@ describe("account-wide annual report", () => {
     expect(local).toHaveBeenCalledTimes(1);
   });
 
-  it("never requests a local API on a hosted account error", async () => {
+  it("never requests a local API on a hosted account error and offers sign-in on 401", async () => {
     fixtures.local = false;
     fixtures.cloud.mockRejectedValue({ status: 401 });
-    render(wrappedPage());
+    render(wrappedPage("en", "?year=2026&from=dashboard"));
     await screen.findByText("wrapped.account_error");
+    expect(screen.getByRole("link", { name: "cloud.action.sign_in_continue" }))
+      .toHaveAttribute("href", "/login?reauth=1&next=%2Fwrapped%3Fyear%3D2026%26from%3Ddashboard");
     expect(screen.queryByText("wrapped.local_action")).toBeNull();
     expect(local).not.toHaveBeenCalled();
   });

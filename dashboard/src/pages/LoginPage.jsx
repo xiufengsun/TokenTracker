@@ -2,13 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
 import { LoginCard } from "../components/LoginCard.jsx";
+import { cloudLoginNextPath } from "../lib/login-return-path.js";
 import { copy } from "../lib/copy";
 
 /** @param {string} search */
 function parseNext(search) {
   const raw = new URLSearchParams(search).get("next");
   if (typeof raw !== "string" || raw.length === 0) return "/dashboard";
-  if (!raw.startsWith("/") || raw.startsWith("//")) return "/dashboard";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/dashboard";
+  if (Array.from(raw).some((char) => !(char.charCodeAt(0) >= 32) || char.charCodeAt(0) === 127)) return "/dashboard";
   return raw;
 }
 
@@ -24,13 +26,17 @@ export function LoginPage() {
   } = useInsforgeAuth();
 
   const nextPath = useMemo(() => parseNext(searchParams.toString()), [searchParams]);
+  const requiresReauth = searchParams.get("reauth") === "1";
   const cloudLogin = /^\/(cloud|billing\/checkout)(\?|$)/.test(nextPath);
   const trialLogin = cloudLogin && new URLSearchParams(nextPath.split("?")[1]).get("intent") === "trial";
   const [banner, setBanner] = useState(null);
 
   useEffect(() => {
-    if (!/^\/(cloud|billing\/checkout)(\?|$)/.test(nextPath)) return;
-    try { window.sessionStorage.setItem("tt.cloud.return", nextPath); } catch { /* next query still survives password sign-in. */ }
+    const allowed = cloudLoginNextPath(nextPath);
+    try {
+      if (allowed) window.sessionStorage.setItem("tt.cloud.return", allowed);
+      else window.sessionStorage.removeItem("tt.cloud.return");
+    } catch { /* next query still survives password sign-in. */ }
   }, [nextPath]);
 
   useEffect(() => {
@@ -50,7 +56,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (!enabled || authLoading) return;
-    if (signedIn) {
+    if (signedIn && !requiresReauth) {
       if (isNativeLogin) {
         window.location.href = "/auth/native-callback";
         return;
@@ -58,7 +64,7 @@ export function LoginPage() {
       try { window.sessionStorage.removeItem("tt.cloud.return"); } catch { /* ignore */ }
       navigate(nextPath, { replace: true });
     }
-  }, [enabled, authLoading, signedIn, navigate, nextPath, isNativeLogin]);
+  }, [enabled, authLoading, signedIn, requiresReauth, navigate, nextPath, isNativeLogin]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -139,6 +145,7 @@ export function LoginPage() {
           <div className="border border-oai-gray-900 bg-oai-gray-950 rounded-2xl overflow-hidden shadow-2xl">
             <LoginCard
               hideLogo
+              reauth={requiresReauth}
               title={copy("login.title")}
               subtitle={copy(cloudLogin ? trialLogin ? "cloud.login.trial_context" : "cloud.login.purchase_context" : "login.subtitle")}
               className="p-8 bg-transparent"

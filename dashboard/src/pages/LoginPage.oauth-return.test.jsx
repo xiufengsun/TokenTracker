@@ -23,6 +23,7 @@ vi.mock("../hooks/useLocale.js", () => ({ useLocale: () => ({ resolvedLocale: "e
 beforeEach(() => {
   setCopyLocale("en");
   state.bridge = null;
+  state.auth.signedIn = false;
   state.auth.signInWithOAuth.mockClear();
   sessionStorage.clear();
 });
@@ -49,6 +50,8 @@ it.each([
   "/billing/checkout?sku=cloud_usd_monthly",
   "/billing/checkout?order=123e4567-e89b-12d3-a456-426614174000",
   "/cloud",
+  "/wrapped?year=2026&from=dashboard&lang=zh-CN",
+  "/wrapped?year=2026&scope=local&lang=en",
 ])("uses a fixed allowed OAuth callback and retains %s in the same session", async next => {
   await startOAuth(next);
   expect(state.auth.signInWithOAuth).toHaveBeenCalledWith("github", "https://www.tokentracker.cc/");
@@ -61,8 +64,23 @@ it("pins desktop OAuth to the exact native scheme", async () => {
   expect(state.auth.signInWithOAuth).toHaveBeenCalledWith("github", "tokentracker://auth/callback");
 });
 
-it("does not turn a foreign return destination into an OAuth redirect", async () => {
-  await startOAuth("//foreign.example/checkout");
+it.each([
+  "//foreign.example/checkout",
+  "/wrapped?next=//evil.example",
+  "/wrapped?year=2026&year=2025",
+  "/wrapped?scope=other",
+])("does not turn %s into an OAuth return path", async next => {
+  sessionStorage.setItem("tt.cloud.return", "/wrapped?year=2026&from=dashboard");
+  await startOAuth(next);
   expect(state.auth.signInWithOAuth).toHaveBeenCalledWith("github", "https://www.tokentracker.cc/");
   expect(sessionStorage.getItem("tt.cloud.return")).toBeNull();
+});
+
+it("keeps the sign-in screen open on reauth=1 even when cached auth looks signed in", async () => {
+  state.auth.signedIn = true;
+  const path = "/login?reauth=1&next=" + encodeURIComponent("/wrapped?year=2026&from=dashboard");
+  window.history.replaceState(null, "", path);
+  render(<MemoryRouter initialEntries={[path]}><LoginPage /></MemoryRouter>);
+  expect(await screen.findByRole("button", { name: /GitHub/ })).toBeInTheDocument();
+  expect(sessionStorage.getItem("tt.cloud.return")).toBe("/wrapped?year=2026&from=dashboard");
 });

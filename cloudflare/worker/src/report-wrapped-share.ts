@@ -1,10 +1,17 @@
 import { parseWrappedSnapshot } from "../../../src/lib/wrapped-share-schema.mjs";
 import { getAccountId, jsonInput, type AuthEnv } from "./auth";
-import { reportJson } from "./report-account";
 
+const shareCors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey",
+  "Cache-Control": "private, no-store",
+};
+const shareJson = (body: unknown, status = 200) =>
+  Response.json(body, { status, headers: shareCors });
 const maxBytes = 160 * 1024;
-const invalid = () => reportJson({ error: "Invalid share request" }, 400);
-const missing = () => reportJson({ error: "Share not found" }, 404);
+const invalid = () => shareJson({ error: "Invalid share request" }, 400);
+const missing = () => shareJson({ error: "Share not found" }, 404);
 const validYear = (year: unknown): year is number =>
   typeof year === "number" && Number.isInteger(year) && year >= 2000 && year <= 2100;
 
@@ -18,7 +25,7 @@ export async function wrappedShare(req: Request, env: AuthEnv) {
   const params = new URL(req.url).searchParams;
   const db = env.DB;
   if (req.method !== "GET" && req.method !== "POST")
-    return reportJson({ error: "Method not allowed" }, 405);
+    return shareJson({ error: "Method not allowed" }, 405);
 
   // Anonymous reads only consult saved snapshots, never the owner's live reports.
   if (req.method === "GET" && params.has("id")) {
@@ -29,12 +36,14 @@ export async function wrappedShare(req: Request, env: AuthEnv) {
       .bind(id)
       .first<string>("snapshot");
     if (!raw) return missing();
-    const snapshot = parseWrappedSnapshot(JSON.parse(raw));
-    return snapshot ? reportJson({ snapshot }) : missing();
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { return missing(); }
+    const snapshot = parseWrappedSnapshot(parsed);
+    return snapshot ? shareJson({ snapshot }) : missing();
   }
 
   const owner = await getAccountId(req, env);
-  if (!owner) return reportJson({ error: "Unauthorized" }, 401);
+  if (!owner) return shareJson({ error: "Unauthorized" }, 401);
   if (req.method === "GET") {
     const year = Number(params.get("year"));
     if (params.size !== 1 || !validYear(year) || String(year) !== params.get("year")) return invalid();
@@ -42,20 +51,20 @@ export async function wrappedShare(req: Request, env: AuthEnv) {
       .prepare("SELECT share_id FROM tt_wrapped_shares WHERE user_id=? AND year=?")
       .bind(owner, year)
       .first<string>("share_id");
-    return reportJson({ id });
+    return shareJson({ id });
   }
 
   if (params.size || !/^application\/json(?:;|$)/i.test(req.headers.get("Content-Type") || ""))
     return invalid();
   const body = await jsonInput(req, maxBytes);
-  if (body === undefined) return reportJson({ error: "Share too large" }, 413);
+  if (body === undefined) return shareJson({ error: "Share too large" }, 413);
   if (!body || Object.keys(body).length !== 2) return invalid();
   if (body.action === "revoke" && validYear(body.year)) {
     await db
       .prepare("DELETE FROM tt_wrapped_shares WHERE user_id=? AND year=?")
       .bind(owner, body.year)
       .run();
-    return reportJson({ ok: true });
+    return shareJson({ ok: true });
   }
   if (body.action !== "publish") return invalid();
   const snapshot = parseWrappedSnapshot(body.snapshot);
@@ -71,5 +80,5 @@ export async function wrappedShare(req: Request, env: AuthEnv) {
     )
     .bind(owner, snapshot.year, newShareId(), JSON.stringify(snapshot))
     .first<string>("share_id");
-  return id ? reportJson({ id }) : reportJson({ error: "Share not created" }, 409);
+  return id ? shareJson({ id }) : shareJson({ error: "Share not created" }, 409);
 }

@@ -42,6 +42,10 @@ export function wrappedGithubClick() {
   if (entry) wrappedEvent("github_click", entry.source);
 }
 
+export function wrappedDownloadClick() {
+  wrappedEvent("download_click", touch(Date.now())?.source || "homepage");
+}
+
 export function wrappedSignup(user) {
   // Compare creation time locally. Never send the user object or its timestamps.
   const created = Date.parse(user?.createdAt || user?.created_at);
@@ -76,15 +80,16 @@ export function enableWrappedEvents(shell, capture) {
 
 // Only allow messages from the active recap frame. The public reader runs
 // in a sandbox with an opaque origin. Ignore all fields except the action.
-export function listenToFilm(frame, shared) {
+export function listenToFilm(frame, shared, entrySource) {
   const allowed = ["complete", "github_click", "poster", "badge", "html"];
   if (shared) allowed.push("create_click");
   else allowed.push("share_create", "share_update", "share_copy", "share_revoke");
+  const channel = shared ? "share" : (entrySource === "dashboard" || entrySource === "achievements" ? entrySource : undefined);
   function receive(event) {
     if (!frame.contentWindow || event.source !== frame.contentWindow ||
         event.origin !== (shared ? "null" : location.origin)) return;
     const action = event.data?.ttWrapped;
-    if (allowed.includes(action)) wrappedEvent(action, shared ? "share" : undefined);
+    if (allowed.includes(action)) wrappedEvent(action, channel);
   }
   window.addEventListener("message", receive);
   return () => window.removeEventListener("message", receive);

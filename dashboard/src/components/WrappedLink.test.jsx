@@ -1,13 +1,29 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { copy, getCopyLocale, setCopyLocale } from "../lib/copy";
 import { WrappedLink } from "./WrappedLink.jsx";
 
-const source = vi.hoisted(() => ({ local: true, official: true }));
+const source = vi.hoisted(() => ({
+  local: true,
+  official: true,
+  auth: null,
+  membership: null,
+  revision: 0,
+  listeners: new Set(),
+}));
 vi.mock("../lib/insforge-config", () => ({ isOfficialInsforgeInstance: () => source.official }));
 vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => source.local }));
+vi.mock("../contexts/InsforgeAuthContext.jsx", () => ({ useInsforgeAuth: () => source.auth }));
+vi.mock("../lib/cloud-prompt-policy.js", () => ({
+  readCloudPromptState: () => ({ membership: source.membership }),
+  cloudPromptRevision: () => source.revision,
+  subscribeCloudPrompts: (listener) => {
+    source.listeners.add(listener);
+    return () => source.listeners.delete(listener);
+  },
+}));
 const originalLocale = getCopyLocale();
 const review = "/wrapped?from=dashboard";
 const medal = "/wrapped?year=2026&from=achievements&scene=6";
@@ -30,6 +46,10 @@ const mac = (postMessage) => vi.stubGlobal("webkit", { messageHandlers: { native
 
 beforeEach(() => {
   source.local = source.official = true;
+  source.auth = { enabled: true, signedIn: true, user: { id: "user-1" } };
+  source.membership = null;
+  source.revision = 0;
+  source.listeners.clear();
   setCopyLocale("zh-TW");
 });
 
@@ -93,5 +113,24 @@ it("keeps offline and self-hosted reports on their original instance", () => {
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   fireEvent.click(mount());
   expect(path()).toBe(review);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("keeps signed-out, reconnecting and known non-cloud accounts on the local viewer and reacts to cache updates", () => {
+  const post = vi.fn();
+  mac(post);
+  source.auth = { enabled: true, signedIn: false, reconnecting: true };
+  fireEvent.click(mount(medal));
+  expect(path()).toBe(medal);
+  cleanup();
+  source.auth = { enabled: true, signedIn: true, user: { id: "free-user" } };
+  const link = mount(review);
+  expect(link.href).toBe("https://www.tokentracker.cc/wrapped?from=dashboard&lang=zh-TW");
+  act(() => {
+    source.membership = { can_read_cloud: false };
+    source.revision += 1;
+    for (const listener of source.listeners) listener();
+  });
+  expect(screen.getByRole("link").getAttribute("href")).toBe(review);
   expect(post).not.toHaveBeenCalled();
 });

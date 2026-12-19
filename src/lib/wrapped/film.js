@@ -354,6 +354,7 @@ function buildScene() {
         ${metrics(awardStats(data).slice(0,3))}
         <div class="actions">
           <button id="award-png">${tr("share.badge")}</button>
+          <button id="award-link" hidden>${tr("link.menu")}</button>
           <button id="clean">${tr("share.clean")}</button>
         </div>
         <aside class="invitation about-links">${productLinks("tokentracker.cc")}</aside>`;
@@ -381,13 +382,32 @@ function openAbout() {
 }
 
 // Only the signed-in dashboard installs these actions. A status check never publishes.
+let openLinkModal = null;
+let linkPending = false;
 function installLinkDialog() {
   if (shared) return;
   const dialog=$("#link-dialog"), field=$("#link-url"), notice=$("#link-notice");
   const status=$("#link-status");
   const buttons=dialog.querySelectorAll(".link-actions button");
   const preview=$("#link-preview"), quick=$("#btn-quick-link");
-  let pending=false;
+  const shareErrorCodes = /^(unsupported_share_host|wrapped_account_changed|wrapped_share_unavailable|invalid_share_id|revoke_failed)$/;
+  let returnFocusEl = null;
+  function setPending(active, shortcut=false) {
+    linkPending=active;
+    if (!quick) return;
+    if (shortcut && active) {
+      quick.disabled=true;
+      quick.setAttribute("aria-busy","true");
+    } else if (!active) {
+      quick.disabled=false;
+      quick.removeAttribute("aria-busy");
+    }
+  }
+  function errorSuffix(err) {
+    if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 600) return ` (HTTP ${err.status})`;
+    if (shareErrorCodes.test(err?.message || "")) return ` (${err.message})`;
+    return "";
+  }
   function show(actions,message="") {
     const confirming=actions.includes("confirm");
     field.hidden=!actions.includes("copy");
@@ -419,8 +439,8 @@ function installLinkDialog() {
     }
   }
   async function request(action, shortcut=false) {
-    if(pending) return;
-    pending=true;
+    if(linkPending) return;
+    setPending(true, shortcut);
     show([],tr("link.wait"));
     try {
       const updating=action==="publish" && Boolean(field.value);
@@ -429,18 +449,27 @@ function installLinkDialog() {
       if(action==="revoke") signalAction("share_revoke");
       field.value=action==="revoke" ? "" : url || "";
       ready(action==="publish" ? tr("link.ready") : action==="revoke" ? tr("link.revoked") : "");
-      if(shortcut && !url) dialog.showModal();
-      if((shortcut && url) || (action==="publish" && !updating && dialog.open)) await copyLink(url,shortcut);
-    } catch {
+      if(shortcut && !url) {
+        dialog.showModal();
+        $("#link-create").focus();
+      }
+      if(shortcut && url) await copyLink(url,true);
+      else if(action==="publish" && !updating) {
+        if(dialog.open) await copyLink(url,false);
+        else toast(tr("link.ready"));
+      }
+    } catch (err) {
       // A failed response does not imply that the mutation failed. Read back first.
-      show(["retry"],tr("link.error"));
+      show(["retry"],tr("link.error")+errorSuffix(err));
       if(shortcut && !dialog.open) dialog.showModal();
+      $("#link-retry").focus();
     } finally {
-      pending=false;
+      setPending(false, shortcut);
     }
   }
-  function openLinks(shortcut) {
-    if(!window.wrappedLinks || pending) return;
+  function openLinks(shortcut, opener=null) {
+    if(!window.wrappedLinks || linkPending) return;
+    returnFocusEl = opener || null;
     if(auto) toggle();
     setMenu(false);
     $("#link-title").textContent=tr("link.menu");
@@ -450,8 +479,9 @@ function installLinkDialog() {
     if(!shortcut) dialog.showModal();
     request("status",shortcut);
   }
-  quick.onclick=()=>openLinks(true);
-  $("#btn-public-link").onclick=()=>openLinks(false);
+  openLinkModal = openLinks;
+  quick.onclick=()=>openLinks(true, quick);
+  $("#btn-public-link").onclick=()=>openLinks(false, $("#btn-share"));
   $("#link-create").onclick=$("#link-update").onclick=()=>request("publish");
   $("#link-revoke").onclick=()=>{
     show(["cancel","confirm"]);
@@ -461,9 +491,15 @@ function installLinkDialog() {
   $("#link-confirm").onclick=()=>request("revoke");
   $("#link-retry").onclick=()=>request("status");
   field.onclick=()=>field.select();
+  field.addEventListener("copy",()=>signalAction("share_copy"));
   $("#link-copy").onclick=()=>copyLink(field.value);
-  $("#link-close").onclick=()=>dialog.close();
-  dialog.onclose=()=>$("#btn-share").focus();
+  $("#link-close").onclick=()=>{if(!linkPending) dialog.close();};
+  dialog.addEventListener("cancel",event=>{if(linkPending) event.preventDefault();});
+  dialog.onclose=()=>{
+    const target = returnFocusEl?.isConnected ? returnFocusEl : $("#btn-share");
+    returnFocusEl = null;
+    target?.focus();
+  };
 }
 
 // The SVG spans exactly the gap between the label columns. Endpoints are
@@ -689,6 +725,11 @@ function render() {
   if (scene===last) {
     getMedal();
     $("#award-png").onclick=saveAward;
+    const awardLink=$("#award-link");
+    if (awardLink) {
+      awardLink.hidden=shared || !window.wrappedLinks;
+      awardLink.onclick=()=>openLinkModal?.(false, awardLink);
+    }
     $("#clean").title=tr("share.exit");
     $("#clean").onclick=(event)=>{
       event.stopPropagation();
@@ -916,6 +957,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("#about-close").onclick=()=>$("#about").close();
   $("#about").onclick=$("#link-dialog").onclick=event=>{
     if(event.target!==event.currentTarget) return;
+    if(event.currentTarget.id==="link-dialog" && linkPending) return;
     const {top,bottom,left,right}=event.currentTarget.getBoundingClientRect();
     if(event.clientX<left || event.clientX>right || event.clientY<top || event.clientY>bottom) event.currentTarget.close();
   };

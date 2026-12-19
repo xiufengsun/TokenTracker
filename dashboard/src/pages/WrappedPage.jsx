@@ -1,20 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { listenToFilm, wrappedEvent } from "../lib/wrapped-events";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { normalizeResolvedLocale } from "../lib/locale";
 import { createWrappedLinks, supportsWrappedLinks } from "../lib/wrapped-links";
 import { useLocale } from "../hooks/useLocale.js";
 import { useWrappedReport, useWrappedSource } from "../hooks/use-wrapped-report";
 import { copy } from "../lib/copy";
+import { cleanWrappedReturnPath } from "../lib/login-return-path.js";
 import { WrappedLoading } from "../components/WrappedLoading";
 
 export default function WrappedPage() {
   const source = useWrappedSource();
   const { search } = useLocation();
+  const requestedAccount = new URLSearchParams(search).get("scope") === "account";
   // A new browser may have no WebView cookies. Do not substitute this
-  // computer's local queue for the synced account the user requested.
-  if (source.scope === "local" && new URLSearchParams(search).get("scope") === "account") {
-    return <Navigate to={`/login?next=${encodeURIComponent("/wrapped" + search)}`} replace />;
+  // computer's local queue for the synced account the user requested, and
+  // send signed-out visitors on the hosted page straight to sign in.
+  const needsLogin = (source.scope === "local" && requestedAccount) ||
+    (!source.localHost && source.scope === "account" && !source.auth && !source.reconnecting);
+  if (needsLogin) {
+    return <Navigate to={`/login?next=${encodeURIComponent(cleanWrappedReturnPath(search))}`} replace />;
   }
   return <WrappedViewer key={source.owner + search} source={source} search={search} />;
 }
@@ -22,7 +27,11 @@ export default function WrappedPage() {
 function WrappedViewer({ source, search }) {
   const navigate = useNavigate();
   const query = useMemo(() => new URLSearchParams(search), [search]);
-  const back = () => navigate(query.get("from") === "achievements" ? "/achievements" : "/dashboard");
+  const entrySource = useMemo(() => {
+    const from = query.get("from");
+    return from === "dashboard" || from === "achievements" ? from : undefined;
+  }, [query]);
+  const back = () => navigate(entrySource === "achievements" ? "/achievements" : "/dashboard");
   const initialYear = useMemo(() => {
     const raw = query.get("year");
     const parsed = raw ? Number(raw) : null;
@@ -42,8 +51,8 @@ function WrappedViewer({ source, search }) {
   const frame = useRef(null);
   const tracked = useRef(null);
   useEffect(() => {
-    if (frame.current) return listenToFilm(frame.current, false);
-  }, [status, data?.year]);
+    if (frame.current) return listenToFilm(frame.current, false, entrySource);
+  }, [status, data?.year, entrySource]);
 
   if (status === "loading") {
     return <WrappedLoading onBack={back} />;
@@ -54,6 +63,13 @@ function WrappedViewer({ source, search }) {
     const otherYear = cloud
       ? selectedYear && (selectedYear === currentYear ? currentYear - 1 : currentYear)
       : data?.available_years?.find((year) => year !== data.year);
+    const membershipBlocked = cloud && status === "error" && (
+      error?.status === 402 ||
+      error?.code === "cloud_membership_required" ||
+      error?.code === "cloud_read_only_expired"
+    );
+    const sessionExpired = cloud && status === "error" && error?.status === 401;
+    const loginNext = `/login?reauth=1&next=${encodeURIComponent(cleanWrappedReturnPath(search))}`;
     const message = cloud
       ? status === "error" ? copy("wrapped.account_error") : copy("wrapped.account_empty")
       : status === "error" ? copy("wrapped.error", { error: error?.message })
@@ -62,7 +78,20 @@ function WrappedViewer({ source, search }) {
       <div className="flex min-h-screen items-center justify-center bg-oai-gray-950 px-6">
         <div className="max-w-md text-sm text-oai-gray-200">
           <p role="status">{message}</p>
+          {membershipBlocked && error?.code === "cloud_read_only_expired" && (
+            <p className="mt-2 text-oai-gray-400">{copy("cloud.membership.expired_detail")}</p>
+          )}
           <div className="mt-5 flex flex-wrap gap-5">
+            {sessionExpired && (
+              <Link to={loginNext} className="cursor-pointer underline">
+                {copy("cloud.action.sign_in_continue")}
+              </Link>
+            )}
+            {membershipBlocked && (
+              <Link to="/cloud" className="cursor-pointer underline">
+                {copy("cloud.action.view_plans")}
+              </Link>
+            )}
             {status === "error" && (
               <button type="button" onClick={retry} className="cursor-pointer underline">
                 {copy("cloud.action.retry")}
@@ -111,7 +140,7 @@ function WrappedViewer({ source, search }) {
     if (doc?.getElementById("btn-enter") || doc?.getElementById("award-png")) {
       if (tracked.current !== activeYear) {
         tracked.current = activeYear;
-        wrappedEvent("ready");
+        wrappedEvent("ready", entrySource);
       }
     }
     const linkButton = doc?.getElementById("btn-public-link");
@@ -122,10 +151,14 @@ function WrappedViewer({ source, search }) {
         linkButton.hidden = false;
         const quickLink = doc.getElementById("btn-quick-link");
         if (quickLink) quickLink.hidden = false;
+        const awardLink = doc.getElementById("award-link");
+        if (awardLink) awardLink.hidden = false;
       } else if (signIn && scope === "local") {
         signIn.hidden = false;
         signIn.onclick = () => {
           const next = new URLSearchParams({ year: String(activeYear), scope: "local", lang: doc.documentElement.lang });
+          if (entrySource) next.set("from", entrySource);
+          if (startAtAward) next.set("scene", "6");
           navigate("/login?next=" + encodeURIComponent("/wrapped?" + next));
         };
       }

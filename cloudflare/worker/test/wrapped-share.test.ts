@@ -98,6 +98,12 @@ it("authenticates both management methods, refuses ambiguous calls and answers p
   const preflight = await send("", undefined, undefined, "OPTIONS");
   expect(preflight.status).toBe(204);
   expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("POST");
+  const unauthPost = await send("", undefined, { action: "publish", snapshot });
+  expect(unauthPost.status).toBe(401);
+  expect(unauthPost.headers.get("Access-Control-Allow-Methods")).toContain("POST");
+  const missingRead = await send("?id=invalid");
+  expect(missingRead.status).toBe(404);
+  expect(missingRead.headers.get("Access-Control-Allow-Methods")).toContain("POST");
   for (const token of [undefined, "invalid"]) {
     expect((await send("?year=2026", token)).status).toBe(401);
     expect((await send("", token, { action: "publish", snapshot })).status).toBe(401);

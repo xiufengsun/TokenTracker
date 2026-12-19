@@ -17,11 +17,12 @@ export function useWrappedSource() {
   const instance = signedIn ? getInsforgeInstanceFingerprint() : null;
   const scope = pending ? "loading"
     : signedIn || auth?.reconnecting || !localHost ? "account" : "local";
+  const reconnecting = Boolean(auth?.reconnecting);
   return useMemo(() => ({
-    scope, localHost,
+    scope, localHost, reconnecting,
     owner: scope === "account" ? `${instance}:${userId}` : scope,
     auth: userId && getAccessToken ? { userId, getAccessToken } : null,
-  }), [scope, localHost, instance, userId, getAccessToken]);
+  }), [scope, localHost, reconnecting, instance, userId, getAccessToken]);
 }
 
 async function loadLocal({ mode, year, tzOffsetMinutes, signal }) {

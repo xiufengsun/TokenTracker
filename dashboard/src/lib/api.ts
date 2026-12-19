@@ -1111,7 +1111,9 @@ export async function manageWrappedShare(
     credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
   });
   assertBackendInstance(base, key);
-  if (!response.ok) throw new Error("wrapped_share_unavailable");
+  if (!response.ok) {
+    throw Object.assign(new Error("wrapped_share_unavailable"), { status: response.status });
+  }
   return response.json();
 }
 

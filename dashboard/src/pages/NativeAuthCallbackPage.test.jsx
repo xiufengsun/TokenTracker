@@ -21,6 +21,7 @@ const page = () => (
     <Routes>
       <Route path="/auth/callback" element={<NativeAuthCallbackPage />} />
       <Route path="/dashboard" element={<div data-testid="dashboard" />} />
+      <Route path="/wrapped" element={<div data-testid="wrapped" />} />
     </Routes>
   </MemoryRouter>
 );
@@ -38,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   postMessage.mockClear();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -65,4 +67,22 @@ it("leaves a rejected exchange visible without reporting a successful login", ()
   expect(screen.getByText(copy("auth.callback.failed"))).toBeInTheDocument();
   expect(screen.queryByTestId("dashboard")).toBeNull();
   expect(postMessage).not.toHaveBeenCalled();
+});
+
+it("returns to a validated wrapped destination stored before OAuth", () => {
+  sessionStorage.setItem("tt.cloud.return", "/wrapped?year=2026&scope=local&lang=zh-CN");
+  auth.loading = false;
+  auth.signedIn = true;
+  render(page());
+  expect(screen.getByTestId("wrapped")).toBeInTheDocument();
+  expect(sessionStorage.getItem("tt.cloud.return")).toBeNull();
+});
+
+it("clears invalid stored return paths and falls back to dashboard", () => {
+  sessionStorage.setItem("tt.cloud.return", "//evil.example/wrapped");
+  auth.loading = false;
+  auth.signedIn = true;
+  render(page());
+  expect(screen.getByTestId("dashboard")).toBeInTheDocument();
+  expect(sessionStorage.getItem("tt.cloud.return")).toBeNull();
 });

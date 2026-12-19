@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
 import { useLocale } from "../hooks/useLocale.js";
 import { copy } from "../lib/copy";
+import { cloudLoginNextPath } from "../lib/login-return-path.js";
 import { getNativeOAuthBridge, postNativeMessage } from "../lib/native-bridge.js";
 
 /**
@@ -94,7 +95,13 @@ export function NativeAuthCallbackPage() {
       if (_isWebViewNative) {
         postNativeMessage({ type: "authCompleted" });
       }
-      navigate("/dashboard", { replace: true });
+      let next = null;
+      try {
+        const raw = window.sessionStorage.getItem("tt.cloud.return");
+        if (raw !== null) window.sessionStorage.removeItem("tt.cloud.return");
+        next = cloudLoginNextPath(raw);
+      } catch { /* Fall back to dashboard when storage is unavailable. */ }
+      navigate(next || "/dashboard", { replace: true });
       return;
     }
 
@@ -114,6 +121,7 @@ export function NativeAuthCallbackPage() {
   }, [isNative]);
 
   const handleClosePage = () => {
+    try { window.sessionStorage.removeItem("tt.cloud.return"); } catch { /* ignore */ }
     navigate("/dashboard", { replace: true });
   };
 

@@ -17,12 +17,16 @@ export async function readSharedFilm(id, signal) {
   return renderWrappedHtml(report, { lang });
 }
 
+function readHashId() {
+  return window.location.hash.slice(1).trim().replace(/\/+$/, "");
+}
+
 export default function SharedWrappedPage() {
-  const [id, setId] = useState(() => window.location.hash.slice(1));
+  const [id, setId] = useState(readHashId);
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const change = () => setId(window.location.hash.slice(1));
+    const change = () => setId(readHashId());
     const restore = event => { if (event.persisted) setAttempt(n => n + 1); };
     window.addEventListener("hashchange", change);
     window.addEventListener("pageshow", restore);

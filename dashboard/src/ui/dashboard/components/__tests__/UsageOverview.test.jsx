@@ -18,6 +18,10 @@ vi.mock("../../../../hooks/useTheme.js", () => ({
   useTheme: () => ({ resolvedTheme: "light" }),
 }));
 
+vi.mock("../../../../contexts/InsforgeAuthContext.jsx", () => ({
+  useInsforgeAuth: () => ({ enabled: true, signedIn: true, user: { id: "user-1" } }),
+}));
+
 describe("UsageOverview", () => {
   it("links to the annual film beside share and refresh without changing their actions", async () => {
     const user = userEvent.setup();

@@ -2,7 +2,7 @@ import { Control } from "../../components/GlassControls.jsx";
 import React, { useMemo } from "react";
 import { Download } from "lucide-react";
 import { detectOS } from "../../../lib/os";
-import { wrappedGithubClick } from "../../../lib/wrapped-events";
+import { wrappedDownloadClick, wrappedGithubClick } from "../../../lib/wrapped-events";
 import { AppleIcon, GithubIcon, WindowsIcon } from "./icons.jsx";
 import { MAC_DMG_URL, RELEASES_URL, REPO_URL, WIN_SETUP_URL } from "../../../lib/config";
 
@@ -36,6 +36,7 @@ export function DownloadButtons({ copy, githubLabel }) {
       <div className="flex min-w-[16rem] flex-col items-stretch">
         <Control as="a" material="tinted"
           href={nativeDownload.href}
+          onClick={wrappedDownloadClick}
           target="_blank"
           rel="noopener noreferrer"
           className="group inline-flex h-11 items-center justify-center gap-2 rounded-full bg-white px-7 text-sm font-semibold text-oai-gray-950 shadow-lg shadow-black/30 transition-all duration-200 hover:bg-oai-gray-100 active:scale-[0.98]"
@@ -48,7 +49,7 @@ export function DownloadButtons({ copy, githubLabel }) {
             <Control as="a" material="clear"
               key={link.key}
               href={link.href}
-              onClick={link.href === REPO_URL ? wrappedGithubClick : undefined}
+              onClick={link.href === REPO_URL ? wrappedGithubClick : wrappedDownloadClick}
               target="_blank"
               rel="noopener noreferrer"
               className="group inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-full border border-white/10 bg-oai-black/60 px-3 text-sm font-medium text-oai-gray-200 backdrop-blur-sm transition-colors hover:border-white/25 hover:text-white"

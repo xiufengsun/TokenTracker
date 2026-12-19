@@ -58,3 +58,32 @@ it("does not expose a link, identity or URL to either analytics endpoint", async
   expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({action:"github_click",source:"share",shell:"web"});
   expect(JSON.parse(request.mock.calls[1][1].body).event).toBe("wrapped_github_click");
 });
+
+it("forwards explicit dashboard or achievements source for non-shared film events", async () => {
+  const { enableWrappedEvents, listenToFilm } = await import("./wrapped-events");
+  const send = vi.fn();
+  enableWrappedEvents("web", send);
+  const frame = { contentWindow: window };
+  const unbind = listenToFilm(frame, false, "achievements");
+  window.dispatchEvent(new MessageEvent("message", {
+    source: window, origin: location.origin, data: { ttWrapped: "complete" },
+  }));
+  window.dispatchEvent(new MessageEvent("message", {
+    source: window, origin: location.origin, data: { ttWrapped: "share_copy" },
+  }));
+  unbind();
+  expect(send).toHaveBeenCalledWith({ action: "complete", source: "achievements", shell: "web" });
+  expect(send).toHaveBeenCalledWith({ action: "share_copy", source: "achievements", shell: "web" });
+});
+
+it("preserves share touch attribution on installer download clicks and defaults to homepage", async () => {
+  const { enableWrappedEvents, wrappedDownloadClick, wrappedEvent } = await import("./wrapped-events");
+  const send = vi.fn();
+  enableWrappedEvents("web", send);
+  wrappedDownloadClick();
+  expect(send).toHaveBeenLastCalledWith({ action: "download_click", source: "homepage", shell: "web" });
+  localStorage.clear();
+  wrappedEvent("create_click", "share");
+  wrappedDownloadClick();
+  expect(send).toHaveBeenLastCalledWith({ action: "download_click", source: "share", shell: "web" });
+});

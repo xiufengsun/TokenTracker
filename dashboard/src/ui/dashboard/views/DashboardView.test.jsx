@@ -10,6 +10,10 @@ import { DashboardView } from "./DashboardView.jsx";
 const loadingCard = vi.hoisted(() => ({ pending: true, mounts: 0, unmounts: 0 }));
 
 vi.mock("../../components", () => ({ Shell: ({ children }) => <>{children}</>, Card: ({ children }) => <>{children}</> }));
+const authState = vi.hoisted(() => ({ value: null }));
+vi.mock("../../../contexts/InsforgeAuthContext.jsx", () => ({
+  useInsforgeAuth: () => authState.value,
+}));
 vi.mock("../../foundation/FadeIn.jsx", () => ({ FadeIn: ({ children }) => <>{children}</> }));
 vi.mock("../components/StatsPanel.jsx", () => ({ StatsPanel: () => <section data-testid="stats" /> }));
 vi.mock("../components/UsageOverview.jsx", () => ({
@@ -43,14 +47,16 @@ it("retains an annual entry after the announcement or an empty period without ex
   const seen = "tokentracker-wrapped-announced-year";
   const year = new Date().getFullYear();
   try {
+    authState.value = null;
     localStorage.setItem(seen, String(year - 1));
     vi.stubEnv("VITE_TOKENTRACKER_MOCK", "0");
     const view = render(page());
-    expect(banner().href).toMatch(/^https:\/\/www\.tokentracker\.cc\/wrapped\?from=dashboard&lang=/);
+    expect(banner().getAttribute("href")).toBe("/wrapped?from=dashboard");
     expect(banner()).toHaveTextContent(String(year - 1));
     localStorage.setItem(seen, String(year));
     act(() => window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED)));
     expect(banner()).toHaveTextContent(String(year));
+    authState.value = { enabled: true, signedIn: true, user: { id: "user-1" } };
     view.rerender(page({ isLocalMode: false, accountView: true }));
     expect(banner().href).toMatch(/^https:\/\/www\.tokentracker\.cc\/wrapped\?from=dashboard&lang=/);
     for (const hidden of [{ publicMode: true }, { screenshotMode: true }, { isLocalMode: false }]) {

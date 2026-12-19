@@ -480,8 +480,10 @@ dialog textarea + button { color:var(--gold); min-height:44px; }
 #link-dialog { overscroll-behavior:contain; }
 #link-title { margin-bottom:12px; }
 #btn-quick-link { color:var(--gold); }
+#btn-quick-link[aria-busy="true"] { opacity:.55; cursor:progress; }
 #btn-quick-link svg { width:18px; }
 #btn-quick-link:hover { color:var(--paper); }
+#award-link { color:var(--gold); }
 @media(max-width:960px),(pointer:coarse),(max-aspect-ratio:4/5) {
   #btn-quick-link span { display:none; }
 }

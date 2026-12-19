@@ -23,7 +23,6 @@ export function AnnualRibbon({ copy }) {
       <span aria-hidden className="h-3 w-px bg-white/20" />
       <a
         href="#desktop-download"
-        onClick={() => wrappedEvent("download_click", "homepage")}
         aria-label={copy("landing.v2.install.desktop_cta")}
         className="inline-flex min-h-[35px] items-center gap-1 text-[color:var(--lv3-accent-soft)] hover:text-white focus-visible:underline sm:gap-1.5"
       >
