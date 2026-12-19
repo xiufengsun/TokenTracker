@@ -145,7 +145,7 @@ function normalizeCursorModel(model) {
   if (/^gemini-4[.-](argon|carbon|hydrogen|neon)(?:-(minimal|low|medium|high|xhigh))?$/.test(m)) {
     return m.replace(/^gemini-4\./, "gemini-4-").replace(/-(minimal|low|medium|high|xhigh)$/, "");
   }
-  if (/^gemini-helium(?:-(minimal|low|medium|high|xhigh))?$/.test(m)) {
+  if (/^(?:gemini-helium|gemini-?4-?helium)(?:-(minimal|low|medium|high|xhigh))?$/.test(m)) {
     return "gemini-helium";
   }
   if (/^muse-wonder-1[.-]0(?:-(minimal|low|medium|high|xhigh|extra-high|max))?$/.test(m)) {
@@ -601,7 +601,7 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   // plus verified Antigravity serving-arm suffixes (-control, -tiered).
   // Unpublished suffixes and non-Standard SKUs (-batch, -flex, -priority,
   // -lite, -cyber) must not inherit the Standard rate.
-  const geminiHelium = lower.trim().match(/(?:^|[^a-z0-9])gemini-helium(.*)$/);
+  const geminiHelium = lower.trim().match(/(?:^|[^a-z0-9])(?:gemini-helium|gemini-?4-?helium)(.*)$/);
   if (geminiHelium) {
     if (!/^(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/.test(geminiHelium[1])) {
       return { hit: false, source: "miss", value: null };
