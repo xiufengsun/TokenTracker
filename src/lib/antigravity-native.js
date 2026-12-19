@@ -21,11 +21,16 @@ function timestamp(buffer) {
 }
 
 function isBorrowedAntigravityStep(buffer, sessionId) {
-  const reference = field(buffer, 20);
-  const originBuf = field(reference, 4);
-  const origin = Buffer.isBuffer(originBuf) ? originBuf.toString("utf8") : "";
-  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin)
-    && origin.toLowerCase() !== sessionId.toLowerCase();
+  try {
+    const reference = field(buffer, 20);
+    if (!Buffer.isBuffer(reference)) return false;
+    const originBuf = field(reference, 4);
+    const origin = Buffer.isBuffer(originBuf) ? originBuf.toString("utf8") : "";
+    return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin)
+      && origin.toLowerCase() !== sessionId.toLowerCase();
+  } catch {
+    return true;
+  }
 }
 
 function blob(hex) {

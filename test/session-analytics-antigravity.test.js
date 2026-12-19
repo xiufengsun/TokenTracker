@@ -1710,3 +1710,28 @@ test("reused row switching from side-question parent A to DB parent B with unrea
   assert.equal(child.parent_session_id, parentB);
   assert.equal(child.agent_nickname, "agent-b");
 });
+
+test("malformed optional step origin metadata skips only that timing point without aborting native reads", async (t) => {
+  const { db } = fixture(t, { variant: "antigravity-cli", transcript: false, empty: true });
+  const childStart = "2026-11-13T09:00:00Z";
+  const childEnd = "2026-11-13T09:10:00Z";
+  const childMeta = Buffer.concat([bytes(1, bytes(1, "file:///repo/antigravity")), bytes(2, stamp(childStart))]).toString("hex");
+  const malformedStep = Buffer.concat([bytes(1, stamp("2026-11-13T08:30:00Z")), bytes(20, Buffer.from([0x80]))]).toString("hex");
+  const ownStep = (at) => bytes(1, stamp(at)).toString("hex");
+
+  runSql(db, `
+    DELETE FROM trajectory_metadata_blob;
+    INSERT INTO trajectory_metadata_blob VALUES ('metadata', X'${childMeta}');
+    INSERT INTO gen_metadata VALUES (0, X'${generation(100, "malformed-origin-gen", true, childStart).toString("hex")}');
+    INSERT INTO steps VALUES
+      (1, X'${malformedStep}'),
+      (2, X'${ownStep(childStart)}'),
+      (3, X'${ownStep(childEnd)}');
+  `);
+
+  const rows = await readAntigravitySessions([db]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].tokens.total_tokens, 335);
+  assert.equal(rows[0].active_ms, 10 * 60_000);
+  assert.equal(rows[0].started_at, "2026-11-13T09:00:00.000Z");
+});
