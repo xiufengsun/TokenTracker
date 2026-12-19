@@ -216,9 +216,30 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
                 "zcode.5h", "zcode.Weekly", "zcode.Tools",
                 "opencodeGo.5h", "opencodeGo.Weekly", "opencodeGo.Monthly",
                 "commandCode.5h", "commandCode.Weekly",
-                "openkodo.Monthly",
+                "openkodo.5h", "openkodo.Weekly", "openkodo.Monthly",
             ]
         )
+    }
+
+    func testRollingExpiryWindowsNeverCelebrateAsResets() {
+        // OpenKodo 5h / Weekly caps expire as the oldest charge ages out: usage
+        // falls and the deadline advances while most of the allowance is still
+        // used. That is partial rolloff, not a reset, and must stay quiet.
+        let rolling = { (pct: Double, resetAt: Double) -> [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)] in
+            [("openkodo", "openkodo.primary", "5h", pct, resetAt)]
+        }
+        let (_, baseline) = detector.evaluate(readings: rolling(80, 5000), snapshot: .init(), now: 1000)
+        let (events, _) = detector.evaluate(readings: rolling(70, 5600), snapshot: baseline, now: 2000)
+        XCTAssertTrue(events.isEmpty, "a rolling-window rolloff must not fire a reset celebration")
+    }
+
+    func testMonthlyPoolResetStillFires() {
+        let monthly = { (pct: Double, resetAt: Double) -> [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)] in
+            [("openkodo", "openkodo.tertiary", "Monthly", pct, resetAt)]
+        }
+        let (_, baseline) = detector.evaluate(readings: monthly(80, 5000), snapshot: .init(), now: 1000)
+        let (events, _) = detector.evaluate(readings: monthly(2, 9000), snapshot: baseline, now: 2000)
+        XCTAssertEqual(events.map { "\($0.provider).\($0.windowLabel)" }, ["openkodo.Monthly"])
     }
 
     func testZCodeStartPlanReadingsUseLabelledBuckets() throws {
