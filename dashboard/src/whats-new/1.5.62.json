@@ -1,0 +1,35 @@
+{
+  "version": "1.5.62",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Keep signed-out, reconnecting, and non-Cloud accounts on the local Year in Review viewer, and route signed-out hosted visitors and expired sessions cleanly through sign-in",
+      "zh": "未登录、重连中及无云端权限账号在桌面端继续打开本地年度回顾；官网未登录或会话过期时自动引导重新登录，会员过期时提供升级入口",
+      "zh-TW": "未登入、重連中及無雲端權限帳號在桌面端繼續開啟本機年度回顧；官網未登入或工作階段過期時自動引導重新登入，會員過期時提供升級入口",
+      "ja": "未ログイン・再接続中・クラウド未契約アカウントはデスクトップでローカル年間振り返りを開き、Web 版の未ログインや期限切れ時は再ログイン・プラン案内へ誘導するよう修正しました",
+      "ko": "미로그인, 재연결 중 및 클라우드 미구독 계정은 데스크톱에서 로컬 연간 리포트를 열고, 웹 미로그인 및 세션 만료 시 재로그인과 플랜 안내로 연결합니다",
+      "de": "Nicht angemeldete, sich neu verbindende und Konten ohne Cloud-Zugriff bleiben lokal; abgemeldete oder abgelaufene Web-Sitzungen werden sauber zur Anmeldung weitergeleitet",
+      "fr": "Les comptes déconnectés, en reconnexion ou sans accès Cloud restent en local ; les visiteurs non connectés ou sessions expirées sur le web sont redirigés vers la connexion"
+    },
+    {
+      "type": "fix",
+      "en": "Preserve the Year in Review destination across OAuth and password sign-in, and fix the 401 re-authentication loop",
+      "zh": "修复 OAuth 与密码登录丢失年度回顾回跳地址，以及 401 重新登录循环弹回的问题",
+      "zh-TW": "修復 OAuth 與密碼登入遺失年度回顧返回位址，以及 401 重新登入循環彈回的問題",
+      "ja": "OAuth・パスワードログイン後の年間振り返りへの戻り先を保持し、401 再認証ループを修正しました",
+      "ko": "OAuth 및 비밀번호 로그인 후 연간 리포트 복귀 경로를 유지하고 401 재인증 루프를 수정했습니다",
+      "de": "Rückkehrpfad zum Jahresrückblick über OAuth- und Passwort-Anmeldung erhalten und 401-Neuanmeldeschleife behoben",
+      "fr": "Préservation du retour vers la rétrospective après OAuth et mot de passe, et correction de la boucle de réauthentification 401"
+    },
+    {
+      "type": "improve",
+      "en": "Add a share link button on the annual badge screen, show loading and error details in the share dialog, fix share CORS headers, and repair recap attribution",
+      "zh": "年度徽章尾屏新增分享链接按钮，完善快速复制的加载与错误提示、修复分享接口 CORS 响应头，并修正年度回顾来源与下载归因",
+      "zh-TW": "年度徽章尾頁新增分享連結按鈕，完善快速複製的載入與錯誤提示、修復分享介面 CORS 回應標頭，並修正年度回顧來源與下載歸因",
+      "ja": "年間バッジ画面に共有リンクボタンを追加し、読み込み・エラー表示、共有 API の CORS ヘッダー、および流入・ダウンロード計測を修正しました",
+      "ko": "연간 배지 화면에 공유 링크 버튼을 추가하고 로딩 및 오류 안내, 공유 API CORS 헤더, 유입 및 다운로드 집계를 수정했습니다",
+      "de": "Link-Teilen-Schaltfläche auf dem Abzeichen-Bildschirm ergänzt, Lade- und Fehlerhinweise verbessert, Share-CORS-Header und Attribution korrigiert",
+      "fr": "Ajout du bouton de lien de partage sur l'écran du badge, amélioration des états de chargement et d'erreur, correction des en-têtes CORS et de l'attribution"
+    }
+  ]
+}
