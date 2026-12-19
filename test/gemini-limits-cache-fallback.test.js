@@ -111,6 +111,7 @@ function baseOptions(home, overrides = {}) {
     home,
     // env.GEMINI_HOME pinned inside the temp home (see buildGeminiHome).
     env: geminiEnv(home),
+    globalBinDirs: [],
     providerTimeoutMs: 2000,
     securityRunner: inactiveRunner,
     commandRunner: inactiveRunner,

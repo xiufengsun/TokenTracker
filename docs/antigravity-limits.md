@@ -6,6 +6,41 @@ in, and supports `agy usage --json`. If the command is unavailable, update the
 official CLI. Users who only have the desktop app can check quota in
 Antigravity's model settings.
 
+## CLI discovery
+
+TokenTracker searches for `agy` (`agy.exe` on Windows) in this order:
+
+1. `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` when set to a non-empty absolute path to
+   the CLI executable. If the path is missing, not executable, or invalid,
+   TokenTracker fails closed (serving a valid cached snapshot if available, or
+   reporting unavailable) instead of falling back to another binary.
+2. `PATH` entries from the process environment.
+3. The official install directory (`~/.local/bin` on macOS/Linux,
+   `%LOCALAPPDATA%\agy\bin` on Windows).
+4. Common global bin directories, including `/opt/homebrew/bin` on macOS and
+   `/usr/local/bin`.
+
+Discovery runs in the quota reader, leaving the desktop server's `PATH`
+unchanged. TokenTracker checks `agy usage --help` once per executable version
+before requesting quota. On macOS, a slow first launch can finish this check
+in the background for up to 25 seconds. The page waits at most 8 seconds for
+the check. If quota is unavailable on first launch, refresh after the check
+finishes. Only a foreground poll can run `agy usage --json`.
+
+## Refresh and fallback
+
+Normal polls reuse the Limits page's two-minute cache. A recent status line
+snapshot can also satisfy a poll if it is the newest reading and none of its
+windows have reset. Manual refresh requests a live reading.
+
+TokenTracker saves normalized quota windows and their capture time in
+`~/.tokentracker/tracker/antigravity-cli-quota.json` without account metadata.
+This file is only a fallback. If a live query fails temporarily, TokenTracker
+uses the newest usable snapshot for up to 30 minutes and marks it stale.
+Expired windows are omitted. Stale readings are excluded from cloud sync.
+When the CLI reports that you are signed out, TokenTracker clears both the
+CLI and status line snapshots.
+
 ## Local transcript discovery
 
 TokenTracker reads Antigravity transcripts from the standard Gemini directories,

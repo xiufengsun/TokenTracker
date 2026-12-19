@@ -156,6 +156,7 @@ describe("usage-limits claude service_status integration", () => {
       return await getUsageLimits({
         home: tmp,
         platform: "linux",
+        globalBinDirs: [],
         providerTimeoutMs: 2000,
         securityRunner() { return { status: 1, stdout: "" }; },
         commandRunner() { return { status: 1, stdout: "" }; },

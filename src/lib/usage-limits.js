@@ -48,7 +48,12 @@ const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
-const { fetchAntigravityLimits } = require("./antigravity-cli-limits");
+const {
+  fetchAntigravityLimits,
+  readAntigravityFallback,
+  antigravityCliCacheExpiresAt,
+  resetAntigravityCliCache,
+} = require("./antigravity-cli-limits");
 const { resolveKimiProfile } = require("./kimi-profile");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const {
@@ -56,6 +61,7 @@ const {
   whichBinary,
   isBinaryAvailable,
   commonGlobalBinDirectories,
+  statBinaryInDirs,
 } = require("./command-runner");
 
 const execFileAsync = promisify(cp.execFile);
@@ -89,6 +95,8 @@ let qoderCnCacheGeneration = 0;
 // Cache hits also record the selected account so a later in-flight poll
 // for a previous account cannot overwrite disk.
 let usageLimitsStartOrder = 0;
+// All provider selections share one Antigravity CLI session and its disk cache.
+let lastAntigravityObservation = 0;
 let qoderIntlFetchSeq = 0;
 let qoderCnFetchSeq = 0;
 let qoderIntlClaimedStartOrder = 0;
@@ -3449,21 +3457,6 @@ async function fetchCopilotLimits({
   }
 }
 
-// Like statBinaryInDirs, but skips regular files without execute permission so
-// a stale non-executable copy earlier in the search order cannot shadow a
-// working kiro-cli later on.
-function findExecutableInDirs(binary, searchDirs) {
-  for (const dir of searchDirs) {
-    const candidate = path.join(dir, binary);
-    try {
-      if (!fs.statSync(candidate).isFile()) continue;
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch (_error) {}
-  }
-  return null;
-}
-
 async function fetchKiroLimits({
   commandRunner,
   now = new Date(),
@@ -3481,13 +3474,13 @@ async function fetchKiroLimits({
   // (/usr/bin:/bin:...), so `which kiro-cli` misses installs in ~/.local/bin.
   // The fallback below probes the common global bin directories.
   let binaryPath = await whichBinary("kiro-cli", { commandRunner });
-  if (!binaryPath && process.platform !== "win32") {
+  if (!binaryPath && process.platform !== "win32" && platform !== "win32") {
     // Windows keeps the previous `where`-only lookup: the fallback there can
     // pick an extensionless or .cmd shim that a direct spawn cannot launch.
     const searchDirs = Array.isArray(globalBinDirs)
       ? globalBinDirs
-      : commonGlobalBinDirectories({ home });
-    binaryPath = findExecutableInDirs("kiro-cli", searchDirs);
+      : commonGlobalBinDirectories({ home, platform });
+    binaryPath = statBinaryInDirs("kiro-cli", searchDirs, platform, { allowCmdShim: false });
   }
   if (!binaryPath) {
     return trackedCredits
@@ -4170,6 +4163,7 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   const ttlExpiry = Math.min(
     fetchedAtMs + CACHE_TTL_MS,
     antigravityStatuslineExpiresAt(data?.antigravity),
+    antigravityCliCacheExpiresAt(data?.antigravity),
     creditCacheExpiresAtMs(data?.customCredits),
   );
   if (upcoming.length === 0) return ttlExpiry;
@@ -4730,6 +4724,18 @@ async function fetchUsageLimitsUncached({
   // The outer timeout must use the actual in-flight identity. Rereading
   // auth.json could select a Cursor account already rejected by the exchange.
   let grokIdentity = null;
+  const readsAntigravity = !hiddenSet.has("antigravity") && env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA !== "1";
+  const currentAntigravity = () => cacheGeneration === usageLimitsCacheGeneration
+    && startOrder >= lastAntigravityObservation;
+  const observeAntigravity = ({ cleared }) => {
+    lastAntigravityObservation = startOrder;
+    if (cleared) {
+      // A sign-out is authoritative across menu bar and dashboard selections.
+      for (const entry of Object.values(cacheBySelection)) {
+        if (entry.data?.antigravity?.configured) entry.expiresAtMs = 0;
+      }
+    }
+  };
   // What a hidden provider's Promise.all slot resolves to. Both shapes flow
   // through the same assembly branches as a genuinely unconfigured provider —
   // the CommandCode/Devin fulfilled branches keep the value verbatim, the
@@ -4766,10 +4772,24 @@ async function fetchUsageLimitsUncached({
     hiddenSet.has("antigravity") ? hiddenSentinel
       : env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? { configured: false, limits_status: "disabled" }
       : withAbortableProviderTimeout(
-          (signal) => fetchAntigravityLimits({ home, trackerDir, env, platform, commandRunner, signal, forceRefresh }),
+          (signal) => fetchAntigravityLimits({
+            home,
+            trackerDir,
+            env,
+            platform,
+            commandRunner,
+            signal,
+            forceRefresh,
+            globalBinDirs,
+            providerTimeoutMs,
+            nowMs: injectedNowMs,
+            isCurrentGeneration: currentAntigravity,
+            onObservation: observeAntigravity,
+          }),
           "Antigravity",
           providerTimeoutMs,
-        ).catch(() => ({ configured: false, limits_status: "unavailable" })),
+        ).catch(() => readAntigravityFallback({ home, trackerDir, nowMs: injectedNowMs })
+          ?? { configured: false, limits_status: "unavailable" }),
     hiddenSet.has("copilot") ? hiddenSentinel : withProviderTimeout(fetchCopilotLimits({ home, env, fetchImpl: providerFetch, platform, securityRunner }), "GitHub Copilot", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({
@@ -4905,6 +4925,7 @@ async function fetchUsageLimitsUncached({
         nowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Ark Coding Plan",
@@ -4917,6 +4938,7 @@ async function fetchUsageLimitsUncached({
         nowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Ark Agent Plan",
@@ -4988,6 +5010,7 @@ async function fetchUsageLimitsUncached({
         injectedNowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Muse Code",
@@ -5511,6 +5534,8 @@ async function fetchUsageLimitsUncached({
     },
   });
 
+  // A newer observation may have arrived while waiting on other providers.
+  const supersededAntigravity = readsAntigravity && !currentAntigravity();
   const data = {
     fetched_at: new Date(nowMs).toISOString(),
     claude: claude.limits_status === "not_applicable" ? claude : withPlanLabel(claude, claudePlanType, "Claude"),
@@ -5523,7 +5548,7 @@ async function fetchUsageLimitsUncached({
     kimi: withPlanLabel(kimiWithCache, null, "Kimi"),
     gemini: withPlanLabel(geminiWithCache, geminiWithCache.account_plan, "Gemini"),
     kiro: withPlanLabel(kiroWithCache, kiroWithCache.plan_name, "Kiro"),
-    antigravity,
+    antigravity: supersededAntigravity ? { configured: false, limits_status: "unavailable" } : antigravity,
     copilot: withPlanLabel(copilotWithCache, copilotWithCache.plan_name, "Copilot"),
     // grok-limits already maps subscriptionTier to xAI's own product names
     // ("SuperGrok Heavy", "X Premium+", "API Key"). The shared normalization
@@ -5585,7 +5610,7 @@ async function fetchUsageLimitsUncached({
   // anchored to poll start so a reset that elapsed mid-poll is not ignored.
   const servedAtMs = Date.now();
   const served = stripExpiredQoderUltimates(data, servedAtMs);
-  if (cacheGeneration === usageLimitsCacheGeneration) {
+  if (cacheGeneration === usageLimitsCacheGeneration && !supersededAntigravity) {
     pruneSelectionPartitions(nowMs);
     const ttlExpiry = cacheExpiresAtMs(served, nowMs);
     const hasQoderUltimate = Boolean(
@@ -5627,6 +5652,9 @@ function pruneSelectionPartitions(nowMs) {
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
   if (invalidateInFlight) {
+    // Ordinary refreshes only discard quota. The binary fingerprint continues
+    // to identify a verified command, including a slow first-launch probe.
+    resetAntigravityCliCache();
     usageLimitsCacheGeneration += 1;
     lastQoderIntlAccountKey = "";
     lastQoderIntlPreviousKey = "";

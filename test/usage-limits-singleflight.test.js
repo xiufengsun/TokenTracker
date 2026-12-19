@@ -21,6 +21,7 @@ function makeCountingDeps() {
     countFetchCalls: () => fetchCalls,
     options: {
       platform: "linux",
+      globalBinDirs: [],
       providerTimeoutMs: 2000,
       securityRunner() {
         return { status: 1, stdout: "" };

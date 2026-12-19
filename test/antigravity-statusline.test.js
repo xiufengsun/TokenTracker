@@ -35,6 +35,7 @@ test("automatic Antigravity quota works with the installed CLI and no status lin
   const options = {
     home,
     env: {},
+    globalBinDirs: [],
     hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
     commandRunner(command, args, opts) {
       calls.push({ command, args, shell: opts.useShell });
@@ -60,10 +61,11 @@ test("automatic Antigravity quota works with the installed CLI and no status lin
   assert.deepEqual(hidden.antigravity, { configured: false });
   assert.equal(calls.length, 2);
 
-  resetUsageLimitsCache();
+  resetUsageLimitsCache({ invalidateInFlight: true });
   const unsupportedCalls = [];
   const unsupported = await getUsageLimits({
     ...options,
+    forceRefresh: true,
     commandRunner(_command, args) {
       unsupportedCalls.push(args);
       return { status: 0, stdout: "Usage of agy:" };
@@ -95,6 +97,7 @@ test("automatic Antigravity quota accepts Windows agy.exe usage help", async (t)
     home,
     env: { LOCALAPPDATA: path.join(home, "AppData", "Local") },
     platform: "win32",
+    globalBinDirs: [],
     hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
     commandRunner(command, args, opts) {
       calls.push({ command, args, shell: opts.useShell });
@@ -111,10 +114,11 @@ test("automatic Antigravity quota accepts Windows agy.exe usage help", async (t)
   assert.equal(fetched.antigravity.source, "official-cli");
   assert.deepEqual(fetched.antigravity.tertiary_window, { used_percent: 7, reset_at: reset, limit_window_seconds: 604800 });
 
-  resetUsageLimitsCache();
+  resetUsageLimitsCache({ invalidateInFlight: true });
   const rootHelpCalls = [];
   const rootHelp = await getUsageLimits({
     ...options,
+    forceRefresh: true,
     commandRunner(_command, args) {
       rootHelpCalls.push(args);
       return { status: 0, stderr: "Usage: agy.exe [flags]" };
@@ -157,6 +161,7 @@ test("shows only supported official CLI quota fields through the limits aggregat
   const opts = {
     home,
     env: {},
+    globalBinDirs: [],
     hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
     fetchImpl() { throw new Error("limit collection must stay local"); },
   };
@@ -166,7 +171,11 @@ test("shows only supported official CLI quota fields through the limits aggregat
   assert.equal(antigravity.secondary_window.used_percent, 10);
   assert.equal(antigravity.tertiary_window.used_percent, 2);
   assert.deepEqual(antigravity.quaternary_window, { used_percent: 25.5, reset_at: reset, limit_window_seconds: 18000 });
-  assert.equal(cacheExpiresAtMs({ antigravity }, Date.parse(reset) - 1000), Date.parse(reset));
+  const freshUntil = Date.parse(antigravity.cached_at) + 120_000;
+  assert.equal(cacheExpiresAtMs({ antigravity }, freshUntil - 1_000), freshUntil);
+  const beforeReset = Date.parse(reset) - 1000;
+  const stale = readAntigravityStatusline({ home, nowMs: beforeReset });
+  assert.equal(cacheExpiresAtMs({ antigravity: stale }, beforeReset), Date.parse(reset));
 
   const disabled = await getUsageLimits({ ...opts, env: { TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA: "1" } });
   assert.equal(disabled.antigravity.limits_status, "disabled");

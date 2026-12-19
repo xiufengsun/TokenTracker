@@ -77,6 +77,7 @@ function baseOptions(home, overrides = {}) {
   return {
     home,
     env: {},
+    globalBinDirs: [],
     providerTimeoutMs: 2000,
     securityRunner: inactiveRunner,
     commandRunner: inactiveRunner,
