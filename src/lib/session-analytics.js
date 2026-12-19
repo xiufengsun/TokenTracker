@@ -2280,9 +2280,9 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
       : (variant && (antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ?? antigravityMetadata?.unreadableVariants?.has(variant))),
   );
   const meta = antigravityMetadata?.byKey?.get(metaKey) || null;
-  const parentIdRef = meta?.parent_session_id || fallbackRow?.parent_session_id || null;
+  const parentIdsToCheck = new Set([meta?.parent_session_id, fallbackRow?.parent_session_id].filter(Boolean));
   const parentAnnotationUnreadable = Boolean(
-    variant && parentIdRef && antigravityMetadata?.unreadableAnnotationKeys?.has(`${variant}:${parentIdRef}`),
+    variant && [...parentIdsToCheck].some((pid) => antigravityMetadata?.unreadableAnnotationKeys?.has(`${variant}:${pid}`)),
   );
   const anyUnreadable = summaryUnreadable
     || ownAnnotationUnreadable
@@ -2291,6 +2291,7 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
 
   const prevTitleSource = fallbackProvenance?.title || null;
   const prevParentSource = fallbackProvenance?.parent || null;
+  const prevSideQuestion = Boolean(fallbackProvenance?.side_question);
   const freshTitle = meta?.title ? cleanSessionTitle(meta.title) : null;
   const freshTitleSource = freshTitle
     ? (meta.titleSource || (meta.hasOwnAnnotationTitle ? "own_annotation" : null))
@@ -2356,26 +2357,41 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
     nextParentSource = row.parent_session_id ? prevParentSource : null;
   }
 
-  if (meta?.agent_nickname) {
-    row.agent_nickname = meta.agent_nickname;
-  } else if (!summaryUnreadable) {
+  const resolvedParentAnnotationUnreadable = annotationDirUnreadable || Boolean(
+    variant && row.parent_session_id && antigravityMetadata?.unreadableAnnotationKeys?.has(`${variant}:${row.parent_session_id}`),
+  );
+  const confirmedSideQuestion = Boolean(
+    row.parent_session_id && (
+      meta?.sideQuestionParentIds?.has(row.parent_session_id)
+      || (prevSideQuestion && resolvedParentAnnotationUnreadable && fallbackRow?.parent_session_id === row.parent_session_id)
+    ),
+  );
+  if (confirmedSideQuestion) {
     row.agent_nickname = null;
-  } else if (fallbackRow) {
-    row.agent_nickname = fallbackRow.agent_nickname || null;
-  }
-
-  if (meta?.agent_role) {
-    row.agent_role = meta.agent_role;
-  } else if (!summaryUnreadable) {
     row.agent_role = null;
-  } else if (fallbackRow) {
-    row.agent_role = fallbackRow.agent_role || null;
+  } else {
+    if (meta?.agent_nickname) {
+      row.agent_nickname = meta.agent_nickname;
+    } else if (!summaryUnreadable) {
+      row.agent_nickname = null;
+    } else if (fallbackRow) {
+      row.agent_nickname = fallbackRow.agent_nickname || null;
+    }
+
+    if (meta?.agent_role) {
+      row.agent_role = meta.agent_role;
+    } else if (!summaryUnreadable) {
+      row.agent_role = null;
+    } else if (fallbackRow) {
+      row.agent_role = fallbackRow.agent_role || null;
+    }
   }
 
-  if (!nextTitleSource && !nextParentSource) return null;
+  if (!nextTitleSource && !nextParentSource && !confirmedSideQuestion) return null;
   return {
     ...(nextTitleSource ? { title: nextTitleSource } : {}),
     ...(nextParentSource ? { parent: nextParentSource } : {}),
+    ...(confirmedSideQuestion ? { side_question: true } : {}),
   };
 }
 
@@ -3090,12 +3106,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         unreadableAnnotationDirVariants: new Set(),
         unreadableAnnotationKeys: new Set(),
       };
-      if (antigravityFiles.length > 0) {
+      if (sortedAntigravityFiles.length > 0) {
         try {
-          antigravityMetadata = await loadAntigravityMetadata(antigravityFiles);
+          antigravityMetadata = await loadAntigravityMetadata(sortedAntigravityFiles);
         } catch {
           incompleteAntigravityMetadata = true;
-          for (const file of antigravityFiles) {
+          for (const file of sortedAntigravityFiles) {
             try {
               const variant = antigravitySessionIdentityKey(file).split(":")[0];
               if (variant) {

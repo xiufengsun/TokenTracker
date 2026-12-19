@@ -1335,3 +1335,197 @@ test("corrupt summaries preserve DB title/parent provenance across recheck and f
   assert.notEqual(walMeta.byKey.get(`antigravity:${ID}`)?.title, "Pre-WAL Stale");
   assert.equal(walFailCleaned, 1);
 });
+
+test("btw side question clears DB agent_name on load and reconciliation without affecting unrelated subagents", async (t) => {
+  const { home, root, db, file } = fixture(t, { variant: "antigravity", transcript: true });
+  const btwId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const subId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const otherParentId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+
+  for (const [cid, seed, label] of [
+    [btwId, 82, "btw-nick"],
+    [subId, 84, "normal-sub"],
+    [otherParentId, 86, "other-parent"],
+  ]) {
+    const cdb = path.join(root, "conversations", `${cid}.db`);
+    fs.copyFileSync(db, cdb);
+    runSql(cdb, `UPDATE gen_metadata SET data = X'${generation(seed, label).toString("hex")}'`);
+  }
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES
+      ('${ID}', 'Root Title', '', ''),
+      ('${otherParentId}', 'Other Parent', '', ''),
+      ('${btwId}', '', '${ID}', 'btw-agent'),
+      ('${subId}', 'Subagent Task', '${ID}', 'sub-worker');
+  `);
+
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  const rootPbtxt = path.join(annDir, `${ID}.pbtxt`);
+  fs.writeFileSync(rootPbtxt, [
+    'title: "Root Title"',
+    `side_question_titles: { key: "${btwId}" value: "Side Question Topic" }`,
+  ].join("\n"));
+  // An unrelated parent listing subId must not strip the ordinary subagent's nickname.
+  fs.writeFileSync(path.join(annDir, `${otherParentId}.pbtxt`), [
+    'title: "Other Parent"',
+    `side_question_cascade_ids: "${subId}"`,
+  ].join("\n"));
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const initialBtw = initial.find((r) => r.session_id === btwId);
+  assert.equal(initialBtw.title, "Side Question Topic");
+  assert.equal(initialBtw.parent_session_id, ID);
+  assert.equal(initialBtw.agent_nickname, null);
+  assert.equal(initialBtw.agent_role, null);
+
+  const initialBrowser = listSessionsForBrowser(initial);
+  const browserRoot = initialBrowser.sessions.find((r) => r.session_id === ID);
+  const browserBtw = initialBrowser.sessions.find((r) => r.session_id === btwId);
+  assert.equal(browserBtw.thread_kind, "subagent");
+  assert.equal(browserBtw.parent_session_hash, browserRoot.session_hash);
+
+  const initialSub = initial.find((r) => r.session_id === subId);
+  assert.equal(initialSub.parent_session_id, ID);
+  assert.equal(initialSub.agent_nickname, "sub-worker");
+
+  // Seed a cached agent_role on the subagent row so reconciliation verifies both nickname and role clearing.
+  const sidecarPath = resolveSessionSidecarPath(home);
+  const sidecarLines = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map((line) => {
+    const rec = JSON.parse(line);
+    if (rec.session_id === subId) rec.agent_role = "cached-role";
+    return JSON.stringify(rec);
+  });
+  fs.writeFileSync(sidecarPath, `${sidecarLines.join("\n")}\n`);
+
+  const origReadFile = fs.promises.readFile;
+  let transcriptReads = 0;
+  t.mock.method(fs.promises, "readFile", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(file)) transcriptReads += 1;
+    return origReadFile.call(this, target, ...args);
+  });
+
+  // Once the child's selected parent marks it as a side question, reconciliation clears cached nickname and role without reparsing transcripts.
+  fs.writeFileSync(rootPbtxt, [
+    'title: "Root Title"',
+    `side_question_titles: { key: "${btwId}" value: "Side Question Topic" }`,
+    `side_question_cascade_ids: "${subId}"`,
+  ].join("\n"));
+  const reconciled = await buildSessionAnalytics({ home, recheck: true });
+  assert.equal(transcriptReads, 0);
+  const reconciledSub = reconciled.find((r) => r.session_id === subId);
+  assert.equal(reconciledSub.agent_nickname, null);
+  assert.equal(reconciledSub.agent_role, null);
+
+  // If the parent annotation temporarily becomes unreadable, keep nickname and role cleared.
+  const origOpen = fs.promises.open;
+  t.mock.method(fs.promises, "open", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(rootPbtxt)) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    return origOpen.call(this, target, ...args);
+  });
+  const parentUnreadable = await buildSessionAnalytics({ home, recheck: true });
+  const stillClearedSub = parentUnreadable.find((r) => r.session_id === subId);
+  assert.equal(stillClearedSub.agent_nickname, null);
+  assert.equal(stillClearedSub.agent_role, null);
+  const stillClearedBtw = parentUnreadable.find((r) => r.session_id === btwId);
+  assert.equal(stillClearedBtw.agent_nickname, null);
+  assert.equal(stillClearedBtw.agent_role, null);
+});
+
+test("same-parent btw child preserves cached DB title while summaries DB is corrupt and clears agent_name", async (t) => {
+  const { home, root, db } = fixture(t, { variant: "antigravity", transcript: true });
+  const childId = "12121212-1212-4121-8121-121212121212";
+  const childDb = path.join(root, "conversations", `${childId}.db`);
+  fs.copyFileSync(db, childDb);
+  runSql(childDb, `UPDATE gen_metadata SET data = X'${generation(90, "same-parent-btw").toString("hex")}'`);
+
+  const summariesDb = path.join(root, "conversation_summaries.db");
+  runSql(summariesDb, `
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+    INSERT INTO conversation_summaries VALUES
+      ('${ID}', 'Root Title', '', ''),
+      ('${childId}', 'DB Side Title', '${ID}', 'btw-agent');
+  `);
+
+  const annDir = path.join(root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(path.join(annDir, `${ID}.pbtxt`), [
+    'title: "Root Title"',
+    `side_question_titles: { key: "${childId}" value: "Fallback Side Title" }`,
+  ].join("\n"));
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  const initialChild = initial.find((r) => r.session_id === childId);
+  assert.equal(initialChild.title, "DB Side Title");
+  assert.equal(initialChild.parent_session_id, ID);
+  assert.equal(initialChild.agent_nickname, null);
+  assert.equal(initialChild.agent_role, null);
+
+  fs.writeFileSync(summariesDb, "corrupt sqlite");
+  const afterCorrupt = await buildSessionAnalytics({ home, recheck: true });
+  const corruptChild = afterCorrupt.find((r) => r.session_id === childId);
+  assert.equal(corruptChild.title, "DB Side Title");
+  assert.equal(corruptChild.parent_session_id, ID);
+  assert.equal(corruptChild.agent_nickname, null);
+  assert.equal(corruptChild.agent_role, null);
+
+  fs.writeFileSync(path.join(annDir, `${childId}.pbtxt`), 'title: "Own Side Annotation"\n');
+  const ownOverride = await buildSessionAnalytics({ home, recheck: true });
+  const ownChild = ownOverride.find((r) => r.session_id === childId);
+  assert.equal(ownChild.title, "Own Side Annotation");
+  assert.equal(ownChild.parent_session_id, ID);
+  assert.equal(ownChild.agent_nickname, null);
+  assert.equal(ownChild.agent_role, null);
+});
+
+test("buildSessionAnalytics includes mirrored roots when backfilling Antigravity metadata", async (t) => {
+  const fA = fixture(t, { variant: "antigravity", transcript: true });
+  const fB = fixture(t, { variant: "antigravity", transcript: true });
+  const [fPrimary, fMirror] = fA.file < fB.file ? [fA, fB] : [fB, fA];
+  runSql(fPrimary.db, `UPDATE gen_metadata SET data = X'${generation(100, "primary-usage").toString("hex")}'`);
+  runSql(fMirror.db, `UPDATE gen_metadata SET data = X'${generation(777, "mirror-usage").toString("hex")}'`);
+
+  const annDir = path.join(fMirror.root, "annotations");
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(path.join(annDir, `${ID}.pbtxt`), 'title: "Mirror Root Title"\n');
+
+  const os = require("node:os");
+  const wsl = require("../src/lib/wsl-probe");
+  const prevPlatform = process.platform;
+  const prevEnv = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    APPDATA: process.env.APPDATA,
+    GEMINI_HOME: process.env.GEMINI_HOME,
+    TOKENTRACKER_WSL_MODE: process.env.TOKENTRACKER_WSL_MODE,
+  };
+  const nativeHome = fPrimary.home;
+  const wslGemini = path.dirname(fMirror.root);
+
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  process.env.HOME = nativeHome;
+  process.env.USERPROFILE = nativeHome;
+  process.env.APPDATA = path.join(nativeHome, "AppData");
+  delete process.env.GEMINI_HOME;
+  process.env.TOKENTRACKER_WSL_MODE = "both";
+  t.after(() => {
+    Object.defineProperty(process, "platform", { value: prevPlatform, configurable: true });
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  });
+  t.mock.method(os, "homedir", () => nativeHome);
+  t.mock.method(wsl, "discoverWslHome", (sub) => (sub === ".gemini" ? wslGemini : null));
+
+  const rows = await buildSessionAnalytics({ home: nativeHome, force: true });
+  const row = rows.find((r) => r.source === "antigravity" && r.session_id === ID);
+  assert.ok(row);
+  assert.equal(row.title, "Mirror Root Title");
+  assert.equal(row.tokens.input_tokens, 100);
+});

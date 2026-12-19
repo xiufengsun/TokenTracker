@@ -318,6 +318,7 @@ async function loadAntigravityMetadataForRoot(root) {
         parentSource: null,
         agent_nickname: null,
         agent_role: null,
+        sideQuestionParentIds: new Set(),
       };
       byId.set(id, entry);
     }
@@ -432,6 +433,7 @@ async function loadAntigravityMetadataForRoot(root) {
     for (const { id: sqId, title: sqTitle } of parsed.sideQuestions) {
       if (!sqId || sqId === cid) continue;
       const sq = upsert(sqId);
+      sq.sideQuestionParentIds.add(cid);
       if (sqTitle && !ownTitleIds.has(sqId) && !sq.title) {
         sq.title = sqTitle;
         sq.titleSource = "parent_annotation";
@@ -439,6 +441,10 @@ async function loadAntigravityMetadataForRoot(root) {
       if (!sq.parent_session_id) {
         sq.parent_session_id = cid;
         sq.parentSource = "parent_annotation";
+      }
+      if (sq.parent_session_id === cid) {
+        sq.agent_nickname = null;
+        sq.agent_role = null;
       }
     }
   }
@@ -491,8 +497,14 @@ async function loadAntigravityMetadata(files) {
       const fullKey = `${variant}:${id}`;
       const prev = byKey.get(fullKey);
       if (!prev) {
-        byKey.set(fullKey, { ...meta });
+        byKey.set(fullKey, {
+          ...meta,
+          sideQuestionParentIds: new Set(meta.sideQuestionParentIds || []),
+        });
       } else {
+        for (const pid of meta.sideQuestionParentIds || []) {
+          prev.sideQuestionParentIds.add(pid);
+        }
         if (meta.title && !prev.title) {
           prev.title = meta.title;
           prev.titleSource = meta.titleSource || null;
@@ -503,6 +515,10 @@ async function loadAntigravityMetadata(files) {
         }
         if (meta.agent_nickname && !prev.agent_nickname) prev.agent_nickname = meta.agent_nickname;
         if (meta.agent_role && !prev.agent_role) prev.agent_role = meta.agent_role;
+        if (prev.parent_session_id && prev.sideQuestionParentIds.has(prev.parent_session_id)) {
+          prev.agent_nickname = null;
+          prev.agent_role = null;
+        }
       }
     }
   }
