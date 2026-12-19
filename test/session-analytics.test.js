@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   buildSessionAnalytics,
+  resolveSessionSidecarPath,
   scanClaudeSession,
   scanCodexSession,
   scanGrokSession,
@@ -481,6 +482,72 @@ test("Claude session title uses the ai-title record, never the prompt body", asy
   const browser = listSessionsForBrowser([session]);
   assert.equal(browser.sessions[0].title, "Refactor the auth module");
   assert.equal(browser.sessions[0].resume_command, resumeCommandFor("claude", session.session_id));
+});
+
+test("Claude session custom-title (/rename) overrides ai-title and stays local-only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-custom-title-"));
+  try {
+    for (const [idx, order] of [[1, "ai-then-custom"], [2, "custom-then-ai"]]) {
+      const filePath = path.join(dir, `session-${idx}.jsonl`);
+      const titleRecords = order === "ai-then-custom"
+        ? [
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", aiTitle: "Auto AI Title" },
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", customTitle: "Manual Rename Title" },
+          ]
+        : [
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", customTitle: "Manual Rename Title" },
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", aiTitle: "Auto AI Title" },
+          ];
+      const rows = [
+        { type: "user", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:00Z", message: { content: "hi" } },
+        { type: "assistant", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:01Z", message: { id: `m${idx}`, model: "claude-test", usage: { input_tokens: 10, output_tokens: 2 }, content: [] } },
+        ...titleRecords,
+      ];
+      fs.writeFileSync(filePath, `${rows.map(JSON.stringify).join("\n")}\n`);
+
+      const session = await scanClaudeSession(filePath);
+      assert.equal(session.title, "Manual Rename Title");
+      const summary = summarizeSessions([session]);
+      assert.equal(Object.hasOwn(summary.sessions[0], "title"), false);
+      assert.equal(`${JSON.stringify(summary)}\n${sessionsToCsv(summary.sessions)}`.includes("Manual Rename Title"), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stale Claude session cache rebuilds once when claude_title_version is missing", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-title-cache-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projectDir = path.join(home, ".claude", "projects", "demo");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, "sess-rename.jsonl"), [
+    { type: "user", sessionId: "sess-rename", cwd: projectDir, timestamp: "2026-07-18T01:00:00Z", message: { content: "hi" } },
+    { type: "assistant", sessionId: "sess-rename", cwd: projectDir, timestamp: "2026-07-18T01:00:01Z", message: { id: "m-rename", model: "claude-test", usage: { input_tokens: 100, output_tokens: 20 }, content: [] } },
+    { type: "ai-title", sessionId: "sess-rename", timestamp: "2026-07-18T01:00:02Z", aiTitle: "Old Cached AI Title" },
+    { type: "custom-title", sessionId: "sess-rename", timestamp: "2026-07-18T01:00:03Z", customTitle: "Manual Rename Title" },
+  ].map(JSON.stringify).join("\n") + "\n");
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  assert.equal(initial.find((r) => r.source === "claude").title, "Manual Rename Title");
+
+  const queuePath = resolveSessionSidecarPath(home);
+  const cachedRows = fs.readFileSync(queuePath, "utf8").trim().split("\n").map(JSON.parse);
+  for (const row of cachedRows) {
+    if (row.source === "claude") row.title = "Old Cached AI Title";
+  }
+  fs.writeFileSync(queuePath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+
+  const metaPath = `${queuePath}.meta.json`;
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  delete meta.claude_title_version;
+  fs.writeFileSync(metaPath, `${JSON.stringify(meta)}\n`);
+
+  const rebuilt = await buildSessionAnalytics({ home });
+  assert.equal(rebuilt.find((r) => r.source === "claude").title, "Manual Rename Title");
+  const updatedMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  assert.equal(updatedMeta.claude_title_version, 1);
+  assert.equal(updatedMeta.claude_dedup_version, 1);
 });
 
 test("Claude session without an ai-title leaves the title null", async () => {
