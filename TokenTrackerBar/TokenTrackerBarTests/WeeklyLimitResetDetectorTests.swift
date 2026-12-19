@@ -196,6 +196,14 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
             "subscription_status": "active",
             "primary_window": { "used_percent": 15, "reset_at": "2026-07-22T05:00:00Z" },
             "secondary_window": { "used_percent": 25, "reset_at": "2026-07-29T00:00:00Z" }
+          },
+          "openkodo": {
+            "configured": true,
+            "error": null,
+            "plan_label": "Pro",
+            "primary_window": { "used_percent": 40, "reset_at": "2026-07-22T05:00:00Z" },
+            "secondary_window": { "used_percent": 50, "reset_at": "2026-07-29T00:00:00Z" },
+            "tertiary_window": { "used_percent": 60, "reset_at": "2026-08-22T00:00:00Z" }
           }
         }
         """
@@ -208,8 +216,30 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
                 "zcode.5h", "zcode.Weekly", "zcode.Tools",
                 "opencodeGo.5h", "opencodeGo.Weekly", "opencodeGo.Monthly",
                 "commandCode.5h", "commandCode.Weekly",
+                "openkodo.5h", "openkodo.Weekly", "openkodo.Monthly",
             ]
         )
+    }
+
+    func testRollingExpiryWindowsNeverCelebrateAsResets() {
+        // OpenKodo 5h / Weekly caps expire as the oldest charge ages out: usage
+        // falls and the deadline advances while most of the allowance is still
+        // used. That is partial rolloff, not a reset, and must stay quiet.
+        let rolling = { (pct: Double, resetAt: Double) -> [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)] in
+            [("openkodo", "openkodo.primary", "5h", pct, resetAt)]
+        }
+        let (_, baseline) = detector.evaluate(readings: rolling(80, 5000), snapshot: .init(), now: 1000)
+        let (events, _) = detector.evaluate(readings: rolling(70, 5600), snapshot: baseline, now: 2000)
+        XCTAssertTrue(events.isEmpty, "a rolling-window rolloff must not fire a reset celebration")
+    }
+
+    func testMonthlyPoolResetStillFires() {
+        let monthly = { (pct: Double, resetAt: Double) -> [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)] in
+            [("openkodo", "openkodo.tertiary", "Monthly", pct, resetAt)]
+        }
+        let (_, baseline) = detector.evaluate(readings: monthly(80, 5000), snapshot: .init(), now: 1000)
+        let (events, _) = detector.evaluate(readings: monthly(2, 9000), snapshot: baseline, now: 2000)
+        XCTAssertEqual(events.map { "\($0.provider).\($0.windowLabel)" }, ["openkodo.Monthly"])
     }
 
     func testZCodeStartPlanReadingsUseLabelledBuckets() throws {

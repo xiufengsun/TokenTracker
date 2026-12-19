@@ -163,6 +163,7 @@ describe("useLimitsDisplayPrefs", () => {
         "kiro",
         "muse",
         "opencodeGo",
+        "openkodo",
         "qoder",
         "qoderCn",
         "zcode",

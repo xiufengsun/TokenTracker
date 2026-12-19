@@ -26,12 +26,14 @@ const PROVIDER_KEY_ENV = {
   opencodeGo: "OPENCODE_GO_API_KEY",
   commandCode: "COMMAND_CODE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  openkodo: "OPENKODO_API_KEY",
 };
 
 const PROVIDER_KEY_STORE_ID = {
   opencodeGo: "opencode-go",
   commandCode: "command-code",
   deepseek: "deepseek",
+  openkodo: "openkodo",
 };
 
 function cliSetupPlatform() {
@@ -54,6 +56,11 @@ function devinLoginSnippet() {
 /** Return the CLI sign-in command shown in Muse Code setup and reauth hints. */
 function museLoginSnippet() {
   return copy("limits.muse.setupHint.snippet_login");
+}
+
+/** Return the CLI sign-in command shown in OpenKodo setup and reauth hints. */
+function openkodoLoginSnippet() {
+  return copy("limits.openkodo.setupHint.snippet_login");
 }
 
 function formatReset(isoOrUnix) {
@@ -101,12 +108,12 @@ function formatPercentValue(value) {
 
 function formatCreditAmount(
   value,
-  { useGrouping = true, maximumFractionDigits } = {},
+  { useGrouping = true, maximumFractionDigits, minimumFractionDigits = 0 } = {},
 ) {
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
   return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
+    minimumFractionDigits,
     maximumFractionDigits:
       maximumFractionDigits ?? (n >= 100 ? 0 : 2),
     useGrouping,
@@ -116,14 +123,24 @@ function formatCreditAmount(
 function buildQuotaDetail(window, maximumFractionDigits) {
   if (!window || typeof window !== "object") return null;
   if (!(Number(window.limit_credits) > 0)) return null;
-  const formatOptions = { useGrouping: window.unit !== "calls", maximumFractionDigits };
+  // Dollar-denominated credit windows (OpenKodo reports real spend against a
+  // cap) need cents and a currency marker; the integer credit wording would
+  // round $1.25 to "$1" and misstate what is left.
+  const usd = window.unit === "usd";
+  const formatOptions = {
+    useGrouping: window.unit !== "calls",
+    maximumFractionDigits: usd ? 2 : maximumFractionDigits,
+    minimumFractionDigits: usd ? 2 : 0,
+  };
   const used = formatCreditAmount(window.used_credits, formatOptions);
   const limit = formatCreditAmount(window.limit_credits, formatOptions);
   const remaining = formatCreditAmount(window.remaining_credits, formatOptions);
   if (!used || !limit || !remaining) return null;
   const key = window.unit === "calls"
     ? "limits.qoder_calls.detail"
-    : "limits.codex_credits.detail";
+    : usd
+      ? "limits.credits_usd.detail"
+      : "limits.codex_credits.detail";
   return copy(key, { used, limit, remaining });
 }
 
@@ -1028,7 +1045,7 @@ export function LimitProfileWindows({ provider, data, mode }) {
           const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
           if (!reset && !quota) return null;
           return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
-            reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
+            reset && copy(spec.timeKind === "expiry" ? "limits.hover.expires_at" : "limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
         })}
       </div>
     </div>
@@ -1060,7 +1077,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
-      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" ? (
+      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" || id === "openkodo" ? (
         <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} />
       ) : null}
       {subscription ? <SubscriptionBar subscription={subscription} now={now} mode={mode} /> : null}
@@ -1159,6 +1176,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
+        {id === "openkodo" ? <SetupHint title={copy("limits.openkodo.setupHint.title")}><OpenkodoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
@@ -1197,6 +1215,8 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
+        {id === "openkodo" ? <SetupHint title={copy("limits.openkodo.setupHint.title")}><OpenkodoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "openkodo" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
       </>,
       expanded,
       onToggle,
@@ -1219,7 +1239,9 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
           ? devinLoginSnippet()
           : id === "muse"
             ? museLoginSnippet()
-            : REAUTH_CLI_COMMANDS[id];
+            : id === "openkodo"
+              ? openkodoLoginSnippet()
+              : REAUTH_CLI_COMMANDS[id];
     badge = (
       <StatusBadge
         label={copy("limits.reauth.badge")}
@@ -1588,6 +1610,35 @@ function DeepseekSetupHint({ onSaved }) {
   );
 }
 
+// OpenKodo spends real dollars against server-held caps (rolling 5-hour and
+// 7-day allowances plus the monthly plan pool), exposed by
+// GET /api/plugin/usage on an OpenKodo origin. Credentials resolve in the
+// backend from OPENKODO_API_KEY, the key saved here, or the `ok auth login`
+// session the CLI already stored — the dashboard never holds the secret.
+function OpenkodoSetupHint({ onSaved }) {
+  const loginSnippet = openkodoLoginSnippet();
+
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.openkodo.setupHint.subtitle")}
+      </div>
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.openkodo.setupHint.step1")}</div>
+          <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">
+            {loginSnippet}
+          </pre>
+        </HintStep>
+        <HintStep n="2">
+          <div>{copy("limits.openkodo.setupHint.step2")}</div>
+          <ProviderKeyInput provider="openkodo" onSaved={onSaved} />
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
 // Devin quota is read through the Devin CLI's saved sign-in on this machine
 // — the backend reuses the session token the CLI wrote to its credentials
 // file, so all the row needs is the CLI installed and signed in once.
@@ -1761,8 +1812,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, openkodo, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, openkodo, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);
