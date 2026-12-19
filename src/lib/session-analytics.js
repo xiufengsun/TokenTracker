@@ -2279,19 +2279,24 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
       ? antigravityMetadata.unreadableAnnotationKeys.has(metaKey)
       : (variant && (antigravityMetadata?.unreadableAnnotationVariants?.has(variant) ?? antigravityMetadata?.unreadableVariants?.has(variant))),
   );
+  const prevTitle = fallbackRow?.title || null;
+  const prevParentSessionId = fallbackRow?.parent_session_id || null;
+  const prevAgentNickname = fallbackRow?.agent_nickname || null;
+  const prevAgentRole = fallbackRow?.agent_role || null;
   const meta = antigravityMetadata?.byKey?.get(metaKey) || null;
-  const parentIdsToCheck = new Set([meta?.parent_session_id, fallbackRow?.parent_session_id].filter(Boolean));
+  const parentIdsToCheck = new Set([meta?.parent_session_id, prevParentSessionId].filter(Boolean));
   const parentAnnotationUnreadable = Boolean(
     variant && [...parentIdsToCheck].some((pid) => antigravityMetadata?.unreadableAnnotationKeys?.has(`${variant}:${pid}`)),
   );
-  const anyUnreadable = summaryUnreadable
-    || ownAnnotationUnreadable
-    || parentAnnotationUnreadable
-    || Boolean(variant && antigravityMetadata?.unreadableVariants?.has(variant));
-
   const prevTitleSource = fallbackProvenance?.title || null;
   const prevParentSource = fallbackProvenance?.parent || null;
   const prevSideQuestion = Boolean(fallbackProvenance?.side_question);
+  const titleClearBlocked = summaryUnreadable
+    || ownAnnotationUnreadable
+    || (parentAnnotationUnreadable && (prevTitleSource === "parent_annotation" || prevTitleSource === null));
+  const parentClearBlocked = summaryUnreadable
+    || annotationDirUnreadable
+    || (parentAnnotationUnreadable && (prevParentSource === "parent_annotation" || prevParentSource === null));
   const freshTitle = meta?.title ? cleanSessionTitle(meta.title) : null;
   const freshTitleSource = freshTitle
     ? (meta.titleSource || (meta.hasOwnAnnotationTitle ? "own_annotation" : null))
@@ -2302,33 +2307,33 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
     row.title = freshTitle;
     nextTitleSource = "own_annotation";
   } else if (freshTitleSource === "summary_db") {
-    const keepPriorOwnTitle = Boolean(fallbackRow?.title)
+    const keepPriorOwnTitle = Boolean(prevTitle)
       && ownAnnotationUnreadable
       && (prevTitleSource === "own_annotation" || prevTitleSource === null);
     if (keepPriorOwnTitle) {
-      row.title = fallbackRow.title;
+      row.title = prevTitle;
       nextTitleSource = prevTitleSource;
     } else {
       row.title = freshTitle;
       nextTitleSource = "summary_db";
     }
   } else if (freshTitle) {
-    const blockedByHigherSource = Boolean(fallbackRow?.title) && (
+    const blockedByHigherSource = Boolean(prevTitle) && (
       (ownAnnotationUnreadable && prevTitleSource !== "parent_annotation") ||
       (summaryUnreadable && prevTitleSource !== "parent_annotation") ||
       (parentAnnotationUnreadable && prevTitleSource === "parent_annotation")
     );
     if (blockedByHigherSource) {
-      row.title = fallbackRow.title;
+      row.title = prevTitle;
       nextTitleSource = prevTitleSource;
     } else {
       row.title = freshTitle;
       nextTitleSource = freshTitleSource;
     }
-  } else if (!anyUnreadable) {
+  } else if (!titleClearBlocked) {
     row.title = null;
   } else if (fallbackRow) {
-    row.title = fallbackRow.title || null;
+    row.title = prevTitle;
     nextTitleSource = row.title ? prevTitleSource : null;
   }
 
@@ -2340,20 +2345,20 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
     row.parent_session_id = freshParent;
     nextParentSource = "summary_db";
   } else if (freshParent) {
-    const blockedByDbParent = Boolean(fallbackRow?.parent_session_id)
+    const blockedByDbParent = Boolean(prevParentSessionId)
       && summaryUnreadable
       && prevParentSource !== "parent_annotation";
     if (blockedByDbParent) {
-      row.parent_session_id = fallbackRow.parent_session_id;
+      row.parent_session_id = prevParentSessionId;
       nextParentSource = prevParentSource;
     } else {
       row.parent_session_id = freshParent;
       nextParentSource = freshParentSource;
     }
-  } else if (!anyUnreadable) {
+  } else if (!parentClearBlocked) {
     row.parent_session_id = null;
   } else if (fallbackRow) {
-    row.parent_session_id = fallbackRow.parent_session_id || null;
+    row.parent_session_id = prevParentSessionId;
     nextParentSource = row.parent_session_id ? prevParentSource : null;
   }
 
@@ -2363,7 +2368,7 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
   const confirmedSideQuestion = Boolean(
     row.parent_session_id && (
       meta?.sideQuestionParentIds?.has(row.parent_session_id)
-      || (prevSideQuestion && resolvedParentAnnotationUnreadable && fallbackRow?.parent_session_id === row.parent_session_id)
+      || (prevSideQuestion && resolvedParentAnnotationUnreadable && prevParentSessionId === row.parent_session_id)
     ),
   );
   if (confirmedSideQuestion) {
@@ -2375,7 +2380,7 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
     } else if (!summaryUnreadable) {
       row.agent_nickname = null;
     } else if (fallbackRow) {
-      row.agent_nickname = fallbackRow.agent_nickname || null;
+      row.agent_nickname = prevAgentNickname;
     }
 
     if (meta?.agent_role) {
@@ -2383,7 +2388,7 @@ function reconcileAntigravityRowMetadata(row, fallbackRow, fallbackProvenance, a
     } else if (!summaryUnreadable) {
       row.agent_role = null;
     } else if (fallbackRow) {
-      row.agent_role = fallbackRow.agent_role || null;
+      row.agent_role = prevAgentRole;
     }
   }
 

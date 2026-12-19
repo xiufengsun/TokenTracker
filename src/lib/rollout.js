@@ -24865,6 +24865,14 @@ async function parseAntigravityFile({
       continue;
     }
 
+    const isPlanner = parsed.type === "PLANNER_RESPONSE";
+    const nativeStep = isPlanner ? nativeSteps?.get(parsed.step_index) : null;
+    if (nativeStep?.borrowed) {
+      seenGenerations.add(stepMap?.get(parsed.step_index)?.generationIdentity);
+      lastCompletedLine = i + 1;
+      continue;
+    }
+
     if (scanStart === 0) {
       const parsedAtMs = Date.parse(parsed.created_at);
       if (Number.isFinite(parsedAtMs)) {
@@ -24889,10 +24897,7 @@ async function parseAntigravityFile({
     }
 
     const eventContextTokens = antigravityContextTokens(parsed);
-    const isPlanner = parsed.type === "PLANNER_RESPONSE";
-    const nativeStep = isPlanner ? nativeSteps?.get(parsed.step_index) : null;
-    if (nativeStep?.borrowed || (nativeStep && matchedNativeSteps.has(parsed.step_index))) {
-      if (nativeStep?.borrowed) seenGenerations.add(stepMap?.get(parsed.step_index)?.generationIdentity);
+    if (nativeStep && matchedNativeSteps.has(parsed.step_index)) {
       lastCompletedLine = i + 1;
       continue;
     }

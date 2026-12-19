@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const path = require("node:path");
 const { fileURLToPath } = require("node:url");
 const { readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const wsl = require("./wsl-probe");
@@ -17,6 +18,14 @@ function timestamp(buffer) {
   if (!Number.isSafeInteger(seconds) || !Number.isSafeInteger(nanos)) return null;
   const ms = seconds * 1000 + Math.floor(nanos / 1e6);
   return ms >= Date.UTC(2020, 0, 1) && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
+}
+
+function isBorrowedAntigravityStep(buffer, sessionId) {
+  const reference = field(buffer, 20);
+  const originBuf = field(reference, 4);
+  const origin = Buffer.isBuffer(originBuf) ? originBuf.toString("utf8") : "";
+  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin)
+    && origin.toLowerCase() !== sessionId.toLowerCase();
 }
 
 function blob(hex) {
@@ -45,13 +54,19 @@ async function readAntigravityNativeSnapshot(dbPath, originalPath) {
   if (tables.has("steps")) queries.push("SELECT 'step' AS kind, idx, quote(metadata) AS hex FROM steps");
   if (tables.has("trajectory_metadata_blob")) queries.push("SELECT 'session' AS kind, 0 AS idx, quote(data) AS hex FROM trajectory_metadata_blob");
   const rows = await readSqliteJsonRowsAsync(dbPath, queries.join(" UNION ALL "), options);
+  const sessionId = path.basename(originalPath, ".db");
   const steps = new Map();
+  const ownStepTimes = [];
   let createdAt = null, cwd = null;
   for (const row of rows) {
     if (row.kind === "generation" || row.hex === "NULL") continue;
     const buffer = blob(row.hex);
     if (row.kind === "step") {
-      steps.set(row.idx, timestamp(field(buffer, 1)) || timestamp(field(buffer, 32)));
+      const stepAt = timestamp(field(buffer, 1)) || timestamp(field(buffer, 32));
+      steps.set(row.idx, stepAt);
+      if (stepAt && !isBorrowedAntigravityStep(buffer, sessionId)) {
+        ownStepTimes.push(stepAt);
+      }
     } else {
       createdAt = timestamp(field(buffer, 2)) || createdAt;
       const workspace = field(field(buffer, 1), 1);
@@ -91,8 +106,7 @@ async function readAntigravityNativeSnapshot(dbPath, originalPath) {
     }
     events.push({ type: "PLANNER_RESPONSE", step_index: stepIndex, created_at: at, generation_identity: identity, native_usage: info });
   }
-  const stepTimes = [...steps.values()].filter(Boolean);
-  return { events, cwd, createdAt, timestampEstimated, stepTimes };
+  return { events, cwd, createdAt, timestampEstimated, stepTimes: ownStepTimes };
 }
 
 module.exports = { readAntigravityNativeSession };
