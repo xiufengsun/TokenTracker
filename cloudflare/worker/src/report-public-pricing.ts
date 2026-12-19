@@ -154,6 +154,12 @@ function getModelPricing(model: string, source = "") {
     );
   if (gemini4) return PUBLIC_MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (
+    /(?:^|\/)gemini-helium(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/.test(
+      lower.trim(),
+    )
+  )
+    return PUBLIC_MODEL_PRICING["gemini-helium"];
+  if (
     /(?:^|\/)muse-wonder-1[.-]0(?:-(?:minimal|low|medium|high|xhigh|extra-high|max))?$/.test(
       lower,
     )

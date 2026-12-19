@@ -217,6 +217,11 @@ it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b acros
     ["gemini-4-neon-xhigh-control", 18.15],
     ["gemini-4-carbon-control", 12.1],
     ["gemini-4-hydrogen-tiered", 9.075],
+    ["gemini-helium", 9.075],
+    ["gemini-helium-control", 9.075],
+    ["gemini-helium-tiered", 9.075],
+    ["gemini-helium-control-xhigh", 9.075],
+    ["gemini-helium-xhigh-control", 9.075],
   ] as const) {
     expect(computeRowCost(row(model)), model).toBeCloseTo(expected, 9);
     expect(publicRowCost(row(model)), model).toBeCloseTo(expected, 9);
@@ -245,6 +250,13 @@ it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b acros
     ["gemini-4-neon-control-free", "antigravity"],
     ["gpt-oss-120b-free", "antigravity"],
     ["cline-free/gemini-4-neon-control", "cline"],
+    ["gemini-helium-lite", "antigravity"],
+    ["gemini-helium-batch", "antigravity"],
+    ["gemini-helium-flex", "antigravity"],
+    ["gemini-helium-priority", "antigravity"],
+    ["gemini-helium-control-control", "antigravity"],
+    ["gemini-helium-control-free", "antigravity"],
+    ["cline-free/gemini-helium-control", "cline"],
     ["cline-pass/gemini-3.8-flash-control", "cline"],
   ] as const) {
     expect(computeRowCost(row(model, source)), model).toBe(0);
