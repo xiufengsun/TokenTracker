@@ -216,7 +216,7 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
                 "zcode.5h", "zcode.Weekly", "zcode.Tools",
                 "opencodeGo.5h", "opencodeGo.Weekly", "opencodeGo.Monthly",
                 "commandCode.5h", "commandCode.Weekly",
-                "openkodo.5h", "openkodo.Weekly", "openkodo.Monthly",
+                "openkodo.Monthly",
             ]
         )
     }

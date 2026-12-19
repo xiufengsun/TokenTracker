@@ -97,6 +97,25 @@ enum Strings {
                  "\(used) / \(total) クレジット使用 · 残り \(remaining)",
                  "\(used) / \(total) 크레딧 사용 · \(remaining) 남음", "\(used) / \(total) crédits utilisés · \(remaining) restants")
     }
+
+    /// Dollar-denominated allowance (OpenKodo reports real spend against a dollar
+    /// cap): cents and a currency marker, mirroring the dashboard's
+    /// `limits.credits_usd.detail`. Two decimals minimum so $1.25 never reads "$1".
+    static func limitUsdDetail(used: Double, total: Double, remaining: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: loc)
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        func amount(_ value: Double) -> String { formatter.string(from: NSNumber(value: value)) ?? String(value) }
+        let used = amount(used), total = amount(total), remaining = amount(remaining)
+        return t("$\(used) / $\(total) used · $\(remaining) left",
+                 "已用 $\(used) / $\(total) · 剩余 $\(remaining)",
+                 "已用 $\(used) / $\(total) · 剩餘 $\(remaining)",
+                 "$\(used) / $\(total) 使用済み · 残り $\(remaining)",
+                 "$\(used) / $\(total) 사용 · 잔액 $\(remaining)",
+                 "$\(used) / $\(total) utilisé · $\(remaining) restant")
+    }
     static var kimiWeeklyLabel: String { t("Weekly", "周", "周", "週間", "주간", "Hebdomadaire") }
     static var kimiFiveHourLabel: String { t("5h", "5h", "5h", "5h", "5h", "5h") }
     static var kimiTotalLabel: String { t("Total", "总量", "總量", "合計", "총량", "Total") }
@@ -358,6 +377,11 @@ enum Strings {
     static var petLimitSomeLeft: String { t("some left", "还有余量", "還有餘量", "残りあり", "남아 있음", "marge restante") }
     static func petLimitReset(_ value: String) -> String {
         t("in \(value)", "\(value)后重置", "\(value)後重置", "\(value)でリセット", "\(value) 후 초기화", "dans \(value)")
+    }
+    /// Rolling credit windows (OpenKodo) only know when the oldest unit ages
+    /// out, not when a period restarts; their pet summary says "expires".
+    static func petLimitExpires(_ value: String) -> String {
+        t("expires in \(value)", "\(value)后到期", "\(value)後到期", "\(value) に期限切れ", "\(value) 만료", "expire dans \(value)")
     }
     static func petCostToday(_ cost: String) -> String {
         t("\(cost) today", "今日 \(cost)", "今日 \(cost)", "今日 \(cost)", "오늘 \(cost)", "\(cost) aujourd'hui")

@@ -1504,6 +1504,9 @@ struct ClawdCompanionView: View {
         let resetAt: Date?
         /// A share of another window. Remaining mode must not redraw it as 100 − used.
         var share: Bool = false
+        /// Rolling credit window whose resetAt is when the oldest unit ages out,
+        /// not when a period restarts (OpenKodo): summary says "expires".
+        var expires: Bool = false
     }
 
     private enum PetLimitTone {
@@ -1536,14 +1539,15 @@ struct ClawdCompanionView: View {
             LimitsSettingsStore.displayNames[id] ?? id.capitalized
         }
 
-        func add(_ id: String, _ label: String, _ used: Double, _ resetAt: Date?, share: Bool = false) {
+        func add(_ id: String, _ label: String, _ used: Double, _ resetAt: Date?, share: Bool = false, expires: Bool = false) {
             guard !hidden.contains(id), used.isFinite else { return }
             readings.append(PetLimitReading(
                 provider: providerName(id),
                 window: label,
                 usedPercent: min(max(used, 0), 100),
                 resetAt: resetAt,
-                share: share
+                share: share,
+                expires: expires
             ))
         }
 
@@ -1638,9 +1642,13 @@ struct ClawdCompanionView: View {
             ])
         }
         if let openkodo = limits.openkodo {
-            generic("openkodo", configured: openkodo.configured, error: openkodo.error, windows: [
-                ("5h", openkodo.primaryWindow), ("Weekly", openkodo.secondaryWindow), ("Monthly", openkodo.tertiaryWindow)
-            ])
+            // Rolling 5h / Weekly caps expire as the oldest charge ages out;
+            // only the Monthly pool is a real reset period.
+            if openkodo.configured, openkodo.error == nil {
+                if let w = openkodo.primaryWindow { add("openkodo", "5h", w.usedPercent, isoDate(w.resetAt), expires: true) }
+                if let w = openkodo.secondaryWindow { add("openkodo", "Weekly", w.usedPercent, isoDate(w.resetAt), expires: true) }
+                if let w = openkodo.tertiaryWindow { add("openkodo", "Monthly", w.usedPercent, isoDate(w.resetAt)) }
+            }
         }
         if let qoder = limits.qoder {
             // Empty 0/0 buckets (no active plan / no add-on pack) show no
@@ -1710,7 +1718,9 @@ struct ClawdCompanionView: View {
 
     private func petLimitSummary(for reading: PetLimitReading) -> String {
         let display = petLimitDisplay(for: reading)
-        let reset = display.resetText.map { " · \(Strings.petLimitReset($0))" } ?? ""
+        let reset = display.resetText.map {
+            " · \(reading.expires ? Strings.petLimitExpires($0) : Strings.petLimitReset($0))"
+        } ?? ""
         return "\(reading.provider) \(reading.window) · \(display.label)\(reset)"
     }
 

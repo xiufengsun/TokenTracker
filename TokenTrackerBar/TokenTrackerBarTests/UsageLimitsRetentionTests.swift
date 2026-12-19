@@ -540,6 +540,37 @@ final class UsageLimitsRetentionTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    func testOpenKodoDollarWindowsDecodeTheirUnit() throws {
+        let response = try decodeResponse(overrides: [
+            "openkodo": [
+                "configured": true,
+                "primary_window": [
+                    "used_percent": 20,
+                    "used_credits": 2,
+                    "limit_credits": 10,
+                    "remaining_credits": 8,
+                    "unit": "usd",
+                ],
+                "tertiary_window": [
+                    "used_percent": 10,
+                    "used_credits": 10,
+                    "limit_credits": 100,
+                    "remaining_credits": 90,
+                ],
+            ],
+        ])
+
+        let primary = try XCTUnwrap(response.openkodo?.primaryWindow)
+        XCTAssertEqual(primary.unit, "usd")
+        let dollarDetail = try XCTUnwrap(primary.creditsDetail)
+        XCTAssertTrue(dollarDetail.contains("$2.00"), "expected dollar formatting, got \(dollarDetail)")
+        XCTAssertTrue(dollarDetail.contains("$10.00"), "expected dollar cap, got \(dollarDetail)")
+        // Windows without a unit keep the credit wording, not dollars.
+        let tertiary = try XCTUnwrap(response.openkodo?.tertiaryWindow)
+        XCTAssertNil(tertiary.unit)
+        XCTAssertFalse(try XCTUnwrap(tertiary.creditsDetail).contains("$"))
+    }
+
     /// Builds a UsageLimitsResponse via JSON decoding (the same path production
     /// data takes). All required providers default to unconfigured; pass
     /// per-provider dictionaries to override or to add optional providers

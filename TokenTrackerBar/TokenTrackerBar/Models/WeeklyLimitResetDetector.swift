@@ -285,9 +285,10 @@ extension UsageLimitsResponse {
             ])
         }
         if let openkodo {
+            // Only the Monthly pool is a real reset period. The rolling 5h and
+            // Weekly caps expire as old charges age out — a falling used% there
+            // is not a reset and must not trigger the reset celebration.
             addGeneric("openkodo", openkodo.configured, openkodo.error, [
-                ("primary", "5h", openkodo.primaryWindow),
-                ("secondary", "Weekly", openkodo.secondaryWindow),
                 ("tertiary", "Monthly", openkodo.tertiaryWindow),
             ])
         }

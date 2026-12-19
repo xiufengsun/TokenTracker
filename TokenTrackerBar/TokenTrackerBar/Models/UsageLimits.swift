@@ -390,8 +390,11 @@ struct GenericLimitWindow: Codable, Equatable {
     let usedCredits: Double?
     let remainingCredits: Double?
     let derivedLimit: Bool?
+    /// Denomination of the credit fields: `"usd"` for dollar-denominated
+    /// windows (OpenKodo reports real spend), absent for provider credits.
+    let unit: String?
 
-    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil) {
+    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil, unit: String? = nil) {
         self.usedPercent = usedPercent
         self.resetAt = resetAt
         self.limitWindowSeconds = limitWindowSeconds
@@ -399,12 +402,15 @@ struct GenericLimitWindow: Codable, Equatable {
         self.usedCredits = usedCredits
         self.remainingCredits = remainingCredits
         self.derivedLimit = derivedLimit
+        self.unit = unit
     }
 
     var creditsDetail: String? {
         guard let total = limitCredits, let used = usedCredits, let remaining = remainingCredits,
               total.isFinite, used.isFinite, remaining.isFinite, total > 0, used >= 0, remaining >= 0 else { return nil }
-        let detail = Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
+        let detail = unit == "usd"
+            ? Strings.limitUsdDetail(used: used, total: total, remaining: remaining)
+            : Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
         return derivedLimit == true ? "\(detail) · \(Strings.dailyCreditBudgetExplanation)" : detail
     }
 
@@ -416,6 +422,7 @@ struct GenericLimitWindow: Codable, Equatable {
         case usedCredits = "used_credits"
         case remainingCredits = "remaining_credits"
         case derivedLimit = "derived_limit"
+        case unit
     }
 }
 
