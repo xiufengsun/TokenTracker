@@ -145,6 +145,9 @@ function normalizeCursorModel(model) {
   if (/^gemini-4[.-](argon|carbon|hydrogen|neon)(?:-(minimal|low|medium|high|xhigh))?$/.test(m)) {
     return m.replace(/^gemini-4\./, "gemini-4-").replace(/-(minimal|low|medium|high|xhigh)$/, "");
   }
+  if (/^gemini-helium(?:-(minimal|low|medium|high|xhigh))?$/.test(m)) {
+    return "gemini-helium";
+  }
   if (/^muse-wonder-1[.-]0(?:-(minimal|low|medium|high|xhigh|extra-high|max))?$/.test(m)) {
     return "muse-wonder-1.0";
   }
@@ -591,6 +594,28 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
         };
       }
       return { hit: true, source: `curated:${key}`, value: curated.exact[key] };
+    }
+  }
+  // Gemini Helium Standard paid-tier rate (succeeds gemini-4-hydrogen; flat
+  // across the 1M context window). Allow only published thinking-effort tiers
+  // plus verified Antigravity serving-arm suffixes (-control, -tiered).
+  // Unpublished suffixes and non-Standard SKUs (-batch, -flex, -priority,
+  // -lite, -cyber) must not inherit the Standard rate.
+  const geminiHelium = lower.trim().match(/(?:^|[^a-z0-9])gemini-helium(.*)$/);
+  if (geminiHelium) {
+    if (!/^(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/.test(geminiHelium[1])) {
+      return { hit: false, source: "miss", value: null };
+    }
+    if (curated.exact && curated.exact["gemini-helium"]) {
+      const raw = model.toLowerCase();
+      if (/(?:^|\/)cline-(?:free|pass)\//.test(raw) || /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower)) {
+        return {
+          hit: true,
+          source: "curated:cline-gateway",
+          value: curated.exact["cline-gateway-models"] || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: true, source: "curated:gemini-helium", value: curated.exact["gemini-helium"] };
     }
   }
   // Gemini 3.6/3.7/3.8 Flash Standard introductory rates cover only published
