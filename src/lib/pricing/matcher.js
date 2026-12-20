@@ -226,16 +226,68 @@ const SOURCE_MODEL_NORMALIZERS = {
   workbuddy: normalizeWorkbuddyModel,
 };
 
-// Memoise the sorted-by-length LiteLLM key list. Reverse-substring scan walks
-// this once per uncached model; ~2k keys × negligible per-iteration cost, but
-// computing the sort on every call would add up across a sync.
-const sortedKeysCache = new WeakMap();
-function getSortedKeys(litellm) {
-  let cached = sortedKeysCache.get(litellm);
-  if (!cached) {
-    cached = Object.keys(litellm).sort((a, b) => b.length - a.length);
-    sortedKeysCache.set(litellm, cached);
+// Pre-compile curated fuzzy needles and version-bounded RegExps once per array
+// instead of allocating new RegExp instances across ~80 entries on every miss.
+const compiledFuzzyCache = new WeakMap();
+function getCompiledFuzzyEntries(fuzzyList) {
+  let cached = compiledFuzzyCache.get(fuzzyList);
+  if (cached && cached.sourceLength === fuzzyList.length) return cached.entries;
+  const entries = [];
+  for (const item of fuzzyList) {
+    if (!item || !item.match || !item.ref) continue;
+    const needle = item.match.toLowerCase();
+    const bounded = /^fable-5[.-]2(?:-fast)?$/.test(needle) || /^mythos-5(?:[.-][12](?:-fast)?)?$/.test(needle)
+      ? new RegExp(`${needle.replaceAll(".", "\\.")}${needle === "mythos-5" ? "(?:$|[^0-9.-])" : "(?:$|[^0-9])"}`)
+      : null;
+    const allowsHealthcare = /healthcare/.test(needle) || /healthcare/.test(item.ref);
+    entries.push({ ref: item.ref, needle, bounded, allowsHealthcare });
   }
+  compiledFuzzyCache.set(fuzzyList, { sourceLength: fuzzyList.length, entries });
+  return entries;
+}
+
+// Memoise a derived lookup index per LiteLLM catalog object:
+// - lowerKeyMap: O(1) case-insensitive exact lookups (dot-restored fallback)
+// - bareSuffixMap: O(1) provider-prefix strip candidates ("/" + bareLower)
+// - sortedEntries: longest-key-first entries with precomputed lowercase,
+//   provider, and healthcare flag for reverse-substring matching.
+const litellmIndexCache = new WeakMap();
+function getLitellmIndex(litellm) {
+  let cached = litellmIndexCache.get(litellm);
+  if (cached) return cached;
+  const keys = Object.keys(litellm);
+  const lowerKeyMap = new Map();
+  const bareSuffixMap = new Map();
+  for (const key of keys) {
+    const keyLower = key.toLowerCase();
+    if (!lowerKeyMap.has(keyLower)) {
+      lowerKeyMap.set(keyLower, key);
+    }
+    const lastSlash = keyLower.lastIndexOf("/");
+    if (lastSlash > 0) {
+      const suffix = keyLower.slice(lastSlash);
+      let list = bareSuffixMap.get(suffix);
+      if (!list) {
+        list = [];
+        bareSuffixMap.set(suffix, list);
+      }
+      list.push({ key, explicitProvider: explicitModelProvider(key) });
+    }
+  }
+  const sortedEntries = keys
+    .slice()
+    .sort((a, b) => b.length - a.length)
+    .map((key) => {
+      const keyLower = key.toLowerCase();
+      return {
+        key,
+        keyLower,
+        keyProvider: explicitModelProvider(key) || canonicalModelProvider(keyLower),
+        hasHealthcare: /healthcare/.test(keyLower),
+      };
+    });
+  cached = { lowerKeyMap, bareSuffixMap, sortedEntries };
+  litellmIndexCache.set(litellm, cached);
   return cached;
 }
 
@@ -622,9 +674,12 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   if (model.includes("/") && explicitModelProvider(model) === canonicalModelProvider(bareModel) && canonicalModelProvider(bareModel) && litellm?.[bareModel]) {
     return { hit: true, source: "litellm:canonical-provider", value: litellm[bareModel] };
   }
-  const litellmDotExact = lookupExactCaseInsensitive(litellm, dotForm);
-  if (litellmDotExact) {
-    return { hit: true, source: "litellm:exact-dot", value: litellmDotExact };
+  const litellmIndex = litellm ? getLitellmIndex(litellm) : null;
+  if (litellmIndex && dotForm) {
+    const dotKey = litellm[dotForm] ? dotForm : litellmIndex.lowerKeyMap.get(dotForm);
+    if (dotKey && litellm[dotKey]) {
+      return { hit: true, source: "litellm:exact-dot", value: litellm[dotKey] };
+    }
   }
 
   // Batch/Flex are separate delivery SKUs: absent an exact published/curated
@@ -804,44 +859,35 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   // The regex only fires on digit-dash-digit, so `claude-3-7-sonnet`,
   // `gpt-5-codex`, `gemini-2-5-pro` are unaffected (no digit-pair to rejoin or
   // no matching curated key).
+  const lowerHasHealthcare = /(?:^|[-/])healthcare(?:-|$)/.test(lower);
+  const dotHasHealthcare = Boolean(dotForm && /(?:^|[-/])healthcare(?:-|$)/.test(dotForm));
   if (Array.isArray(curated.fuzzy)) {
-    for (const { match, ref } of curated.fuzzy) {
-      if (!match || !ref) continue;
-      const needle = match.toLowerCase();
-      if (!curated.exact[ref]) continue;
-      // Fable 5.2 and Mythos family needles are version-bounded. A plain
-      // substring lets the dot-restored form of a dated Fable/Mythos 5 id
-      // through: claude-fable-5-20250901 becomes claude-fable-5.20250901,
-      // which contains "fable-5.2". fable-5-20 / mythos-5-20 contain the
-      // hyphenated 5-2 needle the same way. The minor must end the id or
-      // be followed by a non-digit, so -20261109 and -20 stay off the 5.2
-      // rate. The bare mythos-5 needle also needs a tighter end class so
-      // mythos-5-1 / mythos-5.2 / mythos-5-20 cannot inherit Mythos 5 rates.
-      const bounded = /^fable-5[.-]2(?:-fast)?$/.test(needle) || /^mythos-5(?:[.-][12](?:-fast)?)?$/.test(needle)
-        ? new RegExp(`${needle.replaceAll(".", "\\.")}${needle === "mythos-5" ? "(?:$|[^0-9.-])" : "(?:$|[^0-9])"}`)
-        : null;
-      const matches = (value) => {
-        if (!(bounded ? bounded.test(value) : value.includes(needle))) return false;
-        // Official Healthcare configurations are separate SKUs (cache write
-        // unpublished; no Ultrafast). Do not let general Astra/Sol fuzzy
-        // needles inherit into *-healthcare ids.
-        if (/(?:^|[-/])healthcare(?:-|$)/.test(value) && !/healthcare/.test(needle) && !/healthcare/.test(ref)) {
-          return false;
-        }
-        return true;
-      };
-      if (matches(lower)) {
+    const compiledFuzzy = getCompiledFuzzyEntries(curated.fuzzy);
+    let foldedLower = null;
+    for (const { ref, needle, bounded, allowsHealthcare } of compiledFuzzy) {
+      if (!curated.exact?.[ref]) continue;
+      if (
+        (bounded ? bounded.test(lower) : lower.includes(needle)) &&
+        (!lowerHasHealthcare || allowsHealthcare)
+      ) {
         return { hit: true, source: "curated:fuzzy", value: curated.exact[ref] };
       }
-      if (dotForm && matches(dotForm)) {
+      if (
+        dotForm &&
+        (bounded ? bounded.test(dotForm) : dotForm.includes(needle)) &&
+        (!dotHasHealthcare || allowsHealthcare)
+      ) {
         return { hit: true, source: "curated:fuzzy", value: curated.exact[ref] };
       }
       // Display names ("Claude Fable 5.2", "Mythos 5.2 Fast") only reach this
       // scan when no source normalizer ran. Fold spaces for the pinned
       // version-bounded needles only — a general fold would price unrelated
       // display names.
-      if (bounded && bounded.test(lower.replace(/[^a-z0-9.]+/g, "-"))) {
-        return { hit: true, source: "curated:fuzzy", value: curated.exact[ref] };
+      if (bounded) {
+        if (foldedLower === null) foldedLower = lower.replace(/[^a-z0-9.]+/g, "-");
+        if (bounded.test(foldedLower)) {
+          return { hit: true, source: "curated:fuzzy", value: curated.exact[ref] };
+        }
       }
     }
   }
@@ -856,12 +902,16 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
 
   // Provider aliases are safe only when the actual provider disambiguates, or
   // all candidate rates agree. A CLI/router name is not a model vendor.
-  if (litellm) {
-    const provider = explicitModelProvider(model) || ({ grok: "xai", codex: "openai", claude: "anthropic" })[sourceKey];
-    const suffix = "/" + lower.split("/").at(-1);
-    let candidates = Object.keys(litellm).filter((key) =>
-      key.length > suffix.length && key.toLowerCase().endsWith(suffix));
-    if (provider) candidates = candidates.filter((key) => explicitModelProvider(key) === provider);
+  const inputProvider = litellm
+    ? (explicitModelProvider(model) || ({ grok: "xai", codex: "openai", claude: "anthropic" })[sourceKey])
+    : null;
+  if (litellmIndex) {
+    const suffix = "/" + bareModel;
+    const suffixEntries = litellmIndex.bareSuffixMap.get(suffix) || [];
+    const candidates = (inputProvider
+      ? suffixEntries.filter((entry) => entry.explicitProvider === inputProvider)
+      : suffixEntries
+    ).map((entry) => entry.key);
     if (candidates.length) {
       const fields = ["input", "output", "cache_read", "cache_write"];
       const signature = (key) => JSON.stringify(fields.map((field) => litellm[key][field] ?? null));
@@ -872,37 +922,30 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
       return { hit: true, source: "litellm:prefix-strip", value: litellm[candidates[0]] };
     }
     // A known provider must not fall through to a different vendor/reseller.
-    if (provider && Object.keys(litellm).some((key) => key.toLowerCase().endsWith(suffix))) {
+    if (inputProvider && (suffixEntries.length > 0 || litellmIndex.lowerKeyMap.has(suffix))) {
       return { hit: false, source: "provider-mismatch", value: null };
     }
   }
 
   // 6. LiteLLM reverse substring (longest-key first)
-  if (litellm) {
-    const sorted = getSortedKeys(litellm);
-    const matches = [];
-    for (const key of sorted) {
-      const keyLower = key.toLowerCase();
-      const provider = explicitModelProvider(model) || ({ grok: "xai", codex: "openai", claude: "anthropic" })[sourceKey];
-      const keyProvider = explicitModelProvider(key) || canonicalModelProvider(keyLower);
-      if (provider && keyProvider && keyProvider !== provider) continue;
+  if (litellmIndex) {
+    const inputHasHealthcare = lowerHasHealthcare || dotHasHealthcare;
+    const best = [];
+    let bestLength = -1;
+    for (const { key, keyLower, keyProvider, hasHealthcare } of litellmIndex.sortedEntries) {
+      if (bestLength >= 0 && key.length < bestLength) break;
+      if (inputProvider && keyProvider && keyProvider !== inputProvider) continue;
       // Official Healthcare configurations are separate SKUs (cache write
       // unpublished; no Ultrafast). Do not let general LiteLLM keys inherit
       // into *-healthcare ids, matching the curated fuzzy exclusion above.
-      if (
-        (/(?:^|[-/])healthcare(?:-|$)/.test(lower) ||
-          (dotForm && /(?:^|[-/])healthcare(?:-|$)/.test(dotForm))) &&
-        !/healthcare/.test(keyLower)
-      ) {
-        continue;
-      }
+      if (inputHasHealthcare && !hasHealthcare) continue;
       // Only accept if model is a superset of key (model contains key), to
       // avoid e.g. "gpt-5" matching "gpt-5-pro" in the wrong direction.
       if (lower.includes(keyLower) || (dotForm && dotForm.includes(keyLower))) {
-        matches.push(key);
+        bestLength = key.length;
+        best.push(key);
       }
     }
-    const best = matches.filter((key) => key.length === matches[0]?.length);
     if (best.length) {
       const rates = (key) => JSON.stringify(["input", "output", "cache_read", "cache_write"].map((field) => litellm[key][field] ?? null));
       if (new Set(best.map(rates)).size > 1) return { hit: false, source: "ambiguous", value: null };

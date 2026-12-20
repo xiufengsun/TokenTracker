@@ -263,6 +263,7 @@ const SPEED_TIER_SUBSET_TOKEN_FIELDS = [
   "reasoning_output_tokens",
 ];
 const MAX_TIME_ZONE_CACHE_ENTRIES = 16;
+const MAX_ZONED_TIMESTAMP_CACHE_ENTRIES = 4096;
 const AGGREGATION_BATCH_ROWS = 256;
 
 // The native dashboard fans one refresh out across several local endpoints.
@@ -272,6 +273,11 @@ const AGGREGATION_BATCH_ROWS = 256;
 // in-place rewrite, or atomic replacement.
 const dailyAggregationCache = new WeakMap();
 const zonedPartsFormatters = new Map();
+const zonedTimestampCache = new Map();
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 function boundedCacheSet(cache, key, value, maxEntries) {
   if (cache.has(key)) cache.delete(key);
@@ -389,8 +395,7 @@ function rowDayKey(row, timeZoneContext) {
     timeZoneContext &&
     (timeZoneContext.timeZone || Number.isFinite(timeZoneContext.offsetMinutes))
   ) {
-    const parts = getZonedParts(new Date(hs), timeZoneContext);
-    const key = formatPartsDayKey(parts);
+    const key = getZonedDayKey(hs, timeZoneContext);
     if (key) return key;
   }
   return hs.slice(0, 10);
@@ -468,7 +473,7 @@ async function buildDailyAggregates(normalizedRows, timeZoneContext) {
     const model = row.model || "unknown";
     a.models[model] = (a.models[model] || 0) + (row.total_tokens || 0);
   }
-  const daily = Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day));
+  const daily = Array.from(byDay.values()).sort((a, b) => compareCodeUnits(a.day, b.day));
   return daily;
 }
 
@@ -597,7 +602,7 @@ function computeLocalAchievements(queueRows, projectRows, { timeZoneContext } = 
     rows
       .filter((row) => row && row.hour_start)
       .slice()
-      .sort((a, b) => String(a.hour_start).localeCompare(String(b.hour_start)));
+      .sort((a, b) => compareCodeUnits(String(a.hour_start), String(b.hour_start)));
 
   const trackers = {
     project_hopper: { value: 0, achieved: {}, meta: {} },
@@ -640,7 +645,7 @@ function computeLocalAchievements(queueRows, projectRows, { timeZoneContext } = 
   for (const row of sortByHour(queueRows || [])) {
     if (Number(row.total_tokens || 0) <= 0) continue;
     if (nightHours.has(row.hour_start)) continue;
-    const parts = getZonedParts(new Date(row.hour_start), timeZoneContext || {});
+    const parts = getZonedParts(row.hour_start, timeZoneContext || {});
     if (!parts || parts.hour >= 6) continue;
     nightHours.add(row.hour_start);
     bump("night_owl", nightHours.size, row.hour_start);
@@ -679,10 +684,25 @@ function getTimeZoneContext(url) {
   };
 }
 
-function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
+function resolveZonedEntry(date, { timeZone, offsetMinutes } = {}) {
+  const isStringKey = typeof date === "string" && date.length > 0;
+  const hasExplicitZone = Boolean(timeZone) || Number.isFinite(offsetMinutes);
+  const zoneKey = isStringKey && hasExplicitZone
+    ? `${timeZone || ""}|${Number.isFinite(offsetMinutes) ? Math.trunc(offsetMinutes) : ""}`
+    : null;
+  let zoneEntries = zoneKey ? zonedTimestampCache.get(zoneKey) : null;
+  if (zoneEntries && zoneEntries.has(date)) {
+    const hit = zoneEntries.get(date);
+    zoneEntries.delete(date);
+    zoneEntries.set(date, hit);
+    return hit;
+  }
+
   const dt = date instanceof Date ? date : new Date(date);
   if (!Number.isFinite(dt.getTime())) return null;
 
+  let resolvedParts = null;
+  let cacheable = false;
   if (timeZone && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
     try {
       let formatter;
@@ -712,28 +732,44 @@ function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
           MAX_TIME_ZONE_CACHE_ENTRIES,
         );
       }
-      const parts = formatter?.formatToParts(dt) || [];
-      const values = parts.reduce((acc, part) => {
-        if (part.type && part.value) acc[part.type] = part.value;
-        return acc;
-      }, {});
-      const year = Number(values.year);
-      const month = Number(values.month);
-      const day = Number(values.day);
-      const hour = Number(values.hour);
-      const minute = Number(values.minute);
-      const second = Number(values.second);
-      if ([year, month, day, hour, minute, second].every(Number.isFinite)) {
-        return { year, month, day, hour, minute, second };
+      if (formatter) {
+        const parts = formatter.formatToParts(dt);
+        let year = NaN;
+        let month = NaN;
+        let day = NaN;
+        let hour = NaN;
+        let minute = NaN;
+        let second = NaN;
+        for (let i = 0; i < parts.length; i += 1) {
+          const part = parts[i];
+          if (!part || !part.value) continue;
+          if (part.type === "year") year = Number(part.value);
+          else if (part.type === "month") month = Number(part.value);
+          else if (part.type === "day") day = Number(part.value);
+          else if (part.type === "hour") hour = Number(part.value);
+          else if (part.type === "minute") minute = Number(part.value);
+          else if (part.type === "second") second = Number(part.value);
+        }
+        if (
+          Number.isFinite(year) &&
+          Number.isFinite(month) &&
+          Number.isFinite(day) &&
+          Number.isFinite(hour) &&
+          Number.isFinite(minute) &&
+          Number.isFinite(second)
+        ) {
+          resolvedParts = { year, month, day, hour, minute, second };
+          cacheable = true;
+        }
       }
     } catch (_e) {
       // fall through
     }
   }
 
-  if (Number.isFinite(offsetMinutes)) {
+  if (!resolvedParts && Number.isFinite(offsetMinutes)) {
     const shifted = new Date(dt.getTime() + offsetMinutes * 60 * 1000);
-    return {
+    resolvedParts = {
       year: shifted.getUTCFullYear(),
       month: shifted.getUTCMonth() + 1,
       day: shifted.getUTCDate(),
@@ -741,16 +777,42 @@ function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
       minute: shifted.getUTCMinutes(),
       second: shifted.getUTCSeconds(),
     };
+    cacheable = true;
   }
 
-  return {
-    year: dt.getFullYear(),
-    month: dt.getMonth() + 1,
-    day: dt.getDate(),
-    hour: dt.getHours(),
-    minute: dt.getMinutes(),
-    second: dt.getSeconds(),
+  if (!resolvedParts) {
+    resolvedParts = {
+      year: dt.getFullYear(),
+      month: dt.getMonth() + 1,
+      day: dt.getDate(),
+      hour: dt.getHours(),
+      minute: dt.getMinutes(),
+      second: dt.getSeconds(),
+    };
+  }
+
+  const entry = {
+    parts: resolvedParts,
+    dayKey: `${resolvedParts.year}-${String(resolvedParts.month).padStart(2, "0")}-${String(resolvedParts.day).padStart(2, "0")}`,
   };
+  if (zoneKey && cacheable) {
+    if (!zoneEntries) {
+      zoneEntries = new Map();
+      boundedCacheSet(zonedTimestampCache, zoneKey, zoneEntries, MAX_TIME_ZONE_CACHE_ENTRIES);
+    }
+    boundedCacheSet(zoneEntries, date, entry, MAX_ZONED_TIMESTAMP_CACHE_ENTRIES);
+  }
+  return entry;
+}
+
+function getZonedParts(date, timeZoneContext = {}) {
+  const entry = resolveZonedEntry(date, timeZoneContext);
+  return entry ? { ...entry.parts } : null;
+}
+
+function getZonedDayKey(date, timeZoneContext = {}) {
+  const entry = resolveZonedEntry(date, timeZoneContext);
+  return entry ? entry.dayKey : "";
 }
 
 function formatPartsDayKey(parts) {
@@ -774,9 +836,9 @@ function localTimeFilter(url) {
   if (rest.length || !valid(start, false) || !valid(end, true) || start >= end) return false;
   const zone = getTimeZoneContext(url);
   return row => {
-    const parts = getZonedParts(row.hour_start, zone);
-    if (!parts) return false;
-    const time = formatPartsDayKey(parts) + "T" + String(parts.hour).padStart(2, "0") + ":" + String(parts.minute).padStart(2, "0");
+    const entry = resolveZonedEntry(row.hour_start, zone);
+    if (!entry) return false;
+    const time = entry.dayKey + "T" + String(entry.parts.hour).padStart(2, "0") + ":" + String(entry.parts.minute).padStart(2, "0");
     return time >= start && time < end;
   };
 }
@@ -787,10 +849,9 @@ async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
   for (const row of rows) {
     if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
     if (!row.hour_start) continue;
-    const parts = getZonedParts(new Date(row.hour_start), timeZoneContext);
-    if (!parts) continue;
-    if (formatPartsDayKey(parts) !== dayKey) continue;
-    const hourKey = `${dayKey}T${String(parts.hour).padStart(2, "0")}:00:00`;
+    const entry = resolveZonedEntry(row.hour_start, timeZoneContext || {});
+    if (!entry || entry.dayKey !== dayKey) continue;
+    const hourKey = `${dayKey}T${String(entry.parts.hour).padStart(2, "0")}:00:00`;
     if (!byHour.has(hourKey)) {
       byHour.set(hourKey, {
         hour: hourKey,
@@ -820,7 +881,7 @@ async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
     const model = row.model || "unknown";
     bucket.models[model] = (bucket.models[model] || 0) + (row.total_tokens || 0);
   }
-  return Array.from(byHour.values()).sort((a, b) => a.hour.localeCompare(b.hour));
+  return Array.from(byHour.values()).sort((a, b) => compareCodeUnits(a.hour, b.hour));
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,7 +1154,7 @@ async function buildUsageMonthlyPayload(rows, url) {
     const model = row.model || "unknown";
     a.models[model] = (a.models[model] || 0) + (row.total_tokens || 0);
   }
-  return { from, to, data: Array.from(byMonth.values()).sort((a, b) => a.month.localeCompare(b.month)) };
+  return { from, to, data: Array.from(byMonth.values()).sort((a, b) => compareCodeUnits(a.month, b.month)) };
 }
 
 const USAGE_PAYLOAD_BUILDERS = {
@@ -3980,7 +4041,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // All-project total over the same range so the client can render
         // "share of everything you tracked" without a second request.
         range_total_tokens: rangeTotalTokens,
-        daily: Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day)),
+        daily: Array.from(byDay.values()).sort((a, b) => compareCodeUnits(a.day, b.day)),
         sources: Array.from(bySource.values())
           .sort((a, b) => b.total_tokens - a.total_tokens)
           .map(({ dayKeys, ...src }) => ({ ...src, days_active: dayKeys.size })),

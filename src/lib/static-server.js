@@ -7,9 +7,13 @@ const { negotiateEncoding } = require("./accept-encoding");
 const gzip = promisify(zlib.gzip);
 const brotliCompress = promisify(zlib.brotliCompress);
 const COMPRESSIBLE_EXTENSIONS = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".xml", ".txt", ".webmanifest"]);
-const STATIC_COMPRESSION_CACHE_MAX = 16;
+const STATIC_COMPRESSION_CACHE_MAX = 64;
+const STATIC_RUNTIME_HTML_CACHE_MAX = 8;
 const STATIC_COMPRESSION_MAX_BYTES = 8 * 1024 * 1024;
 const staticCompressionCache = new Map();
+const staticRuntimeHtmlCache = new Map();
+const RUNTIME_CONFIG_HEAD_SNIPPET =
+  "$&\n<script>window.__TOKENTRACKER_RUNTIME_CONFIG__={configurationError:\"runtime_config_unavailable\"};</script>\n<script src=\"/api/runtime-config.js\"></script>";
 
 function sendNotAcceptable(res) {
   const message = "Not Acceptable";
@@ -42,10 +46,18 @@ const MIME_TYPES = {
   ".webmanifest": "application/manifest+json",
 };
 
+function statSignatureKey(filePath, stat) {
+  return `${filePath}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}`;
+}
+
 async function compressedAsset(filePath, stat, encoding, handle) {
-  const key = `${filePath}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\0${encoding}`;
+  const key = `${statSignatureKey(filePath, stat)}\0${encoding}`;
   const cached = staticCompressionCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    staticCompressionCache.delete(key);
+    staticCompressionCache.set(key, cached);
+    return cached;
+  }
   const source = await handle.readFile();
   const body = encoding === "br"
     ? await brotliCompress(source, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
@@ -55,6 +67,28 @@ async function compressedAsset(filePath, stat, encoding, handle) {
     staticCompressionCache.delete(staticCompressionCache.keys().next().value);
   }
   return body;
+}
+
+async function runtimeHtmlAsset(filePath, stat, handle) {
+  const key = statSignatureKey(filePath, stat);
+  let entry = staticRuntimeHtmlCache.get(key);
+  if (entry) {
+    staticRuntimeHtmlCache.delete(key);
+    staticRuntimeHtmlCache.set(key, entry);
+    return entry;
+  }
+  const source = await handle.readFile("utf8");
+  const injected = source.replace(/<head(?:\s[^>]*)?>/i, RUNTIME_CONFIG_HEAD_SNIPPET);
+  entry = {
+    identity: Buffer.from(injected, "utf8"),
+    br: null,
+    gzip: null,
+  };
+  staticRuntimeHtmlCache.set(key, entry);
+  while (staticRuntimeHtmlCache.size > STATIC_RUNTIME_HTML_CACHE_MAX) {
+    staticRuntimeHtmlCache.delete(staticRuntimeHtmlCache.keys().next().value);
+  }
+  return entry;
 }
 
 /**
@@ -95,16 +129,49 @@ async function serveStaticFile(baseDir, pathname, res, { localRuntimeConfig = fa
     }
 
     if (isHtml && localRuntimeConfig && path.basename(filePath) === "index.html") {
+      const entry = await runtimeHtmlAsset(filePath, stat, handle);
+      if (clientGone) return true;
+      const encoding = negotiation.encoding;
+      if (
+        encoding &&
+        entry.identity.length > 1024 &&
+        entry.identity.length <= STATIC_COMPRESSION_MAX_BYTES
+      ) {
+        let compressed = entry[encoding];
+        if (!compressed) {
+          try {
+            compressed = encoding === "br"
+              ? await brotliCompress(entry.identity, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+              : await gzip(entry.identity);
+            entry[encoding] = compressed;
+          } catch (error) {
+            console.warn("[static-server] compression failed, serving identity:", error?.message || error);
+          }
+        }
+        if (clientGone) return true;
+        if (compressed) {
+          res.writeHead(200, {
+            "Content-Type": contentType,
+            "Content-Length": compressed.length,
+            "Content-Encoding": encoding,
+            "Vary": "Accept-Encoding",
+            "Cache-Control": "no-store",
+          });
+          res.end(compressed);
+          return true;
+        }
+      }
       if (!negotiation.identityAllowed) {
         sendNotAcceptable(res);
         return true;
       }
-      const source = await handle.readFile("utf8");
-      const content = source.replace(/<head(?:\s[^>]*)?>/i,
-        "$&\n<script>window.__TOKENTRACKER_RUNTIME_CONFIG__={configurationError:\"runtime_config_unavailable\"};</script>\n<script src=\"/api/runtime-config.js\"></script>");
-      if (clientGone) return true;
-      res.writeHead(200, { "Content-Type": contentType, "Content-Length": Buffer.byteLength(content), "Cache-Control": "no-store" });
-      res.end(content);
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Content-Length": entry.identity.length,
+        "Vary": "Accept-Encoding",
+        "Cache-Control": "no-store",
+      });
+      res.end(entry.identity);
       return true;
     }
 
