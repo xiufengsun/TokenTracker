@@ -267,6 +267,9 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("composer")) return PUBLIC_MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return PUBLIC_MODEL_PRICING["sakana/fugu-ultra"];
   if (lower.includes("longcat")) return PUBLIC_MODEL_PRICING["longcat-2.0"];
+  if (/(?:^|\/)step-5-preview$/.test(lower.trim()))
+    return PUBLIC_MODEL_PRICING["step-5-preview"];
+  if (/(?:^|\/)step-5$/.test(lower.trim())) return PUBLIC_MODEL_PRICING["step-5"];
   if (lower.includes("step-3.7-flash"))
     return PUBLIC_MODEL_PRICING["step-3.7-flash"];
   if (lower.includes("step-3.5-flash"))
