@@ -397,6 +397,9 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    Kept in lockstep with the matcher's litellm:prefix-strip resolution —
   //    cache_read for mimo-v2-flash uses novita's 0.02 (the lexicographically
   //    smallest provider key the matcher deterministically picks). ──
+  "mimo-v2.6-pro-ultraspeed": { input: 4.35, output: 8.7, cache_read: 0.036, cache_write: 0 },
+  "mimo-v2.6-pro": { input: 0.435, output: 0.87, cache_read: 0.0036, cache_write: 0 },
+  "mimo-v2.6-flash": { input: 0.14, output: 0.28, cache_read: 0.0028, cache_write: 0 },
   "mimo-v2.5-pro": { input: 1, output: 3, cache_read: 0.2 },
   "mimo-v2.5": { input: 0.4, output: 2, cache_read: 0.08 },
   "mimo-v2-flash": { input: 0.1, output: 0.3, cache_read: 0.02 },
@@ -703,6 +706,14 @@ function getModelPricing(model: string, source = "") {
   // MiMo ordering: more specific suffixes first (mimo-v2.5-pro before
   // mimo-v2.5 which is a substring; the free tier is a distinct name).
   if (lower.includes("mimo-v2-pro-free")) return MODEL_PRICING["mimo-v2-pro-free"];
+  if (!/(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower)) {
+    if (/(?:^|\/)mimo-v2\.6-pro-ultraspeed$/.test(lower.trim()))
+      return MODEL_PRICING["mimo-v2.6-pro-ultraspeed"];
+    if (/(?:^|\/)mimo-v2\.6-pro$/.test(lower.trim()))
+      return MODEL_PRICING["mimo-v2.6-pro"];
+    if (/(?:^|\/)mimo-v2\.6-flash$/.test(lower.trim()))
+      return MODEL_PRICING["mimo-v2.6-flash"];
+  }
   if (lower.includes("mimo-v2.5-pro")) return MODEL_PRICING["mimo-v2.5-pro"];
   if (lower.includes("mimo-v2.5")) return MODEL_PRICING["mimo-v2.5"];
   if (lower.includes("mimo-v2-flash")) return MODEL_PRICING["mimo-v2-flash"];

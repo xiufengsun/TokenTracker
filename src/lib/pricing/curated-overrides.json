@@ -52,7 +52,7 @@
       "output": 40,
       "cache_read": 0.2,
       "cache_write": 10,
-      "note": "Claude Fable 5.2 standard tier, verified 2026-11-10: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/fable-5-2/overview. $8 / $40 per MTok input/output. cache_read is the published cache-hit rate ($0.20 / MTok, 0.025x base input \u2014 not the usual 0.1x). cache_write is the published 5-minute cache-write rate ($10 / MTok, 1.25x); the 1-hour write is $16 / MTok and cannot fit this single field. Channel prefixes (anthropic/, bedrock/, vertex_ai/, azure_ai/, openrouter/, github_copilot/, \u2026) do not change the rate. Fast mode is a separate SKU at $16/$80 \u2014 see claude-fable-5-2-fast. Floating -latest aliases are NOT pinned here."
+      "note": "Claude Fable 5.2 standard tier, verified 2026-11-10: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/fable-5-2/overview. $8 / $40 per MTok input/output. cache_read is the published cache-hit rate ($0.20 / MTok, 0.025x base input — not the usual 0.1x). cache_write is the published 5-minute cache-write rate ($10 / MTok, 1.25x); the 1-hour write is $16 / MTok and cannot fit this single field. Channel prefixes (anthropic/, bedrock/, vertex_ai/, azure_ai/, openrouter/, github_copilot/, …) do not change the rate. Fast mode is a separate SKU at $16/$80 — see claude-fable-5-2-fast. Floating -latest aliases are NOT pinned here."
     },
     "claude-fable-5.2": {
       "input": 8,
@@ -87,7 +87,7 @@
       "output": 80,
       "cache_read": 0.4,
       "cache_write": 20,
-      "note": "Claude Fable 5.2 fast mode, a separate SKU (Foundry deployment id claude-fable-5-2-fast; also speed=fast on the Claude API). Input/output are the published fast rates, 2x standard: $16 / $80 per MTok, verified 2026-11-10 at https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/build-with-claude/fast-mode. Those pages publish no fast-mode cache dollar amounts; they say prompt-caching multipliers apply on top of fast-mode pricing, so cache_read/cache_write use the same Fable 5.2 multipliers as the standard tier (0.025x \u2192 $0.40, 5-minute 1.25x \u2192 $20) rather than a published fast cache price. The 1-hour fast write (2x \u2192 $32) cannot fit this single field. Do not bill this id at the $8/$40 standard rate."
+      "note": "Claude Fable 5.2 fast mode, a separate SKU (Foundry deployment id claude-fable-5-2-fast; also speed=fast on the Claude API). Input/output are the published fast rates, 2x standard: $16 / $80 per MTok, verified 2026-11-10 at https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/build-with-claude/fast-mode. Those pages publish no fast-mode cache dollar amounts; they say prompt-caching multipliers apply on top of fast-mode pricing, so cache_read/cache_write use the same Fable 5.2 multipliers as the standard tier (0.025x → $0.40, 5-minute 1.25x → $20) rather than a published fast cache price. The 1-hour fast write (2x → $32) cannot fit this single field. Do not bill this id at the $8/$40 standard rate."
     },
     "claude-fable-5.2-fast": {
       "input": 16,
@@ -101,14 +101,14 @@
       "output": 50,
       "cache_read": 1,
       "cache_write": 12.5,
-      "note": "Fable 5 \u2014 Anthropic's top tier above Opus. Not yet in LiteLLM. $10/$50 per MTok; cache_read 0.1x, cache_write 1.25x. Remove once LiteLLM carries it. Fable 5.2 is a cheaper separate SKU \u2014 see claude-fable-5-2."
+      "note": "Fable 5 — Anthropic's top tier above Opus. Not yet in LiteLLM. $10/$50 per MTok; cache_read 0.1x, cache_write 1.25x. Remove once LiteLLM carries it. Fable 5.2 is a cheaper separate SKU — see claude-fable-5-2."
     },
     "claude-mythos-5-2": {
       "input": 8,
       "output": 40,
       "cache_read": 0.2,
       "cache_write": 10,
-      "note": "Claude Mythos 5.2, same official standard-tier rates as Fable 5.2, verified 2026-11-18: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/mythos-5-2/overview. Official Claude API id claude-mythos-5-2 (released 2026-11-09; verification required). $8 / $40 per MTok input/output. cache_read is the published cache-hit rate ($0.20 / MTok, 0.025x base input). cache_write is the published 5-minute cache-write rate ($10 / MTok, 1.25x); the 1-hour write is $16 / MTok and cannot fit this single field. Channel prefixes (anthropic/, bedrock/, vertex_ai/, azure_ai/, openrouter/, \u2026) do not change the rate. Fast mode is a separate SKU at $16/$80 \u2014 see claude-mythos-5-2-fast. Official pages do not document claude-mythos-latest, so that floating alias is not pinned here. Version-bounded matchers must not let mythos-5, mythos-5.1, mythos-5-20, or dated ids inherit these 5.2 rates."
+      "note": "Claude Mythos 5.2, same official standard-tier rates as Fable 5.2, verified 2026-11-18: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/mythos-5-2/overview. Official Claude API id claude-mythos-5-2 (released 2026-11-09; verification required). $8 / $40 per MTok input/output. cache_read is the published cache-hit rate ($0.20 / MTok, 0.025x base input). cache_write is the published 5-minute cache-write rate ($10 / MTok, 1.25x); the 1-hour write is $16 / MTok and cannot fit this single field. Channel prefixes (anthropic/, bedrock/, vertex_ai/, azure_ai/, openrouter/, …) do not change the rate. Fast mode is a separate SKU at $16/$80 — see claude-mythos-5-2-fast. Official pages do not document claude-mythos-latest, so that floating alias is not pinned here. Version-bounded matchers must not let mythos-5, mythos-5.1, mythos-5-20, or dated ids inherit these 5.2 rates."
     },
     "claude-mythos-5.2": {
       "input": 8,
@@ -136,7 +136,7 @@
       "output": 80,
       "cache_read": 0.4,
       "cache_write": 20,
-      "note": "Claude Mythos 5.2 fast mode, official Foundry/API id claude-mythos-5-2-fast (also speed=fast on the Claude API). Input/output are the published fast rates, 2x standard: $16 / $80 per MTok, verified 2026-11-18 at https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/build-with-claude/fast-mode. Those pages publish no standalone fast-mode cache dollar amounts; they say prompt-caching multipliers apply on top of fast-mode pricing, so cache_read/cache_write use the same official Mythos/Fable 5.2 multipliers as the standard tier (0.025x \u2192 $0.40, 5-minute 1.25x \u2192 $20), matching claude-fable-5-2-fast. The 1-hour fast write cannot fit this single field."
+      "note": "Claude Mythos 5.2 fast mode, official Foundry/API id claude-mythos-5-2-fast (also speed=fast on the Claude API). Input/output are the published fast rates, 2x standard: $16 / $80 per MTok, verified 2026-11-18 at https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/build-with-claude/fast-mode. Those pages publish no standalone fast-mode cache dollar amounts; they say prompt-caching multipliers apply on top of fast-mode pricing, so cache_read/cache_write use the same official Mythos/Fable 5.2 multipliers as the standard tier (0.025x → $0.40, 5-minute 1.25x → $20), matching claude-fable-5-2-fast. The 1-hour fast write cannot fit this single field."
     },
     "claude-mythos-5.2-fast": {
       "input": 16,
@@ -178,21 +178,21 @@
       "output": 50,
       "cache_read": 1,
       "cache_write": 12.5,
-      "note": "Claude Mythos 5 official rates, verified 2026-11-18: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/mythos-5/overview. Official API id claude-mythos-5. $10 / $50 per MTok input/output. cache_read is the published cache-hit rate ($1 / MTok, 0.1x \u2014 unlike Mythos 5.1/5.2). cache_write is the published 5-minute cache-write rate ($12.50 / MTok); the 1-hour write is $20 / MTok and cannot fit this single field. A family matcher must use this versioned rate rather than falling back to Mythos 5.2. mythos-5.1, mythos-5-2, mythos-5-20, and dated ids must not inherit this entry."
+      "note": "Claude Mythos 5 official rates, verified 2026-11-18: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/mythos-5/overview. Official API id claude-mythos-5. $10 / $50 per MTok input/output. cache_read is the published cache-hit rate ($1 / MTok, 0.1x — unlike Mythos 5.1/5.2). cache_write is the published 5-minute cache-write rate ($12.50 / MTok); the 1-hour write is $20 / MTok and cannot fit this single field. A family matcher must use this versioned rate rather than falling back to Mythos 5.2. mythos-5.1, mythos-5-2, mythos-5-20, and dated ids must not inherit this entry."
     },
     "claude-opus-5": {
       "input": 5,
       "output": 25,
       "cache_read": 0.5,
       "cache_write": 6.25,
-      "note": "Opus 5 (public 2026-07). Standard Opus tier, unchanged from 4.6/4.7/4.8: $5/$25 per MTok, cache_read 0.1x, cache_write 1.25x. Not yet in LiteLLM. Fast mode is billed at $10/$50 \u2014 see claude-opus-5-fast. Remove once LiteLLM carries it."
+      "note": "Opus 5 (public 2026-07). Standard Opus tier, unchanged from 4.6/4.7/4.8: $5/$25 per MTok, cache_read 0.1x, cache_write 1.25x. Not yet in LiteLLM. Fast mode is billed at $10/$50 — see claude-opus-5-fast. Remove once LiteLLM carries it."
     },
     "claude-opus-5-fast": {
       "input": 10,
       "output": 50,
       "cache_read": 1,
       "cache_write": 12.5,
-      "note": "Opus 5 fast mode (speed=\"fast\", beta fast-mode-2026-02-01) is priced at $10/$50 per MTok \u2014 2x standard Opus. Kept separate so a -fast model id is not silently priced at the standard tier. See claude-opus-5."
+      "note": "Opus 5 fast mode (speed=\"fast\", beta fast-mode-2026-02-01) is priced at $10/$50 per MTok — 2x standard Opus. Kept separate so a -fast model id is not silently priced at the standard tier. See claude-opus-5."
     },
     "claude-opus-4-8": {
       "input": 5,
@@ -534,14 +534,14 @@
       "note": "Cursor Composer 2.5. Cursor Models & Pricing: $0.50/M input, $0.20/M cached input, $2.50/M output; no cache-write rate is published. https://cursor.com/docs/models-and-pricing"
     },
     "composer-2.5-fast": {
-      "input": 3.0,
-      "output": 15.0,
+      "input": 3,
+      "output": 15,
       "cache_read": 0.5,
       "note": "Cursor Composer 2.5 Fast. Cursor Models & Pricing: $3/M input, $0.50/M cached input, $15/M output. Kept separate from the cheaper base SKU."
     },
     "gemini-4-argon": {
-      "input": 2.0,
-      "output": 10.0,
+      "input": 2,
+      "output": 10,
       "cache_read": 0.1,
       "cache_write": 0,
       "note": "Google Gemini 4 Argon introductory list rate (through 2026-11-30) matching Cursor Other Models pool: $2/M input, $0.10/M cached input, $10/M output. Effort suffixes (-high/-medium/-low/-minimal) are stripped by normalizeCursorModel. Sources: https://cursor.com/docs/models-and-pricing and https://ai.google.dev/gemini-api/docs/pricing"
@@ -692,60 +692,60 @@
       "note": "Grok Build TUI fallback estimate for sessions without turn_completed.usage. Preferred path is turn_completed usage with per-model modelUsage splits."
     },
     "cursor-grok-4.5": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "Cursor Grok 4.5 base rate. Cursor Models & Pricing: $2/M input, $0.50/M cached input, $6/M output; no cache-write rate is published."
     },
     "cursor-grok-4.5-fast": {
-      "input": 4.0,
-      "output": 18.0,
-      "cache_read": 1.0,
+      "input": 4,
+      "output": 18,
+      "cache_read": 1,
       "cache_write": 0,
       "note": "Cursor Grok 4.5 Fast rate. Cursor publishes $4/M input and $18/M output; the Cursor usage breakdown reports $1/M cached input. Kept separate from the cheaper base SKU."
     },
     "cursor-grok-4.6": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "Cursor Grok 4.6 base rate. Cursor Models & Pricing: $2/M input, $0.50/M cached input, $6/M output; no cache-write rate is published."
     },
     "cursor-grok-4.6-fast": {
-      "input": 4.0,
-      "output": 12.0,
-      "cache_read": 1.0,
+      "input": 4,
+      "output": 12,
+      "cache_read": 1,
       "cache_write": 0,
       "note": "Cursor Grok 4.6 Fast rate. Cursor publishes $4/M input, $1/M cached input, $12/M output. Kept separate from the cheaper base SKU."
     },
     "cursor-grok-4.7": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "Cursor Grok 4.7 base rate. Cursor Models & Pricing: $2/M input, $0.50/M cached input, $6/M output. Long-context (>256k) premiums are not applied here yet because Cursor CSV rows do not expose per-request long-context flags."
     },
     "cursor-grok-4.7-fast": {
-      "input": 4.0,
-      "output": 12.0,
-      "cache_read": 1.0,
+      "input": 4,
+      "output": 12,
+      "cache_read": 1,
       "cache_write": 0,
       "note": "Cursor Grok 4.7 Fast rate. Cursor publishes $4/M input, $1/M cached input, $12/M output. Kept separate from the cheaper base SKU."
     },
     "grok-4-0709": {
-      "input": 3.0,
-      "output": 15.0,
+      "input": 3,
+      "output": 15,
       "cache_read": 0.75
     },
     "grok-4": {
-      "input": 3.0,
-      "output": 15.0,
+      "input": 3,
+      "output": 15,
       "cache_read": 0.75
     },
     "grok-4-latest": {
-      "input": 3.0,
-      "output": 15.0,
+      "input": 3,
+      "output": 15,
       "cache_read": 0.75
     },
     "grok-4-fast": {
@@ -857,7 +857,7 @@
       "input": 1.4,
       "output": 4.4,
       "cache_read": 0.26,
-      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/llm/glm-5.4.md ($1.40/$4.40/$0.26 per MTok input/output/cached input; cache storage limited-time free; BigModel CN \u00a58/\u00a528/\u00a52)."
+      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/llm/glm-5.4.md ($1.40/$4.40/$0.26 per MTok input/output/cached input; cache storage limited-time free; BigModel CN ¥8/¥28/¥2)."
     },
     "glm-5.3": {
       "input": 1.4,
@@ -873,13 +873,13 @@
       "input": 0.37,
       "output": 1.25,
       "cache_read": 0.075,
-      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/vlm/glm-5.3-flash.md ($0.37/$1.25/$0.075 per MTok input/output/cached input; cache storage limited-time free; BigModel CN \u00a52/\u00a57/\u00a50.57)."
+      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/vlm/glm-5.3-flash.md ($0.37/$1.25/$0.075 per MTok input/output/cached input; cache storage limited-time free; BigModel CN ¥2/¥7/¥0.57)."
     },
     "glm-5.3-flashx-legal": {
       "input": 0.37,
       "output": 1.25,
       "cache_read": 0.075,
-      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/vlm/glm-5.3-flash.md ($0.37/$1.25/$0.075 per MTok input/output/cached input; cache storage limited-time free; BigModel CN \u00a52/\u00a57/\u00a50.57)."
+      "note": "Official Z.AI USD pay-as-you-go pricing verified 2026-12-19: https://docs.z.ai/guides/overview/pricing and https://docs.z.ai/guides/vlm/glm-5.3-flash.md ($0.37/$1.25/$0.075 per MTok input/output/cached input; cache storage limited-time free; BigModel CN ¥2/¥7/¥0.57)."
     },
     "glm-5.2": {
       "input": 1.4,
@@ -892,13 +892,13 @@
       "cache_read": 0.26
     },
     "glm-5": {
-      "input": 1.0,
+      "input": 1,
       "output": 3.2,
       "cache_read": 0.2
     },
     "glm-5-turbo": {
       "input": 1.2,
-      "output": 4.0,
+      "output": 4,
       "cache_read": 0.24
     },
     "glm-4.7": {
@@ -1020,14 +1020,14 @@
       "output": 30,
       "cache_read": 0.5,
       "cache_write": 5,
-      "note": "Sakana Fugu Ultra \u2014 multi-agent orchestration via an OpenAI-compatible API (sakana.ai PAYG + OpenRouter), used through Codex/Cursor/Cline/ZCode etc. OpenRouter rates: $5/$30 per MTok in/out, cache_read $0.5/M; no published cache-write surcharge, so cache_write = input. Subscriptions ($20/$100/$200) bill against this token-equivalent rate."
+      "note": "Sakana Fugu Ultra — multi-agent orchestration via an OpenAI-compatible API (sakana.ai PAYG + OpenRouter), used through Codex/Cursor/Cline/ZCode etc. OpenRouter rates: $5/$30 per MTok in/out, cache_read $0.5/M; no published cache-write surcharge, so cache_write = input. Subscriptions ($20/$100/$200) bill against this token-equivalent rate."
     },
     "longcat-2.0": {
       "input": 0.278,
       "output": 1.111,
       "cache_read": 0.00556,
       "cache_write": 0.278,
-      "note": "Meituan LongCat-2.0, seen via ZCode custom-provider routing (issue #276). Official longcat.chat/platform launch-promo rate: RMB 2 / 0.04 (cache hit) / 8 per MTok in/read/out, converted at ~7.2 RMB/USD. Standard list price is RMB 5/0.10/20 (2.5x) once the promo ends \u2014 re-verify against longcat.chat/platform/docs/zh/Pricing/LongCat-2.0.html before assuming either is permanent. DeepSeek-style cache: no write surcharge, so cache_write = input."
+      "note": "Meituan LongCat-2.0, seen via ZCode custom-provider routing (issue #276). Official longcat.chat/platform launch-promo rate: RMB 2 / 0.04 (cache hit) / 8 per MTok in/read/out, converted at ~7.2 RMB/USD. Standard list price is RMB 5/0.10/20 (2.5x) once the promo ends — re-verify against longcat.chat/platform/docs/zh/Pricing/LongCat-2.0.html before assuming either is permanent. DeepSeek-style cache: no write surcharge, so cache_write = input."
     },
     "step-5": {
       "input": 1,
@@ -1058,29 +1058,29 @@
       "note": "StepFun Step 3.5 Flash incl. dated snapshots like step-3.5-flash-2603 (issue #283). Official platform.stepfun.ai pricing: $0.10 / $0.02 (cache hit) / $0.30 per MTok in/read/out. No published cache-write surcharge, so cache_write = input."
     },
     "grok-4.7": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "xAI grok-4.7 short-context rates (docs.x.ai/developers/pricing, verified 2026-11-03): $2 / $0.50 / $6 per MTok input/cached/output below 200k prompt tokens. Same numbers as cursor-grok-4.7, kept as its own key so the bare API id resolves outside the Cursor normalizer. No cache-write rate is published, so cache_write stays 0 like the other Grok entries. Requests whose prompt reaches 200k tokens are billed entirely at the long-context rates ($4 / $1 / $12); the single flat rate here cannot express that tier."
     },
     "grok-4.7-latest": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "Official xAI alias of grok-4.7, documented on https://docs.x.ai/developers/models/grok-4.7 (Aliases: grok-4.7-latest), retrieved 2026-11-25 17:11 Asia/Singapore. Same short-context rates as grok-4.7 ($2 / $0.50 / $6 per MTok input/cached/output below 200k prompt tokens; https://docs.x.ai/developers/pricing is unchanged this run). No cache-write rate is published, so cache_write stays 0. The official two-tier long-context rates ($4 / $1 / $12) still cannot be expressed in these single-rate fields."
     },
     "grok-4.7-build-fast": {
-      "input": 4.0,
-      "output": 12.0,
-      "cache_read": 1.0,
+      "input": 4,
+      "output": 12,
+      "cache_read": 1,
       "cache_write": 0,
       "note": "Grok 4.7 Fast as served in Grok Build (model id grok-4.7-build-fast in ZCode). xAI documents it as 2x the standard grok-4.7 token rates, 1.5x for long-context requests: $4 / $1 / $12 per MTok input/cached/output below 200k prompt tokens, $6 / $1.50 / $18 once the prompt reaches 200k (docs.x.ai/developers/pricing, verified 2026-11-03). It is not on the public xAI API and Grok Build's free tier excludes it. Same short-context numbers as cursor-grok-4.7-fast; the Cursor normalizer only rewrites the cursor source, so this id needs its own key. No cache-write rate is published, so cache_write stays 0. The flat rate is the short-context rate; the single-rate table cannot express the long-context tier."
     },
     "grok-4.5-build": {
-      "input": 2.0,
-      "output": 6.0,
+      "input": 2,
+      "output": 6,
       "cache_read": 0.5,
       "cache_write": 0,
       "note": "Grok Build paid SKU (grok-4.5-build from turn_completed.modelUsage). Rates aligned with xAI/Cursor Grok 4.5 until a dedicated Build price list is published."
@@ -1098,6 +1098,27 @@
       "cache_read": 0,
       "cache_write": 0,
       "note": "Alias for free Build SKU as labeled in Grok updates.jsonl modelUsage. Canonical storage id is grok-build-free."
+    },
+    "mimo-v2.6-pro": {
+      "input": 0.435,
+      "output": 0.87,
+      "cache_read": 0.0036,
+      "cache_write": 0,
+      "note": "Official Xiaomi MiMo Overseas Real-time API USD list rate (per 1M tokens, flat across 1M context window; Cache Write: Limited-time Free -> 0; Batch API excluded), verified 2026-12-20. Sources: https://mimo.mi.com/docs/en-US/pricing https://mimo.mi.com/docs/zh-CN/pricing https://mimo.mi.com/models/mimo-v2.6-pro"
+    },
+    "mimo-v2.6-flash": {
+      "input": 0.14,
+      "output": 0.28,
+      "cache_read": 0.0028,
+      "cache_write": 0,
+      "note": "Official Xiaomi MiMo Overseas Real-time API USD list rate (per 1M tokens, flat across 1M context window; Cache Write: Limited-time Free -> 0; Batch API excluded), verified 2026-12-20. Sources: https://mimo.mi.com/docs/en-US/pricing https://mimo.mi.com/docs/zh-CN/pricing https://mimo.mi.com/models/mimo-v2.6-flash"
+    },
+    "mimo-v2.6-pro-ultraspeed": {
+      "input": 4.35,
+      "output": 8.7,
+      "cache_read": 0.036,
+      "cache_write": 0,
+      "note": "Official Xiaomi MiMo Overseas Real-time API USD list rate (per 1M tokens, flat across 1M context window; Cache Write: Limited-time Free -> 0; Batch API excluded), verified 2026-12-20. Sources: https://mimo.mi.com/docs/en-US/pricing https://mimo.mi.com/docs/zh-CN/pricing"
     }
   },
   "alias": {
@@ -1105,70 +1126,390 @@
   },
   "source_exact": {
     "acode": {
-      "spark-x2.5": { "input": 0.13, "output": 0.50, "cache_read": 0.02, "cache_write": 0.13 },
-      "spark-x2.5-4b": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "spark-x2.5-1.7b": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xopglm53": { "input": 1.11, "output": 3.89, "cache_read": 0.28, "cache_write": 1.11 },
-      "xopdeepseekv4pro0813": { "input": 1.25, "output": 3.75, "cache_read": 0.04, "cache_write": 1.25 },
-      "xopdeepseekv4flash0731": { "input": 0.14, "output": 0.28, "cache_read": 0.03, "cache_write": 0.14 },
-      "xopkimik27code": { "input": 0.90, "output": 3.75, "cache_read": 0.90, "cache_write": 0.90 },
-      "xopglm52": { "input": 1.11, "output": 3.89, "cache_read": 0.28, "cache_write": 1.11 },
-      "xopdeepseekv4flash": { "input": 0.14, "output": 0.28, "cache_read": 0.03, "cache_write": 0.14 },
-      "xopkimik26": { "input": 0.90, "output": 3.75, "cache_read": 0.18, "cache_write": 0.90 },
-      "xopdeepseekv4pro": { "input": 1.67, "output": 3.33, "cache_read": 0.14, "cache_write": 1.67 },
-      "xopqwen36v35b": { "input": 0.15, "output": 0.90, "cache_read": 0.15, "cache_write": 0.15 },
-      "xophunyuan7bmt": { "input": 0.07, "output": 0.28, "cache_read": 0.07, "cache_write": 0.07 },
-      "xoppaddleocrv16": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xsparkx2flash": { "input": 0.14, "output": 0.28, "cache_read": 0.14, "cache_write": 0.14 },
-      "xopglm51": { "input": 1.11, "output": 3.89, "cache_read": 0.22, "cache_write": 1.11 },
-      "xsparkx2": { "input": 0.42, "output": 0.42, "cache_read": 0.42, "cache_write": 0.42 },
-      "xop35qwen2b": { "input": 0.03, "output": 0.06, "cache_read": 0.03, "cache_write": 0.03 },
-      "xopqwen35397b": { "input": 0.17, "output": 1.00, "cache_read": 0.17, "cache_write": 0.17 },
-      "xminimaxm25": { "input": 0.29, "output": 1.17, "cache_read": 0.29, "cache_write": 0.29 },
-      "xopglm5": { "input": 0.83, "output": 3.06, "cache_read": 0.17, "cache_write": 0.83 },
-      "xopkimik25": { "input": 0.56, "output": 2.92, "cache_read": 0.56, "cache_write": 0.56 },
-      "xopdeepseekv32": { "input": 0.14, "output": 0.21, "cache_read": 0.14, "cache_write": 0.14 },
-      "xop3qwencodernext": { "input": 0.35, "output": 1.39, "cache_read": 0.35, "cache_write": 0.35 },
-      "xopglmv47flash": { "input": 0.14, "output": 0.21, "cache_read": 0.14, "cache_write": 0.14 },
-      "xopglm47blth2": { "input": 0.56, "output": 2.22, "cache_read": 0.56, "cache_write": 0.56 },
-      "xop3qwen32bvl": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "xopdeepseekocr": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xophunyuanocr": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xop3qwen80bnext": { "input": 0.08, "output": 0.33, "cache_read": 0.08, "cache_write": 0.08 },
-      "xop3qwen235b2507": { "input": 0.17, "output": 1.67, "cache_read": 0.17, "cache_write": 0.17 },
-      "xop3qwen30b2507": { "input": 0.06, "output": 0.63, "cache_read": 0.06, "cache_write": 0.06 },
-      "xop3qwen235b": { "input": 0.17, "output": 1.67, "cache_read": 0.17, "cache_write": 0.17 },
-      "xop3qwen30b": { "input": 0.06, "output": 0.63, "cache_read": 0.06, "cache_write": 0.06 },
-      "xop3qwen32b": { "input": 0.17, "output": 1.67, "cache_read": 0.17, "cache_write": 0.17 },
-      "xdeepseekv3": { "input": 0.22, "output": 0.89, "cache_read": 0.22, "cache_write": 0.22 },
-      "xdeepseekr1": { "input": 0.44, "output": 1.78, "cache_read": 0.44, "cache_write": 0.44 },
-      "xdeepseekr1qwen32b": { "input": 0.22, "output": 0.67, "cache_read": 0.22, "cache_write": 0.22 },
-      "xopkimik2blth": { "input": 0.56, "output": 2.22, "cache_read": 0.56, "cache_write": 0.56 },
-      "xopkimik2blins": { "input": 0.56, "output": 2.22, "cache_read": 0.56, "cache_write": 0.56 },
-      "xop3qwen8breranker": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xop3qwen8bembedding": { "input": 0.00, "output": 0.00, "cache_read": 0.00, "cache_write": 0.00 },
-      "xop3qwen0b6": { "input": 0.04, "output": 0.42, "cache_read": 0.04, "cache_write": 0.04 },
-      "xop3qwen4b": { "input": 0.04, "output": 0.42, "cache_read": 0.04, "cache_write": 0.04 },
-      "xqwen257bchat": { "input": 0.07, "output": 0.14, "cache_read": 0.07, "cache_write": 0.07 },
-      "xop3qwen14b": { "input": 0.14, "output": 1.39, "cache_read": 0.14, "cache_write": 0.14 },
-      "xop3qwen8b": { "input": 0.07, "output": 0.69, "cache_read": 0.07, "cache_write": 0.07 },
-      "xsparkprox": { "input": 1.11, "output": 5.56, "cache_read": 1.11, "cache_write": 1.11 },
-      "xspark13b6k": { "input": 0.28, "output": 0.83, "cache_read": 0.28, "cache_write": 0.28 },
-      "spark mini": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "spark mini instruct": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "spark tiny": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "internlm2.5_7b_chat": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "internlm2.5_1.8b_chat": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_7b_base": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "xsqwen2d53b": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_3b_base": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_1.5b_instruct": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_1.5b_base": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_0.5b_instruct": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "qwen_v2.5_0.5b_base": { "input": 0.28, "output": 1.11, "cache_read": 0.28, "cache_write": 0.28 },
-      "xsqwenv2s1b5c": { "input": 0.14, "output": 0.28, "cache_read": 0.14, "cache_write": 0.14 },
-      "xsqwenv2s0b5c": { "input": 0.28, "output": 0.56, "cache_read": 0.28, "cache_write": 0.28 },
-      "xqwen14bchat": { "input": 0.28, "output": 0.83, "cache_read": 0.28, "cache_write": 0.28 }
+      "spark-x2.5": {
+        "input": 0.13,
+        "output": 0.5,
+        "cache_read": 0.02,
+        "cache_write": 0.13
+      },
+      "spark-x2.5-4b": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "spark-x2.5-1.7b": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xopglm53": {
+        "input": 1.11,
+        "output": 3.89,
+        "cache_read": 0.28,
+        "cache_write": 1.11
+      },
+      "xopdeepseekv4pro0813": {
+        "input": 1.25,
+        "output": 3.75,
+        "cache_read": 0.04,
+        "cache_write": 1.25
+      },
+      "xopdeepseekv4flash0731": {
+        "input": 0.14,
+        "output": 0.28,
+        "cache_read": 0.03,
+        "cache_write": 0.14
+      },
+      "xopkimik27code": {
+        "input": 0.9,
+        "output": 3.75,
+        "cache_read": 0.9,
+        "cache_write": 0.9
+      },
+      "xopglm52": {
+        "input": 1.11,
+        "output": 3.89,
+        "cache_read": 0.28,
+        "cache_write": 1.11
+      },
+      "xopdeepseekv4flash": {
+        "input": 0.14,
+        "output": 0.28,
+        "cache_read": 0.03,
+        "cache_write": 0.14
+      },
+      "xopkimik26": {
+        "input": 0.9,
+        "output": 3.75,
+        "cache_read": 0.18,
+        "cache_write": 0.9
+      },
+      "xopdeepseekv4pro": {
+        "input": 1.67,
+        "output": 3.33,
+        "cache_read": 0.14,
+        "cache_write": 1.67
+      },
+      "xopqwen36v35b": {
+        "input": 0.15,
+        "output": 0.9,
+        "cache_read": 0.15,
+        "cache_write": 0.15
+      },
+      "xophunyuan7bmt": {
+        "input": 0.07,
+        "output": 0.28,
+        "cache_read": 0.07,
+        "cache_write": 0.07
+      },
+      "xoppaddleocrv16": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xsparkx2flash": {
+        "input": 0.14,
+        "output": 0.28,
+        "cache_read": 0.14,
+        "cache_write": 0.14
+      },
+      "xopglm51": {
+        "input": 1.11,
+        "output": 3.89,
+        "cache_read": 0.22,
+        "cache_write": 1.11
+      },
+      "xsparkx2": {
+        "input": 0.42,
+        "output": 0.42,
+        "cache_read": 0.42,
+        "cache_write": 0.42
+      },
+      "xop35qwen2b": {
+        "input": 0.03,
+        "output": 0.06,
+        "cache_read": 0.03,
+        "cache_write": 0.03
+      },
+      "xopqwen35397b": {
+        "input": 0.17,
+        "output": 1,
+        "cache_read": 0.17,
+        "cache_write": 0.17
+      },
+      "xminimaxm25": {
+        "input": 0.29,
+        "output": 1.17,
+        "cache_read": 0.29,
+        "cache_write": 0.29
+      },
+      "xopglm5": {
+        "input": 0.83,
+        "output": 3.06,
+        "cache_read": 0.17,
+        "cache_write": 0.83
+      },
+      "xopkimik25": {
+        "input": 0.56,
+        "output": 2.92,
+        "cache_read": 0.56,
+        "cache_write": 0.56
+      },
+      "xopdeepseekv32": {
+        "input": 0.14,
+        "output": 0.21,
+        "cache_read": 0.14,
+        "cache_write": 0.14
+      },
+      "xop3qwencodernext": {
+        "input": 0.35,
+        "output": 1.39,
+        "cache_read": 0.35,
+        "cache_write": 0.35
+      },
+      "xopglmv47flash": {
+        "input": 0.14,
+        "output": 0.21,
+        "cache_read": 0.14,
+        "cache_write": 0.14
+      },
+      "xopglm47blth2": {
+        "input": 0.56,
+        "output": 2.22,
+        "cache_read": 0.56,
+        "cache_write": 0.56
+      },
+      "xop3qwen32bvl": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "xopdeepseekocr": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xophunyuanocr": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xop3qwen80bnext": {
+        "input": 0.08,
+        "output": 0.33,
+        "cache_read": 0.08,
+        "cache_write": 0.08
+      },
+      "xop3qwen235b2507": {
+        "input": 0.17,
+        "output": 1.67,
+        "cache_read": 0.17,
+        "cache_write": 0.17
+      },
+      "xop3qwen30b2507": {
+        "input": 0.06,
+        "output": 0.63,
+        "cache_read": 0.06,
+        "cache_write": 0.06
+      },
+      "xop3qwen235b": {
+        "input": 0.17,
+        "output": 1.67,
+        "cache_read": 0.17,
+        "cache_write": 0.17
+      },
+      "xop3qwen30b": {
+        "input": 0.06,
+        "output": 0.63,
+        "cache_read": 0.06,
+        "cache_write": 0.06
+      },
+      "xop3qwen32b": {
+        "input": 0.17,
+        "output": 1.67,
+        "cache_read": 0.17,
+        "cache_write": 0.17
+      },
+      "xdeepseekv3": {
+        "input": 0.22,
+        "output": 0.89,
+        "cache_read": 0.22,
+        "cache_write": 0.22
+      },
+      "xdeepseekr1": {
+        "input": 0.44,
+        "output": 1.78,
+        "cache_read": 0.44,
+        "cache_write": 0.44
+      },
+      "xdeepseekr1qwen32b": {
+        "input": 0.22,
+        "output": 0.67,
+        "cache_read": 0.22,
+        "cache_write": 0.22
+      },
+      "xopkimik2blth": {
+        "input": 0.56,
+        "output": 2.22,
+        "cache_read": 0.56,
+        "cache_write": 0.56
+      },
+      "xopkimik2blins": {
+        "input": 0.56,
+        "output": 2.22,
+        "cache_read": 0.56,
+        "cache_write": 0.56
+      },
+      "xop3qwen8breranker": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xop3qwen8bembedding": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0
+      },
+      "xop3qwen0b6": {
+        "input": 0.04,
+        "output": 0.42,
+        "cache_read": 0.04,
+        "cache_write": 0.04
+      },
+      "xop3qwen4b": {
+        "input": 0.04,
+        "output": 0.42,
+        "cache_read": 0.04,
+        "cache_write": 0.04
+      },
+      "xqwen257bchat": {
+        "input": 0.07,
+        "output": 0.14,
+        "cache_read": 0.07,
+        "cache_write": 0.07
+      },
+      "xop3qwen14b": {
+        "input": 0.14,
+        "output": 1.39,
+        "cache_read": 0.14,
+        "cache_write": 0.14
+      },
+      "xop3qwen8b": {
+        "input": 0.07,
+        "output": 0.69,
+        "cache_read": 0.07,
+        "cache_write": 0.07
+      },
+      "xsparkprox": {
+        "input": 1.11,
+        "output": 5.56,
+        "cache_read": 1.11,
+        "cache_write": 1.11
+      },
+      "xspark13b6k": {
+        "input": 0.28,
+        "output": 0.83,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "spark mini": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "spark mini instruct": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "spark tiny": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "internlm2.5_7b_chat": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "internlm2.5_1.8b_chat": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_7b_base": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "xsqwen2d53b": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_3b_base": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_1.5b_instruct": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_1.5b_base": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_0.5b_instruct": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "qwen_v2.5_0.5b_base": {
+        "input": 0.28,
+        "output": 1.11,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "xsqwenv2s1b5c": {
+        "input": 0.14,
+        "output": 0.28,
+        "cache_read": 0.14,
+        "cache_write": 0.14
+      },
+      "xsqwenv2s0b5c": {
+        "input": 0.28,
+        "output": 0.56,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      },
+      "xqwen14bchat": {
+        "input": 0.28,
+        "output": 0.83,
+        "cache_read": 0.28,
+        "cache_write": 0.28
+      }
     }
   },
   "fuzzy": [
