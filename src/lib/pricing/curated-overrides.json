@@ -1029,6 +1029,20 @@
       "cache_write": 0.278,
       "note": "Meituan LongCat-2.0, seen via ZCode custom-provider routing (issue #276). Official longcat.chat/platform launch-promo rate: RMB 2 / 0.04 (cache hit) / 8 per MTok in/read/out, converted at ~7.2 RMB/USD. Standard list price is RMB 5/0.10/20 (2.5x) once the promo ends \u2014 re-verify against longcat.chat/platform/docs/zh/Pricing/LongCat-2.0.html before assuming either is permanent. DeepSeek-style cache: no write surcharge, so cache_write = input."
     },
+    "step-5": {
+      "input": 1,
+      "output": 2.7,
+      "cache_read": 0.1,
+      "cache_write": 1,
+      "note": "StepFun Step 5. Official platform.stepfun.ai pricing verified 2026-12-20: $1.00 / $0.10 (cache hit) / $2.70 per MTok in/read/out (CN platform.stepfun.com: ¥7 / ¥0.70 / ¥20). Cache-miss input price includes writing new content to cache, so cache_write = input."
+    },
+    "step-5-preview": {
+      "input": 1,
+      "output": 2.7,
+      "cache_read": 0.1,
+      "cache_write": 1,
+      "note": "StepFun Step 5 Preview. Official platform.stepfun.ai pricing verified 2026-12-20: $1.00 / $0.10 (cache hit) / $2.70 per MTok in/read/out (CN platform.stepfun.com: ¥7 / ¥0.70 / ¥20). Cache-miss input price includes writing new content to cache, so cache_write = input."
+    },
     "step-3.7-flash": {
       "input": 0.2,
       "output": 1.15,

@@ -458,6 +458,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    rates: 3.7-flash $0.20/$0.04(cache hit)/$1.15 per MTok in/read/out,
   //    3.5-flash $0.10/$0.02/$0.30. No cache-write surcharge published, so
   //    cache_write = input. ──
+  "step-5": { input: 1, output: 2.7, cache_read: 0.1, cache_write: 1 },
+  "step-5-preview": { input: 1, output: 2.7, cache_read: 0.1, cache_write: 1 },
   "step-3.7-flash": { input: 0.2, output: 1.15, cache_read: 0.04, cache_write: 0.2 },
   "step-3.5-flash": { input: 0.1, output: 0.3, cache_read: 0.02, cache_write: 0.1 },
   // ── Antigravity GPT-OSS bridge alias (source-scoped to source === "antigravity";
@@ -781,6 +783,8 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("longcat")) return MODEL_PRICING["longcat-2.0"];
   // StepFun ordering: dated snapshots (step-3.5-flash-2603) hit the specific
   // matchers; bare "stepfun" (e.g. openrouter stepfun/…) falls back to 3.7.
+  if (/(?:^|\/)step-5-preview$/.test(lower.trim())) return MODEL_PRICING["step-5-preview"];
+  if (/(?:^|\/)step-5$/.test(lower.trim())) return MODEL_PRICING["step-5"];
   if (lower.includes("step-3.7-flash")) return MODEL_PRICING["step-3.7-flash"];
   if (lower.includes("step-3.5-flash")) return MODEL_PRICING["step-3.5-flash"];
   if (lower.includes("stepfun")) return MODEL_PRICING["step-3.7-flash"];

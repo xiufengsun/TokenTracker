@@ -275,6 +275,7 @@ function lookupContainedExactCaseInsensitive(table, model) {
   const lower = model.toLowerCase();
   const keys = Object.keys(table).sort((a, b) => b.length - a.length);
   for (const key of keys) {
+    if (key === "step-5" || key === "step-5-preview") continue;
     const start = lower.indexOf(key.toLowerCase());
     if (start < 0) continue;
     // A model generation must not match a later numeric version (Opus 5.5
@@ -394,6 +395,29 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   ) {
     return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
   }
+  const rawTrimmedStep5 = String(model).toLowerCase().trim();
+  if (
+    /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawTrimmedStep5) &&
+    /(?:^|\/)step-5(?:-preview)?$/.test(rawTrimmedStep5) &&
+    curated.exact?.["cline-gateway-models"]
+  ) {
+    return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+  }
+  if (
+    (lower === "step-5" || lower === "step-5-preview") &&
+    !/(?:^|\/)step-5(?:-preview)?$/.test(rawTrimmedStep5)
+  ) {
+    if (
+      rawTrimmedStep5.includes("stepfun") &&
+      !rawTrimmedStep5.endsWith("-free") &&
+      !rawHasDelivery &&
+      !/(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawTrimmedStep5) &&
+      curated.exact?.["step-3.7-flash"]
+    ) {
+      return { hit: true, source: "curated:fuzzy", value: curated.exact["step-3.7-flash"] };
+    }
+    return { hit: false, source: "miss", value: null };
+  }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
   if (curated.exact && curated.exact[lookupModel]) {
@@ -461,6 +485,40 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     /(?:^|[\/._-])qwen4-max-preview-/.test(rawLower)
   ) {
     return { hit: false, source: "unverified-preview-snapshot", value: null };
+  }
+
+  // StepFun Step 5 / Step 5 Preview: match only exact or provider-prefixed IDs
+  // (step-5, step-5-preview, stepfun/step-5, openrouter/stepfun/step-5-preview).
+  // Keep boundaries strict so step-50, footstep-5, and step-5-pro do not match.
+  const anyClineGateway =
+    /(?:^|\/)cline-(?:free|pass)\//.test(rawLower) ||
+    /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+    /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawLower);
+  if (
+    !unpricedByNormalizer &&
+    !anyClineGateway &&
+    !deliverySku &&
+    !rawTrimmedStep5.endsWith("-free") &&
+    !lower.trim().endsWith("-free")
+  ) {
+    if (/(?:^|\/)step-5-preview$/.test(rawTrimmedStep5) && curated.exact?.["step-5-preview"]) {
+      return { hit: true, source: "curated:exact", value: curated.exact["step-5-preview"] };
+    }
+    if (/(?:^|\/)step-5$/.test(rawTrimmedStep5) && curated.exact?.["step-5"]) {
+      return { hit: true, source: "curated:exact", value: curated.exact["step-5"] };
+    }
+  }
+  if (/step-5/.test(rawTrimmedStep5)) {
+    const blockedStep5 =
+      unpricedByNormalizer ||
+      anyClineGateway ||
+      deliverySku ||
+      rawTrimmedStep5.endsWith("-free") ||
+      lower.trim().endsWith("-free");
+    if (!blockedStep5 && rawTrimmedStep5.includes("stepfun") && curated.exact?.["step-3.7-flash"]) {
+      return { hit: true, source: "curated:fuzzy", value: curated.exact["step-3.7-flash"] };
+    }
+    return { hit: false, source: "miss", value: null };
   }
 
   // Official Healthcare configurations for GPT-6.1 Terra and GPT-6 Luna
