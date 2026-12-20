@@ -13,6 +13,7 @@ const {
 const {
   fetchAntigravityLimits,
   readAntigravityCliCache,
+  readAntigravityFallback,
   resolveAntigravityBinary,
   resetAntigravityCliCache,
   CLI_CACHE_FILE,
@@ -1006,7 +1007,7 @@ describe("Antigravity official-cli fallback and precedence", () => {
     });
     assert.deepEqual(uninstalledNoStatusline, { configured: false, limits_status: "not_installed" });
 
-    // Scenario C: cached-unsupported binary is not masked by recent CLI cache, and clears CLI cache.
+    // Scenario C: cached-unsupported binary clears CLI disk cache on downgrade.
     const olderAgy = writeExecutable(path.join(home, ".local", "bin", "agy"), { content: "#!/bin/sh\n# old\n" });
     resetAntigravityCliCache();
     // Seed a recent CLI disk cache on disk before downgrading to olderAgy.
@@ -1035,20 +1036,42 @@ describe("Antigravity official-cli fallback and precedence", () => {
     assert.deepEqual(downgraded, { configured: false, limits_status: "unavailable" });
     assert.equal(fs.existsSync(cachePath), false);
     assert.ok(fs.existsSync(olderAgy));
+  });
 
-    // Even if a recent CLI disk cache file exists on disk while olderAgy is cached
-    // as unsupported, a non-forced poll must check capability first, clear it, and return unavailable.
+  it("clears a stray CLI disk cache when the binary is cached as unsupported without spawning", async (t) => {
+    const home = makeHome(t);
+    writeExecutable(path.join(home, ".local", "bin", "agy"), { content: "#!/bin/sh\n# old\n" });
+    const cachePath = path.join(home, ".tokentracker", "tracker", CLI_CACHE_FILE);
+    const nowMs = Date.now();
+
+    resetAntigravityCliCache();
+    const downgraded = await fetchAntigravityLimits({
+      home,
+      env: {},
+      platform: "darwin",
+      globalBinDirs: [],
+      forceRefresh: true,
+      nowMs,
+      commandRunner() {
+        return { status: 0, stdout: "Usage of agy:\n", stderr: "" };
+      },
+    });
+    assert.deepEqual(downgraded, { configured: false, limits_status: "unavailable" });
+
+    // Exclusive create ("wx") verifies no cache file exists without a check-then-use pattern.
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, JSON.stringify({
-      cached_at: new Date(nowMs + 4 * 60_000 + 2_000).toISOString(),
+      cached_at: new Date(nowMs + 1_000).toISOString(),
       tertiary_window: { used_percent: 25, reset_at: new Date(nowMs + 3_600_000).toISOString(), limit_window_seconds: 604800 },
-    }));
+    }), { flag: "wx" });
+
     let cachedUnsupportedSpawns = 0;
     const maskedCheck = await fetchAntigravityLimits({
       home,
       env: {},
       platform: "darwin",
       globalBinDirs: [],
-      nowMs: nowMs + 4 * 60_000 + 3_000,
+      nowMs: nowMs + 2_000,
       commandRunner() {
         cachedUnsupportedSpawns += 1;
         return { status: 0, stdout: "", stderr: "" };
@@ -1056,7 +1079,7 @@ describe("Antigravity official-cli fallback and precedence", () => {
     });
     assert.deepEqual(maskedCheck, { configured: false, limits_status: "unavailable" });
     assert.equal(cachedUnsupportedSpawns, 0);
-    assert.equal(fs.existsSync(cachePath), false);
+    assert.equal(readAntigravityCliCache({ home, nowMs: nowMs + 2_000 }), null);
   });
 
   it("skips spawning under a tiny budget and resumes when the budget permits", async (t) => {
@@ -1242,4 +1265,484 @@ describe("Antigravity quota across polls", () => {
       assert.equal((await poll(122_000, networkFailure)).antigravity.limits_status, "unavailable");
     });
   }
+
+  it("returns the newer Antigravity reading instead of unavailable when superseded while waiting on other providers", async (t) => {
+    const { poll, report } = quotaFixture(t);
+    let releaseOtherProvider;
+    const otherProviderReady = new Promise((resolve) => {
+      releaseOtherProvider = resolve;
+    });
+    let otherProviderStarted;
+    const otherStarted = new Promise((resolve) => { otherProviderStarted = resolve; });
+
+    // Poll 1 (menu-bar-like selection) finishes Antigravity quickly with 50%,
+    // then stays in flight waiting on DeepSeek.
+    const poll1 = poll(0, report(50), {
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      fetchImpl: async () => {
+        otherProviderStarted();
+        await otherProviderReady;
+        return { ok: false, status: 503 };
+      },
+    });
+    await otherStarted;
+
+    // Poll 2 (dashboard-like different selection) finishes with a newer 65% live reading.
+    const poll2 = await poll(2_000, report(65), { devinEnabled: true });
+    assert.equal(poll2.antigravity.configured, true);
+    assert.equal(poll2.antigravity.secondary_window.used_percent, 65);
+    assert.equal(poll2.antigravity.stale, false);
+
+    // Poll 1 completes later: must return Poll 2's 65% (not "unavailable"),
+    // preserve Poll 2's capture time, and skip caching its superseded aggregate.
+    releaseOtherProvider();
+    const res1 = await poll1;
+    assert.equal(res1.antigravity.configured, true);
+    assert.equal(res1.antigravity.limits_status, undefined);
+    assert.equal(res1.antigravity.secondary_window.used_percent, 65);
+    assert.equal(res1.antigravity.stale, false);
+    assert.equal(res1.antigravity.provenance.captured_at, poll2.antigravity.provenance.captured_at);
+
+    // Because Poll 1 skipped writing its cache partition, a follow-up with Poll 1's
+    // selection executes freshly rather than returning Poll 1's aggregate.
+    const followUp = await poll(3_000, report(70), {
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      fetchImpl: async () => ({ ok: false, status: 503 }),
+    });
+    assert.equal(followUp.antigravity.secondary_window.used_percent, 70);
+  });
+
+  it("filters expired windows when substituting a newer Antigravity observation into a superseded poll", async (t) => {
+    const { poll, report } = quotaFixture(t);
+    let started, finish;
+    const ready = new Promise((resolve) => { started = resolve; });
+    const slow = new Promise((resolve) => { finish = resolve; });
+
+    const first = poll(0, () => { started(); return slow; });
+    await ready;
+
+    // Poll 2 succeeds at t=1s with a 5h window resetting at t=5s and a surviving weekly window.
+    const second = await poll(1_000, report(60, 5_000), { devinEnabled: true });
+    assert.equal(second.antigravity.secondary_window.used_percent, 60);
+
+    // Advance clock past the 5h window's reset before Poll 1 completes.
+    await poll(10_000, report(75), {
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS, // advance clock via fixture without polling Antigravity
+    });
+    finish(report(20));
+    const old = await first;
+    assert.equal(old.antigravity.configured, true);
+    assert.equal(old.antigravity.secondary_window, null);
+    assert.equal(old.antigravity.tertiary_window.used_percent, 15);
+    assert.equal(old.antigravity.stale, true);
+    assert.equal(cloudLimitsSnapshot(old), null);
+  });
+
+  it("keeps an in-flight Antigravity reading on unrelated cache-generation invalidation without caching it", async (t) => {
+    const { home, poll, report } = quotaFixture(t);
+    let started, finish;
+    const ready = new Promise((resolve) => { started = resolve; });
+    const slow = new Promise((resolve) => { finish = resolve; });
+
+    const first = poll(0, () => { started(); return slow; });
+    await ready;
+
+    // Simulates saving an unrelated provider key (e.g. OpenCode Go / Cursor) while Poll 1 is in flight.
+    resetUsageLimitsCache({ invalidateInFlight: true });
+    finish(report(42));
+    const res = await first;
+    assert.equal(res.antigravity.configured, true);
+    assert.equal(res.antigravity.secondary_window.used_percent, 42);
+    // Must not persist to disk or aggregate cache under the invalidated generation.
+    assert.equal(readAntigravityCliCache({ home }), null);
+    const next = await poll(1_000, report(55));
+    assert.equal(next.antigravity.secondary_window.used_percent, 55);
+  });
+
+  it("records fresh statusLine reads as observations so an older in-flight CLI poll cannot roll back quota", async (t) => {
+    const { home, poll, report, statusLine } = quotaFixture(t);
+    let started, finish;
+    const ready = new Promise((resolve) => { started = resolve; });
+    const slow = new Promise((resolve) => { finish = resolve; });
+
+    // Poll 1 starts live CLI at t=0 (will finish slowly with older 10%).
+    const first = poll(0, () => { started(); return slow; });
+    await ready;
+
+    // A fresh statusLine arrives at t=1s (85%) and Poll 2 accepts it via the fast path at t=2s.
+    statusLine(1_000, 85);
+    const second = await poll(2_000, report(99), { devinEnabled: true });
+    assert.equal(second.antigravity.source, "local-statusline");
+    assert.equal(second.antigravity.secondary_window.used_percent, 85);
+
+    // Poll 1 finishes at t=4s with stale 10%: must not overwrite CLI disk cache or return 10%.
+    await poll(4_000, report(99), { hiddenProviders: USAGE_LIMITS_PROVIDER_IDS });
+    finish(report(10));
+    const old = await first;
+    assert.equal(old.antigravity.source, "local-statusline");
+    assert.equal(old.antigravity.secondary_window.used_percent, 85);
+    assert.equal(readAntigravityCliCache({ home }), null);
+
+    // Follow-up poll on Poll 1's selection must still see 85%, never rolled back to 10%.
+    const after = await poll(5_000, networkFailure);
+    assert.equal(after.antigravity.secondary_window.used_percent, 85);
+  });
+
+  it("does not let a concurrent poll reading a pre-existing statusLine cancel a manual forceRefresh", async (t) => {
+    const { home, poll, report, statusLine } = quotaFixture(t);
+    // StatusLine was captured earlier at t=0s (40%).
+    statusLine(0, 40);
+
+    let cliStarted, finishCli;
+    const cliReady = new Promise((resolve) => { cliStarted = resolve; });
+    const cliDeferred = new Promise((resolve) => { finishCli = resolve; });
+
+    // User triggers manual refresh at t=10s (forceRefresh=true), bypassing the t=0s statusLine.
+    resetUsageLimitsCache();
+    const manualRefresh = poll(10_000, () => { cliStarted(); return cliDeferred; }, { forceRefresh: true });
+    await cliReady;
+
+    // Concurrent background poll (different selection, forceRefresh=false) starts at t=10.5s,
+    // reads the pre-existing t=0s statusLine (40%), and waits on DeepSeek until t=13s.
+    let bgOtherStarted, releaseBgOther;
+    const bgStarted = new Promise((resolve) => { bgOtherStarted = resolve; });
+    const bgOtherDeferred = new Promise((resolve) => { releaseBgOther = resolve; });
+    const background = poll(10_500, report(1), {
+      devinEnabled: true,
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      fetchImpl: async () => {
+        bgOtherStarted();
+        await bgOtherDeferred;
+        return { ok: false, status: 503 };
+      },
+    });
+    await bgStarted;
+
+    // Manual refresh finishes at t=12s with live 90%: must win, persist 90%, and return 90%.
+    await poll(12_000, report(99), { hiddenProviders: USAGE_LIMITS_PROVIDER_IDS });
+    finishCli(report(90));
+    const refreshed = await manualRefresh;
+    assert.equal(refreshed.antigravity.source, "official-cli");
+    assert.equal(refreshed.antigravity.secondary_window.used_percent, 90);
+    assert.equal(refreshed.antigravity.stale, false);
+    assert.equal(readAntigravityCliCache({ home })?.secondary_window?.used_percent, 90);
+
+    // Background poll finishing later at t=13s upgrades from the t=0s 40% statusLine to live 90%.
+    releaseBgOther();
+    const bgResult = await background;
+    assert.equal(bgResult.antigravity.source, "official-cli");
+    assert.equal(bgResult.antigravity.secondary_window.used_percent, 90);
+  });
+
+  it("records noCli observations (with fresh statusLine or uninstall) to block late CLI rollbacks", async (t) => {
+    // Subcase A: CLI downgraded/unsupported while a fresh statusLine exists (noCli statusLine path).
+    {
+      const { home, poll, report, statusLine } = quotaFixture(t);
+      let started, finish;
+      const ready = new Promise((resolve) => { started = resolve; });
+      const slow = new Promise((resolve) => { finish = resolve; });
+
+      const first = poll(0, () => { started(); return slow; });
+      await ready;
+
+      // Replace binary so capability probe sees an unsupported older CLI, with a fresh statusLine.
+      const agyPath = path.join(home, ".local", "bin", "agy");
+      fs.writeFileSync(agyPath, "#!/bin/sh\n# downgraded older binary\n", { mode: 0o755 });
+      statusLine(1_000, 82);
+      const second = await poll(2_000, null, {
+        forceRefresh: true,
+        devinEnabled: true,
+        commandRunner(_cmd, args) {
+          if (args[1] === "--help") return { status: 0, stdout: "Usage of agy:\n" };
+          assert.fail(`unexpected command after unsupported probe: ${args.join(" ")}`);
+        },
+      });
+      assert.equal(second.antigravity.source, "local-statusline");
+      assert.equal(second.antigravity.secondary_window.used_percent, 82);
+
+      // Late completion from Poll 1 must not write antigravity-cli-quota.json or return 15%.
+      finish(report(15));
+      const old = await first;
+      assert.equal(old.antigravity.source, "local-statusline");
+      assert.equal(old.antigravity.secondary_window.used_percent, 82);
+      assert.equal(readAntigravityCliCache({ home }), null);
+    }
+
+    // Subcase B: CLI uninstalled with no statusLine while Poll 1 is in flight.
+    {
+      const { home, poll, report } = quotaFixture(t);
+      let started, finish;
+      const ready = new Promise((resolve) => { started = resolve; });
+      const slow = new Promise((resolve) => { finish = resolve; });
+
+      const first = poll(0, () => { started(); return slow; });
+      await ready;
+
+      fs.rmSync(path.join(home, ".local", "bin", "agy"));
+      const second = await poll(1_000, report(99), { devinEnabled: true });
+      assert.deepEqual(second.antigravity, { configured: false, limits_status: "not_installed" });
+
+      finish(report(15));
+      const old = await first;
+      assert.deepEqual(old.antigravity, { configured: false, limits_status: "not_installed" });
+      assert.equal(readAntigravityCliCache({ home }), null);
+    }
+  });
+
+  it("does not resurface pre-sign-out snapshots when clearing cache files fails", async (t) => {
+    const { home, poll, report, statusLine } = quotaFixture(t);
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const cliPath = path.join(trackerDir, CLI_CACHE_FILE);
+    const statuslinePath = path.join(trackerDir, "antigravity-statusline-quota.json");
+
+    // Seed both CLI cache and a future-skewed (+30s) fresh statusLine snapshot.
+    await poll(0, report(35));
+    statusLine(30_000, 70);
+    assert.equal(readAntigravityCliCache({ home })?.secondary_window?.used_percent, 35);
+    assert.equal(readAntigravityStatusline({ home })?.secondary_window?.used_percent, 70);
+
+    // Simulate non-writable / locked files where both rmSync and truncateSync fail.
+    let failWrites = true;
+    const origRm = fs.rmSync;
+    const origTruncate = fs.truncateSync;
+    const origRename = fs.renameSync;
+    t.mock.method(fs, "rmSync", (target, opts) => {
+      if (failWrites && (target === cliPath || target === statuslinePath)) {
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      }
+      return origRm.call(fs, target, opts);
+    });
+    t.mock.method(fs, "truncateSync", (target, len) => {
+      if (failWrites && (target === cliPath || target === statuslinePath)) {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      }
+      return origTruncate.call(fs, target, len);
+    });
+    t.mock.method(fs, "renameSync", (src, dst) => {
+      if (failWrites && (dst === cliPath || dst === statuslinePath)) {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      }
+      return origRename.call(fs, src, dst);
+    });
+
+    // Sign-out runs at t=1s (even earlier than the +30s future-skewed statusLine stamp).
+    resetUsageLimitsCache();
+    const signedOut = await poll(1_000, signedOutResponse, { forceRefresh: true });
+    assert.equal(signedOut.antigravity.limits_status, "unavailable");
+
+    // Even though both old JSON files still sit on disk, neither read layer nor
+    // normal poll (statusLine fast-path) nor fallback may resurface them.
+    assert.equal(readAntigravityCliCache({ home }), null);
+    assert.equal(readAntigravityStatusline({ home }), null);
+    assert.equal(readAntigravityFallback({ home }), null);
+    resetUsageLimitsCache();
+    assert.equal((await poll(2_000, networkFailure)).antigravity.limits_status, "unavailable");
+
+    // Re-signing in while disk writes are still blocked succeeds live, and a later
+    // transient failure still must not resurrect the pre-sign-out disk file.
+    resetUsageLimitsCache();
+    const reSignedIn = await poll(3_000, report(12));
+    assert.equal(reSignedIn.antigravity.secondary_window.used_percent, 12);
+    resetUsageLimitsCache();
+    assert.equal((await poll(4_000, networkFailure)).antigravity.limits_status, "unavailable");
+
+    // Once the directory/lock recovers and a genuinely newer write lands, fallback resumes.
+    failWrites = false;
+    resetUsageLimitsCache();
+    const recovered = await poll(35_000, report(18));
+    assert.equal(recovered.antigravity.secondary_window.used_percent, 18);
+    resetUsageLimitsCache();
+    const fallbackAfterRecovery = await poll(36_000, networkFailure);
+    assert.equal(fallbackAfterRecovery.antigravity.secondary_window.used_percent, 18);
+    assert.equal(fallbackAfterRecovery.antigravity.stale, true);
+  });
+
+  it("suppresses pre-sign-out snapshots in a real read-only POSIX tracker directory", { skip: SKIP_POSIX_EXEC }, async (t) => {
+    const { home, poll, report, statusLine } = quotaFixture(t);
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const cliPath = path.join(trackerDir, CLI_CACHE_FILE);
+    const statuslinePath = path.join(trackerDir, "antigravity-statusline-quota.json");
+
+    await poll(0, report(45));
+    statusLine(500, 65);
+    try {
+      // Subcase 1: non-writable directory (0555) + non-writable files (0444) -> both rmSync and truncateSync fail.
+      fs.chmodSync(cliPath, 0o444);
+      fs.chmodSync(statuslinePath, 0o444);
+      fs.chmodSync(trackerDir, 0o555);
+
+      resetUsageLimitsCache();
+      const signedOut = await poll(1_000, signedOutResponse, { forceRefresh: true });
+      assert.equal(signedOut.antigravity.limits_status, "unavailable");
+      assert.equal(readAntigravityCliCache({ home }), null);
+      assert.equal(readAntigravityStatusline({ home }), null);
+
+      resetUsageLimitsCache();
+      const afterSignOut = await poll(2_000, networkFailure);
+      assert.equal(afterSignOut.antigravity.limits_status, "unavailable");
+
+      // Subcase 2: non-writable directory (0555) + writable files (0600) -> rmSync fails, truncateSync clears disk payload.
+      fs.chmodSync(trackerDir, 0o700);
+      fs.chmodSync(cliPath, 0o600);
+      fs.chmodSync(statuslinePath, 0o600);
+      resetUsageLimitsCache();
+      await poll(3_000, report(55));
+      statusLine(3_500, 75);
+      fs.chmodSync(trackerDir, 0o555);
+
+      resetUsageLimitsCache();
+      const signedOutTruncated = await poll(4_000, signedOutResponse, { forceRefresh: true });
+      assert.equal(signedOutTruncated.antigravity.limits_status, "unavailable");
+      assert.equal(fs.readFileSync(cliPath, "utf8"), "");
+      assert.equal(fs.readFileSync(statuslinePath, "utf8"), "");
+      assert.equal(readAntigravityCliCache({ home }), null);
+      assert.equal(readAntigravityStatusline({ home }), null);
+    } finally {
+      try { fs.chmodSync(trackerDir, 0o700); } catch {}
+      try { fs.chmodSync(cliPath, 0o600); } catch {}
+      try { fs.chmodSync(statuslinePath, 0o600); } catch {}
+    }
+  });
+
+  it("never lets an already-recorded future-skewed statusLine lock out later polls or uninstalls", async (t) => {
+    const { home, poll, report, statusLine } = quotaFixture(t);
+    const statuslinePath = path.join(home, ".tokentracker", "tracker", "antigravity-statusline-quota.json");
+
+    // Record a +30s future-skewed statusLine on Poll 1.
+    statusLine(30_000, 70);
+    const first = await poll(1_000, report(10));
+    assert.equal(first.antigravity.source, "local-statusline");
+    assert.equal(first.antigravity.secondary_window.used_percent, 70);
+
+    // Delete the statusLine file and run a manual refresh at t=5s (still < 30s):
+    // must NOT be superseded by Poll 1's already-recorded statusLine.
+    fs.rmSync(statuslinePath);
+    resetUsageLimitsCache();
+    const refreshed = await poll(5_000, report(25), { forceRefresh: true });
+    assert.equal(refreshed.antigravity.source, "official-cli");
+    assert.equal(refreshed.antigravity.secondary_window.used_percent, 25);
+
+    // Also verify noCli (uninstall with no statusLine) clears a future-skewed statusLine
+    // so an older in-flight poll receives not_installed rather than the deleted statusLine.
+    let started, finish;
+    const ready = new Promise((resolve) => { started = resolve; });
+    const slow = new Promise((resolve) => { finish = resolve; });
+    resetUsageLimitsCache();
+    const inFlight = poll(6_000, () => { started(); return slow; }, { forceRefresh: true });
+    await ready;
+
+    statusLine(40_000, 88);
+    const slPoll = await poll(7_000, report(1), { devinEnabled: true });
+    assert.equal(slPoll.antigravity.secondary_window.used_percent, 88);
+
+    fs.rmSync(statuslinePath);
+    fs.rmSync(path.join(home, ".local", "bin", "agy"));
+    resetUsageLimitsCache();
+    const uninstalled = await poll(8_000, report(1), {
+      forceRefresh: true,
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+    });
+    assert.deepEqual(uninstalled.antigravity, { configured: false, limits_status: "not_installed" });
+
+    finish(report(15));
+    const lateResult = await inFlight;
+    assert.deepEqual(lateResult.antigravity, { configured: false, limits_status: "not_installed" });
+  });
+
+  it("supersedes a concurrent statusLine poll when an overlapping forceRefresh signs out (same-ms and future-skewed)", async (t) => {
+    for (const skewOffset of [0, 30_000]) {
+      const { home, poll, report, statusLine } = quotaFixture(t);
+      statusLine(skewOffset, 70);
+
+      let cliStarted, finishCli;
+      const cliReady = new Promise((resolve) => { cliStarted = resolve; });
+      const cliDeferred = new Promise((resolve) => { finishCli = resolve; });
+
+      // Poll 1 (forceRefresh=true) skips the pre-existing statusLine and queries live CLI.
+      const manual = poll(0, () => { cliStarted(); return cliDeferred; }, { forceRefresh: true });
+      await cliReady;
+
+      // Poll 2 (different selection, forceRefresh=false) reads the pre-existing statusLine
+      // and waits on DeepSeek while Poll 1 completes with sign-out.
+      let otherStarted, releaseOther;
+      const bgReady = new Promise((resolve) => { otherStarted = resolve; });
+      const bgDeferred = new Promise((resolve) => { releaseOther = resolve; });
+      const bgPoll = poll(0, report(1), {
+        devinEnabled: true,
+        env: { DEEPSEEK_API_KEY: "test-key" },
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+        fetchImpl: async () => {
+          otherStarted();
+          await bgDeferred;
+          return { ok: false, status: 503 };
+        },
+      });
+      await bgReady;
+
+      finishCli(signedOutResponse);
+      const manualRes = await manual;
+      assert.equal(manualRes.antigravity.limits_status, "unavailable");
+
+      releaseOther();
+      const bgRes = await bgPoll;
+      assert.equal(bgRes.antigravity.limits_status, "unavailable");
+      assert.equal(readAntigravityStatusline({ home }), null);
+
+      // Follow-up poll on Poll 2's selection must NOT receive a cached pre-sign-out statusLine.
+      const followUp = await poll(1_000, networkFailure, {
+        devinEnabled: true,
+        env: { DEEPSEEK_API_KEY: "test-key" },
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+        fetchImpl: async () => ({ ok: false, status: 503 }),
+      });
+      assert.equal(followUp.antigravity.limits_status, "unavailable");
+    }
+  });
+
+  it("clamps far-future corrupted cache stamps during failed sign-out clear so later out-of-process statusLine writes recover", async (t) => {
+    const { home, poll, report } = quotaFixture(t);
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const statuslinePath = path.join(trackerDir, "antigravity-statusline-quota.json");
+    fs.mkdirSync(trackerDir, { recursive: true });
+
+    // Seed a corrupted far-future statusLine file (year 2099).
+    fs.writeFileSync(statuslinePath, JSON.stringify({
+      cached_at: "2099-01-01T00:00:00.000Z",
+      secondary_window: { used_percent: 99, reset_at: "2099-01-02T00:00:00.000Z", limit_window_seconds: 18000 },
+    }));
+
+    let failClear = true;
+    const origRm = fs.rmSync;
+    const origTruncate = fs.truncateSync;
+    t.mock.method(fs, "rmSync", (target, opts) => {
+      if (failClear && target === statuslinePath) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      return origRm.call(fs, target, opts);
+    });
+    t.mock.method(fs, "truncateSync", (target, len) => {
+      if (failClear && target === statuslinePath) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return origTruncate.call(fs, target, len);
+    });
+
+    const signedOut = await poll(0, signedOutResponse, { forceRefresh: true });
+    assert.equal(signedOut.antigravity.limits_status, "unavailable");
+
+    // Lock clears; an external statusLine process atomically replaces the file with a normal timestamp
+    // (past the 60s skew clamp) without calling noteCacheFileWritten in this process.
+    failClear = false;
+    const freshStampMs = Date.now() + 65_000;
+    const tmp = `${statuslinePath}.ext.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({
+      cached_at: new Date(freshStampMs).toISOString(),
+      secondary_window: { used_percent: 22, reset_at: new Date(freshStampMs + 3_600_000).toISOString(), limit_window_seconds: 18000 },
+    }));
+    fs.renameSync(tmp, statuslinePath);
+
+    resetUsageLimitsCache();
+    const recovered = await poll(66_000, report(99));
+    assert.equal(recovered.antigravity.source, "local-statusline");
+    assert.equal(recovered.antigravity.secondary_window.used_percent, 22);
+  });
 });

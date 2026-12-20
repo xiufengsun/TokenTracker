@@ -13,7 +13,16 @@ const {
   resolvedCliEnvironment,
 } = require("./command-runner");
 const { createLimitsCache, parseTimeMs } = require("./limits-cache");
-const { clearAntigravityStatusline, normalizeAntigravityQuota, readAntigravityStatusline } = require("./antigravity-statusline");
+const {
+  MAX_SNAPSHOT_AGE_MS,
+  STATUSLINE_FRESH_MS,
+  clearAntigravityStatusline,
+  clearCacheFileWithSuppression,
+  normalizeAntigravityQuota,
+  noteCacheFileWritten,
+  readAntigravityStatusline,
+  readSuppressedCacheJson,
+} = require("./antigravity-statusline");
 
 const WINDOW_KEYS = [
   "primary_window",
@@ -243,8 +252,18 @@ function resetAntigravityCliCache() {
   capabilityCache.clear();
 }
 
-function readAntigravityCliCache({ home, trackerDir, nowMs } = {}) {
-  return cliLimitsCache.read({ home, trackerDir, nowMs });
+function readAntigravityCliCache(options = {}) {
+  const raw = readSuppressedCacheJson(cliLimitsCache.path(options));
+  return cliLimitsCache.normalize(raw, options);
+}
+
+function clearAntigravityCliCache(location, nowMs = Date.now()) {
+  return clearCacheFileWithSuppression(cliLimitsCache.path(location), nowMs);
+}
+
+function writeAntigravityCliCache(record, { home, trackerDir, nowMs }) {
+  cliLimitsCache.write(record, { home, trackerDir, nowMs });
+  noteCacheFileWritten(cliLimitsCache.path({ home, trackerDir }), new Date(nowMs).toISOString());
 }
 
 function latestSnapshot(options) {
@@ -257,6 +276,50 @@ function latestSnapshot(options) {
 function readAntigravityFallback(options) {
   const latest = latestSnapshot(options);
   return latest && { ...latest, stale: true };
+}
+
+function refreshAntigravityObservation(snapshot, { nowMs = Date.now(), observedAtMs } = {}) {
+  if (!snapshot || typeof snapshot !== "object") return unavailableResult();
+  if (snapshot.configured !== true) return { ...snapshot };
+
+  const isStatusline = snapshot.source === "local-statusline";
+  const capturedAtMs = parseTimeMs(snapshot.cached_at) ?? (Number.isFinite(observedAtMs) ? observedAtMs : null);
+  const maxAgeMs = isStatusline ? MAX_SNAPSHOT_AGE_MS : CLI_CACHE_MAX_AGE_MS;
+  if (capturedAtMs !== null) {
+    if (capturedAtMs > nowMs + CLOCK_SKEW_TOLERANCE_MS || nowMs - capturedAtMs > maxAgeMs) {
+      return unavailableResult();
+    }
+  }
+
+  const copy = { ...snapshot };
+  delete copy.provenance;
+  let hasSurvivor = false;
+  let droppedWindow = false;
+  for (const key of WINDOW_KEYS) {
+    const window = copy[key];
+    if (!window || typeof window !== "object") continue;
+    const resetAtMs = parseTimeMs(window.reset_at);
+    if (resetAtMs !== null && resetAtMs <= nowMs) {
+      copy[key] = null;
+      droppedWindow = true;
+    } else {
+      copy[key] = { ...window };
+      hasSurvivor = true;
+    }
+  }
+  if (!hasSurvivor) return unavailableResult();
+
+  if (isStatusline) {
+    const aged = capturedAtMs !== null && nowMs - capturedAtMs > STATUSLINE_FRESH_MS;
+    copy.stale = Boolean(snapshot.stale) || droppedWindow || aged;
+  } else if (droppedWindow) {
+    copy.stale = true;
+    copy.cached = true;
+    if (capturedAtMs !== null && !copy.cached_at) {
+      copy.cached_at = new Date(capturedAtMs).toISOString();
+    }
+  }
+  return copy;
 }
 
 function antigravityCliCacheExpiresAt(snapshot) {
@@ -293,32 +356,73 @@ async function fetchAntigravityLimits({
   providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS,
   nowMs,
   isCurrentGeneration = () => true,
+  isSuperseded = () => false,
+  onStart = () => {},
   onObservation = () => {},
 } = {}) {
   const location = { home, trackerDir };
   const now = () => Number.isFinite(nowMs) ? nowMs : Date.now();
-  const current = () => !signal?.aborted && isCurrentGeneration();
-  if (!current()) return unavailableResult();
+  const start = now();
+  const skippedStatuslineAtMs = forceRefresh
+    ? parseTimeMs(readAntigravityStatusline({ ...location, nowMs: start })?.cached_at)
+    : null;
+  onStart({ startMs: start, skippedStatuslineAtMs });
+  const superseded = () => Boolean(signal?.aborted) || isSuperseded();
+  const canPersist = () => !superseded() && isCurrentGeneration();
+  if (superseded()) return unavailableResult();
 
   // Only a current statusLine can replace a live read. In particular, the
   // CLI disk cache is never an additional polling interval.
-  const start = now();
   if (!forceRefresh) {
     const latest = latestSnapshot({ ...location, nowMs: start });
-    if (latest && !latest.stale) return latest;
+    if (latest && !latest.stale) {
+      if (canPersist()) {
+        onObservation({
+          kind: "statusline",
+          cleared: false,
+          observedAtMs: parseTimeMs(latest.cached_at) ?? start,
+          result: latest,
+        });
+      }
+      return latest;
+    }
   }
-  const fallback = () => current()
+  const fallback = () => (!superseded()
     ? readAntigravityFallback({ ...location, nowMs: now() }) ?? unavailableResult()
-    : unavailableResult();
+    : unavailableResult());
   const noCli = (result) => {
-    cliLimitsCache.clear(location);
+    const observedAt = now();
+    if (canPersist()) {
+      clearAntigravityCliCache(location, observedAt);
+    }
     // Older CLI installations can still publish valid statusLine snapshots.
-    return readAntigravityStatusline({ ...location, nowMs: now() }) ?? result;
+    const statusline = readAntigravityStatusline({ ...location, nowMs: observedAt });
+    const resolved = statusline ?? result;
+    if (canPersist()) {
+      onObservation({
+        kind: "no_cli",
+        cleared: !statusline,
+        cliCleared: true,
+        observedAtMs: statusline ? (parseTimeMs(statusline.cached_at) ?? observedAt) : observedAt,
+        fenceAtMs: observedAt,
+        result: resolved,
+      });
+    }
+    return resolved;
   };
   const invalidateQuota = () => {
-    cliLimitsCache.clear(location);
-    clearAntigravityStatusline(location);
-    onObservation({ cleared: true });
+    const observedAt = now();
+    if (canPersist()) {
+      clearAntigravityCliCache(location, observedAt);
+      clearAntigravityStatusline(location, observedAt);
+      onObservation({
+        kind: "cleared",
+        cleared: true,
+        observedAtMs: observedAt,
+        fenceAtMs: observedAt,
+        result: unavailableResult(),
+      });
+    }
     return unavailableResult();
   };
 
@@ -351,7 +455,7 @@ async function fetchAntigravityLimits({
       const timeout = Math.min(HELP_WAIT_MS, remaining());
       if (timeout <= 0) return fallback();
       const supported = await probeUsage(commandRunner, binary, fingerprint, options, timeout, now);
-      if (!current()) return unavailableResult();
+      if (superseded()) return unavailableResult();
       if (supported === null) return fallback();
       if (!supported) return noCli(unavailableResult());
     }
@@ -359,7 +463,7 @@ async function fetchAntigravityLimits({
     const timeout = Number.isFinite(deadline) ? remaining() : DEFAULT_JSON_TIMEOUT_MS;
     if (timeout <= 0) return fallback();
     const result = await runCommand(commandRunner, binary, ["usage", "--json"], { ...options, timeout });
-    if (!current()) return unavailableResult();
+    if (superseded()) return unavailableResult();
     if (result?.error || result?.status == null) return fallback();
 
     const done = now();
@@ -383,8 +487,16 @@ async function fetchAntigravityLimits({
     if (!windows) return invalidateQuota();
 
     const live = { configured: true, error: null, source: "official-cli", stale: false, ...windows };
-    cliLimitsCache.write(live, { ...location, nowMs: done });
-    onObservation({ cleared: false });
+    if (canPersist()) {
+      writeAntigravityCliCache(live, { ...location, nowMs: done });
+      onObservation({
+        kind: "live",
+        cleared: false,
+        observedAtMs: done,
+        fenceAtMs: done,
+        result: live,
+      });
+    }
     return live;
   } catch (_error) {
     return fallback();
@@ -395,6 +507,7 @@ module.exports = {
   fetchAntigravityLimits,
   readAntigravityCliCache,
   readAntigravityFallback,
+  refreshAntigravityObservation,
   antigravityCliCacheExpiresAt,
   resetAntigravityCliCache,
   resolveAntigravityBinary,
