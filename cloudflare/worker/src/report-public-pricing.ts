@@ -218,6 +218,14 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("kimi")) return PUBLIC_MODEL_PRICING["kimi-k2.5"];
   if (lower.includes("mimo-v2-pro-free"))
     return PUBLIC_MODEL_PRICING["mimo-v2-pro-free"];
+  if (!/(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower)) {
+    if (/(?:^|\/)mimo-v2\.6-pro-ultraspeed$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-pro-ultraspeed"];
+    if (/(?:^|\/)mimo-v2\.6-pro$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-pro"];
+    if (/(?:^|\/)mimo-v2\.6-flash$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-flash"];
+  }
   if (lower.includes("mimo-v2.5-pro"))
     return PUBLIC_MODEL_PRICING["mimo-v2.5-pro"];
   if (lower.includes("mimo-v2.5")) return PUBLIC_MODEL_PRICING["mimo-v2.5"];

@@ -418,6 +418,26 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
     return { hit: false, source: "miss", value: null };
   }
+  if (
+    /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawTrimmedStep5) &&
+    /(?:^|\/)mimo-v2\.6-(?:pro-ultraspeed|pro|flash)$/.test(rawTrimmedStep5) &&
+    curated.exact?.["cline-gateway-models"]
+  ) {
+    return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
+  }
+  const mimoV26ExactSet =
+    lower === "mimo-v2.6-pro-ultraspeed" ||
+    lower === "mimo-v2.6-pro" ||
+    lower === "mimo-v2.6-flash" ||
+    dotForm === "mimo-v2.6-pro-ultraspeed" ||
+    dotForm === "mimo-v2.6-pro" ||
+    dotForm === "mimo-v2.6-flash";
+  if (
+    mimoV26ExactSet &&
+    !/(?:^|\/)mimo-v2\.6-(?:pro-ultraspeed|pro|flash)$/.test(rawTrimmedStep5)
+  ) {
+    return { hit: false, source: "miss", value: null };
+  }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
   if (curated.exact && curated.exact[lookupModel]) {
@@ -518,6 +538,43 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     if (!blockedStep5 && rawTrimmedStep5.includes("stepfun") && curated.exact?.["step-3.7-flash"]) {
       return { hit: true, source: "curated:fuzzy", value: curated.exact["step-3.7-flash"] };
     }
+    return { hit: false, source: "miss", value: null };
+  }
+
+  // Xiaomi MiMo V2.6 (pro, flash, pro-ultraspeed): match only exact or
+  // provider-prefixed IDs (mimo-v2.6-pro, xiaomi/mimo-v2.6-pro,
+  // openrouter/xiaomi/mimo-v2.6-flash, mimo-v2.6-pro-ultraspeed). Keep
+  // boundaries strict so unknown mimo-v2.6-* variants, -free, and batch/flex
+  // SKUs stay unpriced and mimo-v2.6-pro-ultraspeed never falls back to -pro.
+  if (
+    !unpricedByNormalizer &&
+    !anyClineGateway &&
+    !deliverySku &&
+    !rawTrimmedStep5.endsWith("-free") &&
+    !lower.trim().endsWith("-free") &&
+    !rawTrimmedStep5.endsWith(":free") &&
+    !lower.trim().endsWith(":free")
+  ) {
+    if (
+      /(?:^|\/)mimo-v2\.6-pro-ultraspeed$/.test(rawTrimmedStep5) &&
+      curated.exact?.["mimo-v2.6-pro-ultraspeed"]
+    ) {
+      return { hit: true, source: "curated:exact", value: curated.exact["mimo-v2.6-pro-ultraspeed"] };
+    }
+    if (
+      /(?:^|\/)mimo-v2\.6-pro$/.test(rawTrimmedStep5) &&
+      curated.exact?.["mimo-v2.6-pro"]
+    ) {
+      return { hit: true, source: "curated:exact", value: curated.exact["mimo-v2.6-pro"] };
+    }
+    if (
+      /(?:^|\/)mimo-v2\.6-flash$/.test(rawTrimmedStep5) &&
+      curated.exact?.["mimo-v2.6-flash"]
+    ) {
+      return { hit: true, source: "curated:exact", value: curated.exact["mimo-v2.6-flash"] };
+    }
+  }
+  if (/mimo-v2\.6/.test(rawTrimmedStep5)) {
     return { hit: false, source: "miss", value: null };
   }
 
