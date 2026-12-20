@@ -9110,45 +9110,43 @@ test("a delayed disk credential read does not block a configured PAT request (#1
   resetUsageLimitsCache();
   t.after(() => resetUsageLimitsCache());
   const fsp = require("node:fs/promises");
-  const origAsync = fsp.readFile;
-  const origSync = fs.readFileSync;
-  const delay = async () => { await new Promise((resolve) => setTimeout(resolve, 200)); };
-  fsp.readFile = async function (...args) {
-    if (String(args[0]).includes(`${path.sep}.qoder${path.sep}.auth${path.sep}user`)) await delay();
-    return origAsync.apply(this, args);
-  };
-  fs.readFileSync = function (...args) {
-    const file = String(args[0]);
-    if (file.includes(`${path.sep}.qoder${path.sep}.auth${path.sep}user`)) {
-      // Sync reads cannot wait 200ms without blocking the event loop for
-      // the whole process; the async path is the production credential
-      // reader. Leave sync un-delayed so the hook only affects async I/O.
-    }
-    return origSync.apply(this, args);
-  };
-  t.after(() => { fsp.readFile = origAsync; fs.readFileSync = origSync; });
+  const readFile = fsp.readFile;
+  const credentialFile = path.join(home, ".qoder", ".auth", "user");
+  let releaseDisk;
+  const diskGate = new Promise((resolve) => { releaseDisk = resolve; });
+  t.after(releaseDisk);
+  let diskReadStarted = false;
+  t.mock.method(fsp, "readFile", async function (file, ...args) {
+    if (file !== credentialFile) return readFile.call(this, file, ...args);
+    diskReadStarted = true;
+    const contents = await readFile.call(this, file, ...args);
+    await diskGate;
+    return contents;
+  });
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
-  let fetches = 0;
-  const started = Date.now();
+  let exchangedWhileDiskPending = false;
   const result = await getUsageLimits({
     home, platform: "linux",
     env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-a" },
     hiddenProviders: hidden,
-    providerTimeoutMs: 80,
     securityRunner() { return { status: 1, stdout: "" }; },
     commandRunner() { return { status: 1, stdout: "" }; },
     rpcRequest: unavailableRpc,
     fetchImpl: async (_url, options = {}) => {
-      fetches += 1;
-      if (options.method === "POST") return response({ token: "job-a" });
+      if (options.method === "POST") {
+        // Exercise the real provider deadline, but order disk and network by
+        // this exchange instead of racing two short wall-clock timers in CI.
+        exchangedWhileDiskPending = diskReadStarted;
+        releaseDisk();
+        return response({ token: "job-a" });
+      }
       return response({
         displayMode: "qoder",
         qoderUsage: { userType: "personal_pro", userQuota: { total: 420, used: 0, remaining: 420, unit: "credits" } },
       });
     },
   });
-  const elapsed = Date.now() - started;
-  assert.ok(fetches >= 1, `expected the PAT exchange to run, got ${fetches} fetches in ${elapsed}ms`);
+  assert.equal(exchangedWhileDiskPending, true, "the PAT exchange must run before the credential read resolves");
   assert.equal(result.qoder?.primary_window?.limit_credits, 420);
 });
 
