@@ -830,13 +830,41 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
         }
         return cursor;
       };
+      const hashFilePrefix = (length) => {
+        const hash = crypto.createHash("sha256");
+        if (length <= 0) return hash.digest("hex");
+        const scratch = Buffer.allocUnsafe(Math.min(length, 64 * 1024));
+        let pos = 0;
+        while (pos < length) {
+          const want = Math.min(scratch.length, length - pos);
+          const read = fs.readSync(fd, scratch, 0, want, pos);
+          if (read <= 0) break;
+          hash.update(scratch.subarray(0, read));
+          pos += read;
+        }
+        return hash.digest("hex");
+      };
       if (stat.size <= offset) {
-        descriptors.push({
-          filePath,
-          events: [],
-          finalState: makeCursor(offset, skipEvents, skipRecordHash, skipPrefixHash),
-        });
-        continue;
+        const prefixMatches =
+          skipEvents <= 0 ||
+          (skipPrefixHash !== null
+            ? hashFilePrefix(offset) === skipPrefixHash
+            : offset === 0);
+        if (prefixMatches) {
+          descriptors.push({
+            filePath,
+            events: [],
+            finalState: makeCursor(offset, skipEvents, skipRecordHash, skipPrefixHash),
+          });
+          continue;
+        }
+        // A replaced WAL can be exactly the old checkpoint offset size. The
+        // prefix hash no longer matches, so replay it from byte zero instead
+        // of preserving a checkpoint for bytes that no longer exist.
+        offset = 0;
+        skipEvents = 0;
+        skipRecordHash = null;
+        skipPrefixHash = null;
       }
       const readRecords = (startOffset) => {
         const length = stat.size - startOffset;
@@ -896,20 +924,6 @@ function scanDoubaoIdbStore(storeDir, filesState, nowMs, options = {}) {
           record.hash = crypto.createHash("sha256").update(record.data).digest("hex");
         }
         return record.hash;
-      };
-      const hashFilePrefix = (length) => {
-        const hash = crypto.createHash("sha256");
-        if (length <= 0) return hash.digest("hex");
-        const scratch = Buffer.allocUnsafe(Math.min(length, 64 * 1024));
-        let pos = 0;
-        while (pos < length) {
-          const want = Math.min(scratch.length, length - pos);
-          const read = fs.readSync(fd, scratch, 0, want, pos);
-          if (read <= 0) break;
-          hash.update(scratch.subarray(0, read));
-          pos += read;
-        }
-        return hash.digest("hex");
       };
       let { records, end } = readRecords(offset);
       let appliedSkip = 0;
