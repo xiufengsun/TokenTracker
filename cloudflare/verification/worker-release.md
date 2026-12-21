@@ -14,16 +14,44 @@ before the next release.
    after rehearsal. Existing installations with incremental report objects from
    0045–0053 and 0070 should compare definitions before recording 0080. Preserve
    the live queues. Never replay 0050 if its columns are present.
-3. Run `npm ci` at the root for the migration fixtures. In `cloudflare/worker`, run `npm ci`, then
+3. Run `npm ci` at the root for the migration fixtures. In `cloudflare/worker`, run `npm ci` and
+   `npm run health:live` with the account, D1 ID and read access to Analytics. Record the
+   pre-existing issues so they can be distinguished from a regression. Then run
    `npm run release:live -- --expected-version <reviewed-version-uuid>`.
    This is the code-only path. It inherits live bindings, checks both versions,
-   rechecks remote main before shifting traffic, and probes all three periods.
+   rechecks schedules, schema, remote main and live traffic before activation,
+   then verifies build identity and freshness on all three periods.
    A deployment outside this path requires manual reconciliation of its exact
    module with Git before the gate can pass again.
 4. Verify the response header `X-TT-Worker-Commit`, user consent, badge and tool
    visibility, authenticated reports, and the timestamps returned by the public
    API. Check the next scheduled invocation, dirty-day counts and D1 errors.
    A successful upload alone does not confirm publication.
+
+## Check capacity and writes without scanning production
+
+`npm run health:live` uses the GraphQL Analytics API. It never sends SQL to D1.
+It reports 24 complete UTC hours, allowing five minutes for ingestion. Review
+missing hours, failed or missed scheduled runs, allocated space from 9 GB
+and a write rate above 50 million rows per 31 days. A warning spans the whole
+window, including earlier deployments. Check the current version's own scheduled
+outcomes separately after a repair. Compare account-wide charges in
+[Billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/).
+Analytics can be sampled and does not establish the invoice amount.
+
+Do not run an unbounded `COUNT(*)`, table-size scan or integrity check on a large
+production table. A covering index can still keep the primary busy for tens of
+seconds. Use telemetry for volume and a local fixture for full scans. If D1
+returns 7429 or a request times out, stop diagnostic queries and verify recovery
+from the control plane. A client timeout does not cancel the operation.
+
+For migrations 0082 and 0083, rehearse the exact SQL on isolated synthetic data.
+Record the database identity, current Time Travel bookmark, schema and request
+baseline. Apply 0082 alone at low traffic. Check the DDL result, index metadata,
+live uploads and 5xx rates before applying 0083. The second migration installs
+the replacement owner index before retiring the old one. On an ambiguous result,
+read back the catalog before retrying. Allocated file size may include reusable
+pages. Never force a compaction or rewind newer uploads to roll back an index.
 
 If a check fails after activation, inspect the actual traffic allocation first.
 For a code regression, switch traffic back to the reviewed previous version,

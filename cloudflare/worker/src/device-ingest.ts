@@ -44,22 +44,21 @@ const bucketValues = [...bucketCounters, "total_cost_usd", "cost_coverage"];
 const uploadColumns = [...bucketKey, ...bucketValues];
 const incoming = (column: string) =>
   `json_extract(j.value,'$[${uploadColumns.indexOf(column)}]')`;
-const sameTotal = `EXISTS (SELECT 1 FROM tokentracker_hourly h
-  WHERE h.user_id=?1 AND h.device_id=?2
-    AND ${bucketKey.map((c) => `h.${c}=${incoming(c)}`).join(" AND ")}
-    AND h.total_tokens=${incoming("total_tokens")})`;
-function hourlyUpsert(matchingTotal: boolean) {
-  const update = matchingTotal
-    ? bucketValues.filter((c) => c !== "total_tokens")
-    : bucketValues;
-  return `INSERT INTO tokentracker_hourly /* ${matchingTotal ? "matching total" : "new or corrected total"} */
-    (user_id,device_id,${uploadColumns},created_at,updated_at)
-    SELECT ?1,?2,${uploadColumns.map(incoming)},?3,?3 FROM jsonb_each(?4) j
-    WHERE ${matchingTotal ? "" : "NOT "}${sameTotal}
-    ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
-    ${[...update, "updated_at"].map((c) => c + "=excluded." + c)}`;
-}
-const hourlyUpserts = [hourlyUpsert(true), hourlyUpsert(false)];
+// Only suppress exact replays within the same admitted upload. Preserve
+// updated_at for new windows and cross-device ties. Two bounded seeks skip
+// the uploading device's entire set of models for this hour.
+const peerAtHour = (op: "<" | ">") => `EXISTS (
+  SELECT 1 FROM tokentracker_hourly AS peer INDEXED BY tokentracker_hourly_user_hour
+  WHERE peer.user_id=excluded.user_id AND peer.hour_start=excluded.hour_start
+    AND peer.device_id${op}excluded.device_id)`;
+const hourlyUpsert = `INSERT INTO tokentracker_hourly AS stored
+  (user_id,device_id,${uploadColumns},created_at,updated_at)
+  SELECT ?1,?2,${uploadColumns.map(incoming)},?3,?3 FROM jsonb_each(?4) j WHERE true
+  ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
+  ${[...bucketValues, "updated_at"].map((c) => c + "=excluded." + c).join(",")}
+  WHERE ?5 IS NULL OR stored.updated_at<?5
+    OR ${bucketValues.map((c) => `stored.${c} IS NOT excluded.${c}`).join(" OR ")}
+    OR ${peerAtHour("<")} OR ${peerAtHour(">")}`;
 function timestamp(value: unknown): string {
   const str = String(value ?? "");
   const time = Date.parse(str);
@@ -357,7 +356,8 @@ export async function ingest(
       const payload = JSON.stringify(
         rows.map((row) => uploadColumns.map((column) => row[column])),
       );
-      for (const sql of hourlyUpserts) tx.write(sql, uid, did, utc, payload);
+      const replaySince = continuation && uploadId ? stored.last_upload_at : null;
+      tx.write(hourlyUpsert, uid, did, utc, payload, replaySince);
     }
     if (states.length) {
       const columns = [

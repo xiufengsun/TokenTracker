@@ -1,6 +1,8 @@
 """Verify the built Worker; only --deploy can upload or switch production traffic."""
 import argparse
 import base64
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -15,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = "tokentracker-api"
 SCRIPT = "/workers/scripts/" + WORKER
 OUTPUT = ROOT / "worker/.cloudflare/output/v1/workers/default"
-TIMERS = {"7,37 * * * *", "17,47 * * * *", "23 */6 * * *", "32 */6 * * *",
-          "17 * * * *", "41 * * * *", "*/2 * * * *", "12 4 * * *"}
+DAILY_RUNS = {"7,37 * * * *": 48, "17,47 * * * *": 48, "23 */6 * * *": 4, "32 */6 * * *": 4,
+              "17 * * * *": 24, "41 * * * *": 24, "*/2 * * * *": 720, "12 4 * * *": 1}
+TIMERS = set(DAILY_RUNS)
 # The last reviewed production build before Git provenance was introduced.
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
 FEATURES = {
@@ -64,13 +67,69 @@ def check_config(config):
 
 
 def request(path, data=None, content_type="application/json"):
-    url = "https://api.cloudflare.com/client/v4/accounts/" + os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    url = "https://api.cloudflare.com/client/v4"
+    if path != "/graphql":
+        url += "/accounts/" + os.environ["CLOUDFLARE_ACCOUNT_ID"]
     headers = {"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"], "Content-Type": content_type}
     body = json.dumps(data).encode() if isinstance(data, dict) else data
     with urlopen(Request(url + path, data=body, headers=headers), timeout=60) as response:
         result = json.load(response)
+    if path == "/graphql":
+        require(not result.get("errors") and result.get("data"), "Cloudflare analytics unavailable.")
+        return result["data"]
     require(result["success"], "Cloudflare request failed for " + path)
     return result["result"]
+
+
+def check_health(now):
+    # Use the analytics plane only. Even a COUNT on an unfiltered index can
+    # occupy the production D1 primary long enough to block authentication.
+    end = (now - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
+    start = end - timedelta(hours=24)
+    data = request("/graphql", {
+        "query": """query($account: string!, $database: string!, $worker: string!, $from: Time!, $to: Time!) {
+          viewer { accounts(filter:{accountTag:$account}) {
+            usage: d1AnalyticsAdaptiveGroups(limit:30,filter:{databaseId:$database,datetime_geq:$from,datetime_lt:$to}) {
+              dimensions {datetimeHour} sum {rowsRead rowsWritten}
+            }
+            storage: d1StorageAdaptiveGroups(limit:30,filter:{databaseId:$database,datetime_geq:$from,datetime_lt:$to}) {
+              dimensions {datetimeHour} max {databaseSizeBytes}
+            }
+            jobs: workersInvocationsScheduled(limit:1000,filter:{scriptName:$worker,datetime_geq:$from,datetime_lt:$to}) {
+              datetime cron status
+            }
+          } }
+        }""",
+        "variables": {"account": os.environ["CLOUDFLARE_ACCOUNT_ID"],
+                      "database": os.environ["TT_PRODUCTION_D1_ID"], "worker": WORKER,
+                      "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "to": end.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    })
+    accounts = data["viewer"]["accounts"]
+    require(len(accounts) == 1, "Missing production analytics account.")
+    account = accounts[0]
+    usage, storage, jobs = account["usage"], account["storage"], account["jobs"]
+    hours = {(start + timedelta(hours=i)).strftime("%Y-%m-%dT%H:00:00Z") for i in range(24)}
+    for kind, rows in (("usage", usage), ("storage", storage)):
+        require(len(rows) == 24 and {r["dimensions"]["datetimeHour"] for r in rows} == hours,
+                f"Incomplete D1 {kind} data for the last 24 complete hours.")
+    require(0 < len(jobs) < 1000, "Missing or truncated scheduled invocation history.")
+    reads = sum(r["sum"]["rowsRead"] for r in usage)
+    writes = sum(r["sum"]["rowsWritten"] for r in usage)
+    size = max(storage, key=lambda r: r["dimensions"]["datetimeHour"])["max"]["databaseSizeBytes"]
+    print(f"{start.isoformat()} to {end.isoformat()} (exclusive). D1 estimates: {reads:,} reads, "
+          f"{writes:,} writes, {size:,} allocated bytes. Allocation can include reusable pages.")
+    seen = Counter(j["cron"] for j in jobs)
+    failures = Counter(j["cron"] for j in jobs if j["status"] != "success")
+    for cron in sorted(TIMERS | seen.keys()):
+        print(f"{cron}: {seen[cron] - failures[cron]}/{seen[cron]} successful")
+    problems = []
+    if any(seen[timer] != n for timer, n in DAILY_RUNS.items()) or failures:
+        problems.append("missing or unsuccessful scheduled invocations")
+    if writes * 31 > 50_000_000:
+        problems.append("write pace exceeds the 50M allowance for a 31-day month")
+    if size >= 9_000_000_000:
+        problems.append("review allocated storage against the 10 GB database limit")
+    require(not problems, "Review: " + ", ".join(problems))
 
 
 def check_head(expected):
@@ -99,11 +158,22 @@ def check_schema(db):
         expected = {key: normalize(ddl) for key, ddl in local.execute(sql)}
     rows = request("/d1/database/" + db + "/query", {"sql": sql})[0]["results"]
     actual = {r["name"]: normalize(r["sql"]) for r in rows}
+    retired = sorted({"tokentracker_hourly_total", "snapshot_user"} & actual.keys())
+    require(not retired, "D1 still maintains retired indexes: " + str(retired))
     missing = sorted(expected.keys() - actual.keys())
     require(not missing, "Missing D1 objects: " + str(missing))
     changed = sorted(k for k in expected if actual[k] != expected[k])
     require(not changed, "D1 definition drift: " + str(changed))
     print(f"Verified {len(expected)} D1 definitions.")
+
+
+def check_schedules(bindings):
+    timers = [s["cron"] for s in request(SCRIPT + "/schedules")["schedules"]]
+    expected = set(TIMERS)
+    if bindings["USAGE_MIRROR_SOURCE_URL"].get("text"):
+        expected.add("* * * * *")
+    require(sorted(timers) == sorted(expected), "Live schedules differ from the release contract.")
+    return len(timers)
 
 
 def check_live(expected, code, config=None):
@@ -119,11 +189,7 @@ def check_live(expected, code, config=None):
     bindings = {b["name"]: b for b in live["bindings"]}
     db = bindings["DB"]["id"]
     require(db == os.environ["TT_PRODUCTION_D1_ID"], "D1 binding mismatch.")
-    timers = {s["cron"] for s in request(SCRIPT + "/schedules")["schedules"]}
-    expected_timers = set(TIMERS)
-    if bindings["USAGE_MIRROR_SOURCE_URL"].get("text"):
-        expected_timers.add("* * * * *")
-    require(timers == expected_timers, "Live schedules differ from the release contract.")
+    timer_count = check_schedules(bindings)
     if config:
         check_config(config)
         require(config["env"]["DB"]["id"] == db, "Candidate uses a different D1 database.")
@@ -136,8 +202,21 @@ def check_live(expected, code, config=None):
         require(config["compatibilityDate"] == live["compatibility_date"] and
                 config["compatibilityFlags"] == live["compatibility_flags"], "Compatibility settings differ.")
     check_schema(db)
-    print(f"Verified Worker v{live['number']}, {len(timers)} timers, candidate SHA256 {hashlib.sha256(code).hexdigest()}")
+    print(f"Verified Worker v{live['number']}, {timer_count} timers, candidate SHA256 {hashlib.sha256(code).hexdigest()}")
     return live
+
+
+def check_board(period, data, now):
+    require(isinstance(data.get("entries"), list) and data["entries"] and isinstance(data.get("tools"), list),
+            f"{period} board is unavailable or empty.")
+    try:
+        stamp = datetime.fromisoformat(str(data.get("generated_at")).replace("Z", "+00:00"))
+        age = (now - stamp).total_seconds() / 60
+    except (TypeError, ValueError):
+        raise SystemExit(f"{period} board has an invalid timestamp.") from None
+    # Keep this bound aligned with the public leaderboard freshness check.
+    require(-1 <= age <= (420 if period == "total" else 60),
+            f"{period} board timestamp is outside the freshness window ({age:.1f} minutes).")
 
 
 def probe(sha):
@@ -150,8 +229,7 @@ def probe(sha):
         body, revision = raw.rsplit(b"\n", 1)
         require(revision.decode() == sha, "Public route did not serve the verified Git commit.")
         data = json.loads(body)
-        require(data.get("entries") and data.get("generated_at") and isinstance(data.get("tools"), list),
-                f"{period} board is unavailable or empty.")
+        check_board(period, data, datetime.now(timezone.utc))
         print(period, data["generated_at"], data["total_entries"])
 
 
@@ -173,6 +251,10 @@ def deploy(sha, live, code):
     require(actual == code and uploaded["annotations"].get("workers/message") == tag, "Uploaded code or provenance mismatch.")
     for key in ("main_module", "bindings", "compatibility_date", "compatibility_flags"):
         require(uploaded[key] == live[key], "Uploaded settings changed: " + key)
+    # Neither a cron edit nor a D1 schema change necessarily creates a Worker version.
+    bindings = {item["name"]: item for item in live["bindings"]}
+    check_schedules(bindings)
+    check_schema(bindings["DB"]["id"])
     require(main_head() == sha, "Git moved during verification.")
     check_head(live["id"])
     request(SCRIPT + "/deployments", {"strategy": "percentage", "versions": [{"version_id": vid, "percentage": 100}],
@@ -188,7 +270,12 @@ def main():
     parser.add_argument("--expected-version")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--deploy", action="store_true")
+    parser.add_argument("--health", action="store_true", help="Read D1 metrics and scheduled outcomes without querying D1.")
     args = parser.parse_args()
+    if args.health:
+        require(not (args.offline or args.deploy or args.candidate or args.expected_version),
+                "--health is a standalone read-only check.")
+        return check_health(datetime.now(timezone.utc))
     require(args.offline or args.expected_version, "Supply --expected-version for a live check.")
     if args.deploy:
         require(not args.offline and not args.candidate, "Only the verified main build may be deployed.")

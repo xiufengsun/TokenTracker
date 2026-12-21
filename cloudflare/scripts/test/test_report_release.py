@@ -1,5 +1,8 @@
 import importlib.util
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +36,100 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "tt_account_deletion_requests"):
                 release.check_schema("test")
 
+    def test_retired_indexes_do_not_silently_increase_writes(self):
+        with sqlite3.connect(":memory:") as db:
+            for path in sorted((release.ROOT / "migrations").glob("*.sql")):
+                db.executescript(path.read_text())
+            rows = [dict(name=k, sql=v) for k,v in db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")]
+        with patch.object(release, "request", return_value=[{"results": rows}]):
+            release.check_schema("test")
+            for name in ("tokentracker_hourly_total", "snapshot_user"):
+                with self.subTest(name=name), self.assertRaisesRegex(SystemExit, name):
+                    rows.append(dict(name=name, sql="CREATE INDEX stale ON t(c)"))
+                    release.check_schema("test")
+                rows.pop()
+
+    def test_nonempty_stale_or_future_boards_fail_validation(self):
+        now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+        for period, minutes in (("week", 60), ("month", 60), ("total", 420)):
+            data = {"entries": [{}], "tools": [], "total_entries": 1,
+                    "generated_at": (now - timedelta(minutes=minutes)).isoformat()}
+            release.check_board(period, data, now)
+            for stamp in [None, "bad", "2026-12-21", (now + timedelta(minutes=2)).isoformat(),
+                          (now - timedelta(minutes=minutes+1)).isoformat()]:
+                with self.subTest(period=period, stamp=stamp), self.assertRaisesRegex(SystemExit, period):
+                    release.check_board(period, {**data, "generated_at": stamp}, now)
+
+    def test_schedule_drift_after_upload_blocks_traffic(self):
+        live = {"id": "reviewed", "bindings": [{"name": "DB", "id": "db"},
+                {"name": "USAGE_MIRROR_SOURCE_URL", "text": ""}],
+                "main_module": "index.js", "compatibility_date": "2026-11-19", "compatibility_flags": []}
+        code = b"candidate"
+        tag = f"git:sha sha256:{release.hashlib.sha256(code).hexdigest()}"
+        uploaded = {**live, "annotations": {"workers/message": tag}}
+        calls = []
+        def mock_request(path, *args):
+            calls.append(path)
+            if path.endswith("/versions"):
+                return {"id": "candidate"}
+            if path.endswith("/schedules"):
+                return {"schedules": []}
+            raise AssertionError("Unexpected call: " + path)
+        with patch.object(release, "request", side_effect=mock_request), \
+             patch.object(release, "version", return_value=(uploaded, code)), \
+             patch.object(release, "main_head", return_value="sha"), \
+             patch.object(release, "check_head"), self.assertRaisesRegex(SystemExit, "schedules"):
+            release.deploy("sha", live, code)
+        self.assertNotIn(release.SCRIPT + "/deployments", calls)
+
     def test_dirty_or_outdated_sources_are_rejected(self):
         for responses in [["old", "main"], ["main", "main", " M cloudflare/worker/src/index.ts"]]:
             with patch.object(release, "git", side_effect=responses), self.assertRaises(SystemExit):
                 release.main_head()
+
+
+class ControlPlaneChecks(unittest.TestCase):
+    def setUp(self):
+        self.end = datetime(2026, 12, 21, 13, tzinfo=timezone.utc)
+        self.now = self.end + timedelta(minutes=7)
+        self.rows = [{
+            "dimensions": {"datetimeHour": (self.end - timedelta(hours=i)).strftime("%Y-%m-%dT%H:00:00Z")},
+            "sum": {"rowsRead": 500, "rowsWritten": 100}, "max": {"databaseSizeBytes": 65536},
+        } for i in range(1, 25)]
+        self.jobs = [{"cron": timer, "status": "success"}
+                     for timer, n in release.DAILY_RUNS.items() for _ in range(n)]
+
+    def check(self):
+        response = {"viewer": {"accounts": [{"usage": self.rows, "storage": self.rows, "jobs": self.jobs}]}}
+        with patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="test", TT_PRODUCTION_D1_ID="fixture"), \
+             patch.object(release, "request", return_value=response) as request, patch("builtins.print"):
+            try:
+                release.check_health(self.now)
+            finally:
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(request.call_args.args[0], "/graphql")
+                self.assertEqual(request.call_args.args[1]["variables"]["to"], "2026-12-21T13:00:00Z")
+
+    def test_complete_hour_window_avoids_sql(self):
+        self.check()
+        self.rows.pop()
+        with self.assertRaisesRegex(SystemExit, "Incomplete"):
+            self.check()
+
+    def test_missing_and_failing_jobs_are_visible(self):
+        self.jobs[0]["status"] = "scriptThrewException"
+        with self.assertRaisesRegex(SystemExit, "unsuccessful"):
+            self.check()
+        self.jobs.pop(0)
+        with self.assertRaisesRegex(SystemExit, "missing"):
+            self.check()
+
+    def test_capacity_and_write_pace_are_independent(self):
+        self.rows[0]["max"]["databaseSizeBytes"] = 9_950_000_000
+        with self.assertRaisesRegex(SystemExit, "allocated storage"):
+            self.check()
+        self.rows[0]["max"]["databaseSizeBytes"] = 512
+        self.rows[0]["sum"]["rowsWritten"] = 2_000_000
+        with self.assertRaisesRegex(SystemExit, "write pace"):
+            self.check()

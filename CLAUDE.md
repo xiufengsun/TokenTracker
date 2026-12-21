@@ -96,6 +96,7 @@ Even a pricing or Wrapped change can replace the entire Worker. Follow the [Work
 - Use a clean checkout of the latest `origin/main`. If the current branch lacks the release command, use a separate checkout and preserve local edits. Never bypass the checks with `cf deploy`, dashboard uploads or ad hoc scripts.
 - Compare the active version, bindings, schedules and D1 schema with the candidate. Reconcile any production-only fixes in Git and add regression tests before proceeding. If remote main or the active version changes, stop and review the new diff.
 - From `cloudflare/worker`, run `npm run release:live -- --expected-version <reviewed-version-uuid>`. After activation, verify `X-TT-Worker-Commit`, the changed feature, authenticated reports and fresh week, month and total rankings. Check the next scheduled run, pending rollups and D1 errors.
+- For D1 capacity, write volume and cron outcomes, use `npm run health:live` in `cloudflare/worker`. Never scan a large live table or index to count rows. Stop diagnostic SQL on timeout or D1 overload and use control-plane metrics to verify recovery.
 
 ## Release workflow
 

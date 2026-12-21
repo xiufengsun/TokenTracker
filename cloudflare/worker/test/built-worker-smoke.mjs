@@ -154,5 +154,32 @@ assert.equal(
 await tick("41 * * * *");
 await tick("12 4 * * *");
 assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+
+// Exercise the compiled scheduler. A full-day delete/reinsert can produce the
+// right leaderboard while charging thousands of unnecessary writes per tick.
+db.exec(`
+  CREATE TEMP TABLE rollup_writes (op TEXT, owner TEXT);
+  CREATE TEMP TRIGGER record_insert AFTER INSERT ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('insert',NEW.user_id); END;
+  CREATE TEMP TRIGGER record_update AFTER UPDATE ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('update',NEW.user_id); END;
+  CREATE TEMP TRIGGER record_delete AFTER DELETE ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('delete',OLD.user_id); END;
+  UPDATE tokentracker_hourly SET total_tokens=55,input_tokens=55 WHERE user_id='u4';
+`);
+await tick("*/2 * * * *");
+assert.deepEqual(
+  db.prepare("SELECT op,owner FROM rollup_writes").all().map((r) => [r.op, r.owner]),
+  [["update", "u4"]],
+  "One changed owner must not rewrite a day of rollups",
+);
+assert.equal(
+  db.prepare("SELECT total_tokens FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id='u4'").get().total_tokens,
+  55,
+);
+db.exec("DELETE FROM rollup_writes; UPDATE tokentracker_hourly SET updated_at='2099-01-01' WHERE user_id='u4'");
+await tick("*/2 * * * *");
+assert.equal(db.prepare("SELECT count(*) n FROM rollup_writes").get().n, 0);
+assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
 db.close();
 console.log("Release smoke tests passed");
