@@ -65,13 +65,19 @@ seconds. Use telemetry for volume and a local fixture for full scans. If D1
 returns 7429 or a request times out, stop diagnostic queries and verify recovery
 from the control plane. A client timeout does not cancel the operation.
 
-For migrations 0082 and 0083, rehearse the exact SQL on isolated synthetic data.
-Record the database identity, current Time Travel bookmark, schema and request
-baseline. Apply 0082 alone at low traffic. Check the DDL result, index metadata,
-live uploads and 5xx rates before applying 0083. The second migration installs
-the replacement owner index before retiring the old one. On an ambiguous result,
-read back the catalog before retrying. Allocated file size may include reusable
-pages. Never force a compaction or rewind newer uploads to roll back an index.
+Migration 0082 was withdrawn after a production timeout. Its index and the
+original hourly table remain in place. Never replay the old file or mark it
+applied. Production D1 can spend minutes recovering from a single index drop
+even when an equivalent local SQLite operation takes less than a second.
+Do not put a large hourly index drop in the live migration chain.
+
+Rehearse 0083 independently on an isolated D1 with at least the live snapshot
+row bound. Record the database identity, current Time Travel bookmark, schema
+and request baseline. Install snapshot_owner before retiring snapshot_user,
+in the same batch as the migration record. Check both indexes and the ledger
+afterwards. Verify live uploads and 5xx rates before deploying the Worker.
+If a call times out, stop changes. Check recovery from analytics before reading
+the catalog. Never force a compaction or rewind newer uploads to undo an index.
 
 If a check fails after activation, inspect the actual traffic allocation first.
 For a code regression, switch traffic back to the reviewed previous version,

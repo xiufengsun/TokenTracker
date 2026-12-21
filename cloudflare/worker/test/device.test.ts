@@ -1,4 +1,3 @@
-import retireTotal from "../../migrations/0082_retire_hourly_total.sql?raw";
 import snapshotOwner from "../../migrations/0083_snapshot_owner.sql?raw";
 import resetScope from "../../migrations/0054_live_reset_token_scope.sql?raw";
 import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
@@ -82,7 +81,7 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports, retireTotal, snapshotOwner, limitsSchema, resetBanks, usageSeparation, historyWindows]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, snapshotOwner, limitsSchema, resetBanks, usageSeparation, historyWindows]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")
@@ -277,8 +276,8 @@ describe("Worker device flow and ingest", () => {
       "SELECT input_tokens,output_tokens,total_tokens,conversations,total_cost_usd,updated_at FROM tokentracker_hourly WHERE device_id=? ORDER BY hour_start DESC LIMIT 1",
     ).bind(device_id).first();
 
-    // One row and three full indexes per bucket, plus the dirty days and lease.
-    expect(await upload(rows)).toBeLessThanOrEqual(rows.length * 4 + 7);
+    // One row and four full indexes per bucket, plus the dirty days and lease.
+    expect(await upload(rows)).toBeLessThanOrEqual(rows.length * 5 + 7);
     const first = await state();
     expect(await upload(rows)).toBe(1);
     expect(await state()).toEqual(first);

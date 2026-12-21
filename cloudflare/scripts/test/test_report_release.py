@@ -37,7 +37,19 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "tt_account_deletion_requests"):
                 release.check_schema("test")
 
-    def test_retired_indexes_do_not_silently_increase_writes(self):
+    def test_live_migrations_never_drop_a_large_hourly_index(self):
+        with sqlite3.connect(":memory:") as db:
+            def block_hourly_drop(action, name, table, database, source):
+                if action == sqlite3.SQLITE_DROP_INDEX and table == "tokentracker_hourly":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(block_hourly_drop)
+            for path in sorted((release.ROOT / "migrations").glob("*.sql")):
+                with self.subTest(migration=path.name):
+                    db.executescript(path.read_text())
+
+    def test_live_indexes_must_match_the_reviewed_schema(self):
         with sqlite3.connect(":memory:") as db:
             for path in sorted((release.ROOT / "migrations").glob("*.sql")):
                 db.executescript(path.read_text())
@@ -45,11 +57,14 @@ class ReleaseChecks(unittest.TestCase):
                 "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")]
         with patch.object(release, "request", return_value=[{"results": rows}]):
             release.check_schema("test")
-            for name in ("tokentracker_hourly_total", "snapshot_user"):
-                with self.subTest(name=name), self.assertRaisesRegex(SystemExit, name):
-                    rows.append(dict(name=name, sql="CREATE INDEX stale ON t(c)"))
-                    release.check_schema("test")
-                rows.pop()
+            index = next(r for r in rows if r["name"] == "tokentracker_hourly_total")
+            rows.append(dict(name="snapshot_user", sql="CREATE INDEX stale ON t(c)"))
+            with self.assertRaisesRegex(SystemExit, "snapshot_user"):
+                release.check_schema("test")
+            rows.pop()
+            index["sql"] = index["sql"].replace("total_tokens", "input_tokens")
+            with self.assertRaisesRegex(SystemExit, "tokentracker_hourly_total"):
+                release.check_schema("test")
 
     def test_nonempty_stale_or_future_boards_fail_validation(self):
         now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)

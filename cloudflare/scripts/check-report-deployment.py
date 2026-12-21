@@ -159,8 +159,7 @@ def check_schema(db):
         expected = {key: normalize(ddl) for key, ddl in local.execute(sql)}
     rows = request("/d1/database/" + db + "/query", {"sql": sql})[0]["results"]
     actual = {r["name"]: normalize(r["sql"]) for r in rows}
-    retired = sorted({"tokentracker_hourly_total", "snapshot_user"} & actual.keys())
-    require(not retired, "D1 still maintains retired indexes: " + str(retired))
+    require("snapshot_user" not in actual, "D1 still maintains retired index snapshot_user.")
     missing = sorted(expected.keys() - actual.keys())
     require(not missing, "Missing D1 objects: " + str(missing))
     changed = sorted(k for k in expected if actual[k] != expected[k])
