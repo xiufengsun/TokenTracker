@@ -20665,19 +20665,29 @@ function normalizeDoubaoUsageState(raw) {
   for (const [key, entry] of Object.entries(asObject(state.deferredExactEvents))) {
     if (!entry || typeof entry !== "object") continue;
     const event = entry.event && typeof entry.event === "object" ? entry.event : null;
-    if (!event) continue;
-    deferredExactEvents[key] = {
-      convKey:
-        typeof entry.convKey === "string" && entry.convKey
-          ? entry.convKey
-          : doubaoConversationKeyOf(event),
-      event: {
+    const billed = entry.billed === true;
+    if (!event && !billed) continue;
+    const convKey =
+      typeof entry.convKey === "string" && entry.convKey
+        ? entry.convKey
+        : event
+          ? doubaoConversationKeyOf(event)
+          : null;
+    if (!convKey) continue;
+    const normalized = { convKey };
+    if (typeof entry.sourcePath === "string" && entry.sourcePath) {
+      normalized.sourcePath = entry.sourcePath;
+    }
+    if (billed) normalized.billed = true;
+    if (event) {
+      normalized.event = {
         ...event,
         ...(event.usage && typeof event.usage === "object"
           ? { usage: { ...event.usage } }
           : {}),
-      },
-    };
+      };
+    }
+    deferredExactEvents[key] = normalized;
   }
   const deferredExactEventOrder = [];
   const seenDeferredKeys = new Set();
@@ -20806,7 +20816,7 @@ function countDoubaoEligibleExactEvents(usageState, convKey) {
     : Object.keys(deferredEvents);
   for (const key of deferredOrder) {
     const entry = deferredEvents[key];
-    if (!entry || entry.convKey !== convKey) continue;
+    if (!entry || entry.billed || !entry.event || entry.convKey !== convKey) continue;
     if (usageState.events && usageState.events[key]) continue;
     if (doubaoExactEventFenced(entry.event, through)) continue;
     count += 1;
@@ -21140,6 +21150,15 @@ async function parseDoubaoUsageIncremental({
     delete usageState.deferredExactEvents[key];
     deferredExactEventCount = Math.max(0, deferredExactEventCount - 1);
   };
+  const acknowledgePersistedDeferredExactEvent = (key) => {
+    const entry = usageState.deferredExactEvents[key];
+    if (!entry || entry.billed) return;
+    const acknowledged = { convKey: entry.convKey, billed: true };
+    if (typeof entry.sourcePath === "string" && entry.sourcePath) {
+      acknowledged.sourcePath = entry.sourcePath;
+    }
+    usageState.deferredExactEvents[key] = acknowledged;
+  };
 
   // Release holds whose verdict is already known before testing pending buffer
   // and conversation-slot capacity: an estimate/exact verdict was decided by a
@@ -21173,7 +21192,7 @@ async function parseDoubaoUsageIncremental({
   };
 
   const acceptFreshEvent = ({ event, key, convKey }) => {
-    removePersistedDeferredExactEvent(key);
+    acknowledgePersistedDeferredExactEvent(key);
     usageState.events[key] = true;
     usageState.eventOrder.push(key);
     usageState.convEvents[convKey] = (usageState.convEvents[convKey] || 0) + 1;
@@ -21268,7 +21287,7 @@ async function parseDoubaoUsageIncremental({
   // reconstruct input after IndexedDB compacts the WAL, and counting those
   // markers toward exact authority would let the transcript skip estimated
   // input while the deferred calls are lost.
-  const recordDeferredExactEvent = (convKey, event, key) => {
+  const recordDeferredExactEvent = (convKey, event, key, sourcePath) => {
     if (typeof key !== "string") return;
     if (usageState.events[key] || usageState.deferredExactEvents[key]) return;
     const through = usageState.estimateInputThrough[convKey] || 0;
@@ -21280,7 +21299,7 @@ async function parseDoubaoUsageIncremental({
       deferredExactOverflow.add(convKey);
       return;
     }
-    usageState.deferredExactEvents[key] = {
+    const deferred = {
       convKey,
       event: {
         ...event,
@@ -21289,6 +21308,10 @@ async function parseDoubaoUsageIncremental({
           : {}),
       },
     };
+    if (typeof sourcePath === "string" && sourcePath) {
+      deferred.sourcePath = sourcePath;
+    }
+    usageState.deferredExactEvents[key] = deferred;
     usageState.deferredExactEventOrder.push(key);
     deferredExactEventCount += 1;
   };
@@ -21302,8 +21325,13 @@ async function parseDoubaoUsageIncremental({
     for (const key of usageState.deferredExactEventOrder) {
       const entry = usageState.deferredExactEvents[key];
       if (!entry) continue;
+      if (entry.billed) {
+        remaining.push(key);
+        continue;
+      }
       if (usageState.events[key]) {
-        removePersistedDeferredExactEvent(key);
+        acknowledgePersistedDeferredExactEvent(key);
+        remaining.push(key);
         continue;
       }
       const convKey = entry.convKey || doubaoConversationKeyOf(entry.event);
@@ -21314,12 +21342,18 @@ async function parseDoubaoUsageIncremental({
         continue;
       }
       if (outcome === "billed") eventsAggregated += 1;
-      removePersistedDeferredExactEvent(key);
+      // Every accepted route marks the key seen through acceptFreshEvent,
+      // which converts the payload into a durable billing acknowledgement.
+      if (usageState.deferredExactEvents[key]) {
+        acknowledgePersistedDeferredExactEvent(key);
+        remaining.push(key);
+      }
     }
     usageState.deferredExactEventOrder = remaining;
   };
   retryDeferredExactEvents();
 
+  const fullyScannedFilePaths = new Set();
   const processDescriptor = (descriptor) => {
     const { filePath, events, finalState } = descriptor;
     let deferred = false;
@@ -21328,14 +21362,22 @@ async function parseDoubaoUsageIncremental({
       const { event, cursorBefore, cursorAfter } = item;
       const convKey = doubaoConversationKeyOf(event);
       const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
-      if (usageState.events[key]) {
+      const acknowledged = usageState.deferredExactEvents[key];
+      if (usageState.events[key] || (acknowledged && acknowledged.billed)) {
+        if (
+          acknowledged &&
+          acknowledged.billed &&
+          (!acknowledged.sourcePath || acknowledged.sourcePath === filePath)
+        ) {
+          removePersistedDeferredExactEvent(key);
+        }
         usageState.files[filePath] = cursorAfter;
         continue;
       }
       const outcome = route({ event: { ...event, convKey }, key, convKey });
       if (outcome === "defer") {
         markConversationDeferred(convKey);
-        recordDeferredExactEvent(convKey, event, key);
+        recordDeferredExactEvent(convKey, event, key, filePath);
         // The checkpoint stops before this event, so the later events in this
         // file will only be retried after capacity frees. Mark their
         // conversations too, or the estimate pass would commit estimates for
@@ -21347,7 +21389,7 @@ async function parseDoubaoUsageIncremental({
           if (usageState.events[laterKey]) continue;
           const laterConvKey = doubaoConversationKeyOf(laterEvent);
           markConversationDeferred(laterConvKey);
-          recordDeferredExactEvent(laterConvKey, laterEvent, laterKey);
+          recordDeferredExactEvent(laterConvKey, laterEvent, laterKey, filePath);
         }
         if (cursorBefore) usageState.files[filePath] = cursorBefore;
         else delete usageState.files[filePath];
@@ -21359,6 +21401,7 @@ async function parseDoubaoUsageIncremental({
     }
     if (!deferred && finalState) {
       usageState.files[filePath] = finalState;
+      fullyScannedFilePaths.add(filePath);
     }
   };
 
@@ -21390,14 +21433,27 @@ async function parseDoubaoUsageIncremental({
   releaseResolvedPending();
   usageState.deferredExactConversations = Array.from(deferredExactConversations);
   usageState.deferredExactOverflow = Array.from(deferredExactOverflow);
-  usageState.deferredExactEventOrder = usageState.deferredExactEventOrder.filter((key) => {
-    if (!usageState.deferredExactEvents[key]) return false;
-    if (usageState.events[key]) {
-      delete usageState.deferredExactEvents[key];
-      return false;
+  const retainedDeferredKeys = [];
+  for (const key of usageState.deferredExactEventOrder) {
+    let entry = usageState.deferredExactEvents[key];
+    if (!entry) continue;
+    if (!entry.billed && usageState.events[key]) {
+      acknowledgePersistedDeferredExactEvent(key);
+      entry = usageState.deferredExactEvents[key];
     }
-    return true;
-  });
+    if (entry.billed) {
+      const sourcePath = entry.sourcePath;
+      if (
+        sourcePath &&
+        (!fssync.existsSync(sourcePath) || fullyScannedFilePaths.has(sourcePath))
+      ) {
+        delete usageState.deferredExactEvents[key];
+        continue;
+      }
+    }
+    retainedDeferredKeys.push(key);
+  }
+  usageState.deferredExactEventOrder = retainedDeferredKeys;
 
   evictDoubaoUsageStateBounds(usageState, protectedConversations);
   const bucketsQueued = await enqueueTouchedBuckets({

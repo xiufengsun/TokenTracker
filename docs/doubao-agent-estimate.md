@@ -136,9 +136,13 @@ only output source. To avoid double-billing input, each conversation gets an
   back to estimated input when the transcript has readable turns instead of
   letting exact authority skip calls that were not saved. On retry, preserved
   payloads are replayed before newly scanned WAL events, so those calls still
-  bill correctly even if IndexedDB compacts the WAL file before the retry.
-  Conversations with accepted holds remain reconcilable with the transcript so
-  those holds release and free pending capacity for deferred calls. A confirmed
+  bill correctly even if IndexedDB compacts the WAL file before the retry. A
+  replayed call keeps a durable billing acknowledgement tied to its source WAL
+  file until that file's checkpoint consumes it (or the file is compacted away),
+  so a failed WAL read followed by dedup eviction cannot bill the same call
+  twice. Conversations with accepted holds remain reconcilable with the
+  transcript so those holds release and free pending capacity for deferred
+  calls. A confirmed
   transcript with readable turns can still take over and supply estimated input;
   a confirmed but empty transcript (or one without a complete turn) has no
   readable turn to justify that switch, so the verdict stays undecided and the

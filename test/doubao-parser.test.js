@@ -4404,6 +4404,147 @@ test("deferred exact payloads count toward authority and replay after WAL compac
   }
 });
 
+test("replayed deferred calls stay acknowledged until the source WAL checkpoint consumes them", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-replay-ack-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const cursors = {};
+  const totalPrimary = 5001;
+  const totalBulk = 20000;
+  const now1 = FIXED_T + 60_000;
+  const now2 = FIXED_T + 120_000;
+  const now3 = FIXED_T + 180_000;
+  try {
+    const messages = [];
+    for (let i = 0; i < totalPrimary; i += 1) {
+      messages.push({ role: "user", content: "x" });
+      messages.push({ role: "assistant", content: "" });
+    }
+    const trajPath = writeTrajectory(workspace, "conv-many", "agent-a", messages);
+    const trajTime = new Date(FIXED_T + 60_000);
+    fs.utimesSync(trajPath, trajTime, trajTime);
+    const primaryRecords = [];
+    for (let start = 0; start < totalPrimary; start += 50) {
+      const values = [];
+      for (let i = start; i < Math.min(start + 50, totalPrimary); i += 1) {
+        values.push(
+          usageStateValue({
+            conversationId: "conv-many",
+            messageId: `m-${i}`,
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        );
+      }
+      primaryRecords.push(walRecord(writeBatch(values)));
+    }
+    const primaryBytes = Buffer.concat(primaryRecords);
+    const primaryPath = writeIdbStore(root, "000001.log", primaryRecords);
+    const bulkRecords = [];
+    for (let start = 0; start < totalBulk; start += 50) {
+      const values = [];
+      for (let i = start; i < Math.min(start + 50, totalBulk); i += 1) {
+        values.push(
+          usageStateValue({
+            sessionId: "sid-bulk",
+            conversationId: "conv-bulk",
+            messageId: `b-${i}`,
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        );
+      }
+      bulkRecords.push(walRecord(writeBatch(values)));
+    }
+    let held;
+    await withDoubaoClock(now1, async () => {
+      held = await parseDoubaoUsageIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+      await parseDoubaoIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+    });
+    assert.equal(held.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.authority["conv-many"], "exact");
+    assert.equal(cursors.doubaoUsage.deferredExactEventOrder.length, 1);
+
+    writeIdbStore(root, "000002.log", bulkRecords);
+
+    // Make the source WAL unreadable while the other WAL bills enough calls to
+    // trim the replayed call's dedup key from the 20,000-event history.
+    fs.rmSync(primaryPath);
+    fs.mkdirSync(primaryPath);
+    let replayed;
+    await withDoubaoClock(now2, async () => {
+      replayed = await parseDoubaoUsageIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+      await parseDoubaoIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+    });
+    assert.equal(replayed.eventsAggregated, totalPrimary + totalBulk);
+    assert.equal(cursors.doubaoUsage.events["sid-1|m-5000|100,200,30,50"], undefined);
+    assert.equal(cursors.doubaoUsage.deferredExactEvents["sid-1|m-5000|100,200,30,50"].billed, true);
+    const afterReplay = readRows(queuePath)
+      .filter(
+        (entry) =>
+          entry.source === "doubao" && entry.hour_start === "2026-12-01T10:00:00.000Z",
+      )
+      .at(-1).input_tokens;
+
+    fs.rmSync(primaryPath, { recursive: true, force: true });
+    fs.writeFileSync(primaryPath, primaryBytes);
+    let recovered;
+    await withDoubaoClock(now3, async () => {
+      recovered = await parseDoubaoUsageIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+      await parseDoubaoIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+    });
+    assert.equal(recovered.eventsAggregated, 0);
+    assert.equal(cursors.doubaoUsage.deferredExactEventOrder.length, 0);
+    assert.equal(Object.keys(cursors.doubaoUsage.deferredExactEvents).length, 0);
+    const row = readRows(queuePath)
+      .filter(
+        (entry) =>
+          entry.source === "doubao" && entry.hour_start === "2026-12-01T10:00:00.000Z",
+      )
+      .at(-1);
+    assert.equal(row.input_tokens, afterReplay);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("conversations after a deferred event in the same file stay undecided", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-stopped-file-later-"));
   const workspace = path.join(root, "workspace");
