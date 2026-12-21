@@ -333,6 +333,7 @@ it("returns daily rows and the matching rolling summary from one authorized D1 b
   for (const range of [
     "from=2026-11-01&to=2026-11-01&tz=America%2FNew_York",
     "from=2026-10-28&to=2026-11-04&device_id=" + d1,
+    "from=2026-10-28&to=2026-11-01&tz=America%2FNew_York",
     "from=2026-10-29&to=2026-10-29&tz=Asia%2FSingapore",
     "from=2026-11-01&to=" + new Date().toISOString().slice(0, 10),
   ]) {
@@ -360,6 +361,15 @@ it("returns daily rows and the matching rolling summary from one authorized D1 b
     batches = reads = 0;
     const pair = await report("daily", "&include_summary=1");
     expect(pair).toEqual({ ...daily, summary });
+    expect(batches).toBe(1);
+    expect(reads).toBe(before);
+    const last = new URL("https://x/?" + range);
+    last.searchParams.set("from", last.searchParams.get("to")!);
+    const today = await accountReport(new Request(last), counted, user, "summary", allowed);
+    expect(today.status).toBe(200);
+    batches = reads = 0;
+    const trend = await report("daily", "&include_summary=last_day");
+    expect(trend).toEqual({ ...daily, summary: await today.json() });
     expect(batches).toBe(1);
     expect(reads).toBe(before);
   }

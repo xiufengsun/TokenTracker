@@ -2245,11 +2245,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       Boolean(uploadAtStart?.baselineKnown || uploadAtStart?.uploading);
     if (overlayApplies && (key !== (uploadAtStart?.key ?? "") || uploading)) return ACCOUNT_FALLBACK_UPLOAD_IN_PROGRESS;
     if (!delta) return cloud;
-    const plan = overlayBuildPlan(usageSlug, url, cloud);
+    // A combined response can cover one selected day and two longer rolling
+    // windows. Build the local delta once across all of those dates.
+    const combined = usageSlug === "tokentracker-usage-daily" && cloud.summary?.totals;
+    const plan = combined
+      ? overlayBuildPlan("tokentracker-usage-summary", url, { from: cloud.from, to: cloud.to, rolling: cloud.summary.rolling })
+      : overlayBuildPlan(usageSlug, url, cloud);
     if (!plan) return cloud;
     const [plus, minus] = await Promise.all([plan.build(delta.after, plan.url), plan.build(delta.before, plan.url)]);
     let newlyActiveDays;
-    if (usageSlug === "tokentracker-usage-summary") {
+    if (combined || usageSlug === "tokentracker-usage-summary") {
       // The cloud counts a day as active once any device uploaded a row for
       // it. Days this device had already uploaded rows for are active there;
       // a day only its pending rows touch is counted as new. (Another device

@@ -187,6 +187,8 @@ type RollingTotals = Record<
   | "magnitude",
   number
 >;
+// The trend and today's card share a read, but not the selected date range.
+type DailySummary = "1" | "last_day" | null;
 function summary(
   rows: UsageRow[],
   rolling: RollingRow[],
@@ -194,7 +196,7 @@ function summary(
   to: string,
   today: string,
   additional: RollingTotals[],
-  includeDaily: boolean,
+  includeDaily: DailySummary,
 ) {
   let cost = 0;
   const totals = emptyTotals();
@@ -204,6 +206,7 @@ function summary(
     const price = computeRowCost(row);
     if (daily) addBucket(daily, row, price);
     else days.add(row.bucket);
+    if (includeDaily === "last_day" && row.bucket !== to) continue;
     addTotals(totals, row);
     cost += price;
   }
@@ -243,9 +246,9 @@ function summary(
     };
   };
   const result = {
-    from,
+    from: includeDaily === "last_day" ? to : from,
     to,
-    days: daily?.size ?? days.size,
+    days: includeDaily === "last_day" ? Number(daily?.has(to)) : daily?.size ?? days.size,
     totals: { ...totals, total_cost_usd: cost.toFixed(6) },
     rolling: { last_7d: roll(7), last_30d: roll(30) },
   };
@@ -429,7 +432,7 @@ async function summaryReport(
   today: string,
   clock: Clock,
   allowed?: string[],
-  includeDaily = false,
+  includeDaily: DailySummary = null,
 ) {
   const first = shiftDay(today, -29);
   const selected = accountUsageStatement(
@@ -675,7 +678,8 @@ export async function accountReport(
       hourly,
     });
   }
-  const combined = kind === "daily" && p.get("include_summary") === "1";
+  const mode = kind === "daily" ? p.get("include_summary") : null;
+  const combined = mode === "1" || mode === "last_day" ? mode : null;
   if (kind === "summary" || combined)
     return reportJson(
       await summaryReport(db, user, id, from, to, today, clock, allowed, combined),

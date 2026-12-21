@@ -4,6 +4,7 @@ struct DailyUsageResponse: Codable, Equatable {
     var from: String
     var to: String
     var data: [DailyEntry]
+    var summary: UsageSummaryResponse?
 
     init(from: String = "", to: String = "", data: [DailyEntry] = []) {
         self.from = from; self.to = to; self.data = data
@@ -14,9 +15,11 @@ struct DailyUsageResponse: Codable, Equatable {
         self.from = try c.decodeIfPresent(String.self, forKey: .from) ?? ""
         self.to = try c.decodeIfPresent(String.self, forKey: .to) ?? ""
         self.data = try c.decodeIfPresent([DailyEntry].self, forKey: .data) ?? []
+        // A legacy or partial summary must not make the chart unreadable.
+        self.summary = try? c.decode(UsageSummaryResponse.self, forKey: .summary)
     }
 
-    private enum CodingKeys: String, CodingKey { case from, to, data }
+    private enum CodingKeys: String, CodingKey { case from, to, data, summary }
 }
 
 struct DailyEntry: Codable, Equatable, Identifiable {

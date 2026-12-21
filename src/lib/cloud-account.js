@@ -526,7 +526,9 @@ async function fetchAccountUsage({
           fetchImpl, timeoutMs: getRemainingTimeout(),
         });
         if (generation === payloadGeneration && version === (payloadVersions.get(cacheKey) || 0) && cacheKey && data != null) {
-          payloadCacheSet(cacheKey, data, now, slug === "tokentracker-account-summary" ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
+          const hasSummary = slug === "tokentracker-account-summary" ||
+            (slug === "tokentracker-account-daily" && ["1", "last_day"].includes(searchParams?.get("include_summary")));
+          payloadCacheSet(cacheKey, data, now, hasSummary ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
         }
         return JSON.stringify(data);
       } catch (error) {

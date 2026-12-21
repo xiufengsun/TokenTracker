@@ -1,0 +1,25 @@
+{
+  "version": "1.5.66",
+  "items": [
+    {
+      "type": "improve",
+      "en": "The Mac menu bar loads today’s usage and the trend chart together when viewing your whole account.",
+      "zh": "Mac 菜单栏的全账号视图现在一次加载今日用量和趋势图，减少重复请求。",
+      "zh-TW": "Mac 選單列的全帳號檢視現在一次載入今日用量和趨勢圖，減少重複請求。",
+      "ja": "Mac のメニューバーでアカウント全体を表示するとき、今日の使用量と推移グラフをまとめて読み込むようになりました。",
+      "ko": "Mac 메뉴 막대의 계정 전체 보기에서 오늘의 사용량과 추이 차트를 한 번에 불러옵니다.",
+      "de": "Die Mac-Menüleiste lädt in der Kontoansicht den heutigen Verbrauch und das Verlaufsdiagramm gemeinsam.",
+      "fr": "Sur Mac, la barre des menus charge en une seule fois la consommation du jour et la courbe d’activité de votre compte."
+    },
+    {
+      "type": "fix",
+      "en": "Include unsynced usage from this device in the 7-day and 30-day totals returned with daily reports.",
+      "zh": "修复日报附带的近 7 天和 30 天汇总漏算本机待同步用量的问题。",
+      "zh-TW": "修正日報附帶的近 7 天和 30 天總計漏算本機待同步用量的問題。",
+      "ja": "日別レポートと一緒に取得する過去 7 日間と 30 日間の合計に、この端末の未同期分が含まれるようになりました。",
+      "ko": "일별 보고서의 최근 7일 및 30일 합계에 이 기기에서 아직 동기화되지 않은 사용량을 반영합니다.",
+      "de": "Die Summen für 7 und 30 Tage im Tagesbericht berücksichtigen auch noch nicht synchronisierte Daten dieses Geräts.",
+      "fr": "Les totaux sur 7 et 30 jours fournis avec le rapport quotidien incluent désormais les données de cet appareil en attente de synchronisation."
+    }
+  ]
+}

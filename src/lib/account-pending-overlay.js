@@ -438,9 +438,15 @@ function mergeAccountPayload(usageSlug, cloud, plus, minus, options = {}) {
   switch (usageSlug) {
     case "tokentracker-usage-summary":
       return mergeSummary(out, plus, minus, options.newlyActiveDays || (() => 0));
-    case "tokentracker-usage-daily":
-      out.data = mergeBuckets(out.data, plus.data, minus.data, "day");
+    case "tokentracker-usage-daily": {
+      const combined = out.summary?.totals;
+      const selected = (rows) => combined
+        ? rows?.filter((row) => row.day >= out.from && row.day <= out.to)
+        : rows;
+      out.data = mergeBuckets(out.data, selected(plus.data), selected(minus.data), "day");
+      if (combined) mergeSummary(out.summary, plus, minus, options.newlyActiveDays || (() => 0));
       return out;
+    }
     case "tokentracker-usage-hourly":
       out.data = mergeBuckets(out.data, plus.data, minus.data, "hour");
       return out;

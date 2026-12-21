@@ -749,6 +749,12 @@ test("real HTTP account reads obey summary/chart TTLs and explicit refresh", asy
   assert.equal((await read("daily")).data.totals.total_tokens, 2);
   clock += PAYLOAD_TTL_MS;
   assert.equal((await read("daily")).data.totals.total_tokens, 3);
+  assert.equal((await read("daily", "&include_summary=1")).data.totals.total_tokens, 4);
+  assert.equal((await read("daily", "&include_summary=last_day")).data.totals.total_tokens, 5);
+  clock += SUMMARY_PAYLOAD_TTL_MS;
+  assert.equal((await read("daily", "&include_summary=1")).data.totals.total_tokens, 6);
+  assert.equal((await read("daily", "&include_summary=last_day")).data.totals.total_tokens, 7);
+  assert.equal((await read("daily")).data.totals.total_tokens, 3);
 });
 
 test("real HTTP account cache keys isolate escaped query values and normalize duplicate wire params", async (t) => {
