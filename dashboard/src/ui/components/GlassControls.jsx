@@ -93,10 +93,18 @@ export function useCanvasControls() {
 // would emit an unlayered copy that overrides the kit's tone-based text
 // colour in every popup.
 export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-700 dark:text-white";
+// Keep GlassInput's restrained rim/inner shading, but dial its card-sized drop
+// shadow down so compact toolbar fields align with adjacent pill controls.
+const GLASS_FIELD_OPTICS = {
+  shadow: 0.5,
+  shadowSoftness: 0.65,
+  shadowOffset: 0.4,
+  shadowFlush: false,
+};
 
 export function GlassTextField({
   className, onValueChange, clearable = false, clearLabel, start, inputClassName,
-  glassClassName = "w-full", ...props
+  glassClassName = "w-full", optics, ...props
 }) {
   const kit = useGlass();
   if (!kit) {
@@ -107,6 +115,7 @@ export function GlassTextField({
       {...props}
       size="sm"
       material="tinted"
+      optics={optics ? { ...GLASS_FIELD_OPTICS, ...optics } : GLASS_FIELD_OPTICS}
       start={start}
       inputClassName={inputClassName}
       className={cn("tt-glass-field tt-glass-surface min-w-0", GLASS_GROUP_TINT, glassClassName)}

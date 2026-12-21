@@ -862,6 +862,12 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   const lensFor = (box: Box, s: NonNullable<ReturnType<typeof shape>>, page: Page, repaint: () => void, card = 0): Omit<GlassLens, 'left' | 'top'> => {
     // A swollen control's bevel and shadow swell with it, on both canvases alike.
     const unit = (s.a.height * s.sc) / DESIGN_HEIGHT
+    // Solid CSS-filled triggers (`data-glass-fill`, e.g. tinted selects) read as
+    // a white pill inside a thick grey ring under the full clear-glass bevel;
+    // match GlassInput's lighter edge shading while shut and blend back into
+    // the card popup optics as it opens.
+    const filled = Boolean(host && 'glassFill' in host.dataset)
+    const rimBlend = filled ? card : 1
     return {
       width: box.W,
       height: box.H,
@@ -875,16 +881,31 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       blob: s.blob,
       bevel: DESIGN_HEIGHT * 0.42,
       // The engine scales the shadow with `strength`, so both leave together as the card arrives.
-      shadow: 0.12 * lerp(0.55, 1, s.t),
-      shadowSoftness: 34 * lerp(0.6, 1, s.t),
-      shadowOffset: 22 * lerp(0.5, 1, s.t),
+      shadow: 0.12 * lerp(0.55, 1, s.t) * (filled ? lerp(0.5, 1, card) : 1),
+      shadowSoftness: 34 * lerp(0.6, 1, s.t) * (filled ? lerp(0.65, 1, card) : 1),
+      shadowOffset: 22 * lerp(0.5, 1, s.t) * (filled ? lerp(0.4, 1, card) : 1),
       strength: 1 - card,
       // (Only the surface is frosted, so its rim's frost can be set for the whole lens.)
-      tune: { bendCurve: lerp(1.6, CARD.bendCurve, card), bendDepth: lerp(1, CARD.bendDepth, card), saturation: lerp(1, CARD.saturation, card), frostEdge: CARD.frostEdge, fresnel: 1 - card },
+      tune: {
+        bendCurve: lerp(1.6, CARD.bendCurve, card),
+        bendDepth: lerp(1, CARD.bendDepth, card),
+        saturation: lerp(1, CARD.saturation, card),
+        frostEdge: CARD.frostEdge,
+        fresnel: 1 - card,
+        ...(filled
+          ? {
+              inner: lerp(0.25, 1, rimBlend),
+              reflection: lerp(0.25, 1, rimBlend),
+              caustic: lerp(0.25, 1, rimBlend),
+              rim: lerp(0.75, 1, rimBlend),
+            }
+          : null),
+      },
       color: card > 0 ? mixRgb(tint, cardTint, card) : tint,
       border: card > 0 ? (lightTone ? [0, 0, 0] : [1, 1, 1]) : undefined,
       borderAlpha: card > 0 ? card * (lightTone ? LINE.alpha : LINE.darkAlpha) : undefined,
       borderWidth: card > 0 ? LINE.width : undefined,
+      outline: filled && card < 1 ? { color: lightTone ? [0, 0, 0] : [1, 1, 1], alpha: (lightTone ? 0.13 : 0.14) * (1 - card), width: 0.85 } : undefined,
       surface,
       edgeClear: 0.2,
       cursorLight: card < 0.5,
