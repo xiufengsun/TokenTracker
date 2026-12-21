@@ -1,0 +1,35 @@
+{
+  "version": "1.5.64",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Restore the This device / Account-wide switcher when a prior same-owner cloud upload has already succeeded, even while new local logs are queued or upload cooldown is active",
+      "zh": "修复已有同账号历史成功上传时，因新日志持续写入或处于上传冷却期导致「本机 / 全账号」选择器无法恢复的问题",
+      "zh-TW": "修復已有同帳號歷史成功上傳時，因新日誌持續寫入或處於上傳冷卻期導致「本機 / 全帳號」選擇器無法恢復的問題",
+      "ja": "同一アカウントの過去アップロードが成功済みでも、新しいログの書き込みやアップロード待機時間中に「このデバイス / アカウント全体」切替が戻らない問題を修正しました",
+      "ko": "동일 계정의 이전 업로드가 이미 성공했음에도 새 로그가 쌓이거나 업로드 대기 중일 때 '이 기기 / 전체 계정' 전환기가 복구되지 않던 문제를 수정했습니다",
+      "de": "Umschalter 'Dieses Gerät / Gesamtes Konto' wiederherstellen, wenn ein früherer Upload desselben Kontos bereits erfolgreich war, auch bei neuen lokalen Protokollen oder aktiver Upload-Abkühlphase",
+      "fr": "Restaurer le sélecteur Cet appareil / Tout le compte lorsqu'un envoi précédent du même compte a déjà réussi, même si de nouveaux journaux locaux arrivent ou pendant le délai d'attente"
+    },
+    {
+      "type": "fix",
+      "en": "Recover gracefully from full browser storage when persisting cloud sync preferences and account scope choices",
+      "zh": "保存云同步偏好与账号视图选择时支持在浏览器存储写满后自动清理缓存并重试",
+      "zh-TW": "儲存雲端同步偏好與帳號檢視選擇時，支援在瀏覽器儲存空間寫滿後自動清理快取並重試",
+      "ja": "クラウド同期設定やアカウント表示範囲の保存時に、ブラウザストレージが満杯でもキャッシュを自動整理して再試行するよう修正しました",
+      "ko": "클라우드 동기화 설정과 계정 보기 범위를 저장할 때 브라우저 저장소가 가득 차면 캐시를 자동 정리하고 다시 시도하도록 수정했습니다",
+      "de": "Beim Speichern von Cloud-Sync-Einstellungen und Kontobereich wird ein voller Browser-Speicher automatisch bereinigt und erneut versucht",
+      "fr": "Lors de l'enregistrement des préférences de synchronisation cloud et de la vue du compte, libérer automatiquement le cache et réessayer si le stockage du navigateur est plein"
+    },
+    {
+      "type": "improve",
+      "en": "Refine Liquid Glass toolbar controls on Sessions: trim the heavy drop shadow on search inputs and align filled select rims so controls sit cleanly without a nested white pill",
+      "zh": "优化会话页玻璃筛选栏视觉：收紧搜索框底部过重阴影，统一填充态下拉框边缘质感，消除嵌套白色容器感",
+      "zh-TW": "優化工作階段頁玻璃篩選列視覺：收緊搜尋框底部過重陰影，統一填充態下拉選單邊緣質感，消除巢狀白色容器感",
+      "ja": "セッション画面のガラスフィルターバーを調整し、検索欄の強い影を抑えて選択欄の縁の質感を統一しました",
+      "ko": "세션 페이지의 유리 필터 바를 다듬어 검색 입력창의 과한 그림자를 줄이고 채워진 선택창의 테두리 질감을 통일했습니다",
+      "de": "Liquid-Glass-Filterleiste auf der Sitzungsseite verfeinert: starken Schatten im Suchfeld reduziert und Ränder gefüllter Auswahlfelder vereinheitlicht",
+      "fr": "Affiner la barre de filtres Liquid Glass sur la page Sessions : réduire l'ombre marquée du champ de recherche et harmoniser le bord des menus déroulants remplis"
+    }
+  ]
+}
