@@ -313,7 +313,7 @@ describe("HeaderGithubStar", () => {
     expect(clickAllowed).toBe(true);
   });
 
-  it("shows only the star count when this GitHub account already starred", async () => {
+  it("shows the GitHub icon and star count when this GitHub account already starred", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -326,7 +326,7 @@ describe("HeaderGithubStar", () => {
     const link = await screen.findByRole("link", { name: "GitHub Stars (500)" });
     expect(screen.getByText("500")).toBeTruthy();
     expect(screen.queryByText("Star")).toBeNull();
-    expect(link.querySelector("svg")).toBeNull();
+    expect(link.querySelector("svg")).toBeTruthy();
     expect(fireEvent.click(link)).toBe(true);
     expect(window.open).not.toHaveBeenCalled();
   });

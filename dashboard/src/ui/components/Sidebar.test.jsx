@@ -188,4 +188,26 @@ describe("AppLayout sidebar controls", () => {
     expect(document.activeElement).toBe(mainContent);
     expect(document.activeElement).not.toBe(openButton);
   });
+
+  it("shows the GitHub icon and star count in the sidebar when already starred", async () => {
+    desktopMatches = true;
+    renderLayout();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("tokentracker:github-star-updated", {
+        detail: {
+          repo: "xiufengsun/TokenTracker",
+          starred: true,
+          stars: 2393,
+          canStar: true,
+          fallbackLinkNeeded: false,
+        },
+      }));
+    });
+
+    const link = screen.getByRole("link", { name: "GitHub Stars (2393)" });
+    expect(link).toHaveTextContent("2393");
+    expect(link).not.toHaveTextContent("Star");
+    expect(link.querySelector("svg")).toBeTruthy();
+  });
 });
