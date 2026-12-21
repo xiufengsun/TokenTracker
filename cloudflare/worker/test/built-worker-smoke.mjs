@@ -92,6 +92,10 @@ for (let i = 0; i < 70; i++) {
     "insert into tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at) values(?,?,'codex','gpt-5',?,?,?,?,?)",
   ).run("u" + i, "d" + i, d + "T00:00:00.000000Z", i + 1, i + 1, now, now);
 }
+// Keep both physical formats active through all scheduled handlers.
+db.exec("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id<'u4'");
+assert.ok(db.prepare("SELECT 1 FROM hourly_archive LIMIT 1").get());
+assert.equal(db.prepare("SELECT count(*) n FROM hourly_usage").get().n, 70);
 for (let i = 0; i < 162; i++)
   db.prepare(
     "insert into report_dirty_days(day) values(date('now','-3 years',?))",

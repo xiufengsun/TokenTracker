@@ -117,8 +117,11 @@ export async function detectAnomalies(db: D1Database) {
   const query = `WITH cfg(hard,soft,exc_ratio,cohort,rev_peak,rev_day,exclude_split,rev_ratio,rev_share,breaker) AS
     (VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)),
     scoped AS MATERIALIZED (
-      SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly WHERE hour_start>=?11 AND hour_start<date(?13,'+1 day')
+      SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM hourly_usage WHERE hour_start>=?11 AND hour_start<date(?13,'+1 day')
       UNION ALL SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly INDEXED BY tokentracker_hourly_updated WHERE hour_start<?11 AND updated_at>=?12
+      UNION ALL SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM hourly_points
+        WHERE hour_us IN (SELECT t FROM hourly_clock INDEXED BY hourly_clock_updated WHERE latest>=?12)
+          AND hour_start<?11 AND updated_at>=?12
     ), buckets AS (
       SELECT user_id,source,model,hour_start,substr(hour_start,1,10) day,max(total_tokens) tok,max(updated_at) ingested_at
       FROM scoped GROUP BY user_id,source,model,hour_start
@@ -149,7 +152,7 @@ export async function detectAnomalies(db: D1Database) {
       SELECT b.*,row_number() OVER(PARTITION BY b.user_id,b.day,b.source,b.model ORDER BY hour_start) AS seq FROM buckets b
       JOIN candidates c ON c.user_id=b.user_id AND c.day=b.day CROSS JOIN cfg
       WHERE c.day_tokens>=rev_day AND b.tok>=rev_peak*0.75 AND b.tok<soft
-        AND NOT EXISTS (SELECT 1 FROM tokentracker_hourly h WHERE h.user_id=b.user_id AND h.source=b.source AND h.model=b.model
+        AND NOT EXISTS (SELECT 1 FROM hourly_usage h WHERE h.user_id=b.user_id AND h.source=b.source AND h.model=b.model
             AND h.hour_start=b.hour_start AND h.total_tokens>=soft)
     ), runs AS (
       SELECT user_id,day,count(*) AS n FROM near GROUP BY user_id,day,source,model,unixepoch(hour_start)-seq*1800

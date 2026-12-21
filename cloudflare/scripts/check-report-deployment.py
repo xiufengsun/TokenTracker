@@ -27,6 +27,7 @@ FEATURES = {
     "incremental rollups": ["report_day_stage", "report_changed_accounts", "report_total_parts", "total-build"],
     "aggregates": ["community_aggregate_cache", "community_platform_counts", "community_refresh_guard"],
     "rankings": ["consent-v1:", "report_board_totals", "report_profile_generation", "badges-completed"],
+    "hourly storage": ["hourly_points", "hourly_usage", "hourly_restore", "hourly_series", "hourly_slots"],
     "account reads": ["hourly_devices", "month_conversations", "report_failure", "first-primary"],
     "device sync": ["history_window_rows", "device_reset_scope_build", "usage_separate_from", "reset_banks_json"],
     "auth": ["tt_account_deletion_requests", "Session storage temporarily unavailable", "csrf_digest"],

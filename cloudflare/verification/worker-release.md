@@ -91,8 +91,38 @@ the Time Travel bookmark and current traffic before a separate low-traffic
 batch. Verify the ledger, schema, recent uploads, report results and scheduled
 refreshes after the change. Abort on overload or an ambiguous result.
 
+## Move hourly history without losing corrections
+
+Apply 0085 and 0086 together with both ledger entries in one rehearsed batch.
+Both are metadata changes. They leave every usage row in the old table.
+Before moving any records, verify that the new Worker serves all traffic,
+the live schema matches the release, and the next scheduled run succeeds.
+Keep a Time Travel bookmark and record storage and account-wide writes.
+
+Use `page(limit, before, after)` from [hourly_storage.py](../scripts/hourly_storage.py).
+Send both statements in a single D1 batch. Start with a small page and a UTC
+cutoff older than the moderation window. Pass the key from `result(batch)`
+as the next cursor. Keep the cursor private and log only aggregate counters.
+A page containing only recent activity still advances. Stop on an empty page.
+Concurrent corrections stay in the original table for a later pass.
+
+The database reads each source by its full key and compares all 17 fields to
+the decoded record before removing its old copy. A mismatch aborts the page.
+Check a mixed-format report and the current upload and ranking paths after
+the first page. Increase the batch size only after measuring database time,
+storage and billed writes. Keep one request in flight. Stop on a timeout,
+pressure, 5xx, a failed job or an unexpected write rate. Check the actual
+state before resuming. Restarting from the first page is safe.
+
+After the first packed row, keep a dual-reader Worker live. Roll forward a
+tested fix if needed. An old reader would hide packed rows. To reverse a small
+page, pass its exact keys into `hourly_restore` inside a batch and verify both
+the logical data and disk space. A full expansion can exceed the database
+limit. Never rewind the database over newer uploads.
+
 If a check fails after activation, inspect the actual traffic allocation first.
-For a code regression, switch traffic back to the reviewed previous version,
-verify its routes and keep compatible additive migrations. Do not delete queued
+For a code regression, only switch back to a reviewed previous version that
+can read every active storage format. Verify its routes and keep compatible
+additive migrations. Do not delete queued
 days or revert account privacy settings. A rollback to a build outside the Git
 lineage requires a code review before the next release.

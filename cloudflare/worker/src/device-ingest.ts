@@ -50,7 +50,11 @@ const incoming = (column: string) =>
 const peerAtHour = (op: "<" | ">") => `EXISTS (
   SELECT 1 FROM tokentracker_hourly AS peer INDEXED BY tokentracker_hourly_user_hour
   WHERE peer.user_id=excluded.user_id AND peer.hour_start=excluded.hour_start
-    AND peer.device_id${op}excluded.device_id)`;
+    AND peer.device_id${op}excluded.device_id
+  UNION ALL
+  SELECT 1 FROM hourly_series d CROSS JOIN hourly_slots a ON a.series=d.id
+  WHERE d.user_id=excluded.user_id AND d.device_id${op}excluded.device_id
+    AND a.t=(SELECT t FROM hourly_clock WHERE stamp=excluded.hour_start))`;
 // The production total_tokens index is still present. Including that column
 // in SET bills another index write even when only a counter has changed.
 const sameTotal = `EXISTS (SELECT 1 FROM tokentracker_hourly h
@@ -373,6 +377,12 @@ export async function ingest(
         rows.map((row) => uploadColumns.map((column) => row[column])),
       );
       const replaySince = continuation && uploadId ? stored.last_upload_at : null;
+      // Reopen just the corrected keys. DeviceWrite commits this and both
+      // upserts atomically, so the original creation time and replay rules apply.
+      tx.write(
+        `INSERT INTO hourly_restore SELECT ?1,?2,${bucketKey.map(incoming)} FROM jsonb_each(?3) j`,
+        uid, did, payload,
+      );
       tx.write(matchingBuckets, uid, did, utc, payload, replaySince);
       tx.write(newOrCorrectedBuckets, uid, did, utc, payload);
     }

@@ -1,3 +1,4 @@
+import { hourlySchema } from "./hourly-schema";
 import profileGeneration from "../../migrations/0071_profile_generation.sql?raw";
 import cacheConsent from "../../migrations/0081_consent_cache_invalidation.sql?raw";
 import toolSummary from "../../migrations/0074_tool_summary.sql?raw";
@@ -80,6 +81,7 @@ beforeAll(async () => {
   for (const stmt of (toolSummary+profileGeneration+cacheConsent).replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE |$)/)) {
     if(stmt.trim()) await db.prepare(stmt).run();
   }
+  await hourlySchema(db, true);
   await account(user);
   await account(other);
   for (const d of [d1, d2, "revoked", "otherdev"]) {
@@ -118,6 +120,9 @@ beforeAll(async () => {
       .bind(d === "otherdev" ? other : user, d, src, "gpt-5", at, n, n, 2, t, t)
       .run();
   }
+  // Mix devices, clusters and revocations across storage formats.
+  await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE device_id IN (?, 'revoked')")
+    .bind(d2).run();
   await db
     .prepare(
       "INSERT INTO tokentracker_account_session_states VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -974,6 +979,7 @@ it("rejects equal-ranked conflicting recorded costs for an account-level source 
     await db.prepare("INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,total_cost_usd,cost_coverage,created_at,updated_at) VALUES(?,?,'cursor','grok-bot-x',?,5,5,?,?,?,?)")
       .bind(u,device,hour,String(usd),JSON.stringify(cov),t,t).run();
   }
+  await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE device_id='tie-laptop-a'").run();
   const req=new Request("https://x/?from="+day+"&to="+day);
   await expect(accountReport(req,db,u,"daily",allowed)).rejects.toThrow("Cost provenance inventory unavailable");
   const count=()=>db.prepare("SELECT count(*) AS n FROM tokentracker_leaderboard_snapshots").first<number>("n");
@@ -996,4 +1002,24 @@ it("folds source flags across days within a pricing tier before assigning the mo
   const res=await accountReport(new Request("https://x/?from=2026-11-01&to=2026-11-02"),db,u,"model-breakdown",allowed);
   const obj=await res.json() as any;
   expect(obj.sources[0].models[0]).toMatchObject({cost_source:"allocated",has_allocated_cost:true,totals:{total_cost_usd:"0.240000"}});
+});
+
+it("keeps the same tie winner when only one device has moved to the archive", async () => {
+  const day = "2026-03-15", stamp = day + "T01:00:00.000000Z";
+  const rows = () => accountUsage(db, user, null, day, day, "hour", reportClock("UTC", null));
+  try {
+    for (const [id, n] of [[d1, 3], [d2, 7]] as const) {
+      await db.prepare(`INSERT INTO tokentracker_hourly
+        (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,conversations,created_at,updated_at)
+        VALUES(?,?,'codex','tie-check',?,10,?,?,?,?)`).bind(user,id,stamp,n,n,t,t).run();
+    }
+    const before = await rows();
+    expect(before).toHaveLength(1);
+    await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE model='tie-check' AND device_id=?")
+      .bind(d1).run();
+    expect(await rows()).toEqual(before);
+  } finally {
+    await db.prepare("INSERT INTO hourly_restore SELECT * FROM hourly_restore WHERE model='tie-check'").run();
+    await db.prepare("DELETE FROM tokentracker_hourly WHERE model='tie-check'").run();
+  }
 });

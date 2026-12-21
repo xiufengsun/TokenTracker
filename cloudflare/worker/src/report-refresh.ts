@@ -5,7 +5,7 @@ import {
   COST_TOKEN_FIELDS,
 } from "./report-cost-provenance";
 import { publicRowCost as computeRowCost } from "./report-public-pricing";
-import { reportClusterKey, shiftDay } from "./report-usage";
+import { archiveRange, reportClusterKey, shiftDay } from "./report-usage";
 import {
   publishBoardTotals,
   snapshotBounds,
@@ -87,12 +87,17 @@ function rollupSelect(
     ${userExpr ? " AND " + alias + ".user_id=" + userExpr : ""}
     ${userSetExpr ? " AND " + alias + ".user_id IN (" + userSetExpr + ")" : ""}
     ${daySetExpr ? " AND substr(" + alias + "." + time + ",1,10) IN (" + daySetExpr + ")" : ""}`;
-  return `WITH base AS NOT MATERIALIZED (
-      SELECT h.*, ${reportClusterKey} AS cluster
-      FROM tokentracker_hourly h LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
+  const observations = (archive: boolean) => `SELECT h.user_id,h.device_id,h.hour_start,h.source,h.model,
+        ${tokenFields.map((c) => "h." + c)},h.conversations,h.updated_at,h.total_cost_usd,h.cost_coverage,
+        ${reportClusterKey} AS cluster
+      FROM ${archive ? "hourly_points" : "tokentracker_hourly"} h
+      LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
       LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id WHERE ${inScope("h", "hour_start")}
+      ${archive ? "AND " + archiveRange(fromExpr, toExpr) : ""}
       ${evidenceOnly ? "AND (h.source='grok' OR (h.source='cursor' AND lower(h.model) GLOB 'grok-bot-*'))" : ""}
-      AND ${eligibleHourly}
+      AND ${eligibleHourly}`;
+  return `WITH base AS NOT MATERIALIZED (
+      ${observations(false)} UNION ALL ${observations(true)}
     ), ${rankedCostRows()}, rows AS (
       SELECT user_id,source,model,hour_start,${tokenFields.join(",")},total_cost_usd,cost_coverage,cost_conflict FROM picked
       UNION ALL SELECT user_id,source,model,bucket_start,${tokenFields.join(",")},0,NULL,0 FROM tokentracker_account_session_states s
@@ -114,15 +119,18 @@ const changedOwners = `SELECT user_id FROM report_changed_accounts WHERE day=?3
 function dailyRollupQueries(owners?: string) {
   const restrict = (column: string) =>
     owners ? ` AND ${column} IN (${owners})` : "";
+  const existing = (archive: boolean) => `SELECT h.user_id,h.source,h.model,${rollupTier("h.model", "h.hour_start")}
+    FROM ${archive ? "hourly_points" : "tokentracker_hourly"} h
+    LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
+    WHERE h.hour_start>=?1 AND h.hour_start<?2 AND ${eligibleHourly}${restrict("h.user_id")}
+      ${archive ? "AND " + archiveRange("?1", "?2") : ""}`;
   return {
     update: `INSERT INTO ${reportTable} (${rollupColumns})
   WITH rebuilt AS (${rollupSelect("?1", "?2", undefined, undefined, false, owners)}) SELECT * FROM rebuilt WHERE true
   ON CONFLICT(day,user_id,source,model,pricing_tier) DO UPDATE SET ${rollupUpdates}
   WHERE ${rollupChanged}`,
     remove: `DELETE FROM ${reportTable} WHERE day=?3${restrict("user_id")} AND (user_id,source,model,pricing_tier) NOT IN (
-  SELECT h.user_id,h.source,h.model,${rollupTier("h.model", "h.hour_start")}
-  FROM tokentracker_hourly h LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
-  WHERE h.hour_start>=?1 AND h.hour_start<?2 AND ${eligibleHourly}${restrict("h.user_id")}
+  ${existing(false)} UNION ALL ${existing(true)}
   UNION ALL
   SELECT s.user_id,s.source,s.model,${rollupTier("s.model", "s.bucket_start")}
   FROM tokentracker_account_session_states s WHERE s.source='trae-cn' AND s.bucket_start>=?1 AND s.bucket_start<?2${restrict("s.user_id")})`,
@@ -135,7 +143,9 @@ const smallOwner = `SELECT a.user_id FROM report_changed_accounts a
     AND NOT EXISTS (SELECT 1 FROM report_day_repair WHERE day=?3)
     AND NOT EXISTS (SELECT 1 FROM report_changed_accounts WHERE day=?3 LIMIT 1 OFFSET 1)
     AND NOT EXISTS (SELECT 1 FROM tokentracker_hourly INDEXED BY tokentracker_hourly_user_hour
-      WHERE user_id=a.user_id AND hour_start>=?1 AND hour_start<?2 LIMIT 1 OFFSET 256)
+      WHERE user_id=a.user_id AND hour_start>=?1 AND hour_start<?2
+      UNION ALL SELECT 1 FROM hourly_points h WHERE h.user_id=a.user_id AND ${archiveRange("?1", "?2")}
+      LIMIT 1 OFFSET 256)
     AND NOT EXISTS (SELECT 1 FROM tokentracker_account_session_states
       WHERE user_id=a.user_id AND source='trae-cn' AND bucket_start>=?1 AND bucket_start<?2 LIMIT 1 OFFSET 64)`;
 const smallDay = dailyRollupQueries(smallOwner);
@@ -267,7 +277,9 @@ const verifyIdentical = `UPDATE report_day_accounts AS a SET verified=1
   WHERE a.day=?3 AND a.verified=0 AND a.user_id IN (SELECT value FROM json_each(?4))
     AND NOT EXISTS (SELECT 1 FROM report_day_stage s WHERE s.day=a.day AND s.user_id=a.user_id)
     AND (EXISTS (SELECT 1 FROM tokentracker_hourly h LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
-        WHERE h.user_id=a.user_id AND h.hour_start>=?1 AND h.hour_start<?2 AND ${eligibleHourly})
+        WHERE h.user_id=a.user_id AND h.hour_start>=?1 AND h.hour_start<?2 AND ${eligibleHourly}
+        UNION ALL SELECT 1 FROM hourly_points h LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
+        WHERE h.user_id=a.user_id AND ${archiveRange("?1", "?2")} AND ${eligibleHourly})
       OR EXISTS (SELECT 1 FROM tokentracker_account_session_states s WHERE s.user_id=a.user_id
         AND s.source='trae-cn' AND s.bucket_start>=?1 AND s.bucket_start<?2))`;
 const canPublish = `EXISTS (SELECT 1 FROM report_day_repair WHERE day=?1 AND initialized=1)
@@ -309,7 +321,7 @@ async function repairChunk(db: D1Database, day: string) {
       !(await db
         .prepare(
           `SELECT 1 WHERE
-      EXISTS (SELECT 1 FROM tokentracker_hourly WHERE hour_start>=?1 AND hour_start<?2 LIMIT 1 OFFSET 512)
+      EXISTS (SELECT 1 FROM hourly_usage WHERE hour_start>=?1 AND hour_start<?2 LIMIT 1 OFFSET 512)
       OR EXISTS (SELECT 1 FROM tokentracker_account_session_states WHERE source='trae-cn' AND bucket_start>=?1 AND bucket_start<?2 LIMIT 1 OFFSET 512)
       OR EXISTS (SELECT 1 FROM ${reportTable} WHERE day=?3 LIMIT 1 OFFSET 512)`,
         )
@@ -329,7 +341,7 @@ async function repairChunk(db: D1Database, day: string) {
         .prepare(
           `INSERT INTO report_day_accounts(day,user_id)
         SELECT ?3,user_id FROM (
-          SELECT user_id FROM tokentracker_hourly WHERE hour_start>=?1 AND hour_start<?2
+          SELECT user_id FROM hourly_usage WHERE hour_start>=?1 AND hour_start<?2
           UNION SELECT user_id FROM tokentracker_account_session_states WHERE source='trae-cn' AND bucket_start>=?1 AND bucket_start<?2
         ) WHERE (SELECT initialized FROM report_day_repair WHERE day=?3)=0 ON CONFLICT DO NOTHING`,
         )

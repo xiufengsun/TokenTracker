@@ -109,10 +109,10 @@ async function installD1(db) {
     "0002_hourly.sql", "0003_account_auth.sql", "0010_devices.sql", "0011_device_resets.sql",
     "0020_billing.sql", "0030_public_reports.sql", "0031_social_telemetry.sql", "0032_report_rollup.sql",
     "0042_device_activity.sql", "0043_usage_cost_coverage.sql", "0044_insforge_usage_mirror.sql",
-    "0050_community_history_windows.sql", "0059_account_deletion.sql", "0075_device_usage_separation.sql",
+    "0050_community_history_windows.sql", "0059_account_deletion.sql", "0075_device_usage_separation.sql", "0085_hourly_storage.sql",
   ]) {
     const sql = (await read("cloudflare/migrations/" + name)).replace(/^--.*$/gm, "");
-    const match = name === "0032_report_rollup.sql" || name === "0059_account_deletion.sql"
+    const match = name === "0085_hourly_storage.sql" || name === "0032_report_rollup.sql" || name === "0059_account_deletion.sql"
       ? /;\s*(?=CREATE |INSERT INTO report_dirty_days |$)/
       : /;/;
     for (const stmt of sql.split(match).filter((value) => value.trim())) {

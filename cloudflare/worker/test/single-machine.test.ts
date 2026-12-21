@@ -1,3 +1,4 @@
+import { hourlySchema } from "./hourly-schema";
 import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
@@ -34,6 +35,7 @@ beforeAll(async () => {
     const parts = schema === rollup ? source.split(/;\n+(?=CREATE |INSERT |$)/) : source.split(";");
     for (const statement of parts.filter((s) => s.trim())) await db.prepare(statement).run();
   }
+  await hourlySchema(db);
   for (const environment of ["sandbox", "live"]) {
     await sql("INSERT INTO tokentracker_cloud_policy VALUES(?,'active','2020-01-01T00:00:00Z','hosted')",
       environment).run();
