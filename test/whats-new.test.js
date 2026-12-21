@@ -697,3 +697,53 @@ test("local API guards corrupted config.json, ignores machineId-only fresh insta
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("local API persists wrapped announcement year monotonically with auth and key validation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-wrapped-ack-"));
+  const queuePath = path.join(tmpDir, "queue.jsonl");
+  const srv = await startTestServer({ queuePath, trackerDataDir: tmpDir, serverVersion: "1.5.62" });
+  try {
+    const key = "tokentracker-wrapped-announced-year.1a2b3c";
+    const initial = await fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced?key=${key}`);
+    assert.deepEqual(await initial.json(), { ok: true, year: 0 });
+
+    const badKey = await fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced?key=bad_key`);
+    assert.equal(badKey.status, 400);
+
+    const unauthorized = await fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: srv.baseUrl },
+      body: JSON.stringify({ key, year: 2026 }),
+    });
+    assert.equal(unauthorized.status, 401);
+
+    const authRes = await fetch(`${srv.baseUrl}/api/local-auth`);
+    const { token } = await authRes.json();
+    const post = (body) =>
+      fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: srv.baseUrl,
+          "x-tokentracker-local-auth": token,
+        },
+        body: JSON.stringify(body),
+      });
+
+    assert.deepEqual(await (await post({ key, year: 2026 })).json(), { ok: true, year: 2026 });
+    assert.deepEqual(await (await post({ key, year: 2025 })).json(), { ok: true, year: 2026 });
+    assert.equal((await post({ key: "invalid!", year: 2026 })).status, 400);
+    assert.equal((await post({ key, year: 1999 })).status, 400);
+
+    const reloaded = await fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced?key=${key}`);
+    assert.deepEqual(await reloaded.json(), { ok: true, year: 2026 });
+
+    const toolbarKey = "tokentracker-wrapped-toolbar-year.1a2b3c";
+    assert.deepEqual(await (await post({ key: toolbarKey, year: 2026 })).json(), { ok: true, year: 2026 });
+    const toolbarReloaded = await fetch(`${srv.baseUrl}/functions/tokentracker-wrapped/announced?key=${toolbarKey}`);
+    assert.deepEqual(await toolbarReloaded.json(), { ok: true, year: 2026 });
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

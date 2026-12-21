@@ -32,7 +32,10 @@ vi.mock("../lib/api", () => ({
 }));
 vi.mock("../lib/mock-data", () => ({ isMockEnabled: () => false }));
 vi.mock("../ui/achievements/AchievementsSection.jsx", () => ({ AchievementsSection: () => null }));
-vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => fixtures.local }));
+vi.mock("../lib/host-mode", () => ({
+  isLocalDashboardHost: () => fixtures.local,
+  isProductionHost: () => false,
+}));
 vi.mock("../lib/insforge-config", () => ({
   getInsforgeInstanceFingerprint: () => "https://test.invalid",
   getInsforgeRemoteUrl: () => "https://test.invalid",
@@ -258,7 +261,7 @@ describe("account-wide annual report", () => {
     expect(screen.queryByText("Device badge")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:String(year - 1)}));
     expect(screen.getByRole("link",{name:"wrapped.award_view"}).getAttribute("href"))
-      .toBe("/wrapped?year="+(year-1)+"&from=achievements&scene=6");
+      .toBe("https://www.tokentracker.cc/wrapped?year="+(year-1)+"&from=achievements&scene=6&lang=en");
     fixtures.cloud.mockRejectedValue({ status: 403 });
     fixtures.auth = signedIn("without-permission");
     view.rerender(achievementsPage());
@@ -279,14 +282,14 @@ describe("account-wide annual report", () => {
     view.rerender(announcement());
     await waitFor(() => expect(fixtures.cloud).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("link")).toBeNull();
-    expect(local).not.toHaveBeenCalled();
+    expect(local.mock.calls.filter(([url]) => String(url).includes("tokentracker-achievements") || /^\/functions\/tokentracker-wrapped(?:-html)?(?:\?|$)/.test(String(url)))).toHaveLength(0);
     expect(localStorage.length).toBe(0);
   });
 
   it("partitions annual launch dismissals by signed-in identity and omits account fields from links", async () => {
     const view = render(announcement());
     const link = await screen.findByRole("link");
-    expect(link.getAttribute("href")).toEqual("/wrapped?year="+year+"&from=dashboard");
+    expect(link.getAttribute("href")).toEqual("https://www.tokentracker.cc/wrapped?year="+year+"&from=dashboard&lang=en");
     expect(link).toHaveTextContent(year+" wrapped.open");
     expect(link).toHaveTextContent("Flame");
     expect(screen.queryByText("wrapped.account_announcement "+year)).toBeNull();
@@ -302,6 +305,41 @@ describe("account-wide annual report", () => {
     expect(fixtures.cloud).toHaveBeenCalledTimes(2);
     expect(fixtures.cloud.mock.calls.every(([args]) => !args.includeCommunity)).toBe(true);
     expect(JSON.stringify(localStorage)).not.toContain("private");
-    expect(local).not.toHaveBeenCalled();
+    expect(local.mock.calls.filter(([url]) => String(url).includes("tokentracker-achievements") || /^\/functions\/tokentracker-wrapped(?:-html)?(?:\?|$)/.test(String(url)))).toHaveLength(0);
+    await waitFor(() => {
+      expect(local.mock.calls.some(([url]) => String(url) === "/api/local-auth")).toBe(true);
+    });
+  });
+
+  it("persists the announced year to the local API after showing the announcement", async () => {
+    local.mockImplementation(async (url, init) => {
+      if (String(url) === "/api/local-auth") return Response.json({ token: "local-test-token" });
+      if (String(url).startsWith("/functions/tokentracker-wrapped/announced")) {
+        if (init?.method === "POST") return Response.json({ ok: true, year });
+        return Response.json({ ok: true, year: 0 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    render(announcement());
+    await screen.findByRole("link");
+    await waitFor(() => {
+      const postCall = local.mock.calls.find(([url, init]) => String(url) === "/functions/tokentracker-wrapped/announced" && init?.method === "POST");
+      expect(postCall).toBeTruthy();
+      expect(postCall[1].headers["x-tokentracker-local-auth"]).toBe("local-test-token");
+      expect(JSON.parse(postCall[1].body)).toMatchObject({ year });
+    });
+  });
+
+  it("suppresses the annual announcement when disk persistence already records the year despite empty localStorage", async () => {
+    local.mockImplementation(async (url, init) => {
+      if (String(url).startsWith("/functions/tokentracker-wrapped/announced") && (!init?.method || init.method === "GET")) {
+        return Response.json({ ok: true, year });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    render(announcement());
+    await waitFor(() => expect(local).toHaveBeenCalled());
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(fixtures.cloud).not.toHaveBeenCalled();
   });
 });

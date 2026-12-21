@@ -1,29 +1,14 @@
 import React from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { copy, getCopyLocale, setCopyLocale } from "../lib/copy";
 import { WrappedLink } from "./WrappedLink.jsx";
 
 const source = vi.hoisted(() => ({
-  local: true,
-  official: true,
-  auth: null,
-  membership: null,
-  revision: 0,
-  listeners: new Set(),
+  production: false,
 }));
-vi.mock("../lib/insforge-config", () => ({ isOfficialInsforgeInstance: () => source.official }));
-vi.mock("../lib/host-mode", () => ({ isLocalDashboardHost: () => source.local }));
-vi.mock("../contexts/InsforgeAuthContext.jsx", () => ({ useInsforgeAuth: () => source.auth }));
-vi.mock("../lib/cloud-prompt-policy.js", () => ({
-  readCloudPromptState: () => ({ membership: source.membership }),
-  cloudPromptRevision: () => source.revision,
-  subscribeCloudPrompts: (listener) => {
-    source.listeners.add(listener);
-    return () => source.listeners.delete(listener);
-  },
-}));
+vi.mock("../lib/host-mode", () => ({ isProductionHost: () => source.production }));
 const originalLocale = getCopyLocale();
 const review = "/wrapped?from=dashboard";
 const medal = "/wrapped?year=2026&from=achievements&scene=6";
@@ -45,11 +30,7 @@ const path = () => screen.getByRole("status").textContent;
 const mac = (postMessage) => vi.stubGlobal("webkit", { messageHandlers: { nativeBridge: { postMessage } } });
 
 beforeEach(() => {
-  source.local = source.official = true;
-  source.auth = { enabled: true, signedIn: true, user: { id: "user-1" } };
-  source.membership = null;
-  source.revision = 0;
-  source.listeners.clear();
+  source.production = false;
   setCopyLocale("zh-TW");
 });
 
@@ -61,8 +42,8 @@ afterEach(() => {
   setCopyLocale(originalLocale);
 });
 
-it("keeps ordinary browser navigation in the router even with a remembered desktop flag", () => {
-  source.local = false;
+it("keeps in-site router navigation when already on tokentracker.cc", () => {
+  source.production = true;
   localStorage.setItem("tokentracker_native_app", "1");
   const open = vi.spyOn(window, "open");
   fireEvent.click(mount(medal));
@@ -102,35 +83,15 @@ it.each(["linux", "browser"])("uses the official HTTPS link from a local %s dash
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it("keeps offline and self-hosted reports on their original instance", () => {
+it("still opens the hosted web link on desktop even when offline", () => {
   const post = vi.fn();
   mac(post);
-  source.official = false;
-  fireEvent.click(mount(medal));
-  expect(path()).toBe(medal);
-  cleanup();
-  source.official = true;
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-  fireEvent.click(mount());
-  expect(path()).toBe(review);
-  expect(post).not.toHaveBeenCalled();
-});
-
-it("keeps signed-out, reconnecting and known non-cloud accounts on the local viewer and reacts to cache updates", () => {
-  const post = vi.fn();
-  mac(post);
-  source.auth = { enabled: true, signedIn: false, reconnecting: true };
   fireEvent.click(mount(medal));
-  expect(path()).toBe(medal);
-  cleanup();
-  source.auth = { enabled: true, signedIn: true, user: { id: "free-user" } };
-  const link = mount(review);
-  expect(link.href).toBe("https://www.tokentracker.cc/wrapped?from=dashboard&lang=zh-TW");
-  act(() => {
-    source.membership = { can_read_cloud: false };
-    source.revision += 1;
-    for (const listener of source.listeners) listener();
+  expect(post).toHaveBeenCalledWith({
+    type: "action",
+    name: "openURL",
+    value: "https://www.tokentracker.cc" + medal + "&lang=zh-TW",
   });
-  expect(screen.getByRole("link").getAttribute("href")).toBe(review);
-  expect(post).not.toHaveBeenCalled();
+  expect(path()).toBe("/dashboard");
 });

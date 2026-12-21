@@ -1,15 +1,8 @@
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React from "react";
 import { Link } from "react-router-dom";
-import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
-import {
-  cloudPromptRevision,
-  readCloudPromptState,
-  subscribeCloudPrompts,
-} from "../lib/cloud-prompt-policy.js";
 import { getCopyLocale } from "../lib/copy";
 import { wrappedEvent } from "../lib/wrapped-events";
-import { isLocalDashboardHost } from "../lib/host-mode";
-import { isOfficialInsforgeInstance } from "../lib/insforge-config";
+import { isProductionHost } from "../lib/host-mode";
 import { isNativeEmbed, isNativeWindowsApp, postNativeMessage } from "../lib/native-bridge.js";
 
 // Build a clean owner URL. The public capability is created separately,
@@ -26,24 +19,9 @@ function hostedUrl(to) {
 }
 
 export function WrappedLink({ to, onClick, ...props }) {
-  const auth = useInsforgeAuth();
-  useSyncExternalStore(subscribeCloudPrompts, cloudPromptRevision, () => 0);
-  const [online, setOnline] = useState(() => navigator.onLine !== false);
-  useEffect(() => {
-    const sync = () => setOnline(navigator.onLine !== false);
-    window.addEventListener("online", sync);
-    window.addEventListener("offline", sync);
-    return () => {
-      window.removeEventListener("online", sync);
-      window.removeEventListener("offline", sync);
-    };
-  }, []);
-  const signedIn = Boolean(auth?.enabled && auth?.signedIn);
-  const membership = signedIn && auth?.user?.id ? readCloudPromptState(auth.user.id)?.membership : null;
-  // Keep signed-out, reconnecting, offline, self-hosted, and known non-cloud
-  // accounts on the local viewer; publishing a share still creates a tokentracker.cc URL.
-  const canOpenHosted = signedIn && membership?.can_read_cloud !== false;
-  const external = isLocalDashboardHost() && isOfficialInsforgeInstance() && online && canOpenHosted;
+  // Always open the hosted web recap outside tokentracker.cc so desktop and
+  // CLI users never fall back to a stale built-in viewer.
+  const external = typeof window === "undefined" || !isProductionHost(window.location?.hostname ?? "");
   const href = external ? hostedUrl(to) : null;
 
   function click(event) {

@@ -45,6 +45,36 @@ describe("UsageOverview", () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it("hides the toolbar annual review button after clicking it once and keeps it hidden on remount", async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const onOpenShare = vi.fn();
+    const { unmount } = render(
+      <MemoryRouter>
+        <UsageOverview periods={[]} wrappedHref="/wrapped?from=dashboard" onOpenShare={onOpenShare} />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole("link", { name: copy("wrapped.open") });
+    // Prevent jsdom navigation warning while letting our click handler run.
+    link.addEventListener("click", (event) => event.preventDefault());
+    await user.click(link);
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    expect(screen.queryByRole("link", { name: copy("wrapped.open") })).toBeNull();
+    await user.click(screen.getByRole("button", { name: copy("share.button.aria") }));
+    expect(onOpenShare).toHaveBeenCalledTimes(1);
+    unmount();
+
+    render(
+      <MemoryRouter>
+        <UsageOverview periods={[]} wrappedHref="/wrapped?from=dashboard" onOpenShare={onOpenShare} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("link", { name: copy("wrapped.open") })).toBeNull();
+    localStorage.clear();
+  });
+
   it("places the Cloud notice inside the usage card above the main number", () => {
     render(<UsageOverview periods={[]} summaryLabel="Total tokens" summaryValue="42"
       cloudNotice={<div role="status">{copy("cloud.notice.expired.title")}</div>} />);

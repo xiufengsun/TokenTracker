@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { ArrowUpRight, X } from "lucide-react";
 import { WrappedLink } from "./WrappedLink.jsx";
@@ -7,7 +7,12 @@ import { copy } from "../lib/copy";
 import { safeGetItem, safeSetItem } from "../lib/safe-browser";
 import { AnnualCoin } from "../ui/achievements/AnnualCoin.jsx";
 import { useWrappedSource, useWrappedReport } from "../hooks/use-wrapped-report";
-import { seenYearKey, WRAPPED_YEAR_CHANGED } from "../lib/wrapped-year";
+import {
+  ackWrappedAnnouncedYear,
+  fetchWrappedAnnouncedYear,
+  seenYearKey,
+  WRAPPED_YEAR_CHANGED,
+} from "../lib/wrapped-year";
 
 export function WrappedAnnouncement(props) {
   const source = useWrappedSource();
@@ -18,19 +23,44 @@ export function WrappedAnnouncement(props) {
 function AccountNotice({ source, inline = false, onReview }) {
   const { resolvedLocale: locale } = useLocale();
   const key = seenYearKey(source);
-  const [seenYear] = useState(() => Number(safeGetItem(key)) || 0);
+  const currentYear = new Date().getFullYear();
+  const [seenYear, setSeenYear] = useState(() => Number(safeGetItem(key)) || 0);
+  const [remoteReady, setRemoteReady] = useState(() => !source.localHost || seenYear >= currentYear);
   const [open, setOpen] = useState(false);
+  const ackedYearRef = useRef(0);
+
+  useEffect(() => {
+    if (remoteReady || !source.localHost) return undefined;
+    const controller = new AbortController();
+    fetchWrappedAnnouncedYear(key, { signal: controller.signal }).then((remoteYear) => {
+      if (controller.signal.aborted) return;
+      if (remoteYear > 0) {
+        setSeenYear((prev) => Math.max(prev, remoteYear));
+        safeSetItem(key, String(remoteYear));
+        window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED));
+      }
+      setRemoteReady(true);
+    });
+    return () => controller.abort();
+  }, [remoteReady, source.localHost, key]);
+
   const { award, scope } = useWrappedReport(source, {
-    mode: "announcement", seenYear, enabled: seenYear < new Date().getFullYear(),
+    mode: "announcement", seenYear, enabled: remoteReady && seenYear < currentYear,
   });
 
   useEffect(() => {
     if (!award?.emblem || !Number.isInteger(award.year) || award.year <= seenYear) return;
     if (!inline && document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
     setOpen(true);
-    safeSetItem(key, String(award.year));
-    window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED));
-  }, [inline, award, seenYear, key]);
+    if (award.year > ackedYearRef.current) {
+      ackedYearRef.current = award.year;
+      safeSetItem(key, String(award.year));
+      window.dispatchEvent(new Event(WRAPPED_YEAR_CHANGED));
+      if (source.localHost) {
+        void ackWrappedAnnouncedYear(key, award.year);
+      }
+    }
+  }, [inline, award, seenYear, key, source.localHost]);
 
   if (!award?.emblem || !Number.isInteger(award.year) || award.year <= seenYear) return null;
   const to = `/wrapped?year=${award.year}&from=dashboard`;

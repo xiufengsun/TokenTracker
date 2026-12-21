@@ -4532,10 +4532,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
-    // --- post-update changelog & seen-version watermark ---
+    // --- post-update changelog & seen-version / wrapped announcement watermarks ---
     // Persisted in config.json next to the queue so dynamic Windows loopback
-    // ports never lose the seen-version watermark stored in browser localStorage.
-    if (p === "/functions/tokentracker-whats-new" || p === "/functions/tokentracker-whats-new/ack") {
+    // ports and full WebView localStorage never lose dismissal watermarks.
+    if (
+      p === "/functions/tokentracker-whats-new" ||
+      p === "/functions/tokentracker-whats-new/ack" ||
+      p === "/functions/tokentracker-wrapped/announced"
+    ) {
       const { writeFileAtomic, chmod600IfPossible } = require("./fs");
       const configPath = path.join(path.dirname(qp), "config.json");
       const readConfigSafe = () => {
@@ -4572,6 +4576,66 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         }
       };
       const method = String(req.method || "GET").toUpperCase();
+
+      if (p === "/functions/tokentracker-wrapped/announced") {
+        const VALID_KEY_RE = /^tokentracker-wrapped-(?:announced|toolbar)-year(?:\.[0-9a-z]+)?$/;
+        const normalizeYear = (value) => {
+          const num = Number(value);
+          return Number.isInteger(num) && num >= 2000 && num <= 2100 ? num : 0;
+        };
+        if (method === "GET") {
+          const key = String(url.searchParams.get("key") || "");
+          if (!VALID_KEY_RE.test(key)) {
+            json(res, { ok: false, error: "invalid key" }, 400);
+            return true;
+          }
+          const config = readConfigSafe();
+          const map = config.wrappedAnnouncedYears && typeof config.wrappedAnnouncedYears === "object" && !Array.isArray(config.wrappedAnnouncedYears)
+            ? config.wrappedAnnouncedYears
+            : {};
+          json(res, { ok: true, year: normalizeYear(map[key]) });
+          return true;
+        }
+        if (method !== "POST") {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const key = String(body?.key || "");
+        const targetYear = normalizeYear(body?.year);
+        if (!VALID_KEY_RE.test(key) || !targetYear) {
+          json(res, { ok: false, error: "invalid key or year" }, 400);
+          return true;
+        }
+        let savedYear = targetYear;
+        try {
+          await withConfigLock(async () => {
+            const current = readConfigStrict();
+            const map = current.wrappedAnnouncedYears && typeof current.wrappedAnnouncedYears === "object" && !Array.isArray(current.wrappedAnnouncedYears)
+              ? { ...current.wrappedAnnouncedYears }
+              : {};
+            savedYear = Math.max(normalizeYear(map[key]), targetYear);
+            map[key] = savedYear;
+            current.wrappedAnnouncedYears = map;
+            await writeConfig(current);
+          });
+        } catch (error) {
+          json(res, { ok: false, error: error?.message || "failed to save wrapped announcement state" }, 500);
+          return true;
+        }
+        json(res, { ok: true, year: savedYear });
+        return true;
+      }
 
       if (p === "/functions/tokentracker-whats-new/ack") {
         if (method !== "POST") {

@@ -1,6 +1,13 @@
 import { Control, GlassActions, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { WrappedLink } from "../../../components/WrappedLink.jsx";
+import { useWrappedSource } from "../../../hooks/use-wrapped-report";
+import { safeGetItem, safeSetItem } from "../../../lib/safe-browser";
+import {
+  ackWrappedAnnouncedYear,
+  fetchWrappedAnnouncedYear,
+  toolbarYearKey,
+} from "../../../lib/wrapped-year";
 import { motion, useReducedMotion } from "motion/react";
 import { CalendarDays, ChevronDown, CirclePlay, Info, Loader2, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
 
@@ -323,7 +330,57 @@ export function UsageOverview({
   const showSummarySkeleton = summaryLoading && !hasSummary;
   // Only offered when a provider was split into profiles: one option is "All".
   const showProfileSelect = profileOptions.length > 1;
-  const wrapActions = wrappedHref && (deviceOptions.length > 1 || showProfileSelect);
+  const wrappedSource = useWrappedSource();
+  const wrappedToolbarKey = wrappedSource.scope === "loading" ? null : toolbarYearKey(wrappedSource);
+  const currentYear = new Date().getFullYear();
+  const [dismissedRecord, setDismissedRecord] = useState(() => ({
+    key: wrappedToolbarKey,
+    year: wrappedToolbarKey ? Number(safeGetItem(wrappedToolbarKey)) || 0 : 0,
+  }));
+  const dismissTimerRef = useRef(null);
+  const checkedToolbarKeyRef = useRef(null);
+  const dismissedYear = dismissedRecord.key === wrappedToolbarKey
+    ? dismissedRecord.year
+    : (wrappedToolbarKey ? Number(safeGetItem(wrappedToolbarKey)) || 0 : 0);
+  useEffect(() => () => {
+    if (dismissTimerRef.current != null) window.clearTimeout(dismissTimerRef.current);
+  }, []);
+  useEffect(() => {
+    if (!wrappedHref || !wrappedSource.localHost || !wrappedToolbarKey || dismissedYear >= currentYear) {
+      return undefined;
+    }
+    if (checkedToolbarKeyRef.current === wrappedToolbarKey) return undefined;
+    let completed = false;
+    checkedToolbarKeyRef.current = wrappedToolbarKey;
+    const controller = new AbortController();
+    fetchWrappedAnnouncedYear(wrappedToolbarKey, { signal: controller.signal }).then((remoteYear) => {
+      if (controller.signal.aborted) return;
+      completed = true;
+      if (remoteYear <= dismissedYear) return;
+      safeSetItem(wrappedToolbarKey, String(remoteYear));
+      setDismissedRecord({ key: wrappedToolbarKey, year: remoteYear });
+    });
+    return () => {
+      controller.abort();
+      if (!completed && checkedToolbarKeyRef.current === wrappedToolbarKey) {
+        checkedToolbarKeyRef.current = null;
+      }
+    };
+  }, [wrappedHref, wrappedSource.localHost, wrappedToolbarKey, dismissedYear, currentYear]);
+  const showWrappedButton = Boolean(wrappedHref && wrappedToolbarKey && dismissedYear < currentYear);
+  const handleWrappedToolbarClick = () => {
+    if (!wrappedToolbarKey) return;
+    safeSetItem(wrappedToolbarKey, String(currentYear));
+    if (wrappedSource.localHost) {
+      void ackWrappedAnnouncedYear(wrappedToolbarKey, currentYear);
+    }
+    // Defer unmount so browsers finish opening the target="_blank" tab first.
+    if (dismissTimerRef.current != null) window.clearTimeout(dismissTimerRef.current);
+    dismissTimerRef.current = window.setTimeout(() => {
+      setDismissedRecord({ key: wrappedToolbarKey, year: currentYear });
+    }, 0);
+  };
+  const wrapActions = showWrappedButton && (deviceOptions.length > 1 || showProfileSelect);
   const showProviderSkeleton = providersLoading && !fleetData.some(hasProviderModels);
 
   // A new time/device scope collapses back to the card grid — drill-down
@@ -522,10 +579,11 @@ export function UsageOverview({
                 className="h-8 px-3 text-xs font-medium rounded-md border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white hover:border-oai-brand hover:text-oai-brand hover:[&_svg]:text-oai-brand transition-colors duration-200"
               />
             ) : null}
-            {wrappedHref && (
+            {showWrappedButton && (
               <Control
                 as={WrappedLink}
                 to={wrappedHref}
+                onClick={handleWrappedToolbarClick}
                 draggable={false}
                 aria-label={copy("wrapped.open")}
                 title={copy("wrapped.open")}
