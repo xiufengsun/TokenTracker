@@ -3443,7 +3443,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const result = await waitForSyncResponse(syncPromise).catch((error) => {
           if (uploadGeneration !== localCloudGeneration) throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 });
           const failure = currentCloudUploadFailure(syncStartedAt, { backoff: auto && drain, deviceToken: extraEnv.TOKENTRACKER_DEVICE_TOKEN, attemptId: extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID });
-          if (auto && drain && failure?.code === "SYNC_UPLOAD_BACKOFF") {
+          if (auto && drain && !background && !publishAccount && browserSession && failure?.code === "SYNC_UPLOAD_BACKOFF") {
             const state = readUploadThrottleState();
             const pending = readQueuePending();
             if (isCloudOwnerSynced(state, pending)) {

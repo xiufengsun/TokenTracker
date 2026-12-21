@@ -900,6 +900,16 @@ test("auto drain hitting SYNC_UPLOAD_BACKOFF still reports owner_synced only for
     const manual = await post("/functions/tokentracker-local-sync", { ...syncBody, auto: false });
     assert.notEqual(manual.statusCode, 200);
 
+    // Native background publication must keep surfacing 429 during cooldown.
+    const nativeBg = await post("/functions/tokentracker-local-sync", {
+      auto: true,
+      background: true,
+      publishAccount: true,
+      drain: true,
+    });
+    assert.equal(nativeBg.statusCode, 429);
+    assert.equal(nativeBg.body.code, "SYNC_UPLOAD_BACKOFF");
+
     // Non-429 error during backoff must fail closed.
     fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
       ...healthyThrottle,
