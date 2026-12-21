@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { loadDashboardModule } = require("./helpers/load-dashboard-module");
 
 function createStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -16,11 +17,6 @@ function createStorage(initial = {}) {
   };
 }
 
-async function loadModuleWithStorage(storage) {
-  globalThis.localStorage = storage;
-  return import("../dashboard/src/lib/cloud-sync-prefs.ts");
-}
-
 test("cloud device session stays in memory and clears legacy localStorage", async () => {
   const legacyKey = "tokentracker_cloud_device_session_v1";
   const deviceIdKey = "tokentracker_cloud_device_id_v1";
@@ -32,10 +28,13 @@ test("cloud device session stays in memory and clears legacy localStorage", asyn
       issuedAt: "2026-04-20T00:00:00.000Z",
     }),
   });
-  const previous = globalThis.localStorage;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 
   try {
-    const mod = await loadModuleWithStorage(storage);
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: storage } });
+    const mod = await loadDashboardModule("dashboard/src/lib/cloud-sync-prefs.ts");
 
     assert.equal(mod.getStoredDeviceSession(), null);
     assert.equal(storage.getItem(legacyKey), null);
@@ -59,6 +58,9 @@ test("cloud device session stays in memory and clears legacy localStorage", asyn
     assert.equal(mod.getCurrentDeviceId(), "");
     assert.equal(storage.getItem(deviceIdKey), null);
   } finally {
-    globalThis.localStorage = previous;
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
   }
 });

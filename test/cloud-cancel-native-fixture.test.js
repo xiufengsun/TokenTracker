@@ -56,7 +56,7 @@ test("native financial CI covers production PostgreSQL15 and PostgreSQL17 with n
   assert.match(job, /TOKENTRACKER_TEST_PGMAJOR: \$\{\{ matrix.postgres \}\}/);
   assert.match(job, /persist-credentials: false/);
   assert.match(job, /timeout-minutes: 8/);
-  assert.match(job, /job.services.postgres.ports\[5432\]/);
+  assert.match(job, /job\.services\.postgres\.ports\['5432'\]/);
   assert.match(job, /test\/native\/cloud-order-cancellation-postgres.test.cjs/);
   assert.doesNotMatch(job, /secrets\.|pull_request_target|write-all/);
 });
