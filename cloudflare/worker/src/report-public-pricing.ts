@@ -69,6 +69,45 @@ function getModelPricing(model: string, source = "") {
   const exact = PUBLIC_MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
+  // Same raw-id rule as report-pricing.ts. Without it opus-5-5-fast bills at
+  // the Opus 5.5 standard rate and fable-5-1 at the Fable 5 cache-hit rate.
+  {
+    const rawClaudeId = model.toLowerCase().trim();
+    const foldedClaudeId = rawClaudeId.replace(/[^a-z0-9.]+/g, "-");
+    // Opus 5.5 fast is recognised when the id carries a `fast` token anywhere
+    // after the version (opus-5-5-fast, opus-5-5-thinking-fast,
+    // opus-5-5-20261201-thinking-fast, version-first 5.5-opus-fast).
+    const opusSku = foldedClaudeId.match(
+      /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]5|5[.-]5-opus)(-.*)?$/,
+    );
+    const opusFast = !!opusSku && /(?:^|-)fast(?:-|$)/.test(opusSku[1] || "");
+    // `faster` / `fastx` are not the fast SKU; stop before contained exact
+    // matching can treat them as claude-opus-5.5-fast.
+    if (opusSku && !opusFast && /(?:^|-)fast/.test(opusSku[1] || "")) {
+      return ZERO_PRICING;
+    }
+    const fableSku = opusFast
+      ? null
+      : foldedClaudeId.match(/(?:^|[^a-z0-9])(?:claude-)?fable-5[.-]1(.*)$/);
+    if (opusFast || fableSku) {
+      const fastSku = opusFast;
+      const decoration = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+      const allowed = new RegExp(
+        `^(?:-(?:${decoration}|${fastSku ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+      );
+      const suffix = ((fastSku ? opusSku?.[1] : fableSku?.[1]) || "").replace(/-+$/, "");
+      const blockedClaudeRoute =
+        /^(?:local|unpriced)\//.test(rawClaudeId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawClaudeId) ||
+        rawClaudeId.endsWith("-free") ||
+        rawClaudeId.endsWith(":free");
+      if (blockedClaudeRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return PUBLIC_MODEL_PRICING[fastSku ? "claude-opus-5-5-fast" : "claude-fable-5-1"];
+    }
+  }
   if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
   // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,

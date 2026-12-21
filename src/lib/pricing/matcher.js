@@ -438,6 +438,79 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   ) {
     return { hit: false, source: "miss", value: null };
   }
+  // Claude Opus 5.5 fast mode ($8/$40, cache hit $0.40, 5-minute write $10)
+  // and Claude Fable 5.1 ($10/$50, cache hit $0.25, 5-minute write $12.50),
+  // official rates verified 2026-12-21. Keyed on the raw id and placed before
+  // the curated exact lookup: the Antigravity normalizer strips `fast`, and the
+  // Claude/Cursor normalizers drop parenthetical labels, so `claude-opus-5-5-fast`
+  // would otherwise hit the standard `claude-opus-5-5` exact key. Before LiteLLM, without it opus-5-5-fast falls to the curated `claude-opus-5`
+  // fuzzy needle ($5/$25), dotted fable-5.1 is ambiguous across LiteLLM provider
+  // keys, and bedrock/anthropic.claude-fable-5-1 takes a regional LiteLLM rate.
+  // Channel prefixes (anthropic/, bedrock/, vertex_ai/, azure_ai/, openrouter/,
+  // cursor-, flattened hyphen prefixes) do not change the rate. Decorations are
+  // limited to thinking / reasoning-effort levels, a trailing -fast on the fast
+  // SKU, Bedrock -vN:0 revisions, and @ dates. Floating -latest / -preview ids,
+  // other suffixes, fable-5-1-fast, cline free/pass gateways, Batch/Flex, and
+  // Unsloth local routes stay unpriced instead of inheriting a neighbouring rate.
+  {
+    const rawClaudeId = String(model).toLowerCase().trim();
+    const foldedClaudeId = rawClaudeId.replace(/[^a-z0-9.]+/g, "-");
+    // Opus 5.5 fast is recognised when the id carries a `fast` token anywhere
+    // after the version (opus-5-5-fast, opus-5-5-thinking-fast,
+    // opus-5-5-20261201-thinking-fast, version-first 5.5-opus-fast).
+    const opusSku = foldedClaudeId.match(
+      /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]5|5[.-]5-opus)(-.*)?$/,
+    );
+    const opusFast = !!opusSku && /(?:^|-)fast(?:-|$)/.test(opusSku[1] || "");
+    // `faster` / `fastx` are not the fast SKU; stop before contained exact
+    // matching can treat them as claude-opus-5.5-fast.
+    if (opusSku && !opusFast && /(?:^|-)fast/.test(opusSku[1] || "")) {
+      return { hit: false, source: "miss", value: null };
+    }
+    const fableSku = opusFast
+      ? null
+      : foldedClaudeId.match(/(?:^|[^a-z0-9])(?:claude-)?fable-5[.-]1(.*)$/);
+    if (opusFast || fableSku) {
+      const fastSku = opusFast;
+      const key = fastSku ? "claude-opus-5-5-fast" : "claude-fable-5-1";
+      const decoration = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+      const allowed = new RegExp(
+        `^(?:-(?:${decoration}|${fastSku ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+      );
+      const suffix = ((fastSku ? opusSku?.[1] : fableSku?.[1]) || "").replace(/-+$/, "");
+      const claudeRouteCline =
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawClaudeId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower);
+      const freeClaudeRoute = claudeRouteCline ||
+        rawClaudeId.endsWith("-free") ||
+        rawClaudeId.endsWith(":free");
+      const blockedClaudeRoute =
+        lookupModel === "__tokentracker_unpriced_unsloth_model__" ||
+        /^(?:local|unpriced)\//.test(rawClaudeId) ||
+        claudeRouteCline ||
+        rawHasDelivery ||
+        /(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(rawClaudeId) ||
+        rawClaudeId.endsWith("-free") ||
+        rawClaudeId.endsWith(":free");
+      if (!blockedClaudeRoute && allowed.test(suffix) && curated.exact?.[key]) {
+        return { hit: true, source: `curated:${key}`, value: curated.exact[key] };
+      }
+      // Free gateway / -free routes resolve to an explicit zero rate, matching
+      // the existing cline-gateway and free-suffix rules (status "free"). They
+      // cannot fall through: source normalizers drop the cline-free/ prefix, so
+      // the bare curated exact key would otherwise price them.
+      if (freeClaudeRoute) {
+        const gateway = claudeRouteCline && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: claudeRouteCline ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
   if (curated.exact && curated.exact[lookupModel]) {

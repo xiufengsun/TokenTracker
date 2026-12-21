@@ -106,6 +106,13 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // dotted id and the OpenRouter-qualified ids never reach claude-fable-5-2.
   // The 1-hour cache write ($16) cannot fit cache_write. Fast mode is the
   // separate $16/$80 SKU below; floating -latest aliases stay unmatched.
+  // Fable 5.1, official id claude-fable-5-1, verified 2026-12-21: $10/$50,
+  // cache hit $0.25 (0.025x), 5-minute cache write $12.50. Same pricing as
+  // Mythos 5.1. Must precede the broad fable matcher (Fable 5 cache hit $1).
+  "claude-fable-5-1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "claude-fable-5.1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "anthropic/claude-fable-5-1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+  "anthropic/claude-fable-5.1": { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
   "claude-fable-5-2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
   "claude-fable-5.2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
   "anthropic/claude-fable-5.2": { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
@@ -142,6 +149,15 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // bare id exactly like local (#929).
   "claude-opus-4-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
   "claude-sonnet-5": { input: 2, output: 10, cache_read: 0.2, cache_write: 2.5 },
+  // Opus 5.5 fast mode, official id claude-opus-5-5-fast, verified 2026-12-21:
+  // $8/$40. Fast cache dollars are not published separately; caching
+  // multipliers stack on fast prices, so 0.05x -> $0.40 and 5-minute
+  // 1.25x -> $10. Exact dotted and provider-qualified keys: edge has no
+  // Claude normalizer.
+  "claude-opus-5-5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "claude-opus-5.5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "anthropic/claude-opus-5-5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "anthropic/claude-opus-5.5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "claude-opus-5-5": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
   "claude-sonnet-5-5": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
   "k3-256k": { input: 3, output: 15, cache_read: 0.3 },
@@ -520,6 +536,49 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
+  // Mirrors the local matcher's raw-id rule: channel prefixes do not change
+  // the rate; thinking / effort decorations, Bedrock -vN:0 revisions, Vertex
+  // @default / @dates, and -YYYYMMDD snapshots keep the rate. Floating
+  // -latest / -preview ids, other suffixes, fable-5-1-fast, cline free/pass
+  // gateways, Batch/Flex, -free, and local/ routes stay at zero instead of
+  // inheriting Opus 5.5 standard, Opus 5, or Fable 5 rates.
+  {
+    const rawClaudeId = model.toLowerCase().trim();
+    const foldedClaudeId = rawClaudeId.replace(/[^a-z0-9.]+/g, "-");
+    // Opus 5.5 fast is recognised when the id carries a `fast` token anywhere
+    // after the version (opus-5-5-fast, opus-5-5-thinking-fast,
+    // opus-5-5-20261201-thinking-fast, version-first 5.5-opus-fast).
+    const opusSku = foldedClaudeId.match(
+      /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]5|5[.-]5-opus)(-.*)?$/,
+    );
+    const opusFast = !!opusSku && /(?:^|-)fast(?:-|$)/.test(opusSku[1] || "");
+    // `faster` / `fastx` are not the fast SKU; stop before contained exact
+    // matching can treat them as claude-opus-5.5-fast.
+    if (opusSku && !opusFast && /(?:^|-)fast/.test(opusSku[1] || "")) {
+      return ZERO_PRICING;
+    }
+    const fableSku = opusFast
+      ? null
+      : foldedClaudeId.match(/(?:^|[^a-z0-9])(?:claude-)?fable-5[.-]1(.*)$/);
+    if (opusFast || fableSku) {
+      const fastSku = opusFast;
+      const decoration = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+      const allowed = new RegExp(
+        `^(?:-(?:${decoration}|${fastSku ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+      );
+      const suffix = ((fastSku ? opusSku?.[1] : fableSku?.[1]) || "").replace(/-+$/, "");
+      const blockedClaudeRoute =
+        /^(?:local|unpriced)\//.test(rawClaudeId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawClaudeId) ||
+        rawClaudeId.endsWith("-free") ||
+        rawClaudeId.endsWith(":free");
+      if (blockedClaudeRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return MODEL_PRICING[fastSku ? "claude-opus-5-5-fast" : "claude-fable-5-1"];
+    }
+  }
   // Unknown delivery SKUs must not inherit a standard synchronous rate.
   // An explicitly curated exact Batch/Flex key above remains authoritative.
   if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;

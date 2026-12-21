@@ -6,6 +6,34 @@
     "iflytek_maas_pricing_note": "iFlytek MaaS inference prices supplied for AStudio on 2026-08-31. AStudio homepage: https://agent.xfyun.cn/. Official pricing source: https://maas.xfyun.cn/modelSquare. Source values are RMB per million tokens, converted at 7.2 RMB/USD, then rounded to two decimal places for billing. Models without a dedicated cache-hit price use the normal input rate; cache writes also use the normal input rate. iFlytek MaaS prices are source-scoped and do not inherit DeepSeek time-of-use discounts. Spark-X2.5 entries (spark-x2.5, spark-x2.5-4b, spark-x2.5-1.7b) were read from the model square on 2026-10-08; spark-x2.5 is listed at a limited-time 30% rate (0.96 / 3.6 / 0.14 RMB input / output / cache-hit, list price 3.2 / 12 / 0.48), and the two small models are free."
   },
   "exact": {
+    "claude-opus-5-5-fast": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "note": "Claude Opus 5.5 fast mode, official Foundry/API id claude-opus-5-5-fast (also speed=fast on the Claude API; Cursor lists claude-opus-5-5-fast). Input/output are the published fast rates: $8 / $40 per MTok, verified 2026-12-21 at https://platform.claude.com/docs/en/about-claude/pricing (Fast mode pricing) and https://platform.claude.com/docs/en/build-with-claude/fast-mode. Fast-mode cache dollars are not published separately; the pricing page says prompt-caching multipliers apply on top of fast-mode prices, so cache_read is 0.05x the $8 fast input ($0.40, Claude Opus 5.5 cache-hit multiplier) and cache_write is the 5-minute 1.25x ($10). The 1-hour fast write (2x -> $16) cannot fit this single field. Must not bill at the Opus 5.5 standard $4/$20 or the Opus 5 $5/$25 rate."
+    },
+    "claude-opus-5.5-fast": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "note": "Dotted spelling of claude-opus-5-5-fast (anthropic/claude-opus-5.5-fast, Cursor claude-opus-5.5-fast). Same fast-mode rates, verified 2026-12-21. Its own exact key because edge lookups have no Claude normalizer."
+    },
+    "anthropic/claude-opus-5-5-fast": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "note": "Provider-qualified hyphenated id for Claude Opus 5.5 fast mode. Same fast-mode rates, verified 2026-12-21. Kept exact so a lookup without the claude source normalizer still hits."
+    },
+    "anthropic/claude-opus-5.5-fast": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "note": "Provider-qualified dotted id for Claude Opus 5.5 fast mode. Same fast-mode rates, verified 2026-12-21. Kept exact so a lookup without the claude source normalizer still hits."
+    },
     "claude-opus-5-5": {
       "input": 4,
       "output": 20,
@@ -46,6 +74,34 @@
       "cache_read": 0,
       "cache_write": 0,
       "note": "Cline's own gateway namespaces (`cline-free/*` free tier, `cline-pass/*` flat-rate Cline Pass). Cline's shipped model catalog declares pricing 0 for every id in both namespaces, so a turn there has no marginal per-token cost — same convention as PI_SUBSCRIPTION_SOURCES. The fuzzy entries at the top of `fuzzy` route both prefixes here BEFORE the model names can match a public rate (`cline-pass/glm-5.3` must not bill GLM-5.3 list price, `cline-free/deepseek-v4.1-flash` must not bill DeepSeek). Verified against Cline 0.0.32 (/Applications/Cline.app model catalog + `usageDelta` cost, which stays 0 for both namespaces). A Cline turn that DOES report a positive per-call cost is honoured first because `cline` is listed in SOURCES_WITH_AUTHORITATIVE_COST in pricing/index.js. Remove or re-point these entries when Cline publishes per-token pricing for either namespace."
+    },
+    "claude-fable-5-1": {
+      "input": 10,
+      "output": 50,
+      "cache_read": 0.25,
+      "cache_write": 12.5,
+      "note": "Claude Fable 5.1 official rates, verified 2026-12-21: https://platform.claude.com/docs/en/about-claude/pricing and https://platform.claude.com/docs/en/models/fable-5-1/overview. Official API id claude-fable-5-1 (shares specifications and pricing with claude-mythos-5-1). $10 / $50 per MTok input/output. cache_read is the published cache-hit rate ($0.25 / MTok, 0.025x — unlike Fable 5's $1). cache_write is the published 5-minute cache-write rate ($12.50 / MTok); the 1-hour write is $20 / MTok and cannot fit this single field. Channel prefixes do not change the rate. Must not inherit Fable 5 rates; floating -latest / -preview ids are not pinned here."
+    },
+    "claude-fable-5.1": {
+      "input": 10,
+      "output": 50,
+      "cache_read": 0.25,
+      "cache_write": 12.5,
+      "note": "Dotted spelling of claude-fable-5-1 (OpenRouter anthropic/claude-fable-5.1). Same official Fable 5.1 rates, verified 2026-12-21. Its own exact key because edge lookups have no Claude normalizer."
+    },
+    "anthropic/claude-fable-5-1": {
+      "input": 10,
+      "output": 50,
+      "cache_read": 0.25,
+      "cache_write": 12.5,
+      "note": "Provider-qualified hyphenated id for Claude Fable 5.1. Same official rates, verified 2026-12-21. Kept exact so a lookup without the claude source normalizer still hits."
+    },
+    "anthropic/claude-fable-5.1": {
+      "input": 10,
+      "output": 50,
+      "cache_read": 0.25,
+      "cache_write": 12.5,
+      "note": "Provider-qualified dotted id for Claude Fable 5.1. Same official rates, verified 2026-12-21. Kept exact so a lookup without the claude source normalizer still hits."
     },
     "claude-fable-5-2": {
       "input": 8,
