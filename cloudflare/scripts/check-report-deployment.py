@@ -1,10 +1,13 @@
 """Verify the built Worker; only --deploy can upload or switch production traffic."""
 import argparse
 import base64
+from calendar import monthrange
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -21,6 +24,14 @@ OUTPUT = ROOT / "worker/.cloudflare/output/v1/workers/default"
 DAILY_RUNS = {"7,37 * * * *": 48, "17,47 * * * *": 48, "23 */6 * * *": 4, "32 */6 * * *": 4,
               "17 * * * *": 24, "41 * * * *": 24, "*/2 * * * *": 720, "12 4 * * *": 1}
 TIMERS = set(DAILY_RUNS)
+STORAGE_WARNING = 4_750_000_000
+# GraphQL reports CPU in microseconds. Cloudflare's allowance is 30M milliseconds.
+ALLOWANCES = {
+    "rowsRead": ("D1 reads", 25_000_000_000),
+    "rowsWritten": ("D1 writes", 50_000_000),
+    "requests": ("Worker requests", 10_000_000),
+    "cpuTimeUs": ("Worker CPU ms", 30_000_000_000),
+}
 # The last reviewed production build before Git provenance was introduced.
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
 # The verified v81 module serving 03d21ad3 before migrations 0085/0086.
@@ -92,19 +103,104 @@ def request(path, data=None, content_type="application/json"):
     return result["result"]
 
 
-def check_health(now):
+def billing_window(now, day):
+    require(1 <= day <= 31, "Billing day must be between 1 and 31.")
+    first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    def renewal(month):
+        return month.replace(day=min(day, monthrange(month.year, month.month)[1]))
+
+    if now < renewal(first):
+        return renewal(first - timedelta(days=1)), renewal(first)
+    return renewal(first), renewal(first + timedelta(days=32))
+
+
+def account_meters(account):
+    meters = {}
+    for group, names in (("cost", ("rowsRead", "rowsWritten")), ("workers", ("requests", "cpuTimeUs"))):
+        rows = account.get(group)
+        require(rows and len(rows) == 1, "Incomplete account-wide usage samples.")
+        for key in names:
+            value = (rows[0].get("sum") or {}).get(key)
+            require(type(value) in (float, int) and math.isfinite(value) and value >= 0,
+                    "Incomplete account-wide usage samples: " + key)
+            meters[key] = value
+    return meters
+
+
+def cycle_budget(now, day, reserve_writes=0):
+    start, next_start = billing_window(now, day)
+    end = (now - timedelta(minutes=5)).replace(second=0, microsecond=0)
+    if end <= start:
+        print("New billing period. Waiting for the first five minutes of analytics.")
+        return []
+    data = request("/graphql", {
+        "query": """query($account: string!, $from: Time!, $to: Time!) {
+          viewer { accounts(filter:{accountTag:$account}) {
+            cost: d1AnalyticsAdaptiveGroups(limit:1,filter:{datetime_geq:$from,datetime_lt:$to}) {
+              sum {rowsRead rowsWritten}
+            }
+            workers: workersInvocationsAdaptive(limit:1,filter:{datetime_geq:$from,datetime_lt:$to}) {
+              sum {requests cpuTimeUs}
+            }
+          } }
+        }""",
+        "variables": {"account": os.environ["CLOUDFLARE_ACCOUNT_ID"],
+                      "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "to": end.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    })
+    accounts = data["viewer"]["accounts"]
+    require(len(accounts) == 1, "Missing account-wide billing samples.")
+    usage = account_meters(accounts[0])
+    problems = []
+    print(f"Estimated account usage since {start.date()} through {end.isoformat()}, renewal {next_start.date()} UTC.")
+    for key, (name, limit) in ALLOWANCES.items():
+        scale = 1000 if key == "cpuTimeUs" else 1
+        remaining = limit - usage[key]
+        available = remaining
+        if key == "rowsWritten" and reserve_writes:
+            available -= reserve_writes
+            print(f"Reserving {reserve_writes:,} additional D1 writes for work outside the metered window.")
+        daily = max(0, available) * 86400 / (next_start - end).total_seconds()
+        print(f"{name} used {usage[key] / scale:,.0f} of {limit / scale:,.0f}, "
+              f"available {max(0, available) / scale:,.0f}, daily allowance remaining {daily / scale:,.0f}.")
+        if remaining <= 0:
+            problems.append(name + " allowance exhausted this cycle")
+        elif available <= 0:
+            problems.append("planned D1 writes leave no allowance for routine traffic")
+    return problems
+
+
+def check_health(now, billing_day=None, reserve_writes=0):
     # Use the analytics plane only. Even a COUNT on an unfiltered index can
     # occupy the production D1 primary long enough to block authentication.
     end = (now - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
     start = end - timedelta(hours=24)
     data = request("/graphql", {
-        "query": """query($account: string!, $database: string!, $worker: string!, $from: Time!, $to: Time!) {
+        "query": """query($account: string!, $database: string!, $worker: string!, $from: Time!, $to: Time!, $last: Time!) {
           viewer { accounts(filter:{accountTag:$account}) {
             usage: d1AnalyticsAdaptiveGroups(limit:30,filter:{databaseId:$database,datetime_geq:$from,datetime_lt:$to}) {
               dimensions {datetimeHour} sum {rowsRead rowsWritten}
             }
             storage: d1StorageAdaptiveGroups(limit:30,filter:{databaseId:$database,datetime_geq:$from,datetime_lt:$to}) {
               dimensions {datetimeHour} max {databaseSizeBytes}
+            }
+            cost: d1AnalyticsAdaptiveGroups(limit:1,filter:{datetime_geq:$from,datetime_lt:$to}) {
+              sum {rowsRead rowsWritten}
+            }
+            sizes: d1StorageAdaptiveGroups(limit:101,filter:{datetime_geq:$last,datetime_lt:$to}) {
+              dimensions {databaseId} max {databaseSizeBytes}
+            }
+            workers: workersInvocationsAdaptive(limit:1,filter:{datetime_geq:$from,datetime_lt:$to}) {
+              sum {requests cpuTimeUs}
+            }
+            http: workersInvocationsAdaptive(limit:1,filter:{scriptName:$worker,eventType:"fetch",datetime_geq:$from,datetime_lt:$to}) {
+              sum {requests errors} quantiles {requestDurationP95}
+            }
+            failures: workersInvocationsAdaptive(limit:1,filter:{scriptName:$worker,eventType:"fetch",httpResponseStatus_geq:500,httpResponseStatus_lt:600,datetime_geq:$from,datetime_lt:$to}) {
+              sum {requests}
+            }
+            dbErrors: d1QueriesAdaptiveGroups(limit:1,filter:{databaseId:$database,error_neq:"",datetime_geq:$from,datetime_lt:$to}) {
+              count
             }
             jobs: workersInvocationsScheduled(limit:1000,filter:{scriptName:$worker,datetime_geq:$from,datetime_lt:$to}) {
               datetime cron status
@@ -113,6 +209,7 @@ def check_health(now):
         }""",
         "variables": {"account": os.environ["CLOUDFLARE_ACCOUNT_ID"],
                       "database": os.environ["TT_PRODUCTION_D1_ID"], "worker": WORKER,
+                      "last": (end - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                       "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "to": end.strftime("%Y-%m-%dT%H:%M:%SZ")},
     })
     accounts = data["viewer"]["accounts"]
@@ -129,15 +226,43 @@ def check_health(now):
     size = max(storage, key=lambda r: r["dimensions"]["datetimeHour"])["max"]["databaseSizeBytes"]
     print(f"{start.isoformat()} to {end.isoformat()} (exclusive). D1 estimates: {reads:,} reads, "
           f"{writes:,} writes, {size:,} allocated bytes. Allocation can include reusable pages.")
+    # A second database shares the included storage, reads and writes.
+    # Never treat absent telemetry or a truncated inventory as zero usage.
+    sizes = account.get("sizes") or []
+    inventory = {i["dimensions"]["databaseId"]: i["max"]["databaseSizeBytes"] for i in sizes}
+    require(0 < len(inventory) == len(sizes) <= 100 and os.environ["TT_PRODUCTION_D1_ID"] in inventory
+            and all(type(n) in (int, float) and math.isfinite(n) and n >= 0 for n in inventory.values()),
+            "Incomplete account-wide storage samples.")
+    storage_bytes = sum(inventory.values())
+    usage = account_meters(account)
+    print(f"Account D1 last-hour peaks: {storage_bytes:,} bytes across {len(sizes)} databases. "
+          f"Last 24 hours: {usage['rowsRead']:,} reads, {usage['rowsWritten']:,} writes, "
+          f"{usage['requests']:,} Worker invocations, {usage['cpuTimeUs'] / 1000:,.0f} CPU ms.")
+    require(len(account["http"]) == 1 and account["http"][0]["sum"]["requests"] > 0,
+            "Incomplete HTTP request metrics.")
+    http = account["http"][0]
+    server_errors = sum(x["sum"]["requests"] for x in account["failures"])
+    db_errors = sum(x["count"] for x in account["dbErrors"])
+    print(f"All production HTTP requests {http['sum']['requests']:,}, "
+          f"P95 {http['quantiles']['requestDurationP95'] / 1000:,.1f} ms, "
+          f"5xx {server_errors:,}, Worker errors {http['sum']['errors']:,}, D1 query errors {db_errors:,}.")
     seen = Counter(j["cron"] for j in jobs)
     failures = Counter(j["cron"] for j in jobs if j["status"] != "success")
     for cron in sorted(TIMERS | seen.keys()):
         print(f"{cron}: {seen[cron] - failures[cron]}/{seen[cron]} successful")
-    problems = []
+    problems = cycle_budget(now, billing_day, reserve_writes) if billing_day is not None else []
+    if server_errors or http["sum"]["errors"] or db_errors:
+        problems.append("production HTTP or database errors")
     if any(seen[timer] != n for timer, n in DAILY_RUNS.items()) or failures:
         problems.append("missing or unsuccessful scheduled invocations")
-    if writes * 31 > 50_000_000:
-        problems.append("write pace exceeds the 50M allowance for a 31-day month")
+    if storage_bytes >= STORAGE_WARNING:
+        problems.append("account storage is at or above 95% of the included 5 GB")
+    usage["rowsRead"] = max(reads, usage["rowsRead"])
+    usage["rowsWritten"] = max(writes, usage["rowsWritten"])
+    for key, meter in (("requests", "Worker request"), ("cpuTimeUs", "Worker CPU"),
+                       ("rowsRead", "D1 read"), ("rowsWritten", "D1 write")):
+        if usage[key] * 31 > ALLOWANCES[key][1]:
+            problems.append(meter + " pace exceeds the included 31-day budget")
     if size >= 9_000_000_000:
         problems.append("review allocated storage against the 10 GB database limit")
     require(not problems, "Review: " + ", ".join(problems))
@@ -163,7 +288,7 @@ def check_schema(db):
     def normalize(statement):
         return re.sub(r'\s+|["`]', '', re.sub(r'--[^\n]*', '', statement))
 
-    with sqlite3.connect(":memory:") as local:
+    with closing(sqlite3.connect(":memory:")) as local:
         for path in sorted((ROOT / "migrations").glob("*.sql")):
             local.executescript(path.read_text())
         expected = {key: normalize(ddl) for key, ddl in local.execute(sql)}
@@ -314,19 +439,27 @@ def main():
     parser.add_argument("--placement", choices=("smart", "off"),
                         help="Change placement only. A normal code release preserves the live mode.")
     parser.add_argument("--health", action="store_true", help="Read D1 metrics and scheduled outcomes without querying D1.")
+    parser.add_argument("--billing-day", type=int, help="Include cycle usage starting on this UTC renewal day (1-31).")
+    parser.add_argument("--reserve-writes", type=int, default=0,
+                        help="Subtract only D1 writes still outside the measured cycle usage.")
     args = parser.parse_args()
+    require(args.billing_day is None or (args.health and 1 <= args.billing_day <= 31),
+            "--billing-day requires --health and a renewal day from 1 to 31.")
+    require(args.reserve_writes == 0 or (args.billing_day is not None and args.reserve_writes > 0),
+            "--reserve-writes requires --billing-day and a non-negative number of rows.")
     require(not args.placement or args.deploy, "--placement requires an explicit release.")
     if args.health:
         require(not (args.offline or args.deploy or args.candidate or args.expected_version),
                 "--health is a standalone read-only check.")
-        return check_health(datetime.now(timezone.utc))
+        return check_health(datetime.now(timezone.utc), args.billing_day, args.reserve_writes)
     require(args.offline or args.expected_version, "Supply --expected-version for a live check.")
     if args.deploy:
         require(not args.offline and not args.candidate, "Only the verified main build may be deployed.")
         sha = main_head()
         build_env = {**os.environ, "TT_RELEASE_COMMIT": sha}
         build_env.pop("CLOUDFLARE_API_TOKEN", None)
-        subprocess.run(["npm", "run", "verify"], check=True, cwd=ROOT / "worker", env=build_env)
+        npm = "npm.cmd" if os.name == "nt" else "npm"
+        subprocess.run([npm, "run", "verify"], check=True, cwd=ROOT / "worker", env=build_env)
     candidate = args.candidate or OUTPUT / "bundle/index.js"
     code = candidate.read_bytes()
     check_bundle(code.decode())

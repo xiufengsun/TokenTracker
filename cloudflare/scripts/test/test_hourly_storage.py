@@ -29,13 +29,18 @@ class HourlyStorage(unittest.TestCase):
         )""", (owner, hour, modified))
 
     def page(self, size=10, after=None):
+        return storage.result(self.batch(storage.page(size, CUTOFF, after)))
+
+    def batch(self, requests):
+        self.db.commit()
         with self.db:
+            self.db.execute("BEGIN")
             response = []
-            for request in storage.page(size, CUTOFF, after):
+            for request in requests:
                 cur = self.db.execute(request["sql"], request["params"])
                 rows = [dict(zip([c[0] for c in cur.description], row)) for row in cur]
                 response.append({"success": True, "results": rows})
-        return storage.result(response)
+        return response
 
     def rows(self, table):
         return self.db.execute("SELECT * FROM " + table + " ORDER BY " + storage.KEY).fetchall()
@@ -94,6 +99,69 @@ class HourlyStorage(unittest.TestCase):
         for limit in (0, -1, storage.MAX_PAGE + 1):
             with self.assertRaises(ValueError):
                 storage.page(limit, CUTOFF)
+
+    def test_group_skips_neither_hot_keys_nor_a_partial_last_page(self):
+        for i in range(5301):
+            self.seed(f"u{i:04}", modified=CUTOFF if i < 1000 or i % 3 == 0 else HOUR)
+        self.db.execute("DELETE FROM report_dirty_days")
+        self.db.commit()
+        original = self.rows("hourly_usage")
+        after = ("",) * 5
+        moved = seen = 0
+        for size, expected in [(1001, 1001), (4000, 4000), (3100, 300), (1500, 0)]:
+            stmts = storage.grouped_page(size, CUTOFF, after)
+            self.assertTrue(all(x["params"][1] <= 1000 for x in stmts))
+            for request in stmts:
+                paths = [r[3] for r in self.db.execute("EXPLAIN QUERY PLAN " + request["sql"], request["params"])]
+                self.assertTrue(any("SEARCH tokentracker_hourly USING PRIMARY KEY" in p for p in paths), paths)
+                self.assertFalse(any("SCAN tokentracker_hourly" in p for p in paths))
+            key, scanned, packed = storage.grouped_result(self.batch(stmts))
+            self.assertEqual(scanned, expected)
+            seen += scanned
+            moved += packed
+            if scanned:
+                self.assertGreater(key, after)
+            after = key
+        self.assertIsNone(after)
+        self.assertEqual(seen, 5301)
+        self.assertEqual(moved, sum(i % 3 != 0 for i in range(1000, 5301)))
+        self.assertEqual(self.rows("hourly_usage"), original)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM report_dirty_days LIMIT 1").fetchone())
+        # A fresh pass over the remaining hot prefix still advances.
+        key, scanned, packed = storage.grouped_result(self.batch(storage.grouped_page(4000, CUTOFF, ("",) * 5)))
+        self.assertEqual((scanned, packed), (seen - moved, 0))
+        self.assertIsNotNone(key)
+
+    def test_group_rolls_back_the_upper_page_on_lower_page_corruption(self):
+        for i in range(3002):
+            self.seed(f"u{i:04}")
+        self.db.execute("""CREATE TRIGGER inject AFTER INSERT ON hourly_slots
+            WHEN (SELECT user_id FROM hourly_series WHERE id=NEW.series)='u0000'
+            BEGIN UPDATE hourly_slots SET total_cost_usd='0' WHERE series=NEW.series AND t=NEW.t; END""")
+        self.db.commit()
+        original = self.rows("hourly_usage")
+        batch = storage.grouped_page(4000, CUTOFF, ("",) * 5)
+        self.assertIn("OFFSET 3000", batch[0]["sql"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "round trip failed"):
+            self.batch(batch)
+        self.assertEqual(self.rows("tokentracker_hourly"), original)
+        for table in ("hourly_series", "hourly_clock", "hourly_slots"):
+            self.assertIsNone(self.db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone())
+
+    def test_group_rejects_invalid_sizes_and_incomplete_or_reversed_responses(self):
+        for limit in (True, 0, -1, 1.25, 4001):
+            with self.assertRaises(ValueError):
+                storage.grouped_page(limit, CUTOFF, ("",) * 5)
+        for cursor in (None, "abcde", ("",) * 4, [""] * 4 + [23]):
+            with self.assertRaises(ValueError):
+                storage.grouped_page(1000, CUTOFF, cursor)
+        for n in (0, 1, 3, 5, 7, 10):
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                storage.grouped_result([{}] * n)
+        row = {k: "key" for k in storage.KEYS}
+        with self.assertRaisesRegex(RuntimeError, "Unordered"):
+            storage.grouped_result([{"success": True, "results": [dict(row, scanned=1000, packed=0)]},
+                                    {"success": True, "results": []}] * 2)
 
     def test_archive_prevents_premature_account_closure(self):
         self.seed("a")

@@ -56,11 +56,25 @@ same verified build. Verify the new deployment, live settings, reports and jobs.
 `npm run health:live` uses the GraphQL Analytics API. It never sends SQL to D1.
 It reports 24 complete UTC hours, allowing five minutes for ingestion. Review
 missing hours, failed or missed scheduled runs, allocated space from 9 GB
-and a write rate above 50 million rows per 31 days. A warning spans the whole
+and a write rate above 50 million rows per 31 days. Check the account-wide
+cost warning separately. It uses each database's peak in the last complete
+hour and flags 4.75 GB across the account. It also checks the 31-day pace of
+D1 reads and writes, Worker invocations and CPU time. The HTTP P95 is one
+quantile across all production fetches, including failed requests. It reports
+HTTP 5xx, Worker exceptions and D1 query errors separately. The command
+reports risk when run. It does not send mail or impose a spending limit. A warning spans the whole
 window, including earlier deployments. Check the current version's own scheduled
 outcomes separately after a repair. Compare account-wide charges in
 [Billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/).
 Analytics can be sampled and does not establish the invoice amount.
+
+Pass the UTC renewal day from Billing to include the account's current cycle.
+For example, `npm run health:live -- --billing-day 21` includes usage since the
+21st through five minutes ago and reports the remaining allowance per day.
+With an import in flight, add `--reserve-writes N` for the remaining planned
+writes plus any completed writes too recent to be metered. Subtract writes
+already included in the measured window from the reservation. A short month
+uses its last day when necessary. Recheck the renewal day after plan changes.
 
 Do not run an unbounded `COUNT(*)`, table-size scan or integrity check on a large
 production table. A covering index can still keep the primary busy for tens of
@@ -106,6 +120,14 @@ as the next cursor. Keep the cursor private and log only aggregate counters.
 A page containing only recent activity still advances. Stop on an empty page.
 Concurrent corrections stay in the original table for a later pass.
 
+After validating individual pages, `grouped_page(limit, before, after)`
+supports up to 4,000 keys using the same 1,000-key pages. Start at five
+empty strings. Submit the entire returned list as **one** atomic batch and
+pass the reply to `grouped_result`. Work runs from the highest page down so
+removing lower keys cannot shift an offset. Retain only the returned cursor in memory.
+Check summed `meta.rows_written` and `meta.rows_read` for every statement.
+Keep separate limits for the operation and the account, including tests.
+
 The database reads each source by its full key and compares all 17 fields to
 the decoded record before removing its old copy. A mismatch aborts the page.
 Check a mixed-format report and the current upload and ranking paths after
@@ -113,6 +135,28 @@ the first page. Increase the batch size only after measuring database time,
 storage and billed writes. Keep one request in flight. Stop on a timeout,
 pressure, 5xx, a failed job or an unexpected write rate. Check the actual
 state before resuming. Restarting from the first page is safe.
+
+### Maintain cold history after the first pass
+
+Finish the bulk writer before enabling idle packing. Rehearse 0087 on an
+isolated D1, including a failure in the ledger insert, rollback on a corrupt
+slot, and deletion of a cursor's source. Verify the query plan seeks all six
+columns of the existing update index. Record the current Time Travel bookmark.
+Install the empty `hourly_pack_cursor` table and its ledger entry in a single
+batch before shipping the scheduler. No backfill or new hourly index is needed.
+Leave the table in place if returning to a reviewed dual-reader release.
+
+The existing two-minute report repair can pack up to 96 cold rows at the
+end of an idle tick once an archive exists. Each statement selects at most
+160 keys via the update index before filtering. Both timestamps must precede
+midnight UTC two days ago. An entirely ineligible full page advances a
+single cursor in the same transaction as the move. It wraps at the end of
+the range, and a cascading foreign key clears it if the source is removed.
+No data is aged out. To pause just these moves, set the
+`hourly-storage-paused` claim in `report_refresh_claim` with the current UTC
+timestamp. Remove that single claim after the incident is resolved. Active
+report repairs, a pending board refresh and a pending moderation job take
+priority. The initial bulk operation has its own write budget and stop control.
 
 After the first packed row, keep a dual-reader Worker live. Roll forward a
 tested fix if needed. An old reader would hide packed rows. To reverse a small

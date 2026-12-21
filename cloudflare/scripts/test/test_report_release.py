@@ -1,4 +1,5 @@
 import importlib.util
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -54,7 +55,7 @@ class ReleaseChecks(unittest.TestCase):
                 release.check_schema("test")
 
     def test_live_migrations_never_drop_a_large_hourly_index(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             approved = None
 
             def block_hourly_drop(action, name, table, database, source):
@@ -79,7 +80,7 @@ class ReleaseChecks(unittest.TestCase):
                 db.execute("DROP INDEX tokentracker_hourly_total")
 
     def test_live_indexes_must_match_the_reviewed_schema(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             for path in sorted((release.ROOT / "migrations").glob("*.sql")):
                 db.executescript(path.read_text())
             rows = [dict(name=k, sql=v) for k,v in db.execute(
@@ -218,8 +219,17 @@ class ControlPlaneChecks(unittest.TestCase):
         self.jobs = [{"cron": timer, "status": "success"}
                      for timer, n in release.DAILY_RUNS.items() for _ in range(n)]
 
+        self.sizes = [{"dimensions": {"databaseId": "fixture"}, "max": {"databaseSizeBytes": 4096}}]
+        self.cost = {"rowsRead": 12000, "rowsWritten": 2400}
+        self.workers = {"requests": 500, "cpuTimeUs": 30000}
+        self.http = [{"sum": {"requests": 498, "errors": 0}, "quantiles": {"requestDurationP95": 405317}}]
+        self.failures = []
+        self.db_errors = []
+
     def check(self):
-        response = {"viewer": {"accounts": [{"usage": self.rows, "storage": self.rows, "jobs": self.jobs}]}}
+        response = {"viewer": {"accounts": [{"usage": self.rows, "storage": self.rows, "jobs": self.jobs,
+            "http": self.http, "failures": self.failures, "dbErrors": self.db_errors,
+            "sizes": self.sizes, "cost": [{"sum": self.cost}], "workers": [{"sum": self.workers}]}]}}
         with patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="test", TT_PRODUCTION_D1_ID="fixture"), \
              patch.object(release, "request", return_value=response) as request, patch("builtins.print"):
             try:
@@ -228,12 +238,98 @@ class ControlPlaneChecks(unittest.TestCase):
                 self.assertEqual(request.call_count, 1)
                 self.assertEqual(request.call_args.args[0], "/graphql")
                 self.assertEqual(request.call_args.args[1]["variables"]["to"], "2026-12-21T13:00:00Z")
+                self.assertEqual(request.call_args.args[1]["variables"]["last"], "2026-12-21T12:00:00Z")
+                self.assertIn('eventType:"fetch"', request.call_args.args[1]["query"])
 
     def test_complete_hour_window_avoids_sql(self):
         self.check()
         self.rows.pop()
         with self.assertRaisesRegex(SystemExit, "Incomplete"):
             self.check()
+
+    def test_other_databases_and_invocations_share_the_allowance(self):
+        self.sizes.append({"dimensions": {"databaseId": "other"}, "max": {"databaseSizeBytes": 4_750_000_000-4097}})
+        self.check()
+        self.sizes[-1]["max"]["databaseSizeBytes"] += 1
+        with self.assertRaisesRegex(SystemExit, "included 5 GB"):
+            self.check()
+        self.sizes.pop()
+        for values, key, limit, message in [
+            (self.cost, "rowsWritten", 50_000_000, "write pace"),
+            (self.cost, "rowsRead", 25_000_000_000, "read pace"),
+            (self.workers, "requests", 10_000_000, "Worker request"),
+            (self.workers, "cpuTimeUs", 30_000_000_000, "CPU pace"),
+        ]:
+            values[key] = limit // 31
+            self.check()
+            values[key] += 1
+            with self.assertRaisesRegex(SystemExit, message):
+                self.check()
+            values[key] = 10
+        self.sizes.clear()
+        with self.assertRaisesRegex(SystemExit, "Incomplete"):
+            self.check()
+
+    def test_missing_truncated_or_invalid_metrics_are_never_zero(self):
+        original = self.sizes
+        for self.sizes in [original * 2, [{"dimensions": {"databaseId": "other"}, "max": {"databaseSizeBytes": 1}}],
+                           original + [{"dimensions": {"databaseId": str(i)}, "max": {"databaseSizeBytes": 1}}
+                                       for i in range(100)]]:
+            with self.assertRaisesRegex(SystemExit, "Incomplete"):
+                self.check()
+        self.sizes = original
+        for value in [None, -1, float("nan"), True]:
+            self.workers["cpuTimeUs"] = value
+            with self.assertRaisesRegex(SystemExit, "Incomplete"):
+                self.check()
+
+    def test_http_and_d1_failures_are_independent_of_cron(self):
+        self.failures.append({"sum": {"requests": 2}})
+        with self.assertRaisesRegex(SystemExit, "HTTP or database errors"):
+            self.check()
+        self.failures.clear()
+        self.db_errors.append({"count": 1})
+        with self.assertRaisesRegex(SystemExit, "HTTP or database errors"):
+            self.check()
+        self.db_errors.clear()
+        self.http.clear()
+        with self.assertRaisesRegex(SystemExit, "Incomplete HTTP"):
+            self.check()
+
+    def test_cycle_respects_renewal_day_and_short_months(self):
+        for date, day, start, end in [
+            ("2026-12-21", 21, "2026-12-21", "2027-01-21"),
+            ("2027-01-20", 21, "2026-12-21", "2027-01-21"),
+            ("2027-02-28", 31, "2027-02-28", "2027-03-31"),
+            ("2028-02-28", 31, "2028-01-31", "2028-02-29"),
+        ]:
+            now = datetime.fromisoformat(date).replace(tzinfo=timezone.utc)
+            actual = release.billing_window(now, day)
+            self.assertEqual([d.date().isoformat() for d in actual], [start, end])
+        with patch.object(release, "request") as request, patch("builtins.print"):
+            self.assertEqual(release.cycle_budget(self.now.replace(hour=0, minute=3), 21), [])
+            request.assert_not_called()
+
+    def test_cycle_reports_consumed_allowance_without_a_production_query(self):
+        self.cost["rowsWritten"] = 50_000_000
+        response = {"viewer": {"accounts": [{"cost": [{"sum": self.cost}], "workers": [{"sum": self.workers}]}]}}
+        with patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="test"), patch.object(
+                release, "request", return_value=response) as req, patch("builtins.print") as log:
+            self.assertEqual(release.cycle_budget(self.now, 21), ["D1 writes allowance exhausted this cycle"])
+            self.assertEqual(req.call_args.args[0], "/graphql")
+            self.assertEqual(req.call_args.args[1]["variables"], {
+                "account": "test", "from": "2026-12-21T00:00:00Z", "to": "2026-12-21T13:02:00Z"})
+            self.assertIn("Worker CPU ms used 30 of 30,000,000", str(log.call_args_list))
+
+    def test_only_outstanding_migration_writes_are_reserved(self):
+        self.cost["rowsWritten"] = 6_200_000
+        response = {"viewer": {"accounts": [{"cost": [{"sum": self.cost}], "workers": [{"sum": self.workers}]}]}}
+        with patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="test"), patch.object(
+                release, "request", return_value=response), patch("builtins.print") as log:
+            # Metered usage already contains 2M of a planned 24.9M migration.
+            self.assertEqual(release.cycle_budget(self.now, 21, 22_900_000), [])
+            self.assertIn("available 20,900,000", str(log.call_args_list))
+            self.assertIn("no allowance", release.cycle_budget(self.now, 21, 43_800_000)[0])
 
     def test_missing_and_failing_jobs_are_visible(self):
         self.jobs[0]["status"] = "scriptThrewException"
