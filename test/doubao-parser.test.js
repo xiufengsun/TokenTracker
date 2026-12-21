@@ -4297,13 +4297,13 @@ test("a covered exact copy stays fenced after conversation-cap admission and evi
   }
 });
 
-test("a full pending buffer still reconciles accepted holds before deferring the next event", async () => {
+test("retained deferred exact calls count toward authority when the pending buffer fills", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-pending-cap-reconcile-"));
   const workspace = path.join(root, "workspace");
   const queuePath = path.join(root, "queue.jsonl");
   const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
   const cursors = {};
-  const totalEvents = 5001;
+  const totalEvents = 10001;
   const now1 = FIXED_T + 60_000;
   const now2 = FIXED_T + 120_000;
   try {

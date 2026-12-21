@@ -20566,6 +20566,7 @@ async function parseDoubaoIncremental({
     touchedBuckets,
   });
   usageState.deferredExactConversations = [];
+  usageState.deferredExactEventTimes = {};
   const updatedAt = new Date(nowMs).toISOString();
   hourlyState.updatedAt = updatedAt;
   cursors.hourly = hourlyState;
@@ -20643,6 +20644,10 @@ function normalizeDoubaoUsageState(raw) {
   for (const [convKey, times] of Object.entries(asObject(state.convEventTimes))) {
     if (Array.isArray(times)) convEventTimes[convKey] = [...times];
   }
+  const deferredExactEventTimes = {};
+  for (const [convKey, times] of Object.entries(asObject(state.deferredExactEventTimes))) {
+    if (Array.isArray(times)) deferredExactEventTimes[convKey] = [...times];
+  }
   return {
     // Clone every container: callers mutate this staged state before the queue
     // append succeeds, and the normalized maps must not alias the saved cursor.
@@ -20653,6 +20658,7 @@ function normalizeDoubaoUsageState(raw) {
     conversationOrder: Array.isArray(state.conversationOrder) ? [...state.conversationOrder] : [],
     convEvents: { ...asObject(state.convEvents) },
     convEventTimes,
+    deferredExactEventTimes,
     authority: { ...asObject(state.authority) },
     pending,
     pendingOrder: Array.isArray(state.pendingOrder) ? [...state.pendingOrder] : [],
@@ -20726,15 +20732,30 @@ function countDoubaoEligibleExactEvents(usageState, convKey) {
     usageState.convEventTimes && typeof usageState.convEventTimes === "object"
       ? usageState.convEventTimes[convKey]
       : undefined;
+  let count = 0;
   if (!Array.isArray(times)) {
     // Legacy cursor without per-event timestamps: if an estimate fence was
     // already recorded, assume retained events are covered so a new turn keeps
     // estimated input instead of being skipped as output-only.
-    return through > 0 ? 0 : Number(usageState.convEvents[convKey]) || 0;
+    if (through <= 0) count += Number(usageState.convEvents[convKey]) || 0;
+  } else {
+    for (const ts of times) {
+      if (!doubaoExactEventFenced({ createTimeMs: ts }, through)) count += 1;
+    }
   }
-  let count = 0;
-  for (const ts of times) {
-    if (!doubaoExactEventFenced({ createTimeMs: ts }, through)) count += 1;
+  // Deferred exact events are still retained in IndexedDB even though their
+  // holds could not be accepted yet. Count them when comparing retained exact
+  // history with transcript turns so a pending-buffer stop does not make a
+  // fully covered conversation look like a backfill.
+  const deferredTimes =
+    usageState.deferredExactEventTimes &&
+    typeof usageState.deferredExactEventTimes === "object"
+      ? usageState.deferredExactEventTimes[convKey]
+      : undefined;
+  if (Array.isArray(deferredTimes)) {
+    for (const ts of deferredTimes) {
+      if (!doubaoExactEventFenced({ createTimeMs: ts }, through)) count += 1;
+    }
   }
   return count;
 }
@@ -20952,6 +20973,7 @@ async function parseDoubaoUsageIncremental({
   const effectiveEnv = env || process.env;
   const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
   usageState.deferredExactConversations = [];
+  usageState.deferredExactEventTimes = {};
   // Installations that synced with the transcript estimate before this reader
   // existed: fence off every round the old cursor already billed.
   seedDoubaoLegacyEstimateFence(usageState, cursors && cursors.doubao);
@@ -21057,6 +21079,7 @@ async function parseDoubaoUsageIncremental({
   // fences/authorities survive until the deferred call can retry.
   const protectedConversations = new Set();
   const deferredExactConversations = new Set();
+  const deferredExactByKey = new Map();
 
   // Release holds whose verdict is already known before testing pending buffer
   // and conversation-slot capacity: an estimate/exact verdict was decided by a
@@ -21179,6 +21202,22 @@ async function parseDoubaoUsageIncremental({
     if (usageState.conversations[convKey]) protectedConversations.add(convKey);
   };
 
+  // Keep deferred calls in the retained exact history used by the estimate
+  // reader's authority comparison. They are not marked seen yet, so they are
+  // retried later; recording only their timestamps here avoids double-counting
+  // them once they are eventually accepted.
+  const recordDeferredExactEvent = (convKey, event, key) => {
+    if (usageState.authority[convKey]) return;
+    if (key && (usageState.events[key] || deferredExactByKey.has(key))) return;
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    if (doubaoExactEventFenced(event, through)) return;
+    const raw = Number(event && event.createTimeMs);
+    deferredExactByKey.set(key || Symbol("deferred-exact"), {
+      convKey,
+      ts: Number.isFinite(raw) && raw > 0 ? raw : null,
+    });
+  };
+
   const processDescriptor = (descriptor) => {
     const { filePath, events, finalState } = descriptor;
     let deferred = false;
@@ -21194,6 +21233,7 @@ async function parseDoubaoUsageIncremental({
       const outcome = route({ event: { ...event, convKey }, key, convKey });
       if (outcome === "defer") {
         markConversationDeferred(convKey);
+        recordDeferredExactEvent(convKey, event, key);
         // The checkpoint stops before this event, so the later events in this
         // file will only be retried after capacity frees. Mark their
         // conversations too, or the estimate pass would commit estimates for
@@ -21203,7 +21243,9 @@ async function parseDoubaoUsageIncremental({
           if (!laterEvent) continue;
           const laterKey = `${laterEvent.sessionId}|${laterEvent.messageId}|${doubaoUsageSignature(laterEvent.usage)}`;
           if (usageState.events[laterKey]) continue;
-          markConversationDeferred(doubaoConversationKeyOf(laterEvent));
+          const laterConvKey = doubaoConversationKeyOf(laterEvent);
+          markConversationDeferred(laterConvKey);
+          recordDeferredExactEvent(laterConvKey, laterEvent, laterKey);
         }
         if (cursorBefore) usageState.files[filePath] = cursorBefore;
         else delete usageState.files[filePath];
@@ -21245,6 +21287,13 @@ async function parseDoubaoUsageIncremental({
   // verdict stays with the estimate reader and they remain held.
   releaseResolvedPending();
   usageState.deferredExactConversations = Array.from(deferredExactConversations);
+  usageState.deferredExactEventTimes = {};
+  for (const [key, entry] of deferredExactByKey) {
+    if (usageState.events[key]) continue;
+    const times = usageState.deferredExactEventTimes[entry.convKey] || [];
+    times.push(entry.ts);
+    usageState.deferredExactEventTimes[entry.convKey] = times;
+  }
 
   evictDoubaoUsageStateBounds(usageState, protectedConversations);
   const bucketsQueued = await enqueueTouchedBuckets({
