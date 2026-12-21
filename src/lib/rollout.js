@@ -21166,10 +21166,24 @@ async function parseDoubaoUsageIncremental({
     return billEvent(convKey, event) ? "billed" : "handled";
   };
 
+  // A conversation with no authority and no accepted holding coverage can
+  // still have its exact events deferred. Hold its transcript reconciliation
+  // back so the estimate pass does not lock in an estimate before the exact
+  // retry can supply coverage. Conversations that already hold accepted
+  // events must stay reconcilable so their holds can resolve and free the
+  // buffer; otherwise a full pending buffer would deadlock on every sync.
+  const markConversationDeferred = (convKey) => {
+    if (usageState.authority[convKey]) return;
+    if (doubaoConversationHasPending(usageState, convKey)) return;
+    deferredExactConversations.add(convKey);
+    if (usageState.conversations[convKey]) protectedConversations.add(convKey);
+  };
+
   const processDescriptor = (descriptor) => {
     const { filePath, events, finalState } = descriptor;
     let deferred = false;
-    for (const item of events) {
+    for (let itemIdx = 0; itemIdx < events.length; itemIdx += 1) {
+      const item = events[itemIdx];
       const { event, cursorBefore, cursorAfter } = item;
       const convKey = doubaoConversationKeyOf(event);
       const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
@@ -21179,8 +21193,18 @@ async function parseDoubaoUsageIncremental({
       }
       const outcome = route({ event: { ...event, convKey }, key, convKey });
       if (outcome === "defer") {
-        deferredExactConversations.add(convKey);
-        if (usageState.conversations[convKey]) protectedConversations.add(convKey);
+        markConversationDeferred(convKey);
+        // The checkpoint stops before this event, so the later events in this
+        // file will only be retried after capacity frees. Mark their
+        // conversations too, or the estimate pass would commit estimates for
+        // them and the retried exact events would be ignored.
+        for (let laterIdx = itemIdx + 1; laterIdx < events.length; laterIdx += 1) {
+          const laterEvent = events[laterIdx] && events[laterIdx].event;
+          if (!laterEvent) continue;
+          const laterKey = `${laterEvent.sessionId}|${laterEvent.messageId}|${doubaoUsageSignature(laterEvent.usage)}`;
+          if (usageState.events[laterKey]) continue;
+          markConversationDeferred(doubaoConversationKeyOf(laterEvent));
+        }
         if (cursorBefore) usageState.files[filePath] = cursorBefore;
         else delete usageState.files[filePath];
         deferred = true;
