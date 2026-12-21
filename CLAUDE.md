@@ -89,6 +89,14 @@ UTC, half-hour buckets, append-only — readers take the latest entry per `(sour
 - `TokenTrackerBar/EmbeddedServer/` is gitignored; built on demand by `TokenTrackerBar/scripts/bundle-node.sh`.
 - After editing `TokenTrackerBar/project.yml`: `(cd TokenTrackerBar && xcodegen generate && ruby scripts/patch-pbxproj-icon.rb)`.
 
+## Production Worker releases
+
+Even a pricing or Wrapped change can replace the entire Worker. Follow the [Worker release and recovery guide](cloudflare/verification/worker-release.md) for every production code release.
+
+- Use a clean checkout of the latest `origin/main`. If the current branch lacks the release command, use a separate checkout and preserve local edits. Never bypass the checks with `cf deploy`, dashboard uploads or ad hoc scripts.
+- Compare the active version, bindings, schedules and D1 schema with the candidate. Reconcile any production-only fixes in Git and add regression tests before proceeding. If remote main or the active version changes, stop and review the new diff.
+- From `cloudflare/worker`, run `npm run release:live -- --expected-version <reviewed-version-uuid>`. After activation, verify `X-TT-Worker-Commit`, the changed feature, authenticated reports and fresh week, month and total rankings. Check the next scheduled run, pending rollups and D1 errors.
+
 ## Release workflow
 
 **Any change under `src/` or `dashboard/` ships npm + DMG + Windows + Linux**, because `TokenTrackerBar/EmbeddedServer/` (macOS), `TokenTrackerWin/EmbeddedServer/` (Windows) and `TokenTrackerLinux/EmbeddedServer/` (Linux AppImage + `.deb` + `.rpm`) all bundle the CLI runtime and built dashboard. Bumping only `package.json` leaves desktop-app users on the stale embedded copy.
