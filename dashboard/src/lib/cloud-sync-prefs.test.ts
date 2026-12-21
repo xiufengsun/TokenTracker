@@ -5,6 +5,8 @@ import {
   getCloudUsageReady,
   setCloudSyncEnabled,
   setCloudUsageReady,
+  setLastCloudSyncTs,
+  getLastCloudSyncTs,
   syncCloudSyncPrefToLocalServer,
 } from "./cloud-sync-prefs";
 
@@ -71,6 +73,30 @@ describe("cloud usage readiness", () => {
     setCloudUsageReady(true);
     setCloudSyncEnabled(false);
     expect(getCloudUsageReady()).toBe(false);
+  });
+
+  it("evicts disposable dashboard caches to persist cloud sync flags on quota error", () => {
+    localStorage.setItem("tokentracker.usage.local.1", "{}");
+    const originalSetItem = Storage.prototype.setItem;
+    let thrown = false;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (!thrown && key === "tokentracker_cloud_usage_ready_v1") {
+        thrown = true;
+        const err = new Error("Quota exceeded");
+        err.name = "QuotaExceededError";
+        throw err;
+      }
+      return originalSetItem.call(this, key, value);
+    });
+    try {
+      setCloudUsageReady(true);
+      setLastCloudSyncTs(12345);
+      expect(getCloudUsageReady()).toBe(true);
+      expect(getLastCloudSyncTs()).toBe(12345);
+      expect(localStorage.getItem("tokentracker.usage.local.1")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

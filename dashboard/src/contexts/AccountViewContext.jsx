@@ -3,6 +3,7 @@ import { useInsforgeAuth } from "./InsforgeAuthContext.jsx";
 import { invalidateAccountResponseCache } from "../lib/api";
 import { isMockEnabled } from "../lib/mock-mode";
 import { isNativeEmbed } from "../lib/native-bridge";
+import { safeSetItem } from "../lib/safe-browser";
 import {
   CLOUD_USAGE_SYNCED_EVENT,
   getCloudSyncEnabled,
@@ -145,9 +146,7 @@ export function AccountViewProvider({ children }) {
   const updateScopeOverride = React.useCallback((next) => {
     setScopeOverride(next);
     if (macDashboard) {
-      try {
-        localStorage.setItem(MAC_USAGE_SCOPE_KEY, next === "local" ? "local" : "account");
-      } catch { /* the choice still applies to this window */ }
+      safeSetItem(MAC_USAGE_SCOPE_KEY, next === "local" ? "local" : "account");
     }
   }, [macDashboard]);
 

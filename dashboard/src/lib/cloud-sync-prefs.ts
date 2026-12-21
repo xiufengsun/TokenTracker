@@ -1,4 +1,5 @@
 import { isLocalDashboardHost } from "./host-mode.mjs";
+import { safeSetItem } from "./safe-browser";
 export { isLocalDashboardHost };
 
 const KEY_ENABLED = "tokentracker_cloud_sync_enabled";
@@ -45,8 +46,8 @@ export function getCloudSyncEnabled(): boolean {
 
 export function setCloudSyncEnabled(enabled: boolean): void {
   try {
-    localStorage.setItem(KEY_CHANGED_AT, String(Math.max(Date.now(), Number(localStorage.getItem(KEY_CHANGED_AT) || 0) + 1)));
-    localStorage.setItem(KEY_ENABLED, enabled ? "1" : "0");
+    safeSetItem(KEY_CHANGED_AT, String(Math.max(Date.now(), Number(localStorage.getItem(KEY_CHANGED_AT) || 0) + 1)));
+    safeSetItem(KEY_ENABLED, enabled ? "1" : "0");
   } catch {
     /* ignore */
   }
@@ -134,11 +135,7 @@ export function getCloudDeviceSessionGeneration(): number {
 export function setStoredDeviceSession(session: CloudDeviceSession, expectedGeneration = cloudDeviceSessionGeneration): boolean {
   if (expectedGeneration !== cloudDeviceSessionGeneration) return false;
   memoryDeviceSession = { ...session, generation: expectedGeneration };
-  try {
-    if (session.deviceId) localStorage.setItem(KEY_DEVICE_ID, session.deviceId);
-  } catch {
-    /* non-secret marker remains memory-only when storage is unavailable */
-  }
+  if (session.deviceId) safeSetItem(KEY_DEVICE_ID, session.deviceId);
   clearLegacyStoredDeviceSession();
   return true;
 }
@@ -193,9 +190,12 @@ export function getCloudUsageReady(): boolean {
 }
 
 export function setCloudUsageReady(ready: boolean): void {
+  if (ready) {
+    safeSetItem(KEY_USAGE_READY, "1");
+    return;
+  }
   try {
-    if (ready) localStorage.setItem(KEY_USAGE_READY, "1");
-    else localStorage.removeItem(KEY_USAGE_READY);
+    localStorage.removeItem(KEY_USAGE_READY);
   } catch {
     /* ignore */
   }
@@ -211,9 +211,5 @@ export function getLastCloudSyncTs(): number {
 }
 
 export function setLastCloudSyncTs(ts: number): void {
-  try {
-    localStorage.setItem(KEY_LAST_SYNC, String(ts));
-  } catch {
-    /* ignore */
-  }
+  safeSetItem(KEY_LAST_SYNC, String(ts));
 }
