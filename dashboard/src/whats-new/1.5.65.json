@@ -1,0 +1,25 @@
+{
+  "version": "1.5.65",
+  "items": [
+    {
+      "type": "improve",
+      "en": "Load daily usage and totals together so the account view refreshes faster.",
+      "zh": "全账号视图一次加载每日用量和汇总，缩短刷新等待时间。",
+      "zh-TW": "全帳號檢視一次載入每日用量和總計，縮短重新整理的等待時間。",
+      "ja": "アカウント全体の表示で、日ごとの使用量と合計をまとめて読み込み、更新時の待ち時間を短縮しました。",
+      "ko": "계정 전체 보기에서 일별 사용량과 합계를 한 번에 불러와 새로고침 시간을 줄였습니다.",
+      "de": "Tageswerte und Summen werden zusammen geladen, damit die Kontoansicht schneller aktualisiert wird.",
+      "fr": "La vue du compte charge en une fois les données quotidiennes et les totaux pour accélérer l’actualisation."
+    },
+    {
+      "type": "improve",
+      "en": "Reduce background requests when you need to sign in again or your plan no longer includes cloud reports.",
+      "zh": "需要重新登录或套餐不再支持云端报表时，减少后台重复请求。",
+      "zh-TW": "需要重新登入或方案不再支援雲端報表時，減少背景重複請求。",
+      "ja": "再ログインが必要な場合や、プランでクラウドレポートが利用できない場合のバックグラウンド通信を減らしました。",
+      "ko": "다시 로그인해야 하거나 요금제에서 클라우드 보고서를 사용할 수 없을 때 백그라운드 요청을 줄였습니다.",
+      "de": "Weniger Anfragen im Hintergrund, wenn eine erneute Anmeldung erforderlich ist oder der Tarif keine Cloud-Berichte mehr umfasst.",
+      "fr": "Moins de requêtes en arrière-plan lorsqu’une reconnexion est nécessaire ou que votre offre ne couvre plus les rapports cloud."
+    }
+  ]
+}

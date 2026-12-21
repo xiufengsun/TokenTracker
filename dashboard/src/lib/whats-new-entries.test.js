@@ -59,7 +59,11 @@ describe("bundled whats-new JSON entries", () => {
 
   it("loads bundled entries ordered from newest to oldest", () => {
     expect(BUNDLED_WHATS_NEW_ENTRIES.length).toBeGreaterThanOrEqual(8);
-    expect(BUNDLED_WHATS_NEW_ENTRIES[0].version).toBe("1.5.60");
+    const versions = fs.readdirSync(WHATS_NEW_DIR)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -5))
+      .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+    expect(BUNDLED_WHATS_NEW_ENTRIES.map((entry) => entry.version)).toEqual(versions);
     expect(BUNDLED_WHATS_NEW_ENTRIES.some((e) => e.version === "1.5.51")).toBe(true);
     expect(BUNDLED_WHATS_NEW_ENTRIES.some((e) => e.version === "1.5.49")).toBe(true);
   });

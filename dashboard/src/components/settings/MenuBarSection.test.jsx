@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LocaleProvider } from "../../ui/foundation/LocaleProvider.jsx";
 import { MenuBarSection } from "./MenuBarSection.jsx";
 
 const nativeSettingsMock = vi.hoisted(() => ({
@@ -32,6 +33,16 @@ vi.mock("../../lib/copy", () => ({
   copy: (key) => key,
 }));
 
+function renderMenu() {
+  return render(
+    <MemoryRouter>
+      <LocaleProvider>
+        <MenuBarSection />
+      </LocaleProvider>
+    </MemoryRouter>,
+  );
+}
+
 describe("MenuBarSection limit-reset feedback", () => {
   beforeEach(() => {
     nativeSettingsMock.setSetting.mockReset();
@@ -39,11 +50,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("shows independent toast and confetti settings", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const toastSwitch = screen.getByRole("switch", {
       name: "settings.menubar.toastOnReset",
@@ -66,11 +73,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("toggles automatic updates independently of manual checks", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const autoUpdateSwitch = screen.getByRole("switch", {
       name: "settings.menubar.autoUpdate",
@@ -90,11 +93,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("toggles silent start from the panel", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const silentSwitch = screen.getByRole("switch", {
       name: "settings.menubar.silentStart",
@@ -112,11 +111,7 @@ describe("MenuBarSection limit-reset feedback", () => {
     const original = nativeSettingsMock.settings;
     nativeSettingsMock.settings = { ...original, launchSilentlySupported: false };
     try {
-      render(
-        <MemoryRouter>
-          <MenuBarSection />
-        </MemoryRouter>,
-      );
+      renderMenu();
 
       expect(
         screen.queryByRole("switch", { name: "settings.menubar.silentStart" }),

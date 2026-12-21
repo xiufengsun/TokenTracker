@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchCloudUsageDaily, fetchCloudUsageSummary } from "../lib/api";
+import { fetchCloudUsageDaily, fetchCloudUsageSummary, getUsageSummary } from "../lib/api";
 import { useUsageData } from "./use-usage-data";
 
 vi.mock("../lib/api", () => ({
@@ -57,6 +57,65 @@ describe("useUsageData device scope", () => {
 
     await waitFor(() => expect(fetchCloudUsageDaily).toHaveBeenCalled());
     expect(fetchCloudUsageSummary).not.toHaveBeenCalled();
+  });
+
+  it("uses the embedded summary without a second cloud request and preserves device scope", async () => {
+    vi.mocked(fetchCloudUsageDaily).mockResolvedValueOnce({
+      from: "2026-06-01", to: "2026-06-01", data: [],
+      summary: { totals: { total_tokens: 42 }, rolling: { last_7d: { active_days: 1 } } },
+    });
+    const { result } = renderHook(() => useUsageData({
+      from: "2026-06-01", to: "2026-06-01", accountView: true,
+      accountAccessToken: "jwt-token", deviceId: "device-a", timeZone: "UTC",
+    }));
+    await waitFor(() => expect(result.current.summary?.total_tokens).toBe(42));
+    expect(result.current.rolling?.last_7d.active_days).toBe(1);
+    expect(fetchCloudUsageDaily).toHaveBeenCalledWith(expect.objectContaining({
+      includeSummary: true, device: "device-a", timeZone: "UTC",
+    }));
+    expect(fetchCloudUsageSummary).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old server fallback and never retries a denied combined request", async () => {
+    const props = { from: "2026-06-01", to: "2026-06-01", accountView: true, accountAccessToken: "jwt-token" };
+    const legacy = renderHook(() => useUsageData(props));
+    await waitFor(() => expect(fetchCloudUsageSummary).toHaveBeenCalledTimes(1));
+    legacy.unmount();
+    vi.mocked(fetchCloudUsageDaily).mockRejectedValueOnce(Object.assign(new Error("Cloud plan required"), {
+      status: 402, code: "cloud_membership_required",
+    }));
+    const denied = renderHook(() => useUsageData(props));
+    await waitFor(() => expect(denied.result.current.errorCode).toBe("cloud_membership_required"));
+    expect(fetchCloudUsageSummary).toHaveBeenCalledTimes(1);
+    expect(denied.result.current.summary).toBeNull();
+  });
+
+  it("keeps local daily data without retrying a failed local summary", async () => {
+    vi.mocked(getUsageSummary).mockClear().mockRejectedValueOnce(new Error("Summary unavailable"));
+    const { result } = renderHook(() => useUsageData({
+      baseUrl: "http://localhost:7680", from: "2026-06-01", to: "2026-06-01", timeZone: "UTC",
+    }));
+    await waitFor(() => expect(result.current.fetchedAt).toBeTruthy());
+    expect(getUsageSummary).toHaveBeenCalledTimes(1);
+    expect(result.current.summary).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it("discards daily data when a legacy summary denies access via statusCode", async () => {
+    vi.mocked(fetchCloudUsageDaily).mockResolvedValueOnce({
+      data: [{ day: "2026-06-01", total_tokens: 42 }],
+    });
+    vi.mocked(fetchCloudUsageSummary).mockRejectedValueOnce(
+      Object.assign(new Error("Plan required"), { statusCode: 402, code: "cloud_membership_required" }),
+    );
+    const { result } = renderHook(() => useUsageData({
+      from: "2026-06-01", to: "2026-06-01", accountView: true,
+      accountAccessToken: "jwt-token", cacheKey: "legacy-denial",
+    }));
+    await waitFor(() => expect(fetchCloudUsageSummary).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.errorCode).toBe("cloud_membership_required");
+    expect(result.current.daily).toEqual([]);
   });
 
   it("writes a device-scoped cache key (no collision with all-devices)", async () => {

@@ -1622,3 +1622,142 @@ test("a Cloud membership denial serves intact local statistics with its recovery
   assert.equal(response.headers.get("x-tokentracker-account-view"),"0");
   assert.ok(readCookies().insforge_refresh_token.includes("membership-rotated"));
 });
+
+test("a rotated membership denial keeps its reason across background reads without blocking single-device use", async (t) => {
+  const { root, realFetch, readCookies } = await startAccountHttpFixture(t);
+  const access = `e30.${Buffer.from(JSON.stringify({ sub: "denied-owner", exp: Date.now() / 1000 + 3600 })).toString("base64url")}.sig`;
+  let reads = 0, paid = false;
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      res.end(JSON.stringify({ accessToken: access, refreshToken: "rotated-membership" }));
+      return;
+    }
+    reads++;
+    if (paid || url.searchParams.get("device_scope") === "single_if_free") {
+      res.end(JSON.stringify({ totals: { total_tokens: 777 } }));
+      return;
+    }
+    res.statusCode = 402;
+    res.end(JSON.stringify({ code: "cloud_membership_required", membership: { can_read_cloud: false } }));
+  });
+  const get = (kind, extra = "") => realFetch(root + "/functions/tokentracker-usage-" + kind +
+    "?account=1&from=2026-04-20&to=2026-04-20" + extra);
+  for (const kind of ["summary", "daily", "summary"]) {
+    const response = await get(kind);
+    assert.equal(response.headers.get("x-tokentracker-account-view"), "0");
+    assert.equal(response.headers.get("x-tokentracker-account-fallback"), "cloud-membership-required");
+    await response.json();
+  }
+  assert.equal(reads, 1);
+  assert.ok(readCookies().insforge_refresh_token.includes("rotated-membership"));
+  const one = await get("summary", "&device_scope=single_if_free");
+  assert.equal(one.headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await one.json()).totals.total_tokens, 777);
+  assert.equal((await get("daily")).headers.get("x-tokentracker-account-fallback"), "cloud-membership-required");
+  assert.equal(reads, 2);
+  paid = true;
+  assert.equal((await get("daily", "&refresh=1")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await get("summary")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal(reads, 4);
+});
+
+test("repeatedly rejected refresh credentials back off across passive reads and an explicit refresh can recover", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  let calls = 0;
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      if (++calls <= 2) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: "Invalid session" }));
+      } else {
+        res.end(JSON.stringify({ accessToken: "current", refreshToken: "replacement" }));
+      }
+      return;
+    }
+    res.end(JSON.stringify({ totals: { total_tokens: 17 } }));
+  });
+  const get = (suffix = "") => realFetch(root + "/functions/tokentracker-usage-summary?account=1&from=2026-04-20&to=2026-04-20" + suffix);
+  const reason = async () => (await get()).headers.get("x-tokentracker-account-fallback");
+  assert.equal(await reason(), "transient-auth");
+  now += 121_000;
+  assert.equal(await reason(), "transient-auth");
+  now += 121_000;
+  assert.equal(await reason(), "transient-backoff");
+  assert.equal(calls, 2);
+  assert.equal((await get("&refresh=1")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal(calls, 3);
+});
+
+test("after an account-wide plan denial the next panel retries once, then recovers every view", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  const now = Date.now();
+  let elapsed = 0, reads = 0, paid = false, rotations = 0;
+  t.mock.method(Date, "now", () => now + elapsed);
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      const accessToken = `e30.${Buffer.from(JSON.stringify({ sub: "plan-owner", exp: Date.now()/1000 + 110 })).toString("base64url")}.sig`;
+      res.end(JSON.stringify({ accessToken, refreshToken: "rotated-" + ++rotations }));
+      return;
+    }
+    reads++;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    if (!paid) {
+      res.statusCode = 402;
+      res.end(JSON.stringify({ code: "cloud_read_only_expired" }));
+    } else {
+      res.end(JSON.stringify({ slug: url.pathname, totals: { total_tokens: 500 } }));
+    }
+  });
+  const get = (slug) => realFetch(root + "/functions/tokentracker-usage-" + slug +
+    "?account=1&from=2026-04-20&to=2026-04-20&tz=UTC");
+  const panel = () => Promise.all(["summary", "daily", "model-breakdown", "heatmap"].map(get));
+  await (await get("summary")).json();
+  elapsed += 121_000;
+  for (const response of await panel()) {
+    assert.equal(response.headers.get("x-tokentracker-account-fallback"), "cloud-read-only-expired");
+    await response.json();
+  }
+  assert.equal(reads, 2);
+  paid = true;
+  elapsed += 121_000;
+  const restored = await panel();
+  assert.equal(reads, 6);
+  assert.equal(rotations, 3);
+  for (const response of restored) {
+    assert.equal(response.headers.get("x-tokentracker-account-view"), "1");
+    const slug = new URL(response.url).pathname.replace("usage-", "account-");
+    assert.equal((await response.json()).slug, slug);
+  }
+});
+
+test("a range error from the access recheck does not deny the other reports", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const jwt = `e30.${Buffer.from(JSON.stringify({ sub: "time-owner", exp: now / 1000 + 3600 })).toString("base64url")}.sig`;
+  let checks = 0;
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") return res.end(JSON.stringify({ accessToken: jwt }));
+    if (++checks === 1) {
+      res.statusCode = 402;
+      return res.end(JSON.stringify({ code: "cloud_membership_required" }));
+    }
+    if (url.pathname.endsWith("account-hourly")) {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ code: "cloud_history_window_exceeded" }));
+    }
+    res.end(JSON.stringify({ totals: { total_tokens: 909 } }));
+  });
+  const get = (kind) => realFetch(root + "/functions/tokentracker-usage-" + kind +
+    "?account=1&from=2026-04-20&to=2026-04-20&day=2026-04-20");
+  await (await get("summary")).json();
+  now += 121_000;
+  const [old, current] = await Promise.all([get("hourly"), get("summary")]);
+  assert.equal(old.headers.get("x-tokentracker-account-fallback"), "cloud-history-window-exceeded");
+  assert.equal(current.headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await current.json()).totals.total_tokens, 909);
+});

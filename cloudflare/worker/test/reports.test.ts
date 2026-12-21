@@ -329,6 +329,46 @@ it("prices official GPT-6.3 Astra rates with strict aliases in Worker account an
   expect(computeRowCost(row("gpt-6.2-astra"))).toBeCloseTo(58.4, 9);
 });
 
+it("returns daily rows and the matching rolling summary from one authorized D1 batch", async () => {
+  for (const range of [
+    "from=2026-11-01&to=2026-11-01&tz=America%2FNew_York",
+    "from=2026-10-28&to=2026-11-04&device_id=" + d1,
+    "from=2026-10-29&to=2026-10-29&tz=Asia%2FSingapore",
+    "from=2026-11-01&to=" + new Date().toISOString().slice(0, 10),
+  ]) {
+    let batches = 0, reads = 0;
+    const counted = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        batches++;
+        const result = await db.batch(statements);
+        reads += result.reduce((n, r) => n + r.meta.rows_read, 0);
+        return result;
+      },
+    } as D1Database;
+    const report = async (kind: string, extra = "") => {
+      const request = new Request("https://x/?" + range + extra);
+      const res = await accountReport(request, counted, user, kind, allowed);
+      expect(res.status).toBe(200);
+      return res.json<Record<string, unknown>>();
+    };
+    const daily = await report("daily");
+    expect(daily).not.toHaveProperty("summary");
+    batches = reads = 0;
+    const summary = await report("summary");
+    const before = reads;
+    batches = reads = 0;
+    const pair = await report("daily", "&include_summary=1");
+    expect(pair).toEqual({ ...daily, summary });
+    expect(batches).toBe(1);
+    expect(reads).toBe(before);
+  }
+  const denied = await accountReport(new Request("https://x/?include_summary=1"),
+    db, user, "daily", { ...allowed, can_read_cloud: false });
+  expect(denied.status).toBe(402);
+  expect(await denied.json()).not.toHaveProperty("summary");
+});
+
 it("serves all account usage representations and enforces older history and membership", async () => {
   const p =
     "?from=2026-11-01&to=2026-11-01&day=2026-11-01&weeks=1&tz=America%2FNew_York";

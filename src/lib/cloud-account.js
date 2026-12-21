@@ -533,6 +533,10 @@ async function fetchAccountUsage({
         if (error.status === 401 && sessionAtStart === sessionGeneration) {
           invalidateCloudAccountPayloadCache({ sessionChanged: true });
           error.invalidatedSessionGeneration = sessionGeneration;
+        } else if ((error.status === 402 || error.status === 403) && generation === payloadGeneration) {
+          // A plan denial revokes cached report access, not the login. Older
+          // in-flight results must not warm the cache again after the denial.
+          invalidateCloudAccountPayloadCache();
         }
         throw error;
       }
