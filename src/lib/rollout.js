@@ -21153,6 +21153,15 @@ async function parseDoubaoUsageIncremental({
   const acknowledgePersistedDeferredExactEvent = (key) => {
     const entry = usageState.deferredExactEvents[key];
     if (!entry || entry.billed) return;
+    if (
+      typeof entry.sourcePath === "string" &&
+      entry.sourcePath &&
+      !fssync.existsSync(entry.sourcePath)
+    ) {
+      // A compacted-away source has no checkpoint left to consume the ack.
+      removePersistedDeferredExactEvent(key);
+      return;
+    }
     const acknowledged = { convKey: entry.convKey, billed: true };
     if (typeof entry.sourcePath === "string" && entry.sourcePath) {
       acknowledged.sourcePath = entry.sourcePath;
@@ -21326,6 +21335,16 @@ async function parseDoubaoUsageIncremental({
       const entry = usageState.deferredExactEvents[key];
       if (!entry) continue;
       if (entry.billed) {
+        if (
+          typeof entry.sourcePath === "string" &&
+          entry.sourcePath &&
+          !fssync.existsSync(entry.sourcePath)
+        ) {
+          // Release acks whose source WAL is gone before scanning can hit the
+          // deferred-event cap and force an unnecessary estimate fallback.
+          removePersistedDeferredExactEvent(key);
+          continue;
+        }
         remaining.push(key);
         continue;
       }

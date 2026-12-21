@@ -4545,6 +4545,106 @@ test("replayed deferred calls stay acknowledged until the source WAL checkpoint 
   }
 });
 
+test("missing-source billing acknowledgements release deferred capacity before scanning", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-ack-capacity-"));
+  const workspace = path.join(root, "workspace");
+  const queuePath = path.join(root, "queue.jsonl");
+  const env = doubaoEnv(workspace, { TOKENTRACKER_DOUBAO_INDEXEDDB: root });
+  const now1 = FIXED_T + 60_000;
+  try {
+    const trajPath = writeTrajectory(workspace, "conv-many", "agent-a", [
+      { role: "user", content: "x" },
+      { role: "assistant", content: "" },
+    ]);
+    const trajTime = new Date(now1);
+    fs.utimesSync(trajPath, trajTime, trajTime);
+    const pendingList = [];
+    for (let i = 0; i < 5000; i += 1) {
+      pendingList.push({
+        conversationId: "conv-many",
+        sessionId: "sid-1",
+        messageId: `held-${i}`,
+        createTimeMs: FIXED_T,
+        usage: { systemPrompt: 100, messages: 200, skills: 30, tools: 50 },
+      });
+    }
+    const deferredExactEvents = {};
+    const deferredExactEventOrder = [];
+    const missingSource = path.join(root, "compacted-away.log");
+    for (let i = 0; i < 20000; i += 1) {
+      const key = `old-${i}`;
+      deferredExactEvents[key] = {
+        convKey: "conv-old",
+        sourcePath: missingSource,
+        billed: true,
+      };
+      deferredExactEventOrder.push(key);
+    }
+    const cursors = {
+      doubaoUsage: {
+        files: {},
+        events: {},
+        eventOrder: [],
+        conversations: { "conv-many": { counted: true } },
+        conversationOrder: ["conv-many"],
+        convEvents: { "conv-many": 5000 },
+        convEventTimes: { "conv-many": Array(5000).fill(FIXED_T) },
+        deferredExactEvents,
+        deferredExactEventOrder,
+        authority: {},
+        pending: { "conv-many": pendingList },
+        pendingOrder: ["conv-many"],
+        estimateInputThrough: {},
+        legacyFenceSeeded: true,
+      },
+    };
+    const logPath = writeIdbStore(root, "000001.log", [
+      walRecord(
+        writeBatch([
+          usageStateValue({
+            conversationId: "conv-many",
+            messageId: "m-new",
+            createTimeMs: FIXED_T,
+            usageJson: usageJson(100, 200, 30, 50),
+          }),
+        ]),
+      ),
+    ]);
+
+    await withDoubaoClock(now1, async () => {
+      const exact = await parseDoubaoUsageIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+      assert.equal(exact.eventsAggregated, 0);
+      await parseDoubaoIncremental({
+        sessionFiles: [trajPath],
+        discoveryComplete: true,
+        cursors,
+        queuePath,
+        env,
+      });
+    });
+    assert.equal(cursors.doubaoUsage.authority["conv-many"], "exact");
+    assert.equal(cursors.doubaoUsage.deferredExactEvents["old-0"], undefined);
+    assert.equal(
+      Object.keys(cursors.doubaoUsage.deferredExactEvents).filter((key) =>
+        key.startsWith("old-")
+      ).length,
+      0,
+    );
+    const newKey = "sid-1|m-new|100,200,30,50";
+    assert.equal(cursors.doubaoUsage.deferredExactEvents[newKey].convKey, "conv-many");
+    assert.equal(cursors.doubaoUsage.deferredExactEventOrder.includes(newKey), true);
+    assert.equal(cursors.doubaoUsage.files[logPath], undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("conversations after a deferred event in the same file stay undecided", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-stopped-file-later-"));
   const workspace = path.join(root, "workspace");
