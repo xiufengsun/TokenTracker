@@ -23,6 +23,8 @@ DAILY_RUNS = {"7,37 * * * *": 48, "17,47 * * * *": 48, "23 */6 * * *": 4, "32 */
 TIMERS = set(DAILY_RUNS)
 # The last reviewed production build before Git provenance was introduced.
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
+# The verified v81 module serving 03d21ad3 before migrations 0085/0086.
+PRE_HOURLY_STORAGE = "9654fd649c72a16065710206ccf261262e4a376b83bbbd43680fcb96158120f9"
 FEATURES = {
     "incremental rollups": ["report_day_stage", "report_changed_accounts", "report_total_parts", "total-build"],
     "aggregates": ["community_aggregate_cache", "community_platform_counts", "community_refresh_guard"],
@@ -53,8 +55,14 @@ def main_head():
     return sha
 
 
-def check_bundle(code):
+def check_bundle(code, *, running_db=None):
     missing = [feature for feature, markers in FEATURES.items() if any(m not in code for m in markers)]
+    # This exception is only for the already running, byte-identical predecessor.
+    # Every candidate, including the first deployment, must support both formats.
+    if running_db and missing == ["hourly storage"] and hashlib.sha256(code.encode()).hexdigest() == PRE_HOURLY_STORAGE:
+        slots = request("/d1/database/" + running_db + "/query", {"sql": "SELECT 1 FROM hourly_slots LIMIT 1"})
+        require(not slots[0]["results"], "The running Worker cannot read existing packed usage.")
+        missing = []
     require(not missing, "Missing Worker behavior: " + ", ".join(missing))
     require(all(timer in code for timer in TIMERS), "Worker handler missing a production timer.")
 
@@ -188,10 +196,11 @@ def check_live(expected, code, config=None):
         match = re.fullmatch(r"git:([0-9a-f]{40}) sha256:([0-9a-f]{64})", tag)
         require(match and match[2] == digest, "Untracked production change. Reconcile it with Git before release.")
         git("merge-base", "--is-ancestor", match[1], "HEAD")
-        check_bundle(previous.decode())
     bindings = {b["name"]: b for b in live["bindings"]}
     db = bindings["DB"]["id"]
     require(db == os.environ["TT_PRODUCTION_D1_ID"], "D1 binding mismatch.")
+    if digest != BASELINE:
+        check_bundle(previous.decode(), running_db=db)
     timer_count = check_schedules(bindings)
     if config:
         check_config(config)

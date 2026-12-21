@@ -20,6 +20,22 @@ class ReleaseChecks(unittest.TestCase):
             with self.subTest(group=group), self.assertRaisesRegex(SystemExit, group):
                 release.check_bundle(code.replace(markers[0], "missing"))
 
+    def test_only_the_reviewed_running_predecessor_can_lack_the_new_reader(self):
+        code = (release.OUTPUT / "bundle/index.js").read_text().replace("hourly_points", "absent")
+        digest = release.hashlib.sha256(code.encode()).hexdigest()
+        with patch.object(release, "PRE_HOURLY_STORAGE", digest), patch.object(release, "request") as query:
+            with self.assertRaisesRegex(SystemExit, "hourly storage"):
+                release.check_bundle(code)
+            with self.assertRaisesRegex(SystemExit, "hourly storage"):
+                release.check_bundle(code + " ", running_db="fixture")
+            query.assert_not_called()
+            query.return_value = [{"results": []}]
+            release.check_bundle(code, running_db="fixture")
+            query.assert_called_once_with("/d1/database/fixture/query", {"sql": "SELECT 1 FROM hourly_slots LIMIT 1"})
+            query.return_value = [{"results": [{"1": 1}]}]
+            with self.assertRaisesRegex(SystemExit, "cannot read"):
+                release.check_bundle(code, running_db="fixture")
+
     def test_dropped_week_timer_is_rejected(self):
         config = {"name": release.WORKER, "domains": ["api.tokentracker.cc"],
                   "env": {"USAGE_MIRROR_SOURCE_URL": {"value": ""}},
