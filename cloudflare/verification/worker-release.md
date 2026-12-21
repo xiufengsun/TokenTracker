@@ -26,7 +26,10 @@ before the next release.
 4. Verify the response header `X-TT-Worker-Commit`, user consent, badge and tool
    visibility, authenticated reports, and the timestamps returned by the public
    API. Check the next scheduled invocation, dirty-day counts and D1 errors.
-   A successful upload alone does not confirm publication.
+   A successful upload alone does not confirm publication. On activation,
+   the public probe retries only the previously verified revision for up to
+   four extra reads. A missing or unknown build marker fails immediately.
+   Check actual traffic before taking any further action.
 
 ## Trial and reverse Smart Placement
 
@@ -78,6 +81,15 @@ in the same batch as the migration record. Check both indexes and the ledger
 afterwards. Verify live uploads and 5xx rates before deploying the Worker.
 If a call times out, stop changes. Check recovery from analytics before reading
 the catalog. Never force a compaction or rewind newer uploads to undo an index.
+
+Migration 0084 is limited to the partial DeepSeek lookup from 0002. Confirm
+its exact predicate in the live catalog. Keep the full hour, owner, update
+and total indexes. Review application queries, especially historical pricing
+and the day rollup. Measure with a larger sparse index on an isolated D1
+after it has been idle. Include API wall time and post-commit size. Check
+the Time Travel bookmark and current traffic before a separate low-traffic
+batch. Verify the ledger, schema, recent uploads, report results and scheduled
+refreshes after the change. Abort on overload or an ambiguous result.
 
 If a check fails after activation, inspect the actual traffic allocation first.
 For a code regression, switch traffic back to the reviewed previous version,

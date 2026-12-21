@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -159,7 +160,8 @@ def check_schema(db):
         expected = {key: normalize(ddl) for key, ddl in local.execute(sql)}
     rows = request("/d1/database/" + db + "/query", {"sql": sql})[0]["results"]
     actual = {r["name"]: normalize(r["sql"]) for r in rows}
-    require("snapshot_user" not in actual, "D1 still maintains retired index snapshot_user.")
+    retired = sorted({"snapshot_user", "tokentracker_hourly_deepseek_hour"} & actual.keys())
+    require(not retired, "D1 still maintains retired indexes: " + str(retired))
     missing = sorted(expected.keys() - actual.keys())
     require(not missing, "Missing D1 objects: " + str(missing))
     changed = sorted(k for k in expected if actual[k] != expected[k])
@@ -219,15 +221,23 @@ def check_board(period, data, now):
             f"{period} board timestamp is outside the freshness window ({age:.1f} minutes).")
 
 
-def probe(sha):
+def probe(sha, previous_sha):
     for period in ("week", "month", "total"):
         url = ("https://api.tokentracker.cc/functions/tokentracker-leaderboard"
                f"?period={period}&limit=100&offset=0&tools=1")
-        raw = subprocess.check_output(["curl", "--silent", "--show-error", "--fail",
-                                       "--max-time", "20", "--retry", "2", "--write-out",
-                                       "\n%header{X-TT-Worker-Commit}", url])
-        body, revision = raw.rsplit(b"\n", 1)
-        require(revision.decode() == sha, "Public route did not serve the verified Git commit.")
+        # A verified deployment can briefly serve its prior commit at an edge.
+        # Never retry an absent or unrelated build marker, or redeploy on lag.
+        for delay in (0, 2, 5, 10, 15):
+            if delay:
+                time.sleep(delay)
+            raw = subprocess.check_output(["curl", "--silent", "--show-error", "--fail",
+                                           "--max-time", "20", "--retry", "2", "--write-out",
+                                           "\n%header{X-TT-Worker-Commit}", url])
+            body, revision = raw.rsplit(b"\n", 1)
+            served = revision.decode()
+            if served == sha or served != previous_sha:
+                break
+        require(served == sha, "Public route did not serve the verified Git commit.")
         data = json.loads(body)
         check_board(period, data, datetime.now(timezone.utc))
         print(period, data["generated_at"], data["total_entries"])
@@ -280,7 +290,9 @@ def deploy(sha, live, code, placement=None):
                                       "annotations": {"workers/message": tag}})
     check_head(vid)
     print("Confirmed 100% traffic on", vid, "placement", target, flush=True)
-    probe(sha)
+    old = re.fullmatch(r"git:([a-f0-9]{40}) sha256:[a-f0-9]{64}", live.get("annotations", {}).get("workers/message", ""))
+    probe(sha, old[1] if old else None)
+    check_head(vid)
 
 
 def main():

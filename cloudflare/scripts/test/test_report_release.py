@@ -39,15 +39,28 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_live_migrations_never_drop_a_large_hourly_index(self):
         with sqlite3.connect(":memory:") as db:
+            approved = None
+
             def block_hourly_drop(action, name, table, database, source):
-                if action == sqlite3.SQLITE_DROP_INDEX and table == "tokentracker_hourly":
+                if action == sqlite3.SQLITE_DROP_INDEX and table == "tokentracker_hourly" and name != approved:
                     return sqlite3.SQLITE_DENY
                 return sqlite3.SQLITE_OK
 
             db.set_authorizer(block_hourly_drop)
             for path in sorted((release.ROOT / "migrations").glob("*.sql")):
+                approved = None
                 with self.subTest(migration=path.name):
+                    if path.name == "0084_retire_deepseek_lookup.sql":
+                        approved = "tokentracker_hourly_deepseek_hour"
+                        row = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (approved,)).fetchone()
+                        self.assertIsNotNone(row)
+                        self.assertEqual(" ".join(row[0].split()),
+                            "CREATE INDEX tokentracker_hourly_deepseek_hour ON tokentracker_hourly(hour_start,user_id,device_id,source,model) "
+                            "WHERE instr(lower(model),'deepseek-v4-flash') > 0 OR instr(lower(model),'deepseek-v4-pro') > 0")
                     db.executescript(path.read_text())
+            approved = None
+            with self.assertRaises(sqlite3.DatabaseError):
+                db.execute("DROP INDEX tokentracker_hourly_total")
 
     def test_live_indexes_must_match_the_reviewed_schema(self):
         with sqlite3.connect(":memory:") as db:
@@ -58,10 +71,12 @@ class ReleaseChecks(unittest.TestCase):
         with patch.object(release, "request", return_value=[{"results": rows}]):
             release.check_schema("test")
             index = next(r for r in rows if r["name"] == "tokentracker_hourly_total")
-            rows.append(dict(name="snapshot_user", sql="CREATE INDEX stale ON t(c)"))
-            with self.assertRaisesRegex(SystemExit, "snapshot_user"):
-                release.check_schema("test")
-            rows.pop()
+            for name in ("snapshot_user", "tokentracker_hourly_deepseek_hour"):
+                self.assertFalse(any(row["name"] == name for row in rows), name)
+                rows.append(dict(name=name, sql="CREATE INDEX stale ON t(c)"))
+                with self.subTest(name=name), self.assertRaisesRegex(SystemExit, name):
+                    release.check_schema("test")
+                rows.pop()
             index["sql"] = index["sql"].replace("total_tokens", "input_tokens")
             with self.assertRaisesRegex(SystemExit, "tokentracker_hourly_total"):
                 release.check_schema("test")
@@ -76,6 +91,29 @@ class ReleaseChecks(unittest.TestCase):
                           (now - timedelta(minutes=minutes+1)).isoformat()]:
                 with self.subTest(period=period, stamp=stamp), self.assertRaisesRegex(SystemExit, period):
                     release.check_board(period, {**data, "generated_at": stamp}, now)
+
+    def test_route_propagation_only_retries_the_reviewed_previous_build(self):
+        now = datetime.now(timezone.utc).isoformat()
+        body = json.dumps({"entries": [{}], "tools": [], "generated_at": now, "total_entries": 1}).encode()
+        old, new = "a" * 40, "b" * 40
+        def response(commit):
+            return body + b"\n" + commit.encode()
+        with patch("time.sleep") as sleep, patch("builtins.print"), patch.object(
+                release.subprocess, "check_output", side_effect=[response(old), *([response(new)] * 3)]) as curl:
+            release.probe(new, old)
+            self.assertEqual(curl.call_count, 4)
+            sleep.assert_called_once()
+        for unexpected in ("", "c" * 40):
+            with self.subTest(unexpected=unexpected), patch("time.sleep") as sleep, patch.object(
+                    release.subprocess, "check_output", return_value=response(unexpected)) as curl:
+                with self.assertRaisesRegex(SystemExit, "verified Git commit"):
+                    release.probe(new, old)
+                curl.assert_called_once()
+                sleep.assert_not_called()
+        with patch("time.sleep"), patch.object(release.subprocess, "check_output", return_value=response(old)) as curl:
+            with self.assertRaisesRegex(SystemExit, "verified Git commit"):
+                release.probe(new, old)
+            self.assertLessEqual(curl.call_count, 5)
 
     def test_schedule_drift_after_upload_blocks_traffic(self):
         live = {"id": "reviewed", "bindings": [{"name": "DB", "id": "db"},
