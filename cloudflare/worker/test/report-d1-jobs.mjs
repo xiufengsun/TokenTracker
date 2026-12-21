@@ -1,4 +1,4 @@
-// Run the seven scheduled handlers through the D1 API on a verified, unbound rehearsal database.
+// Run the scheduled handlers through the D1 API on a verified, unbound rehearsal database.
 // Source business tables are read-only here. Writable handler tables are copied into per-run scratch tables.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -60,7 +60,10 @@ async function query(batch) {
 const run=(sql,params=[])=>query([{sql,params}]).then(r=>r[0]);
 const byName=new Map();
 const created=[];
-const writeTables=["report_refresh_claim","report_dirty_days","report_model_rates","community_snapshot",
+const scratchOnly=["report_refresh_claim","report_dirty_days","report_model_rates","report_day_repair",
+  "report_day_accounts","report_day_stage","report_changed_accounts","report_total_parts",
+  "community_refresh_guard","community_aggregate_cache"];
+const writeTables=[...scratchOnly,"community_snapshot",
   "tokentracker_user_badges","tokentracker_leaderboard_anomaly_flags","tokentracker_anticheat_run_state","tokentracker_leaderboard_snapshots"];
 const rollup="tokentracker_leaderboard_rollup_daily_v2";
 const shadow=name=>prefix+name;
@@ -69,7 +72,8 @@ let compositeCreated=false,dayScopeCreated=false;
 let repairMode=false;
 // Map names in the hand-authored SQL, never in user records or bound values.
 function rewrite(sql) {
-  return sql.replace(/'(?:''|[^'])*'|\b[A-Za-z_]\w*\b/g,s=>{
+  // The composite rollup view cannot use an explicit table index.
+  return sql.replace(/ INDEXED BY report_rollup_user/g,"").replace(/'(?:''|[^'])*'|\b[A-Za-z_]\w*\b/g,s=>{
     if(s===rollup){
       const writesRollup=/^\s*(INSERT\s+INTO|DELETE\s+FROM)\s+tokentracker_leaderboard_rollup_daily_v2\b/i.test(sql);
       return writesRollup?shadow(s):combined;
@@ -90,7 +94,7 @@ function statement(sql,params=[]) {
   return {q,bind:(...v)=>statement(sql,v),all:()=>run(mapped,params),run:()=>run(mapped,params),
     first:async field=>{const row=(await run(mapped,params)).results[0];return row?(field?row[field]:row):null;}};
 }
-const db={prepare:sql=>statement(sql),batch:ops=>query(ops.map(o=>o.q))};
+const db={withSession:()=>db,prepare:sql=>statement(sql),batch:ops=>query(ops.map(o=>o.q))};
 function ddlMap(sql,original,uniqueName){
   const map=new Map(byName);
   map.set(rollup,shadow(rollup));if(uniqueName)map.set(original,uniqueName);
@@ -115,7 +119,7 @@ try{
    assert.ok(obj?.sql,name+" schema unavailable");
    await run(ddlMap(obj.sql));created.push(name);
    // The repair handler needs only its own day of the public rollup. Other handlers read the complete source rollup directly.
-   if(!["report_refresh_claim","report_dirty_days","report_model_rates"].includes(name)){
+   if(!scratchOnly.includes(name)){
      const filter=name===rollup?" WHERE day=?":"";
      await run("INSERT INTO "+shadow(name)+" SELECT * FROM "+name+filter,name===rollup?[dayRow.day]:[]);
    }
@@ -139,7 +143,7 @@ try{
  const dirty=(await run("SELECT DISTINCT substr(hour_start,1,10) AS day FROM tokentracker_hourly WHERE hour_start>? UNION SELECT DISTINCT substr(bucket_start,1,10) AS day FROM tokentracker_account_session_states WHERE bucket_start>? ORDER BY day",[latest+"T23:59:59.999999Z",latest+"T23:59:59.999999Z"])).results;
  await run("INSERT INTO "+scopeTable+" SELECT value FROM json_each(?)",[JSON.stringify([dayRow.day,...dirty.map(r=>r.day)])]);
  if(dirty.length)await run("INSERT INTO "+shadow("report_dirty_days")+" SELECT value FROM json_each(?)",[JSON.stringify(dirty.map(r=>r.day))]);
- const schedules={monthly:"17,47 * * * *",total:"23 */6 * * *",badges:"32 */6 * * *",community:"17 * * * *",anomalies:"41 * * * *",repair:"*/10 * * * *",retention:"12 4 * * *",total_warm:"23 */6 * * *"};
+ const schedules={weekly:"7,37 * * * *",monthly:"17,47 * * * *",total:"23 */6 * * *",badges:"32 */6 * * *",community:"17 * * * *",anomalies:"41 * * * *",repair:"*/2 * * * *",retention:"12 4 * * *",total_warm:"23 */6 * * *"};
  for(const [job,schedule] of Object.entries(schedules)){
    repairMode=job==="repair";
    if (repairMode) await run("INSERT OR IGNORE INTO "+shadow("report_dirty_days")+" VALUES (?)",[dayRow.day]);

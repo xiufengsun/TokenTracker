@@ -33,19 +33,19 @@ function statement(sql,values=[]) {
     if(match[0]!=="?") return match;
     const index=n?Number(n):slot+1; slot=Math.max(slot,index); return ":v"+index;
   });
-  const params=Object.fromEntries(values.map((v,i)=>["v"+(i+1),v]));
+  const params=Object.fromEntries(values.map((v,i)=>["v"+(i+1),v]).filter(([name])=>named.includes(":"+name)));
   const exec=(read)=>{
     const start=performance.now();
     const st=database.prepare(named);
     const rows=read || st.columns().length ? st.all(params) : null;
     const changes=rows===null ? Number(st.run(params).changes) : Number(database.prepare("SELECT changes() AS n").get().n);
     complete(start,sql);
-    return {results:rows??[],meta:{changes}};
+    return {results:rows??[],meta:{changes,duration:performance.now()-start}};
   };
   return {bind:(...v)=>statement(sql,v),run:()=>exec(false),all:()=>exec(true),
     first:(col)=>{const r=exec(true).results[0]; return r?(col ? r[col]:r):null;}};
 }
-const d1={prepare:sql=>statement(sql),batch:statements=>{
+const d1={withSession:()=>d1,prepare:sql=>statement(sql),batch:statements=>{
   database.exec("BEGIN IMMEDIATE");
   try{const r=statements.map(s=>s.run());database.exec("COMMIT");return r;}
   catch(error){database.exec("ROLLBACK"); throw error;}
@@ -97,8 +97,8 @@ try {
       target_total:result.total_tokens,source_growth:old.token_growth_pct,target_growth:result.token_growth_pct};
     console.log("community_parity",JSON.stringify(output.community_parity));
   }
-  for(const [label,expr] of Object.entries({monthly:"17,47 * * * *",total:"23 */6 * * *",badges:"32 */6 * * *",community:"17 * * * *",
-    anomalies:"41 * * * *",repair:"*/10 * * * *",retention:"12 4 * * *"})){
+  for(const [label,expr] of Object.entries({weekly:"7,37 * * * *",monthly:"17,47 * * * *",total:"23 */6 * * *",badges:"32 */6 * * *",community:"17 * * * *",
+    anomalies:"41 * * * *",repair:"*/2 * * * *",retention:"12 4 * * *"})){
     key=label;
     if(label==="repair")database.prepare("INSERT INTO report_dirty_days VALUES (?) ON CONFLICT(day) DO NOTHING").run(day);
     const start=performance.now();

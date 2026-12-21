@@ -34,7 +34,8 @@ vi.mock("../lib/cloud-sync", () => ({
   runCloudUsageSyncNow: vi.fn(),
 }));
 
-vi.mock("../lib/config", () => ({
+vi.mock("../lib/config", async (importOriginal) => ({
+  ...await importOriginal(),
   getLeaderboardBaseUrl: () => "https://edge.example",
 }));
 

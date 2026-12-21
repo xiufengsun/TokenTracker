@@ -1,8 +1,19 @@
 import type { BillingEnvironment } from "./billing-membership";
-import { accountLimits, singleActiveSlot, singleMachinePlan } from "./device-limits";
+import {
+  accountLimits,
+  singleActiveSlot,
+  singleMachinePlan,
+} from "./device-limits";
 import { cloudCostSource } from "./report-cost-provenance";
 import {
   accountUsage,
+  accountUsageStatement,
+  deviceTotalsStatement,
+  decodeUsage,
+  rollingUsageStatement,
+  rollingTotalsStatement,
+  heatmapUsage,
+  type UsageRecord,
   DAY,
   quantities,
   reportClock,
@@ -165,12 +176,24 @@ function breakdown(rows: UsageRow[], from: string, to: string) {
   };
 }
 
+type RollingRow = Pick<UsageRow, "bucket" | "total_tokens" | "conversations">;
+type RollingTotals = Record<
+  | "week_days"
+  | "month_days"
+  | "week_tokens"
+  | "month_tokens"
+  | "week_conversations"
+  | "month_conversations"
+  | "magnitude",
+  number
+>;
 function summary(
   rows: UsageRow[],
-  rolling: UsageRow[],
+  rolling: RollingRow[],
   from: string,
   to: string,
   today: string,
+  additional: RollingTotals[],
 ) {
   let cost = 0;
   const totals = emptyTotals();
@@ -191,18 +214,25 @@ function summary(
         tokens += row.total_tokens;
         conversations += row.conversations;
       }
+    let activeDays = active.size;
+    for (const part of additional) {
+      activeDays += n === 7 ? part.week_days : part.month_days;
+      tokens += n === 7 ? part.week_tokens : part.month_tokens;
+      conversations +=
+        n === 7 ? part.week_conversations : part.month_conversations;
+    }
     return {
       from: start,
       to: today,
-      active_days: active.size,
+      active_days: activeDays,
       totals: {
         billable_total_tokens: tokens,
         conversation_count: conversations,
       },
       ...(n === 30
         ? {
-            avg_per_active_day: active.size
-              ? Math.round(tokens / active.size)
+            avg_per_active_day: activeDays
+              ? Math.round(tokens / activeDays)
               : 0,
           }
         : {}),
@@ -218,12 +248,26 @@ function summary(
 }
 
 function heatmap(
-  rows: UsageRow[],
+  rows: Pick<UsageRow, "model" | "bucket" | "total_tokens">[],
   from: string,
   to: string,
   p: URLSearchParams,
 ) {
-  const values = bucketData(rows, false);
+  const values = new Map<
+    string,
+    { total_tokens: number; models: Record<string, number> }
+  >();
+  for (const row of rows) {
+    const day = values.get(row.bucket) ?? {
+      total_tokens: 0,
+      models: Object.create(null),
+    };
+    day.total_tokens += row.total_tokens;
+    const model = row.model || "unknown";
+    day.models[model] = (day.models[model] ?? 0) + row.total_tokens;
+    values.set(row.bucket, day);
+  }
+
   const week_starts_on =
     p.get("week_starts_on")?.toLowerCase() === "mon" ? "mon" : "sun";
   const max = Math.max(0, ...[...values.values()].map((v) => v.total_tokens));
@@ -276,14 +320,17 @@ interface Device {
 // Resolve the single physical slot before applying any client filter. All
 // subqueries in one response use the same server-approved set of device IDs.
 async function singleMachineDevices(
-  db: D1Database, user: string, environment: BillingEnvironment,
+  db: D1Database,
+  user: string,
+  environment: BillingEnvironment,
   filter: string[],
 ) {
   if (filter.length > 1) return [];
   // Hourly usage has no environment column. A shared live/sandbox device
   // cannot be attributed safely.
-  const result = await db.prepare(
-    `SELECT d.id,d.device_name,d.platform,d.created_at
+  const result = await db
+    .prepare(
+      `SELECT d.id,d.device_name,d.platform,d.created_at
      FROM tokentracker_cloud_machine_aliases a
      JOIN tokentracker_devices d ON d.user_id=a.user_id AND d.id=a.alias AND d.revoked_at IS NULL
      WHERE a.user_id=?1 AND a.environment=?2 AND a.kind='device'
@@ -292,10 +339,25 @@ async function singleMachineDevices(
        AND NOT EXISTS (
          SELECT 1 FROM tokentracker_cloud_machine_aliases other WHERE other.user_id=?1
            AND other.kind='device' AND other.alias=d.id AND other.environment<>?2)`,
-  ).bind(user, environment, filter[0] ?? null).all<Device>();
+    )
+    .bind(user, environment, filter[0] ?? null)
+    .all<Device>();
   return result.results;
 }
 
+// A null query represents an empty window. Preserve tuple positions when
+// batching the remaining statements against one D1 snapshot.
+async function reportRows<T extends unknown[]>(
+  db: D1Database,
+  parts: (D1PreparedStatement | null)[],
+): Promise<{ [K in keyof T]: T[K][] }> {
+  const statements = parts.filter((s) => s !== null);
+  const results = statements.length ? await db.batch(statements) : [];
+  let index = 0;
+  return parts.map((s) => (s ? results[index++].results : [])) as {
+    [K in keyof T]: T[K][];
+  };
+}
 async function deviceReport(
   db: D1Database,
   user: string,
@@ -305,49 +367,37 @@ async function deviceReport(
   scoped?: Device[],
 ) {
   const allowed = scoped?.map((device) => device.id);
-  const devices = scoped ?? (
-    await db
-      .prepare(
-        "SELECT id,device_name,platform,created_at FROM tokentracker_devices WHERE user_id=? AND revoked_at IS NULL",
-      )
-      .bind(user)
-      .all<Device>()
-  ).results;
-  const accountSources = new Set(["cursor", "trae-cn"]);
-  const out = [];
-  for (const device of devices) {
-    const rows = await accountUsage(
+  const [active, usage, accounts] = await reportRows<
+    [Device, { device_id: string; tokens: number }, UsageRow]
+  >(db, [
+    scoped
+      ? null
+      : db
+          .prepare(
+            "SELECT id,device_name,platform,created_at FROM tokentracker_devices WHERE user_id=? AND revoked_at IS NULL",
+          )
+          .bind(user),
+    deviceTotalsStatement(db, user, from, to, clock, allowed),
+    accountUsageStatement(
       db,
       user,
-      device.id,
+      null,
       from,
       to,
       "day",
       clock,
-      false,
+      true,
       false,
       allowed,
-    );
-    out.push({
-      ...device,
-      total_tokens: rows.reduce(
-        (sum, r) => sum + (accountSources.has(r.source) ? 0 : r.total_tokens),
-        0,
-      ),
-    });
-  }
-  const accounts = await accountUsage(
-    db,
-    user,
-    null,
-    from,
-    to,
-    "day",
-    clock,
-    true,
-    false,
-    allowed,
+    ),
+  ]);
+  const totals = new Map(
+    usage.map(({ device_id, tokens }) => [device_id, tokens]),
   );
+  const out = (scoped ?? active).map((device) => ({
+    ...device,
+    total_tokens: totals.get(device.id) ?? 0,
+  }));
   const bySource = new Map<string, number>();
   for (const row of accounts)
     bySource.set(
@@ -364,7 +414,100 @@ async function deviceReport(
       .sort((a, b) => b.total_tokens - a.total_tokens),
   };
 }
-
+async function summaryReport(
+  db: D1Database,
+  user: string,
+  id: string | null,
+  from: string,
+  to: string,
+  today: string,
+  clock: Clock,
+  allowed?: string[],
+) {
+  const first = shiftDay(today, -29);
+  const selected = accountUsageStatement(
+    db,
+    user,
+    id,
+    from,
+    to,
+    "day",
+    clock,
+    false,
+    true,
+    allowed,
+  );
+  if (allowed) {
+    const coversMonth = from <= first && to >= today;
+    const [main2, extra] = await reportRows<[UsageRecord, UsageRecord]>(db, [
+      selected,
+      coversMonth
+        ? null
+        : accountUsageStatement(
+            db,
+            user,
+            id,
+            first,
+            today,
+            "day",
+            clock,
+            false,
+            false,
+            allowed,
+          ),
+    ]);
+    const rows2 = decodeUsage(main2);
+    return summary(rows2, coversMonth ? rows2 : extra, from, to, today, []);
+  }
+  const gaps: [string, string][] = [];
+  const overlap = from <= to && to >= first && from <= today;
+  if (!overlap) gaps.push([first, today]);
+  else {
+    if (from > first) gaps.push([first, shiftDay(from, -1)]);
+    if (to < today) gaps.push([shiftDay(to, 1), today]);
+  }
+  const weekStart = shiftDay(today, -6);
+  const [main, ...parts] = await reportRows<[UsageRecord, ...RollingTotals[]]>(
+    db,
+    [
+      selected,
+      ...gaps.map(([start, end]) =>
+        rollingTotalsStatement(db, user, id, start, end, clock, weekStart),
+      ),
+    ],
+  );
+  const rows = decodeUsage(main),
+    rolling = overlap ? rows : [];
+  const additional = parts.flat();
+  if (additional.length) {
+    let magnitude = 0;
+    for (const row of rolling) {
+      if (row.bucket >= first && row.bucket <= today)
+        magnitude += Math.abs(row.total_tokens) + Math.abs(row.conversations);
+    }
+    for (const part of additional) magnitude += part.magnitude;
+    if (!Number.isSafeInteger(magnitude)) {
+      const [precise, ...ordered] = await reportRows<
+        [UsageRecord, ...RollingRow[]]
+      >(db, [
+        selected,
+        ...gaps.map(([start, end]) =>
+          rollingUsageStatement(db, user, id, start, end, clock),
+        ),
+      ]);
+      const current = decodeUsage(precise);
+      return summary(
+        current,
+        [...(overlap ? current : []), ...ordered.flat()],
+        from,
+        to,
+        today,
+        [],
+      );
+    }
+  }
+  return summary(rows, rolling, from, to, today, additional);
+}
 function validDay(day: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
   const d = new Date(day + "T00:00:00Z");
@@ -381,7 +524,10 @@ export async function accountReport(
   const p = new URL(req.url).searchParams;
   const recovery_url = "https://www.tokentracker.cc/cloud";
   const scope = p.getAll("device_scope");
-  const single = scope.length === 1 && scope[0] === "single_if_free" && singleMachinePlan(membership);
+  const single =
+    scope.length === 1 &&
+    scope[0] === "single_if_free" &&
+    singleMachinePlan(membership);
   if (!membership.can_read_cloud && !single) {
     const code =
       membership.status === "expired"
@@ -394,11 +540,24 @@ export async function accountReport(
   }
   let scoped: Device[] | undefined;
   if (single || kind === "limits") {
-    if (!membership.environment) return reportJson({ error: "Cloud access unavailable" }, 503);
+    if (!membership.environment)
+      return reportJson({ error: "Cloud access unavailable" }, 503);
     const filter = p.getAll("device_id");
     if (kind === "limits")
-      return reportJson(await accountLimits(db, user, membership.environment, single ? filter : undefined));
-    scoped = await singleMachineDevices(db, user, membership.environment, filter);
+      return reportJson(
+        await accountLimits(
+          db,
+          user,
+          membership.environment,
+          single ? filter : undefined,
+        ),
+      );
+    scoped = await singleMachineDevices(
+      db,
+      user,
+      membership.environment,
+      filter,
+    );
   }
   const allowed = scoped?.map((device) => device.id);
   if (kind === "wrapped") {
@@ -471,18 +630,51 @@ export async function accountReport(
   if (kind === "devices")
     return reportJson(await deviceReport(db, user, from, to, clock, scoped));
   if (kind === "wrapped") {
-    const rows = await accountUsage(db, user, null, from, to, "day", clock, false, true, allowed);
-    const hours = await accountUsage(db, user, null, from, to, "hour-of-day", clock, false, false, allowed);
+    const rows = await accountUsage(
+      db,
+      user,
+      null,
+      from,
+      to,
+      "day",
+      clock,
+      false,
+      true,
+      allowed,
+    );
+    const hours = await accountUsage(
+      db,
+      user,
+      null,
+      from,
+      to,
+      "hour-of-day",
+      clock,
+      false,
+      false,
+      allowed,
+    );
     const hourly = Array<number>(24).fill(0);
     for (const row of hours) hourly[Number(row.bucket)] += row.total_tokens;
     return reportJson({
-      ...await deviceReport(db, user, from, to, clock, scoped),
+      ...(await deviceReport(db, user, from, to, clock, scoped)),
       year: Number(to.slice(0, 4)),
-      daily: [...bucketData(rows, true)].map(([day, totals]) => ({ day, ...totals })),
+      daily: [...bucketData(rows, true)].map(([day, totals]) => ({
+        day,
+        ...totals,
+      })),
       sources: breakdown(rows, from, to).sources,
       hourly,
     });
   }
+  if (kind === "summary")
+    return reportJson(
+      await summaryReport(db, user, id, from, to, today, clock, allowed),
+    );
+  if (kind === "heatmap" && !allowed)
+    return reportJson(
+      heatmap(await heatmapUsage(db, user, id, from, to, clock), from, to, p),
+    );
   const grain =
     kind === "model-breakdown"
       ? "all"
@@ -505,25 +697,6 @@ export async function accountReport(
   );
   if (kind === "model-breakdown") return reportJson(breakdown(rows, from, to));
   if (kind === "heatmap") return reportJson(heatmap(rows, from, to, p));
-  if (kind === "summary") {
-    const first = shiftDay(today, -29);
-    const rolling =
-      from <= first && to >= today
-        ? rows
-        : await accountUsage(
-            db,
-            user,
-            id,
-            first,
-            today,
-            "day",
-            clock,
-            false,
-            false,
-            allowed,
-          );
-    return reportJson(summary(rows, rolling, from, to, today));
-  }
   const data = [...bucketData(rows, kind === "daily")].map(([key, b]) => ({
     [grain]: key,
     ...b,

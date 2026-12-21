@@ -1,3 +1,4 @@
+import {limitedText} from "./limited-body";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -127,8 +128,8 @@ export async function skillsReport(
   userId: string,
 ) {
   if (req.method === "POST") {
-    const raw = await req.text();
-    if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES)
+    const raw = await limitedText(req, MAX_BODY_BYTES);
+    if (raw===null)
       return json({ error: "Inventory too large" }, 413);
     let body: Record<string, unknown>;
     try {

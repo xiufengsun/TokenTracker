@@ -1,5 +1,12 @@
+import profileGeneration from "../../migrations/0071_profile_generation.sql?raw";
+import cacheConsent from "../../migrations/0081_consent_cache_invalidation.sql?raw";
+import toolSummary from "../../migrations/0074_tool_summary.sql?raw";
+import { scheduledReports } from "../src/report-jobs";
+import incremental from "../../migrations/0080_incremental_reports.sql?raw";
 import costSchema from "../../migrations/0043_usage_cost_coverage.sql?raw";
 import { env } from "cloudflare:workers";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import api from "../src/index";
 import snapshots from "../../migrations/0001_community_snapshot.sql?raw";
 import social from "../../migrations/0031_social_telemetry.sql?raw";
 import rollup from "../../migrations/0032_report_rollup.sql?raw";
@@ -66,6 +73,12 @@ beforeAll(async () => {
   for(const ddl of costSchema.replace(/^--.*$/gm,"").split(";").filter(v=>v.trim())) await env.DB.prepare(ddl).run();
   for (const stmt of moderation.trim().split(/;\s*(?=CREATE |INSERT INTO tokentracker_anticheat|$)/).filter(s=>s.trim())) {
     await db.prepare(stmt).run();
+  }
+  for (const ddl of incremental.replace(/^--.*$/gm, "").split(/;\s*(?=CREATE |DROP |INSERT OR IGNORE INTO community_platform_build|$)/)) {
+    if (ddl.trim()) await db.prepare(ddl).run();
+  }
+  for (const stmt of (toolSummary+profileGeneration+cacheConsent).replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE |$)/)) {
+    if(stmt.trim()) await db.prepare(stmt).run();
   }
   await account(user);
   await account(other);
@@ -691,6 +704,75 @@ it("materializes D1-backed ranking, community and achievements with complete UTC
 });
 
 
+it("counts the latest platform per machine from aggregates and matches the telemetry fallback", async () => {
+  const today = new Date().toISOString().slice(0,10);
+  await db.prepare(`INSERT INTO tokentracker_telemetry_daily
+    VALUES ('sample',date(?1,'-1 day'),'1','darwin','desktop',?1,date(?1,'-1 day')),
+           ('sample',?1,'1','linux','desktop',?1,?1)`).bind(today).run();
+  try {
+    for (const compatible of [1, 0]) {
+      await db.prepare("UPDATE community_platform_build SET compatible=?").bind(compatible).run();
+      await refreshCommunity(db);
+      const payload = await db.prepare("SELECT payload FROM community_snapshot WHERE id='total'").first<string>("payload");
+      expect(JSON.parse(payload!).platforms).toEqual([{name:"linux", machines:1,share:100}]);
+    }
+  } finally {
+    await db.prepare("DELETE FROM tokentracker_telemetry_daily WHERE machine_hash='sample'").run();
+    await db.prepare("UPDATE community_platform_build SET compatible=1").run();
+  }
+});
+
+it("invalidates tool totals and public activity immediately on withdrawal", async () => {
+  for (const id of [user, other]) await publish(id,true);
+  await refreshRanking(publicEnv,"total",true);
+  const cached = () => db.prepare("SELECT entries FROM report_board_totals WHERE period='total'").first("entries");
+  expect(await cached()).toBe(2);
+  const ctx=createExecutionContext();
+  const url="https://x/tokentracker-leaderboard-profile?period=total&user_id="+user;
+  const seen=await profileReport(new Request(url),db,null,new Set(),ctx);
+  expect(seen.status).toBe(200);
+  await waitOnExecutionContext(ctx);
+  await publish(user,false);
+  try {
+    expect(await cached()).toBeNull();
+    expect(await db.prepare("SELECT token FROM report_profile_generation WHERE user_id=?").bind(user).first()).toBeNull();
+    const after=await profileReport(new Request(url),db,null,new Set(),createExecutionContext());
+    expect(after.status).toBe(404);
+    const board=await dispatchReports(new Request("https://x/tokentracker-leaderboard?period=total&tools=1"),publicEnv);
+    expect(await board!.json()).toMatchObject({total_entries:1, tools:[{source:"codex",tokens:99}]});
+  } finally {
+    await publish(user,true);
+  }
+});
+
+it("revalidates community ETags and bypasses the public cache for conditional requests", async()=>{
+  const req=new Request<unknown,IncomingRequestCfProperties>("https://api.test/functions/tokentracker-community-models");
+  const ctx=createExecutionContext();
+  const first=await api.fetch!(req,env,ctx);
+  expect(first.status).toBe(200);
+  const etag=first.headers.get("etag")!;
+  expect(etag).toMatch(/^W\/"tt-community-/);
+  await waitOnExecutionContext(ctx);
+  const conditional=new Request<unknown,IncomingRequestCfProperties>(req.url,{headers:{"If-None-Match":etag}});
+  const second=await api.fetch!(conditional,env,createExecutionContext());
+  expect(second.status).toBe(304);
+  expect(second.headers.get("Server-Timing")).toContain("bypass");
+  expect(await second.text()).toBe("");
+});
+
+it("queues only privileged legacy refreshes and acknowledges the pending run", async()=>{
+  const secret=crypto.randomUUID();
+  const request=(valid:boolean)=>dispatchReports(new Request("https://x/tokentracker-user-badges-refresh", {
+    method:"POST",headers:{"x-tokentracker-legacy-hop":"insforge","x-refresh-secret":valid?secret:"wrong"},
+  }),{...publicEnv,LEADERBOARD_REFRESH_SECRET:secret});
+  expect((await request(false))!.status).toBe(401);
+  const result=await request(true);
+  expect(result!.status).toBe(202);
+  expect(result!.headers.get("Retry-After")).toBe("600");
+  expect(await db.prepare("SELECT started_at FROM report_refresh_claim WHERE kind='badges-requested'").first()).toBeTruthy();
+  await db.prepare("DELETE FROM report_refresh_claim WHERE kind='badges-requested'").run();
+});
+
 it("runs bounded moderation, preserves reviewed flags and rejects stale reconciliation",async()=>{
   const stamp=new Date().toISOString().replace(/Z$/, "000Z");
   await db.prepare("INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
@@ -743,6 +825,47 @@ it("merges split profiles before publishing new tools and retains compatibility 
     ), publicEnv);
     expect(await page!.json()).toMatchObject({ me: { total_tokens: expected } });
   }
+});
+
+it("does not invalidate a running total build on the next maintenance tick", async () => {
+  const started = new Date(Date.now() - 120_000).toISOString();
+  await db.batch([
+    db.prepare("INSERT OR REPLACE INTO report_refresh_claim VALUES ('total',?)").bind(started),
+    db.prepare("INSERT INTO report_refresh_claim VALUES ('total-build','in-progress')"),
+    db.prepare("INSERT INTO report_dirty_days VALUES ('2020-01-01') ON CONFLICT DO NOTHING"),
+  ]);
+  try {
+    expect(await scheduledReports("*/2 * * * *", publicEnv)).toMatchObject({ skipped: true });
+    expect(await scheduledReports("23 */6 * * *", publicEnv)).toMatchObject({ skipped: true });
+    expect(await db.prepare("SELECT started_at FROM report_refresh_claim WHERE kind='total-build'").first("started_at")).toBe("in-progress");
+    expect(await db.prepare("SELECT day FROM report_dirty_days WHERE day='2020-01-01'").first("day")).toBe("2020-01-01");
+  } finally {
+    await db.prepare("DELETE FROM report_refresh_claim WHERE kind IN ('total-build','total')").run();
+    await db.prepare("DELETE FROM report_dirty_days WHERE day='2020-01-01'").run();
+  }
+});
+
+it("publishes the current UTC week even with more than 32 unresolved historical days", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const date = day + "T00:00:00.000000Z";
+  await publish(user, true);
+  await db.prepare(`INSERT INTO tokentracker_hourly
+    (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at)
+    VALUES (?,?,'codex','week-rollover',?,17,17,?,?)`).bind(user, d1, date, date, date).run();
+  await db.prepare(`INSERT OR IGNORE INTO report_dirty_days(day)
+    WITH RECURSIVE dates(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM dates WHERE n<162)
+    SELECT date('2020-01-01','+'||n||' days') FROM dates`).run();
+  await scheduledReports("7,37 * * * *", publicEnv);
+  const page = await dispatchReports(new Request(
+    "https://x/functions/tokentracker-leaderboard?period=week&limit=100&offset=0&tools=1&user_id=" + user
+  ), publicEnv);
+  expect(page!.status).toBe(200);
+  expect(await page!.json()).toMatchObject({ me: { user_id: user }, generated_at: expect.any(String) });
+  expect(await db.prepare("SELECT count(*) AS n FROM report_dirty_days WHERE day LIKE '2020-%'").first("n")).toBe(162);
+  expect(await db.prepare("SELECT total_tokens FROM tokentracker_leaderboard_rollup_daily_v2 WHERE model='week-rollover'").first("total_tokens")).toBe(17);
+  await db.prepare("DELETE FROM report_dirty_days WHERE day LIKE '2020-%'").run();
+  await db.prepare("DELETE FROM tokentracker_hourly WHERE model='week-rollover'").run();
+  await db.prepare("DELETE FROM report_refresh_claim WHERE kind='week'").run();
 });
 
 it("matches recorded, partial, explicit zero, allocated and legacy costs across all five consumers",async()=>{

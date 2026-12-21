@@ -1,3 +1,4 @@
+import toolSummary from "../../migrations/0074_tool_summary.sql?raw";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import auth from "../../migrations/0003_account_auth.sql?raw";
@@ -17,6 +18,9 @@ beforeAll(async () => {
   for (const sql of [auth, reports, tools]) {
     const statements = sql.replace(/^--.*$/gm, "").split(";").filter(s => s.trim());
     await db.batch(statements.map(s => db.prepare(s)));
+  }
+  for (const stmt of toolSummary.trim().split(/;\s*(?=CREATE |$)/)) {
+    if(stmt.trim()) await db.prepare(stmt).run();
   }
   // The all-tools leader has no Codex usage. A withdrawn and a blocked
   // account would win on raw tokens alone. Neither can occupy a place.
@@ -133,5 +137,49 @@ it("accepts the desktop agent columns and preserves counts for empty pages", asy
   });
   for (const value of ["__proto__", "constructor", "invalid", ""]) {
     expect((await get("agent=" + value)).status).toBe(400);
+  }
+});
+
+it("returns only the top three badges and never decorates anonymous rows", async () => {
+  for (let i = 1; i <= 4; i++) {
+    await db.batch([
+      db.prepare("INSERT INTO tokentracker_badge_catalog VALUES(?,?,0,1,2,3,4)").bind("b"+i, i),
+      db.prepare("INSERT INTO tokentracker_user_badges(user_id,badge_id,tier) VALUES ('viewer',?,?),('anon',?,?)")
+        .bind("b"+i, i, "b"+i, i),
+    ]);
+  }
+  await db.prepare("UPDATE tokentracker_leaderboard_snapshots SET tool_tokens=json_object('codex',gpt_tokens)").run();
+  const body = await (await get("agent=codex&tools=1&user_id=viewer&limit=1")).json();
+  expect(body).toMatchObject({
+    entries: [{ is_anonymous: true, badges: [], badge_count: 0, pro_active: false }],
+    me: { badge_count: 4, badges: [{ id: "b4", tier: 4 }, { id: "b3", tier: 3 }, { id: "b2", tier: 2 }] },
+  });
+  expect(JSON.stringify(body)).not.toMatch(/badge_json|has_pro/);
+});
+
+it("rechecks consent after a D1 read interruption without retrying SQL errors", async () => {
+  let attempts = 0;
+  const read = (message: string) => leaderboard(
+    new Request("https://example.invalid/functions/tokentracker-leaderboard?period=week&tools=1&user_id=viewer"),
+    {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (++attempts === 1) {
+          await db.prepare("UPDATE tokentracker_user_settings SET leaderboard_public=0 WHERE user_id='viewer'").run();
+          throw new Error(message);
+        }
+        return db.batch(statements);
+      },
+    } as D1Database,
+    blocked,
+  );
+  try {
+    const result = await read("D1_ERROR: internal error");
+    expect(await result.json()).toMatchObject({ me: null, total_entries: 3 });
+    attempts = 0;
+    await expect(read("D1_ERROR: no such column: tool_tokens: SQLITE_ERROR")).rejects.toThrow("no such column");
+    expect(attempts).toBe(1);
+  } finally {
+    await db.prepare("UPDATE tokentracker_user_settings SET leaderboard_public=1 WHERE user_id='viewer'").run();
   }
 });

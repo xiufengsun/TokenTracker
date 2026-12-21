@@ -1,3 +1,4 @@
+import { limitedText } from "./limited-body";
 import { getAccountId, type AuthEnv } from "./auth";
 import type { BillingEnvironment } from "./billing-membership";
 import { mergeLegacyUsage } from "./device-merge";
@@ -62,14 +63,17 @@ function fail(status: number, code: string, detail?: Body): never {
   throw new DeviceFailure(status, code, detail);
 }
 async function jsonBody(req: Request): Promise<Body> {
+  const raw = await limitedText(req, 1048576);
+  if (raw === null) throw new DeviceFailure(413, "Upload too large");
+  if (raw === "") return {};
   try {
-    const value = await req.json();
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Body)
-      : {};
+    const value = JSON.parse(raw);
+    if (value && typeof value === "object" && !Array.isArray(value))
+      return value;
   } catch {
-    return {};
+    throw new DeviceFailure(400, "Invalid JSON body");
   }
+  throw new DeviceFailure(400, "Invalid JSON body");
 }
 async function authorize(
   db: D1Database,
@@ -289,7 +293,7 @@ async function issue(
         d.device_name === deviceName,
     );
     tx.write(
-      "UPDATE tokentracker_devices SET machine_id=?,device_name=?,platform=? WHERE id=? AND user_id=?",
+      "UPDATE tokentracker_devices SET machine_id=?1,device_name=?2,platform=?3 WHERE id=?4 AND user_id=?5 AND (machine_id IS NOT ?1 OR device_name IS NOT ?2 OR platform IS NOT ?3)",
       machineId,
       device.name_customized || conflict ? device.device_name : deviceName,
       conflict ? device.platform : platform,
@@ -435,6 +439,7 @@ export async function dispatchDevice(
       { status: 405, headers: cors },
     );
   const environment = env.TOKENTRACKER_BILLING_ENVIRONMENT;
+  let stage = "configuration";
   try {
     if (environment !== "live" && environment !== "sandbox")
       fail(503, "cloud_access_unavailable");
@@ -445,6 +450,7 @@ export async function dispatchDevice(
         .map((s) => s.trim())
         .filter(Boolean),
     );
+    stage = "authentication";
     let result;
     if (route === "ingest")
       result = await ingest(req, env.DB, environment, blocked);
@@ -486,6 +492,7 @@ export async function dispatchDevice(
             "Token Tracker (dashboard)",
             "Token Tracker",
           ];
+          stage = "issue";
           result = await atomic(env.DB, (tx) =>
             issue(
               tx,
@@ -500,6 +507,34 @@ export async function dispatchDevice(
     }
     return Response.json(result, { headers: cors });
   } catch (e) {
+    if (
+      route === "device-token-issue" &&
+      (!(e instanceof DeviceFailure) || e.status >= 500)
+    ) {
+      const message = e instanceof Error ? e.message : "";
+      const category =
+        e instanceof DeviceFailure
+          ? (e.diagnostic ??
+            (e.code === "cloud_machine_reconciliation_required"
+              ? "machine_reconciliation"
+              : "unavailable"))
+          : /overload|queue is full/i.test(message)
+            ? "overload"
+            : /timeout|timed out|deadline/i.test(message)
+              ? "timeout"
+              : /constraint/i.test(message)
+                ? "constraint"
+                : /\bD1_(?:ERROR|EXEC_ERROR)\b/i.test(message)
+                  ? "d1"
+                  : "other";
+      console.error(
+        JSON.stringify({
+          event: "device_issue_failure",
+          stage,
+          category,
+        }),
+      );
+    }
     if (e instanceof DeviceFailure) {
       const retry = e.detail.retry_after_seconds;
       return Response.json(
@@ -572,7 +607,7 @@ export async function dispatchBillingDevices(
           );
         slot.status = newStatus;
         tx.write(
-          "UPDATE tokentracker_cloud_machines SET status=?,upload_window_until=NULL,upload_id=NULL,upload_token_id=NULL WHERE user_id=? AND environment=? AND id=?",
+          "UPDATE tokentracker_cloud_machines SET status=?,history_window_start=NULL,history_window_batches=NULL,history_window_rows=NULL,upload_window_until=NULL,upload_id=NULL,upload_token_id=NULL WHERE user_id=? AND environment=? AND id=?",
           newStatus,
           uid,
           environment,

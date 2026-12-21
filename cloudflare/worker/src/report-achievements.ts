@@ -1,4 +1,8 @@
-import { prepareReportDays } from "./report-refresh";
+import {
+  canPublishLifetimeReport,
+  prepareReportDays,
+  ReportBackfillPending,
+} from "./report-refresh";
 
 const thresholds = ["bronze", "silver", "gold", "diamond"] as const;
 const facts = [
@@ -15,10 +19,10 @@ const facts = [
   ["podium", "current_rank", "'{}'"],
   ["veteran", "veteran_days", "json_object('first_day',first_day)"],
 ];
-
 const badgeSql = `WITH usm AS MATERIALIZED (
   SELECT user_id,source,model,day,sum(total_tokens) AS tokens,sum(output_tokens) AS output_tokens
-  FROM tokentracker_leaderboard_rollup_daily_v2 WHERE day<=date(?1) GROUP BY user_id,source,model,day
+  FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user
+  WHERE user_id>?2 AND user_id<=?3 AND day<=date(?1) GROUP BY user_id,source,model,day
 ), daily AS (
   SELECT user_id,day,sum(tokens) AS tokens,sum(output_tokens) AS output_tokens FROM usm
   GROUP BY user_id,day HAVING sum(tokens)>0
@@ -42,16 +46,15 @@ const badgeSql = `WITH usm AS MATERIALIZED (
     FROM prev WHERE date(wk,'-7 days')=pw AND pt>=10000000
 ), variety AS (
   SELECT user_id,count(DISTINCT model) AS models,count(DISTINCT source) AS sources FROM usm WHERE tokens>0 GROUP BY user_id
-), debut AS (
-  SELECT model,min(day) AS debut FROM usm GROUP BY model HAVING count(DISTINCT user_id)>=5
-  AND min(day)>=(SELECT date(min(day),'+30 days') FROM usm)
+), debut AS MATERIALIZED (
+  SELECT json_extract(value,'$[0]') AS model,json_extract(value,'$[1]') AS debut FROM json_each(?4)
 ), early AS (
   SELECT u.user_id,count(*) AS early_models FROM (SELECT user_id,model,min(day) AS first_day FROM usm GROUP BY user_id,model) u
     JOIN debut d USING(model) WHERE u.first_day<=date(d.debut,'+7 days') GROUP BY u.user_id
 ), fav AS (
   SELECT user_id,model,row_number() OVER(PARTITION BY user_id ORDER BY sum(tokens) DESC,model) AS ord FROM usm GROUP BY user_id,model
 ), ranks AS (
-  SELECT user_id,min(rank) AS current_rank FROM tokentracker_leaderboard_snapshots WHERE period='total'
+  SELECT user_id,min(rank) AS current_rank FROM tokentracker_leaderboard_snapshots WHERE period='total' AND user_id>?2 AND user_id<=?3
     AND to_day=(SELECT max(to_day) FROM tokentracker_leaderboard_snapshots WHERE period='total') GROUP BY user_id
 ), all_facts AS MATERIALIZED (
   SELECT b.*,bd.day AS best_day,s.streak,s.run_start,s.run_end,g.ratio,g.wk AS wow_week,
@@ -78,36 +81,186 @@ const badgeSql = `WITH usm AS MATERIALIZED (
       )
       .join(" ")}
     ELSE 0 END AS tier FROM measures m JOIN tokentracker_badge_catalog c USING(badge_id) WHERE val IS NOT NULL
+), merged AS MATERIALIZED (
+  SELECT e.user_id,e.badge_id,max(coalesce(b.tier,0),e.tier) AS tier,
+    CASE WHEN e.lower_is_better THEN min(coalesce(b.metric_value,e.val),e.val) ELSE e.val END AS metric,
+    json_patch(coalesce(b.meta,'{}'),e.meta) AS metadata,b.tier AS prior,b.metric_value AS old_metric,b.meta AS old_meta
+  FROM earned e LEFT JOIN tokentracker_user_badges b USING(user_id,badge_id)
 )
-INSERT INTO tokentracker_user_badges AS b(user_id,badge_id,tier,metric_value,meta,bronze_at,silver_at,gold_at,diamond_at,updated_at)
-  SELECT user_id,badge_id,tier,val,meta,${thresholds.map((_, i) => "CASE WHEN tier>=" + (i + 1) + " THEN ?1 END").join(",")},?1
-    FROM earned WHERE true ON CONFLICT(user_id,badge_id) DO UPDATE SET
-    tier=max(b.tier,excluded.tier),metric_value=CASE WHEN (SELECT lower_is_better FROM tokentracker_badge_catalog WHERE badge_id=b.badge_id)
-      THEN min(coalesce(b.metric_value,excluded.metric_value),excluded.metric_value) ELSE excluded.metric_value END,
-    meta=json_patch(coalesce(b.meta,'{}'),excluded.meta),
-    ${thresholds.map((t) => t + "_at=coalesce(b." + t + "_at,excluded." + t + "_at)").join(",")},updated_at=excluded.updated_at`;
-
+SELECT user_id,badge_id,tier,metric,metadata,prior FROM merged
+WHERE prior IS NULL OR prior<>tier OR old_metric IS NOT metric OR metadata IS NOT old_meta
+ORDER BY user_id,badge_id`;
+const ownsRun = `EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges' AND started_at=?1)
+  AND NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority')`;
+const badgeWrite = `INSERT INTO tokentracker_user_badges AS b
+  (user_id,badge_id,tier,metric_value,meta,updated_at,${thresholds.map((t) => t + "_at," + t + "_no").join(",")})
+  SELECT value->>0,value->>1,value->>2,value->>3,value->>4,?1,
+    ${thresholds.map((_, i) => `CASE WHEN value->>${5 + i} IS NOT NULL THEN ?1 END,value->>${5 + i}`).join(",")}
+  FROM json_each(?2) WHERE ${ownsRun}
+  ON CONFLICT(user_id,badge_id) DO UPDATE SET
+    tier=max(b.tier,excluded.tier),metric_value=excluded.metric_value,meta=excluded.meta,updated_at=excluded.updated_at,
+    ${thresholds.flatMap((t) => ["at", "no"].map((s) => `${t}_${s}=coalesce(b.${t}_${s},excluded.${t}_${s})`)).join(",")}`;
+async function badgeRanges(session: D1DatabaseSession, day: string) {
+  const models = new Map<
+    string,
+    { model: string; first_day: string; owners: number }
+  >();
+  let first = day,
+    lower = "";
+  const bounds: [string, string][] = [];
+  for (;;) {
+    const upper = await session
+      .prepare(
+        `SELECT coalesce(
+      (SELECT user_id FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user
+       WHERE user_id>?1 ORDER BY user_id LIMIT 1 OFFSET 8191),
+      (SELECT max(user_id) FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user WHERE user_id>?1)
+    ) AS last_owner`,
+      )
+      .bind(lower)
+      .first<string>("last_owner");
+    if (!upper) break;
+    if (upper <= lower) throw new Error("Badge range failed to advance");
+    const page = await session
+      .prepare(
+        `SELECT model,min(day) AS first_day,count(DISTINCT user_id) AS owners
+      FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user
+      WHERE user_id>?1 AND user_id<=?2 AND day<=?3 GROUP BY model`,
+      )
+      .bind(lower, upper, day)
+      .all<{ model: string; first_day: string; owners: number }>();
+    for (const row of page.results) {
+      const known = models.get(row.model);
+      if (!known) models.set(row.model, row);
+      else {
+        known.owners += row.owners;
+        if (row.first_day < known.first_day) known.first_day = row.first_day;
+      }
+      if (row.first_day < first) first = row.first_day;
+    }
+    bounds.push([lower, upper]);
+    lower = upper;
+  }
+  const cutoff = new Date(Date.parse(first + "T00:00:00Z") + 30 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const debuts = JSON.stringify(
+    [...models.values()]
+      .filter((m) => m.owners >= 5 && m.first_day >= cutoff)
+      .map((m) => [m.model, m.first_day]),
+  );
+  return { bounds, debuts };
+}
 export async function refreshAchievements(db: D1Database) {
-  const now = new Date().toISOString();
+  const now = new Date().toISOString(),
+    day = now.slice(0, 10);
   const claim = await db
     .prepare(
-      `INSERT INTO report_refresh_claim VALUES ('badges',?) ON CONFLICT(kind) DO UPDATE
-    SET started_at=excluded.started_at WHERE julianday(started_at)<=julianday(excluded.started_at)-300.0/86400`,
+      `INSERT INTO report_refresh_claim(kind,started_at)
+    SELECT 'badges',?1 WHERE NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority')
+    ON CONFLICT(kind) DO UPDATE SET started_at=excluded.started_at
+    WHERE julianday(started_at)<=julianday(excluded.started_at)-300.0/86400`,
     )
     .bind(now)
     .run();
-  if (!claim.meta.changes) return 0;
-  if (!(await prepareReportDays(db)))
-    throw new Error("Historical rollup backfill in progress");
-  const result = await db.batch([
-    db.prepare(badgeSql).bind(now),
-    ...thresholds.map((t) =>
-      db.prepare(`WITH
-    maxima AS MATERIALIZED (SELECT badge_id,coalesce(max(${t}_no),0) AS prev FROM tokentracker_user_badges GROUP BY badge_id),
-    nums AS MATERIALIZED (SELECT b.user_id,b.badge_id,m.prev+row_number() OVER(PARTITION BY b.badge_id ORDER BY b.${t}_at,b.user_id) AS n
-      FROM tokentracker_user_badges b JOIN maxima m USING(badge_id) WHERE b.${t}_at IS NOT NULL AND b.${t}_no IS NULL)
-    UPDATE tokentracker_user_badges AS b SET ${t}_no=n.n FROM nums n WHERE b.user_id=n.user_id AND b.badge_id=n.badge_id`),
-    ),
+  if (!claim.meta.changes) {
+    if (
+      await db
+        .prepare(
+          "SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority'",
+        )
+        .first()
+    )
+      throw new ReportBackfillPending();
+    return 0;
+  }
+  const session = db.withSession("first-primary");
+  if (
+    !(await canPublishLifetimeReport(session, day)) &&
+    !(await prepareReportDays(db))
+  )
+    throw new ReportBackfillPending();
+  const pending = new Set(
+    (
+      await session
+        .prepare(
+          "SELECT DISTINCT user_id FROM report_changed_accounts WHERE day<=?",
+        )
+        .bind(day)
+        .all<{ user_id: string }>()
+    ).results.map((row) => row.user_id),
+  );
+  const { bounds, debuts } = await badgeRanges(session, day);
+  const maxima = await session
+    .prepare(
+      `SELECT badge_id,${thresholds
+        .map(
+          (t) =>
+            `coalesce((SELECT max(${t}_no) FROM tokentracker_user_badges b WHERE b.badge_id=c.badge_id AND ${t}_no IS NOT NULL),0) AS ${t}`,
+        )
+        .join(",")} FROM tokentracker_badge_catalog c`,
+    )
+    .all<{ badge_id: string } & Record<(typeof thresholds)[number], number>>();
+  const counters = new Map(maxima.results.map((row) => [row.badge_id, row]));
+  let changes = 0;
+  for (const [lower, upper] of bounds) {
+    if (lower) await new Promise((resolve) => setTimeout(resolve, 80));
+    const page = await session
+      .prepare(badgeSql)
+      .bind(now, lower, upper, debuts)
+      .all<{
+        user_id: string;
+        badge_id: string;
+        tier: number;
+        metric: number;
+        metadata: string;
+        prior: number | null;
+      }>();
+    const writes = [];
+    for (const row of page.results) {
+      if (pending.has(row.user_id)) continue;
+      const next = counters.get(row.badge_id);
+      if (!next) throw new Error("Missing badge thresholds");
+      writes.push([
+        row.user_id,
+        row.badge_id,
+        row.tier,
+        row.metric,
+        row.metadata,
+        ...thresholds.map((t, i) =>
+          row.tier > i && (row.prior ?? 0) <= i ? ++next[t] : null,
+        ),
+      ]);
+    }
+    for (let start = 0; start < writes.length; start += 180) {
+      const batch = writes.slice(start, start + 180);
+      const result = await db
+        .prepare(badgeWrite)
+        .bind(now, JSON.stringify(batch))
+        .run();
+      if (result.meta.changes !== batch.length)
+        throw new Error("Badge refresh ownership changed");
+      changes += result.meta.changes;
+    }
+  }
+  const [completed] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO report_refresh_claim SELECT 'badges-completed',?1 WHERE ${ownsRun}
+      ON CONFLICT(kind) DO UPDATE SET started_at=max(started_at,excluded.started_at)`,
+      )
+      .bind(now),
+    db
+      .prepare(
+        `DELETE FROM report_refresh_claim WHERE kind='badges-requested' AND started_at<=?1 AND ${ownsRun}`,
+      )
+      .bind(now),
   ]);
-  return result[0].meta.changes;
+  if (!completed.meta.changes) throw new Error("Badge refresh interrupted");
+  console.info("Badge refresh completed", {
+    ranges: bounds.length,
+    changes,
+    deferredOwners: pending.size,
+  });
+  return changes;
 }

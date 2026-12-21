@@ -1,3 +1,4 @@
+import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { beforeAll, expect, it } from "vitest";
@@ -28,7 +29,7 @@ const at = day + "T00:00:00.000000Z";
 const sql = (query: string, ...args: (number | string)[]) => db.prepare(query).bind(...args);
 
 beforeAll(async () => {
-  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation]) {
+  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation, historyWindows]) {
     const source = schema.replace(/^--.*$/gm, "");
     const parts = schema === rollup ? source.split(/;\n+(?=CREATE |INSERT |$)/) : source.split(";");
     for (const statement of parts.filter((s) => s.trim())) await db.prepare(statement).run();

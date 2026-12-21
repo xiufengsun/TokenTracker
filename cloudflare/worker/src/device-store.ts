@@ -1,4 +1,5 @@
 import {
+  membershipFromRow,
   membershipQuery,
   type BillingEnvironment,
   type Membership,
@@ -9,6 +10,7 @@ export class DeviceFailure extends Error {
     public status: number,
     public code: string,
     public detail: Record<string, unknown> = {},
+    public diagnostic?: string,
   ) {
     super(code);
   }
@@ -16,6 +18,13 @@ export class DeviceFailure extends Error {
 
 type Bind = string | number | null;
 type Read = { sql: string; args: Bind[]; value: string };
+
+type SnapshotQuery = [string[], string, ...Bind[]];
+function snapshotQuery([fields, source, ...args]: SnapshotQuery) {
+  const pairs = fields.map((field) => `'${field}',r.${field}`).join(",");
+  const sql = `SELECT json_group_array(json_object(${pairs})) AS snapshot FROM (${source}) r`;
+  return { sql, args };
+}
 
 // D1 offers atomic batches but not an interactive transaction. Match the exact
 // authorization/identity reads again inside the write batch before applying it.
@@ -28,10 +37,9 @@ export class DeviceWrite {
   async rows<T>(
     fields: string[],
     source: string,
-    ...args: Bind[]
+    ...params: Bind[]
   ): Promise<T[]> {
-    const pairs = fields.map((field) => `'${field}',r.${field}`).join(",");
-    const sql = `SELECT json_group_array(json_object(${pairs})) AS snapshot FROM (${source}) r`;
+    const { sql, args } = snapshotQuery([fields, source, ...params]);
     const value = await this.db
       .prepare(sql)
       .bind(...args)
@@ -41,6 +49,22 @@ export class DeviceWrite {
     return JSON.parse(value) as T[];
   }
 
+  // Take related machine reads at one database revision in a single trip.
+  // Keep the original queries and values for the commit-time guard.
+  async readTogether<T extends unknown[]>(specs: {
+    [K in keyof T]: SnapshotQuery;
+  }): Promise<{ [K in keyof T]: T[K][] }> {
+    const queries = specs.map(snapshotQuery);
+    const results = await this.db.batch<{ snapshot: string }>(
+      queries.map((q) => this.db.prepare(q.sql).bind(...q.args)),
+    );
+    return queries.map((q, i) => {
+      const value = results[i]?.results[0]?.snapshot;
+      if (typeof value !== "string") throw new Error("missing D1 snapshot");
+      this.reads.push({ ...q, value });
+      return JSON.parse(value);
+    }) as { [K in keyof T]: T[K][] };
+  }
   write(sql: string, ...args: Bind[]) {
     this.writes.push(this.db.prepare(sql).bind(...args));
   }
@@ -50,13 +74,11 @@ export class DeviceWrite {
     const checks = this.reads.map((r) => `((${r.sql}) IS ?)`).join(" AND ");
     const args = this.reads.flatMap((r) => [...r.args, r.value]);
     const guard = this.db
-      .prepare(`INSERT INTO device_write_guard(id,valid) VALUES(1,${checks})`)
+      .prepare(
+        `INSERT INTO device_write_guard(id,valid) SELECT 1,0 WHERE (${checks}) IS NOT 1`,
+      )
       .bind(...args);
-    await this.db.batch([
-      guard,
-      ...this.writes,
-      this.db.prepare("DELETE FROM device_write_guard WHERE id=1"),
-    ]);
+    await this.db.batch([guard, ...this.writes]);
   }
 }
 
@@ -74,7 +96,12 @@ export async function atomic<T>(
       if (!String(error).includes("device_snapshot_changed")) throw error;
     }
   }
-  throw new DeviceFailure(503, "cloud_access_unavailable");
+  throw new DeviceFailure(
+    503,
+    "cloud_access_unavailable",
+    {},
+    "concurrent_write",
+  );
 }
 
 export async function membership(
@@ -94,13 +121,7 @@ export async function membership(
     environment,
   );
   if (!row) throw new DeviceFailure(503, "cloud_access_unavailable");
-  return {
-    ...row,
-    has_gift: Boolean(row.has_gift),
-    trial_available: Boolean(row.trial_available),
-    can_read_cloud: Boolean(row.can_read_cloud),
-    can_upload_cloud: Boolean(row.can_upload_cloud),
-  };
+  return membershipFromRow(row);
 }
 
 export type Device = {
@@ -130,33 +151,36 @@ export async function machines(
   environment: BillingEnvironment,
   includeLastSeen = false,
 ) {
-  const [devices, slots, aliases, clusters] = await Promise.all([
-    tx.rows<Device>(
+  const [devices, slots, aliases, clusters] = await tx.readTogether<
+    [Device, Slot, Alias, { device_id: string; machine_cluster_id: string }]
+  >([
+    [
       "id device_name platform machine_id name_customized default_device_name revoked_at".split(
         " ",
       ),
       "SELECT * FROM tokentracker_devices WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at,id",
       uid,
-    ),
-    tx.rows<Slot>(
-      includeLastSeen ? ["id", "status", "last_seen_at", "merged_into"] : ["id", "status", "merged_into"],
+    ],
+    [
+      includeLastSeen
+        ? ["id", "status", "last_seen_at", "merged_into"]
+        : ["id", "status", "merged_into"],
       "SELECT * FROM tokentracker_cloud_machines WHERE user_id=? AND environment=? ORDER BY created_at,id",
       uid,
       environment,
-    ),
-    tx.rows<Alias>(
+    ],
+    [
       ["kind", "alias", "machine_id"],
       "SELECT * FROM tokentracker_cloud_machine_aliases WHERE user_id=? AND environment=? ORDER BY kind,alias",
       uid,
       environment,
-    ),
-    tx.rows<{ device_id: string; machine_cluster_id: string }>(
+    ],
+    [
       ["device_id", "machine_cluster_id"],
       "SELECT m.* FROM tokentracker_device_machine m JOIN tokentracker_devices d ON d.id=m.device_id WHERE d.user_id=? AND d.revoked_at IS NULL ORDER BY d.id",
       uid,
-    ),
+    ],
   ]);
-
   const slotByAlias = new Map(
     aliases.map((a) => [a.kind + ":" + a.alias, a.machine_id]),
   );
@@ -231,7 +255,7 @@ export function mergeSlots(
     `UPDATE tokentracker_cloud_machines SET status=?,
         last_seen_at=(SELECT max(last_seen_at) FROM tokentracker_cloud_machines WHERE id IN (SELECT value FROM json_each(?))),
         last_upload_at=(SELECT max(last_upload_at) FROM tokentracker_cloud_machines WHERE id IN (SELECT value FROM json_each(?))),
-        upload_window_until=NULL, upload_token_id=NULL, upload_id=NULL WHERE id=?`,
+        history_window_start=NULL,history_window_batches=NULL,history_window_rows=NULL,upload_window_until=NULL, upload_token_id=NULL, upload_id=NULL WHERE id=?`,
     slot.status,
     ids,
     ids,
@@ -248,7 +272,7 @@ export function mergeSlots(
       other.id,
     );
     tx.write(
-      `UPDATE tokentracker_cloud_machines SET status='merged',merged_into=?,upload_window_until=NULL,upload_token_id=NULL,upload_id=NULL
+      `UPDATE tokentracker_cloud_machines SET status='merged',merged_into=?,history_window_start=NULL,history_window_batches=NULL,history_window_rows=NULL,upload_window_until=NULL,upload_token_id=NULL,upload_id=NULL
           WHERE user_id=? AND environment=? AND (id=? OR merged_into=?)`,
       keeper,
       uid,

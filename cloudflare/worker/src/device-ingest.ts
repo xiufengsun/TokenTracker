@@ -1,3 +1,4 @@
+import { limitedText } from "./limited-body";
 import type { BillingEnvironment, Membership } from "./billing-membership";
 import {
   atomic,
@@ -9,7 +10,7 @@ import {
   membership,
 } from "./device-store";
 
-import {uploadCostCoverage} from "./report-cost-provenance";
+import { uploadCostCoverage } from "./report-cost-provenance";
 
 type Item = Record<string, unknown>;
 const tokenColumns = [
@@ -26,6 +27,39 @@ const bucketCounters = [
   "conversations",
 ] as const;
 
+const DAY_MS = 86_400_000;
+const HISTORY_AGE_MS = 7 * DAY_MS;
+const HISTORY_RETRY_MS = 6 * 60 * 60 * 1000;
+const HISTORY_WINDOW_MIN_ROWS = 1000;
+const trackedWindow =
+  "history_window_start=last_upload_at AND history_window_batches=upload_batch_count";
+function communityDeadline(start: number, historyWindow: boolean) {
+  const midnight = (Math.floor(start / DAY_MS) + 1) * DAY_MS;
+  return historyWindow
+    ? Math.min(midnight, start + HISTORY_RETRY_MS)
+    : midnight;
+}
+const bucketKey = ["source", "model", "hour_start"];
+const bucketValues = [...bucketCounters, "total_cost_usd", "cost_coverage"];
+const uploadColumns = [...bucketKey, ...bucketValues];
+const incoming = (column: string) =>
+  `json_extract(j.value,'$[${uploadColumns.indexOf(column)}]')`;
+const sameTotal = `EXISTS (SELECT 1 FROM tokentracker_hourly h
+  WHERE h.user_id=?1 AND h.device_id=?2
+    AND ${bucketKey.map((c) => `h.${c}=${incoming(c)}`).join(" AND ")}
+    AND h.total_tokens=${incoming("total_tokens")})`;
+function hourlyUpsert(matchingTotal: boolean) {
+  const update = matchingTotal
+    ? bucketValues.filter((c) => c !== "total_tokens")
+    : bucketValues;
+  return `INSERT INTO tokentracker_hourly /* ${matchingTotal ? "matching total" : "new or corrected total"} */
+    (user_id,device_id,${uploadColumns},created_at,updated_at)
+    SELECT ?1,?2,${uploadColumns.map(incoming)},?3,?3 FROM jsonb_each(?4) j
+    WHERE ${matchingTotal ? "" : "NOT "}${sameTotal}
+    ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
+    ${[...update, "updated_at"].map((c) => c + "=excluded." + c)}`;
+}
+const hourlyUpserts = [hourlyUpsert(true), hourlyUpsert(false)];
 function timestamp(value: unknown): string {
   const str = String(value ?? "");
   const time = Date.parse(str);
@@ -64,11 +98,23 @@ function buckets(input: unknown[], coverageV1: boolean) {
     const cost = Number(b.total_cost_usd ?? 0);
     if (!Number.isFinite(cost) || cost < 0)
       throw new DeviceFailure(400, "invalid_usage_cost");
-    let coverage:Record<string,unknown>|null=null;
+    let coverage: Record<string, unknown> | null = null;
     if (b.cost_coverage != null) {
-      if (!coverageV1) throw new DeviceFailure(400,"Cost coverage v1 acknowledgement required");
-      try { coverage=uploadCostCoverage(b.cost_coverage,{...b,source,model,total_cost_usd:cost}); }
-      catch { throw new DeviceFailure(400,"Invalid cost coverage"); }
+      if (!coverageV1)
+        throw new DeviceFailure(
+          400,
+          "Cost coverage v1 acknowledgement required",
+        );
+      try {
+        coverage = uploadCostCoverage(b.cost_coverage, {
+          ...b,
+          source,
+          model,
+          total_cost_usd: cost,
+        });
+      } catch {
+        throw new DeviceFailure(400, "Invalid cost coverage");
+      }
     }
     const row = {
       hour_start,
@@ -124,13 +170,17 @@ function sessionStates(input: unknown[]) {
     ) {
       throw new DeviceFailure(400, "Invalid account session state");
     }
+    const verifiedAt = timestamp(b.snapshot_verified_at);
+    const bucketStart = timestamp(b.bucket_start);
+    const prior = states.get(session_id);
+    if (prior && String(prior.snapshot_verified_at) >= verifiedAt) continue;
     states.set(session_id, {
       source,
       model,
       session_id,
       ...counters,
-      bucket_start: timestamp(b.bucket_start),
-      snapshot_verified_at: timestamp(b.snapshot_verified_at),
+      bucket_start: bucketStart,
+      snapshot_verified_at: verifiedAt,
     });
   }
   return Array.from(states.values());
@@ -141,11 +191,8 @@ export async function deviceUpload(req: Request, maxBytes: number) {
     req.headers.get("Authorization") || "",
   );
   if (!match) throw new DeviceFailure(401, "Missing bearer token");
-  if (Number(req.headers.get("Content-Length")) > maxBytes)
-    throw new DeviceFailure(413, "Upload too large");
-  const text = await req.text();
-  if (new TextEncoder().encode(text).length > maxBytes)
-    throw new DeviceFailure(413, "Upload too large");
+  const text = await limitedText(req, maxBytes);
+  if (text === null) throw new DeviceFailure(413, "Upload too large");
   let body: Item;
   try {
     body = item(JSON.parse(text));
@@ -156,7 +203,10 @@ export async function deviceUpload(req: Request, maxBytes: number) {
 }
 
 export async function uploadToken(
-  tx: DeviceWrite, hash: string, environment: BillingEnvironment, blocked: Set<string>,
+  tx: DeviceWrite,
+  hash: string,
+  environment: BillingEnvironment,
+  blocked: Set<string>,
 ) {
   const [token] = await tx.rows<{
     id: string;
@@ -171,12 +221,16 @@ export async function uploadToken(
   if (!token) throw new DeviceFailure(401, "Unauthorized");
   if (token.cloud_environment !== environment)
     throw new DeviceFailure(401, "cloud_environment_mismatch");
-  if (blocked.has(token.user_id)) throw new DeviceFailure(403, "Account blocked");
+  if (blocked.has(token.user_id))
+    throw new DeviceFailure(403, "Account blocked");
   return token;
 }
 
 export async function uploadMachine(
-  tx: DeviceWrite, uid: string, did: string, environment: BillingEnvironment,
+  tx: DeviceWrite,
+  uid: string,
+  did: string,
+  environment: BillingEnvironment,
   // Quota admission may already have read this user's policy in the same DeviceWrite.
   checkedMembership?: Membership,
 ) {
@@ -223,67 +277,87 @@ export async function ingest(
       : null;
   return atomic(db, async (tx) => {
     const token = await uploadToken(tx, hash, environment, blocked);
-    const uid = token.user_id, did = token.device_id;
-    if (body.kind==="cost_capabilities") {
+    const uid = token.user_id,
+      did = token.device_id;
+    if (body.kind === "cost_capabilities") {
       try {
         // Parsing the column names checks that both storage and aggregation migrations are installed.
-        await db.prepare("SELECT cost_coverage FROM tokentracker_hourly LIMIT 0").all();
-        await db.prepare("SELECT cost_provenance FROM tokentracker_leaderboard_rollup_daily_v2 LIMIT 0").all();
-      } catch { throw new DeviceFailure(503,"cloud_cost_coverage_unavailable"); }
-      return {cost_coverage_versions:[1]};
+        await db.batch([
+          db.prepare("SELECT cost_coverage FROM tokentracker_hourly LIMIT 0"),
+          db.prepare(
+            "SELECT cost_provenance FROM tokentracker_leaderboard_rollup_daily_v2 LIMIT 0",
+          ),
+        ]);
+      } catch {
+        throw new DeviceFailure(503, "cloud_cost_coverage_unavailable");
+      }
+      return { cost_coverage_versions: [1] };
     }
-    if (body.cost_coverage_version!==undefined && body.cost_coverage_version!==1) throw new DeviceFailure(400,"Unsupported cost coverage version");
+    if (
+      body.cost_coverage_version !== undefined &&
+      body.cost_coverage_version !== 1
+    )
+      throw new DeviceFailure(400, "Unsupported cost coverage version");
     if (input.length > 500 || stateInput.length > 500)
       throw new DeviceFailure(400, "Too many usage records (max 500 per type)");
     if (!input.length && !stateInput.length)
       throw new DeviceFailure(400, "No usage buckets provided");
-    const rows = buckets(input, body.cost_coverage_version===1),
+    const rows = buckets(input, body.cost_coverage_version === 1),
       states = sessionStates(stateInput);
     const { slot, member } = await uploadMachine(tx, uid, did, environment);
     // Concurrent continuations share the same admission decision up to the cap. Validate
     // eligibility again inside the D1 write batch and increment the counter atomically.
-    const [stored] = await tx.rows<{last_upload_at: string | null; continuation: number}>(
-      ["last_upload_at", "continuation"],
+    const now = Date.now();
+    const community = member.phase === "active" && !member.can_upload_cloud;
+    const cutoff = timestamp(new Date(now - HISTORY_AGE_MS).toISOString());
+    const historyRows =
+      community &&
+      rows.every((row) => String(row.hour_start) <= cutoff) &&
+      states.every((state) => String(state.bucket_start) <= cutoff)
+        ? rows.length + states.length
+        : null;
+    const [stored] = await tx.rows<{
+      last_upload_at: string | null;
+      continuation: number;
+      catchup: number;
+      next_catchup: number;
+    }>(
+      ["last_upload_at", "continuation", "catchup", "next_catchup"],
       `SELECT last_upload_at, COALESCE(julianday(upload_window_until) > julianday('now')
-         AND upload_token_id=? AND upload_id IS ? AND upload_batch_count < ?, 0) AS continuation
+         AND upload_token_id=? AND upload_id IS ? AND upload_batch_count < ?, 0) AS continuation,
+         COALESCE(${trackedWindow} AND history_window_rows>=?, 0) AS catchup,
+         COALESCE(${trackedWindow} AND history_window_rows+?>=?, 0) AS next_catchup
        FROM tokentracker_cloud_machines WHERE user_id=? AND environment=? AND id=?`,
-      token.id, uploadId, member.can_upload_cloud ? 100 : 10, uid, environment, slot.id,
+      token.id,
+      uploadId,
+      member.can_upload_cloud ? 100 : 10,
+      HISTORY_WINDOW_MIN_ROWS,
+      historyRows,
+      HISTORY_WINDOW_MIN_ROWS,
+      uid,
+      environment,
+      slot.id,
     );
-    const now = Date.now(),
-      utc = timestamp(new Date(now).toISOString());
-    const next = (at: number) =>
+    const utc = timestamp(new Date(now).toISOString());
+    const next = (at: number, catchup: boolean) =>
       member.can_upload_cloud
         ? at + member.sync_interval_seconds * 1000
-        : (Math.floor(at / 86_400_000) + 1) * 86_400_000;
+        : communityDeadline(at, catchup);
     const last = stored?.last_upload_at ? Date.parse(stored.last_upload_at) : 0;
     const continuation = Boolean(stored?.continuation);
-    if (member.phase === "active" && last && next(last) > now && !continuation)
+    const allowedAt = next(last, Boolean(stored?.catchup));
+    if (member.phase === "active" && last && allowedAt > now && !continuation)
       throw new DeviceFailure(429, "cloud_sync_throttled", {
         membership: member,
-        next_allowed_at: new Date(next(last)).toISOString(),
-        retry_after_seconds: Math.ceil((next(last) - now) / 1000),
+        next_allowed_at: new Date(allowedAt).toISOString(),
+        retry_after_seconds: Math.ceil((allowedAt - now) / 1000),
         recovery_url: "https://www.tokentracker.cc/cloud",
       });
     if (rows.length) {
-      const columns = [
-        "hour_start",
-        "source",
-        "model",
-        ...bucketCounters,
-        "total_cost_usd",
-        "cost_coverage",
-      ];
-      tx.write(
-        `INSERT INTO tokentracker_hourly(user_id,device_id,${columns},created_at,updated_at)
-        SELECT ?,?,${columns.map((c) => `json_extract(value,'$.${c}')`)},?,? FROM json_each(?) WHERE 1
-        ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
-        ${[...bucketCounters, "total_cost_usd", "cost_coverage", "updated_at"].map((c) => c + "=excluded." + c)}`,
-        uid,
-        did,
-        utc,
-        utc,
-        JSON.stringify(rows),
+      const payload = JSON.stringify(
+        rows.map((row) => uploadColumns.map((column) => row[column])),
       );
+      for (const sql of hourlyUpserts) tx.write(sql, uid, did, utc, payload);
     }
     if (states.length) {
       const columns = [
@@ -305,36 +379,48 @@ export async function ingest(
         JSON.stringify(states),
       );
     }
-    if (continuation) {
+    if (continuation)
       tx.write(
-        "UPDATE tokentracker_cloud_machines SET last_seen_at=max(coalesce(last_seen_at,''),?), upload_batch_count=upload_batch_count+1 WHERE id=?",
+        `UPDATE tokentracker_cloud_machines SET last_seen_at=max(coalesce(last_seen_at,''),?),
+           history_window_rows=CASE WHEN ${trackedWindow} THEN min(?,history_window_rows+?) END,
+           history_window_start=last_upload_at, history_window_batches=upload_batch_count+1,
+           upload_batch_count=upload_batch_count+1 WHERE id=?`,
         utc,
+        HISTORY_WINDOW_MIN_ROWS,
+        historyRows,
         slot.id,
       );
-    } else {
+    else
       tx.write(
-        "UPDATE tokentracker_cloud_machines SET last_seen_at=?, last_upload_at=?, upload_window_until=?, upload_token_id=?, upload_id=?, upload_batch_count=1 WHERE id=?",
-        utc,
+        `UPDATE tokentracker_cloud_machines SET last_seen_at=?1, last_upload_at=?1, upload_window_until=?2,
+           upload_token_id=?3, upload_id=?4, upload_batch_count=1,
+           history_window_start=?1, history_window_batches=1, history_window_rows=?5 WHERE id=?6`,
         utc,
         new Date(now + 120_000).toISOString(),
         token.id,
         uploadId,
+        historyRows,
         slot.id,
       );
-    }
+    const catchup =
+      community &&
+      (continuation
+        ? Boolean(stored?.next_catchup)
+        : (historyRows ?? 0) >= HISTORY_WINDOW_MIN_ROWS);
+    const nextAllowed = next(continuation ? last : now, catchup);
+    const intervalSeconds = catchup
+      ? Math.max(0, Math.ceil((nextAllowed - now) / 1000))
+      : member.sync_interval_seconds;
     return {
       ok: true,
       inserted: rows.length,
-      ...(body.cost_coverage_version===1?{cost_coverage_version:1}:{}),
+      ...(body.cost_coverage_version === 1 ? { cost_coverage_version: 1 } : {}),
       skipped: 0,
       membership: member,
       upload_scope: member.can_upload_cloud ? "cloud" : "community",
       next_allowed_at:
-        member.phase === "active"
-          ? new Date(next(continuation ? last : now)).toISOString()
-          : null,
-      sync_interval_seconds:
-        member.phase === "active" ? member.sync_interval_seconds : null,
+        member.phase === "active" ? new Date(nextAllowed).toISOString() : null,
+      sync_interval_seconds: member.phase === "active" ? intervalSeconds : null,
     };
   });
 }

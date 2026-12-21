@@ -1,3 +1,4 @@
+import { limitedText } from "./limited-body";
 import {
   SignJWT,
   base64url,
@@ -93,15 +94,32 @@ function legacyJwksFor(env: AuthEnv) {
   return legacyJwks;
 }
 
-type LegacyClaims = { sub?: unknown; exp?: unknown; role?: unknown; type?: unknown; sessionType?: unknown };
+type LegacyClaims = {
+  sub?: unknown;
+  exp?: unknown;
+  role?: unknown;
+  type?: unknown;
+  sessionType?: unknown;
+};
 
-async function currentLegacyUserId(token: string, env: AuthEnv): Promise<string | null> {
-  if (!env.LEGACY_AUTH_ORIGIN || !env.LEGACY_AUTH_ANON_KEY || token.length > 8192 ||
-    !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return null;
+async function currentLegacyUserId(
+  token: string,
+  env: AuthEnv,
+): Promise<string | null> {
+  if (
+    !env.LEGACY_AUTH_ORIGIN ||
+    !env.LEGACY_AUTH_ANON_KEY ||
+    token.length > 8192 ||
+    !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
+  )
+    return null;
   const response = await fetch(
     new URL("/api/auth/sessions/current", env.LEGACY_AUTH_ORIGIN),
     {
-      headers: { Authorization: "Bearer " + token, apikey: env.LEGACY_AUTH_ANON_KEY },
+      headers: {
+        Authorization: "Bearer " + token,
+        apikey: env.LEGACY_AUTH_ANON_KEY,
+      },
       redirect: "manual",
       signal: AbortSignal.timeout(5000),
     },
@@ -113,7 +131,10 @@ async function currentLegacyUserId(token: string, env: AuthEnv): Promise<string 
   return typeof id === "string" && id ? id : null;
 }
 
-async function verifyLegacyAccessToken(token: string, env: AuthEnv): Promise<string | null> {
+async function verifyLegacyAccessToken(
+  token: string,
+  env: AuthEnv,
+): Promise<string | null> {
   if (!legacyAuthEnabled(env)) return null;
   if (env.LEGACY_AUTH_MODE === "parallel") {
     // The original service owns the session in parallel mode. Verify it there
@@ -137,7 +158,8 @@ async function verifyLegacyAccessToken(token: string, env: AuthEnv): Promise<str
       return null;
     }
     if (typeof payload.sub !== "string" || !payload.sub) return null;
-    if (typeof payload.exp !== "number" || payload.exp <= seconds()) return null;
+    if (typeof payload.exp !== "number" || payload.exp <= seconds())
+      return null;
     if (payload.role && payload.role !== "authenticated") return null;
     return payload.sub;
   } catch {
@@ -146,7 +168,12 @@ async function verifyLegacyAccessToken(token: string, env: AuthEnv): Promise<str
 }
 
 async function exchangeLegacyRefresh(token: string, env: AuthEnv) {
-  if (!legacyAuthEnabled(env) || !env.LEGACY_AUTH_ORIGIN || !env.LEGACY_AUTH_ANON_KEY) return null;
+  if (
+    !legacyAuthEnabled(env) ||
+    !env.LEGACY_AUTH_ORIGIN ||
+    !env.LEGACY_AUTH_ANON_KEY
+  )
+    return null;
   try {
     const response = await fetch(
       `${env.LEGACY_AUTH_ORIGIN.replace(/\/$/, "")}/api/auth/refresh?client_type=mobile`,
@@ -171,7 +198,12 @@ async function exchangeLegacyRefresh(token: string, env: AuthEnv) {
 }
 
 async function revokeLegacyRefresh(token: string, env: AuthEnv) {
-  if (!legacyAuthEnabled(env) || !env.LEGACY_AUTH_ORIGIN || !env.LEGACY_AUTH_ANON_KEY) return false;
+  if (
+    !legacyAuthEnabled(env) ||
+    !env.LEGACY_AUTH_ORIGIN ||
+    !env.LEGACY_AUTH_ANON_KEY
+  )
+    return false;
   try {
     const response = await fetch(
       `${env.LEGACY_AUTH_ORIGIN.replace(/\/$/, "")}/api/auth/logout?client_type=mobile`,
@@ -197,7 +229,10 @@ async function legacyUserFromAccess(req: Request, env: AuthEnv) {
     ?.match(/^Bearer ([^\s]+)$/i)?.[1];
   // Issuing a new long-lived session uses the original service's current
   // decision. The offline JWT checks remain available for ordinary API reads.
-  const id = token && legacyAuthEnabled(env) ? await currentLegacyUserId(token, env) : null;
+  const id =
+    token && legacyAuthEnabled(env)
+      ? await currentLegacyUserId(token, env)
+      : null;
   return id ? findUser(env, id) : null;
 }
 export const publicUser = (u: Account) => ({
@@ -242,7 +277,9 @@ export async function verifiedSessionClaims(
       claims = null;
     }
   }
-  return claims && typeof claims.sid === "string" && typeof claims.sub === "string"
+  return claims &&
+    typeof claims.sid === "string" &&
+    typeof claims.sub === "string"
     ? { sid: claims.sid, sub: claims.sub }
     : null;
 }
@@ -284,6 +321,77 @@ function responseHeaders(refresh: string, browser: boolean, lifetime: number) {
 }
 const mobile = (req: Request) =>
   new URL(req.url).searchParams.get("client_type") === "mobile";
+function transientSessionError(e: unknown) {
+  const text =
+    e instanceof Error
+      ? e.message + " " + String(e.cause ?? "")
+      : "";
+  return /D1 DB (?:is overloaded|exceeded its CPU time limit|reset)|D1 DB storage caused object to be reset|network connection lost|connection (?:reset|closed)|ECONNRESET/i.test(
+    text,
+  );
+}
+async function pause(req: Request, e: unknown) {
+  if (!transientSessionError(e) || req.signal.aborted) throw e;
+  const window = /10 second window|resources consumed/i.test(
+    String(e) + " " + String(e instanceof Error ? (e.cause ?? "") : ""),
+  );
+  const delay = (window ? 10_000 : 200) + Math.floor(Math.random() * 300);
+  await scheduler.wait(delay, { signal: req.signal }).catch(() => {
+    throw e;
+  });
+  if (req.signal.aborted) throw e;
+}
+async function sessionRead<T>(req: Request, read: () => Promise<T>) {
+  try {
+    return await read();
+  } catch (error) {
+    await pause(req, error);
+    return read();
+  }
+}
+// Reconcile a lost acknowledgement before retrying a conditional rotation.
+async function rotateSession(
+  req: Request,
+  db: D1Database,
+  user: string,
+  id: string,
+  prior: string,
+  next: (string | number)[],
+) {
+  const apply = () =>
+    db
+      .prepare(
+        "UPDATE tt_auth_sessions SET refresh_digest=?,csrf_digest=?,expires_at=? WHERE id=? AND user_id=? AND refresh_digest=? AND expires_at>unixepoch()",
+      )
+      .bind(...next, id, user, prior)
+      .run();
+  const state = () =>
+    db
+      .prepare(
+        `SELECT CASE
+    WHEN refresh_digest=?1 AND csrf_digest=?2 AND expires_at=?3 THEN 'committed'
+    WHEN refresh_digest=?4 THEN 'previous' ELSE 'changed' END AS state
+    FROM tt_auth_sessions WHERE id=?5 AND user_id=?6 AND expires_at>unixepoch()`,
+      )
+      .bind(...next, prior, id, user)
+      .first("state");
+  try {
+    return (await apply()).meta.changes === 1;
+  } catch (error) {
+    await pause(req, error);
+  }
+  const observed = await sessionRead(req, state);
+  if (observed !== "previous") return observed === "committed";
+  try {
+    if ((await apply()).meta.changes === 1) return true;
+  } catch (error) {
+    if (!transientSessionError(error)) throw error;
+    if ((await state()) === "committed") return true;
+    throw error;
+  }
+  return (await state()) === "committed";
+}
+
 export async function issueSession(
   req: Request,
   env: AuthEnv,
@@ -313,15 +421,16 @@ export async function issueSession(
     .setIssuedAt()
     .setExpirationTime("15m")
     .sign(new TextEncoder().encode(env.AUTH_SECRET));
-  const write = previous
-    ? env.DB.prepare(
-        "UPDATE tt_auth_sessions SET refresh_digest=?,csrf_digest=?,expires_at=? WHERE id=? AND refresh_digest=? AND expires_at>?",
-      ).bind(...next, sid, previous.digest, seconds())
-    : env.DB.prepare(
-        "INSERT INTO tt_auth_sessions(refresh_digest,csrf_digest,expires_at,id,user_id) VALUES(?,?,?,?,?)",
-      ).bind(...next, sid, u.id);
-  if ((await write.run()).meta.changes !== 1)
-    return authError("Invalid session", 401);
+  const committed = previous
+    ? await rotateSession(req, env.DB, u.id, sid, previous.digest, next)
+    : (
+        await env.DB.prepare(
+          "INSERT INTO tt_auth_sessions(refresh_digest,csrf_digest,expires_at,id,user_id) VALUES(?,?,?,?,?)",
+        )
+          .bind(...next, sid, u.id)
+          .run()
+      ).meta.changes === 1;
+  if (!committed) return authError("Invalid session", 401);
   return Response.json(
     {
       user: publicUser(u),
@@ -337,30 +446,11 @@ export async function jsonInput(
   req: Request,
   maxBytes = 16384,
 ): Promise<Record<string, unknown> | null | undefined> {
-  if (Number(req.headers.get("Content-Length")) > maxBytes) return undefined;
-  const reader = req.body?.getReader();
-  if (!reader) return {};
-  const chunks: Uint8Array[] = [];
-  let len = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    len += value.byteLength;
-    if (len > maxBytes) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  if (len === 0) return {};
-  const bytes = new Uint8Array(len);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
+  const text = await limitedText(req, maxBytes);
+  if (text === null) return undefined;
+  if (!text) return {};
   try {
-    const value = JSON.parse(new TextDecoder().decode(bytes));
+    const value = JSON.parse(text);
     return value && typeof value === "object" && !Array.isArray(value)
       ? value
       : null;
@@ -369,6 +459,21 @@ export async function jsonInput(
   }
 }
 export async function sessionRoute(
+  req: Request,
+  env: AuthEnv,
+  path: string,
+  entry: Record<string, unknown>,
+) {
+  try {
+    return await handleSession(req, env, path, entry);
+  } catch (error) {
+    if (!transientSessionError(error)) throw error;
+    const response = authError("Session storage temporarily unavailable", 503);
+    response.headers.set("Retry-After", "10");
+    return response;
+  }
+}
+async function handleSession(
   req: Request,
   env: AuthEnv,
   path: string,
@@ -398,8 +503,12 @@ export async function sessionRoute(
         : typeof entry.refreshToken === "string"
           ? entry.refreshToken
           : "";
-    const user = accessUser ?? (supplied ? await exchangeLegacyRefresh(supplied, env) : null);
-    return user ? issueSession(req, env, user) : authError("Invalid legacy session", 401);
+    const user =
+      accessUser ??
+      (supplied ? await exchangeLegacyRefresh(supplied, env) : null);
+    return user
+      ? issueSession(req, env, user)
+      : authError("Invalid legacy session", 401);
   }
   if (path === "/api/auth/sessions") {
     if (
@@ -430,11 +539,15 @@ export async function sessionRoute(
   if (typeof supplied !== "string" || !supplied)
     return authError("Invalid session", 401);
   const hashed = await digest(supplied);
-  const session = await env.DB.prepare(
-    "SELECT id,user_id,csrf_digest FROM tt_auth_sessions WHERE refresh_digest=? AND expires_at>?",
-  )
-    .bind(hashed, seconds())
-    .first<{ id: string; user_id: string; csrf_digest: string }>();
+  const session = await sessionRead(req, () =>
+    env.DB.prepare(
+      `SELECT s.id AS session_id,s.csrf_digest,a.id,a.email,a.email_verified,a.profile,a.created_at
+      FROM tt_auth_sessions s JOIN tt_auth_accounts a ON a.id=s.user_id
+      WHERE s.refresh_digest=? AND s.expires_at>unixepoch()`,
+    )
+      .bind(hashed)
+      .first<Account & { session_id: string; csrf_digest: string }>(),
+  );
   if (!session) {
     if (env.LEGACY_AUTH_MODE === "parallel")
       return authError("Refresh or sign out with the original service", 401);
@@ -446,8 +559,12 @@ export async function sessionRoute(
         { headers: responseHeaders("", !mobile(req), 0) },
       );
     }
-    const legacyUser = path.endsWith("/refresh") ? await exchangeLegacyRefresh(supplied, env) : null;
-    return legacyUser ? issueSession(req, env, legacyUser) : authError("Invalid session", 401);
+    const legacyUser = path.endsWith("/refresh")
+      ? await exchangeLegacyRefresh(supplied, env)
+      : null;
+    return legacyUser
+      ? issueSession(req, env, legacyUser)
+      : authError("Invalid session", 401);
   }
   if (
     !mobile(req) &&
@@ -458,15 +575,15 @@ export async function sessionRoute(
   if (path.endsWith("/logout")) {
     // A background refresh can rotate the digest after authorization. Logout revokes the same session ID.
     await env.DB.prepare("DELETE FROM tt_auth_sessions WHERE id=?")
-      .bind(session.id)
+      .bind(session.session_id)
       .run();
     return Response.json(
       { success: true },
       { headers: responseHeaders("", !mobile(req), 0) },
     );
   }
-  const u = await findUser(env, session.user_id);
-  return u
-    ? issueSession(req, env, u, { id: session.id, digest: hashed })
-    : authError("Invalid session", 401);
+  return issueSession(req, env, session, {
+    id: session.session_id,
+    digest: hashed,
+  });
 }

@@ -1,4 +1,4 @@
-import { prepareReportDays } from "./report-refresh";
+import { prepareReportDays, ReportBackfillPending } from "./report-refresh";
 
 export function pruneSnapshots(db: D1Database) {
   return db
@@ -94,8 +94,8 @@ const names = [
   "lookback_days",
 ] as const;
 export async function detectAnomalies(db: D1Database) {
-  if (!(await prepareReportDays(db)))
-    throw new Error("Historical rollup backfill in progress");
+  const through = new Date().toISOString().slice(0, 10);
+  if (!await prepareReportDays(db, 3, {from:"",to:through,smallBatch:true})) throw new ReportBackfillPending();
   const config = Object.fromEntries(
     (
       await db
@@ -117,8 +117,8 @@ export async function detectAnomalies(db: D1Database) {
   const query = `WITH cfg(hard,soft,exc_ratio,cohort,rev_peak,rev_day,exclude_split,rev_ratio,rev_share,breaker) AS
     (VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)),
     scoped AS MATERIALIZED (
-      SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly WHERE hour_start>=?11
-      UNION ALL SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly WHERE hour_start<?11 AND updated_at>=?12
+      SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly WHERE hour_start>=?11 AND hour_start<date(?13,'+1 day')
+      UNION ALL SELECT user_id,source,model,hour_start,total_tokens,updated_at FROM tokentracker_hourly INDEXED BY tokentracker_hourly_updated WHERE hour_start<?11 AND updated_at>=?12
     ), buckets AS (
       SELECT user_id,source,model,hour_start,substr(hour_start,1,10) day,max(total_tokens) tok,max(updated_at) ingested_at
       FROM scoped GROUP BY user_id,source,model,hour_start

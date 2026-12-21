@@ -113,8 +113,226 @@ function clockExpression(clock: Clock, start: number, end: number) {
   };
 }
 
-export async function accountUsage(
+function usageWindow(from: string, to: string, clock: Clock) {
+  const start = Date.parse(from + "T00:00:00Z");
+  const end = Date.parse(shiftDay(to, 1) + "T00:00:00Z");
+  const nextUtcDay = (Math.floor(Date.now() / DAY) + 1) * DAY;
+  const broadStart = start - DAY;
+  const broadEnd = Math.min(end + DAY, nextUtcDay);
+  if (broadStart >= broadEnd) return null;
+  const offset = clockExpression(clock, broadStart, broadEnd);
+  const offsets = offset.parameters.filter(
+    (value) => typeof value === "number",
+  );
+  const first = Math.max(
+    broadStart,
+    start - Math.max(...offsets) * 60_000 - 1000,
+  );
+  const last = Math.min(broadEnd, end - Math.min(...offsets) * 60_000 + 1000);
+  if (last <= first) return null;
+  const stamp = (value: number) =>
+    new Date(value).toISOString().replace(".000Z", ".000000Z");
+  return { fromStamp: stamp(first), toStamp: stamp(last), offset };
+}
+export function deviceTotalsStatement(
   db: D1Database,
+  userId: string,
+  from: string,
+  to: string,
+  clock: Clock,
+  allowedDevices?: string[],
+) {
+  if (to < from || allowedDevices?.length === 0) return null;
+  const window = usageWindow(from, to, clock);
+  if (!window) return null;
+  const { fromStamp, toStamp, offset } = window;
+  return db
+    .prepare(
+      `SELECT h.device_id,sum(h.total_tokens) AS tokens
+    FROM tokentracker_hourly h JOIN tokentracker_devices d ON d.user_id=h.user_id AND d.id=h.device_id
+    WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3 AND d.revoked_at IS NULL
+      AND h.source NOT IN ('cursor','trae-cn')
+      ${allowedDevices ? "AND h.device_id IN (SELECT value FROM json_each(?))" : ""}
+      AND date(datetime(h.hour_start, printf('%d minutes', ${offset.expression}))) BETWEEN ? AND ?
+    GROUP BY h.device_id`,
+    )
+    .bind(
+      userId,
+      fromStamp,
+      toStamp,
+      ...(allowedDevices ? [JSON.stringify(allowedDevices)] : []),
+      ...offset.parameters,
+      from,
+      to,
+    );
+}
+const reportDevices = `active AS (SELECT id FROM tokentracker_devices WHERE user_id=?1 AND revoked_at IS NULL),
+  selected AS (SELECT id FROM active WHERE id=?4 OR NOT EXISTS (SELECT 1 FROM active WHERE id=?4))`;
+// Skip window ranking only when the selected devices cannot overlap.
+// Multiple Cursor uploaders still compete across device boundaries.
+const deviceProbeLimit = 16;
+const hourlyDevices = `hourly_bounds AS MATERIALIZED (
+  SELECT (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 ORDER BY device_id LIMIT 1) AS first_id,
+         (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 ORDER BY device_id DESC LIMIT 1) AS last_id
+), history_ids(id) AS (
+  SELECT first_id FROM hourly_bounds WHERE first_id<>last_id
+  UNION ALL SELECT (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 AND device_id>prev.id ORDER BY device_id LIMIT 1)
+    FROM history_ids prev WHERE prev.id<(SELECT last_id FROM hourly_bounds) LIMIT ${deviceProbeLimit + 1}
+), hourly_devices AS MATERIALIZED (
+  SELECT CASE
+    WHEN first_id IS last_id THEN 0
+    WHEN ?5=0 AND EXISTS (SELECT 1 FROM selected s LEFT JOIN tokentracker_device_machine m ON m.device_id=s.id
+      GROUP BY coalesce(m.machine_cluster_id,s.id) HAVING count(*)>1) THEN 1
+    WHEN EXISTS (SELECT 1 FROM history_ids LIMIT 1 OFFSET ${deviceProbeLimit}) THEN 1
+    WHEN EXISTS (SELECT 1 FROM history_ids d WHERE EXISTS (SELECT 1 FROM tokentracker_hourly h
+      WHERE h.user_id=?1 AND h.device_id=d.id AND h.source='cursor') LIMIT 1 OFFSET 1) THEN 1
+    ELSE 0 END AS needs_ranking FROM hourly_bounds
+)`;
+const clusterKey = reportClusterKey;
+const sessionScope = `FROM tokentracker_account_session_states WHERE user_id=?1 AND source='trae-cn'
+  AND bucket_start>=?2 AND bucket_start<?3`;
+const reportHourRange = "h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3";
+const uniqueHoursFor = (
+  filter: string,
+) => `FROM hourly_devices d CROSS JOIN tokentracker_hourly h
+  WHERE d.needs_ranking=0 AND ${reportHourRange}
+    AND (${filter})`;
+const overlappingHoursFor = (
+  filter: string,
+) => `FROM hourly_devices d CROSS JOIN tokentracker_hourly h
+  LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id
+  WHERE d.needs_ranking=1 AND ${reportHourRange}
+    AND (${filter})`;
+const reportSources =
+  "h.source='cursor' OR (?5=0 AND h.source<>'trae-cn' AND h.device_id IN selected)";
+const uniqueHours = uniqueHoursFor(reportSources);
+const overlappingHours = overlappingHoursFor(reportSources);
+const pricingTier = `CASE WHEN (instr(lower(model),'deepseek-v4-flash')>0 OR instr(lower(model),'deepseek-v4-pro')>0)
+  AND substr(hour_start,12,2) NOT IN ('01','02','03','06','07','08','09') THEN 'off_peak' ELSE 'peak' END`;
+function rollingQuery(
+  db: Pick<D1Database, "prepare">,
+  userId: string,
+  deviceId: string | null,
+  from: string,
+  to: string,
+  clock: Clock,
+  projection: (localDay: string) => string,
+  bounds: string[],
+) {
+  if (to < from) return null;
+  const window = usageWindow(from, to, clock);
+  if (!window) return null;
+  const sql = `WITH RECURSIVE ${reportDevices}, ${hourlyDevices}, observed AS (
+    SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS total_tokens,
+      json_group_array(h.conversations ORDER BY h.total_tokens DESC,h.updated_at DESC)->>0 AS conversations
+    ${overlappingHours} GROUP BY ${clusterKey},h.hour_start,h.source,h.model
+    UNION ALL SELECT h.hour_start,h.source,h.model,h.total_tokens,h.conversations ${uniqueHours}
+    UNION ALL SELECT bucket_start,source,model,total_tokens,1 ${sessionScope}
+  ) ${projection(`date(hour_start,printf('%d minutes',${window.offset.expression}))`)}`;
+  return db
+    .prepare(sql)
+    .bind(
+      userId,
+      window.fromStamp,
+      window.toStamp,
+      deviceId,
+      0,
+      ...window.offset.parameters,
+      ...bounds,
+    );
+}
+export function rollingUsageStatement(
+  db: Pick<D1Database, "prepare">,
+  userId: string,
+  deviceId: string | null,
+  from: string,
+  to: string,
+  clock: Clock,
+) {
+  return rollingQuery(
+    db,
+    userId,
+    deviceId,
+    from,
+    to,
+    clock,
+    (
+      day,
+    ) => `, local AS (SELECT ${day} AS bucket,source,model,${pricingTier} AS pricing_tier,total_tokens,conversations
+       FROM observed WHERE EXISTS (SELECT 1 FROM active))
+     SELECT bucket,sum(total_tokens) AS total_tokens,sum(conversations) AS conversations
+     FROM local WHERE bucket BETWEEN ? AND ? GROUP BY bucket,source,model,pricing_tier ORDER BY bucket,source,model,pricing_tier`,
+    [from, to],
+  );
+}
+export function rollingTotalsStatement(
+  db: Pick<D1Database, "prepare">,
+  userId: string,
+  deviceId: string | null,
+  from: string,
+  to: string,
+  clock: Clock,
+  weekStart: string,
+) {
+  return rollingQuery(
+    db,
+    userId,
+    deviceId,
+    from,
+    to,
+    clock,
+    // Keep the date conversion in a streaming subquery so the aggregates reuse it.
+    (
+      day,
+    ) => `, local AS (SELECT ${day} AS bucket,total_tokens,conversations FROM observed
+       WHERE EXISTS (SELECT 1 FROM active) LIMIT -1 OFFSET 0),
+     periods AS (SELECT bucket,total_tokens,conversations,bucket>=? AS in_week FROM local WHERE bucket BETWEEN ? AND ?)
+     SELECT count(DISTINCT bucket) AS month_days,total(total_tokens) AS month_tokens,total(conversations) AS month_conversations,
+       count(DISTINCT bucket) FILTER(WHERE in_week) AS week_days,total(total_tokens) FILTER(WHERE in_week) AS week_tokens,
+       total(conversations) FILTER(WHERE in_week) AS week_conversations,
+       total(abs(CAST(total_tokens AS REAL)))+total(abs(CAST(conversations AS REAL))) AS magnitude FROM periods`,
+    [weekStart, from, to],
+  );
+}
+export async function heatmapUsage(
+  db: Pick<D1Database, "prepare">,
+  userId: string,
+  deviceId: string | null,
+  from: string,
+  to: string,
+  clock: Clock,
+) {
+  if (to < from) return [];
+  const window = usageWindow(from, to, clock);
+  if (!window) return [];
+  const sql = `WITH RECURSIVE ${reportDevices}, ${hourlyDevices}, observed AS (
+    SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS tokens ${overlappingHours}
+    GROUP BY ${clusterKey},h.hour_start,h.source,h.model
+    UNION ALL SELECT h.hour_start,h.source,h.model,h.total_tokens ${uniqueHours}
+    UNION ALL SELECT bucket_start,source,model,total_tokens ${sessionScope}
+  ), local AS (
+    SELECT date(hour_start,printf('%d minutes',${window.offset.expression})) AS bucket,source,model,tokens
+    FROM observed WHERE EXISTS (SELECT 1 FROM active) LIMIT -1 OFFSET 0
+  ) SELECT bucket,model,sum(tokens) AS total_tokens FROM local WHERE bucket BETWEEN ? AND ?
+    GROUP BY bucket,source,model ORDER BY bucket,source,model`;
+  return (
+    await db
+      .prepare(sql)
+      .bind(
+        userId,
+        window.fromStamp,
+        window.toStamp,
+        deviceId,
+        0,
+        ...window.offset.parameters,
+        from,
+        to,
+      )
+      .all<Pick<UsageRow, "bucket" | "model" | "total_tokens">>()
+  ).results;
+}
+export function accountUsageStatement(
+  db: Pick<D1Database, "prepare">,
   userId: string,
   deviceId: string | null,
   from: string,
@@ -124,41 +342,38 @@ export async function accountUsage(
   accountOnly = false,
   withEvidence = true,
   allowedDevices?: string[],
-): Promise<UsageRow[]> {
-  if (to < from || allowedDevices?.length === 0) return [];
-  const fromDay = shiftDay(from, -1);
-  const untilDay = shiftDay(to, 2);
-  const fromStamp = fromDay + "T00:00:00.000000Z",
-    toStamp = untilDay + "T00:00:00.000000Z";
-  const offset = clockExpression(
-    clock,
-    Date.parse(fromStamp),
-    Date.parse(toStamp),
-  );
-  const format = {
-    all: "",
-    hour: "%Y-%m-%dT%H:00:00",
-    "hour-of-day": "%H",
-    month: "%Y-%m",
-    day: "%Y-%m-%d",
+) {
+  if (to < from || allowedDevices?.length === 0) return null;
+  const window = usageWindow(from, to, clock);
+  if (!window) return null;
+  const { fromStamp, toStamp, offset } = window;
+  const bucketSql = {
+    all: "''",
+    "hour-of-day": "strftime('%H',local_time)",
+    hour: "strftime('%Y-%m-%dT%H:00:00',local_time)",
+    month: "substr(local_time,1,7)",
+    day: "substr(local_time,1,10)",
   }[bucket];
+  const daySql =
+    bucket === "hour" ? "date(local_time)" : "substr(local_time,1,10)";
   const fields = quantities.join(", ");
   const averages = quantities.map((c) => "SUM(" + c + ") AS " + c).join(", ");
-  // Cursor is deduplicated across the authorized uploaders only. TRAE CN
-  // session states have no device identity and cannot be assigned to a slot.
   const sourceFilter = allowedDevices
     ? "h.device_id IN selected AND h.source<>'trae-cn' AND (?5=0 OR h.source='cursor')"
-    : "h.source='cursor' OR (?5=0 AND h.source<>'trae-cn' AND h.device_id IN selected)";
+    : reportSources;
   const query = `
-    WITH active AS (SELECT id FROM tokentracker_devices WHERE user_id=?1 AND revoked_at IS NULL
-      ${allowedDevices ? "AND id IN (SELECT value FROM json_each(?6))" : ""}),
-    selected AS (SELECT id FROM active WHERE id=?4 OR ${allowedDevices ? "?4 IS NULL" : "NOT EXISTS (SELECT 1 FROM active WHERE id=?4)"}),
+    WITH RECURSIVE ${
+      allowedDevices
+        ? `active AS (SELECT id FROM tokentracker_devices
+        WHERE user_id=?1 AND revoked_at IS NULL AND id IN (SELECT value FROM json_each(?6))),
+      selected AS (SELECT id FROM active WHERE id=?4 OR ?4 IS NULL)`
+        : reportDevices
+    }, ${hourlyDevices},
     base AS NOT MATERIALIZED (
-      SELECT h.*, ${reportClusterKey} AS cluster
-      FROM tokentracker_hourly h
-      LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id
-      WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3
-        AND (${sourceFilter})
+      SELECT h.user_id,h.device_id,h.hour_start,h.source,h.model,h.updated_at,
+        ${quantities.map((c) => "h." + c).join(",")}${withEvidence ? ",h.total_cost_usd,h.cost_coverage" : ""},
+        ${clusterKey} AS cluster
+      ${overlappingHoursFor(sourceFilter)}
     ), ${
       withEvidence
         ? rankedCostRows()
@@ -168,40 +383,53 @@ export async function accountUsage(
     },
     observed AS (
       SELECT hour_start,source,model,${fields}${withEvidence ? ",total_cost_usd,cost_coverage,cost_conflict" : ""} FROM picked
-      ${allowedDevices ? "" : `UNION ALL
+      UNION ALL
+      SELECT h.hour_start,h.source,h.model,${fields}${withEvidence ? ",h.total_cost_usd,h.cost_coverage,0" : ""}
+      ${uniqueHoursFor(sourceFilter)}
+      ${
+        allowedDevices
+          ? ""
+          : `UNION ALL
       SELECT bucket_start,source,model,total_tokens,input_tokens,output_tokens,cached_input_tokens,
              cache_creation_input_tokens,reasoning_output_tokens,1${withEvidence ? ",0,NULL,0" : ""}
       FROM tokentracker_account_session_states WHERE user_id=?1 AND source='trae-cn'
-        AND bucket_start>=?2 AND bucket_start<?3`}
+        AND bucket_start>=?2 AND bucket_start<?3`
+      }
     ), located AS (
       SELECT *, datetime(hour_start, printf('%d minutes', ${offset.expression})) AS local_time,
-        CASE WHEN (instr(lower(model),'deepseek-v4-flash')>0 OR instr(lower(model),'deepseek-v4-pro')>0)
-          AND substr(hour_start,12,2) NOT IN ('01','02','03','06','07','08','09')
-          THEN 'off_peak' ELSE 'peak' END AS pricing_tier
+        ${pricingTier} AS pricing_tier
       FROM observed WHERE ?5=1 OR EXISTS (SELECT 1 FROM active)
+      ${bucket === "hour" ? "" : "LIMIT -1 OFFSET 0"}
     )
-    SELECT strftime('${format}',local_time) AS bucket,source,model,pricing_tier,${averages}${withEvidence ? "," + costGroupJson() + " AS provenance_json" : ""}
-    FROM located WHERE date(local_time) BETWEEN ? AND ?
+    SELECT ${bucketSql} AS bucket,source,model,pricing_tier,${averages}${withEvidence ? "," + costGroupJson() + " AS provenance_json" : ""}
+    FROM located WHERE ${daySql} BETWEEN ? AND ?
     GROUP BY bucket,source,model,pricing_tier ORDER BY bucket,source,model,pricing_tier`;
-  const records = (
-    await db
-      .prepare(query)
-      .bind(
-        userId,
-        fromStamp,
-        toStamp,
-        deviceId,
-        Number(accountOnly),
-        ...(allowedDevices ? [JSON.stringify(allowedDevices)] : []),
-        ...offset.parameters,
-        from,
-        to,
-      )
-      .all<UsageRow & { provenance_json?: string | null }>()
-  ).results;
+  return db
+    .prepare(query)
+    .bind(
+      userId,
+      fromStamp,
+      toStamp,
+      deviceId,
+      Number(accountOnly),
+      ...(allowedDevices ? [JSON.stringify(allowedDevices)] : []),
+      ...offset.parameters,
+      from,
+      to,
+    );
+}
+export type UsageRecord = UsageRow & { provenance_json?: string | null };
+export function decodeUsage(records: UsageRecord[]) {
   return records.map(({ provenance_json, ...row }) =>
     provenance_json
       ? { ...row, cost_provenance: parseCostGroup(provenance_json) }
       : row,
   );
+}
+
+export async function accountUsage(
+  ...args: Parameters<typeof accountUsageStatement>
+) {
+  const query = accountUsageStatement(...args);
+  return query ? decodeUsage((await query.all<UsageRecord>()).results) : [];
 }

@@ -1,3 +1,4 @@
+import {limitedText} from "./limited-body";
 import { reportJson } from "./report-account";
 import { publicProfile } from "./report-public";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,7 +13,9 @@ export async function likes(
     body = Object.fromEntries(new URL(req.url).searchParams);
   else if (req.method === "POST") {
     try {
-      body = await req.json();
+      const raw=await limitedText(req,65536);
+      if(raw===null)return reportJson({error:"Request too large"},413);
+      body=JSON.parse(raw);
     } catch {
       return reportJson({ error: "Invalid JSON body" }, 400);
     }

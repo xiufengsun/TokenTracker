@@ -4,10 +4,100 @@ import { dispatchDevice } from "./devices";
 import { dispatchBilling } from "./billing";
 import { dispatchReports } from "./reports";
 import { dispatchUsageMirror, mirrorUsage } from "./usage-mirror";
+let previous: { payload: string; etag: string } | undefined;
+async function communitySnapshotResponse(
+  request: Request,
+  payload: string,
+  headers: Record<string, string>,
+) {
+  if (previous?.payload !== payload) {
+    const hash = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(payload),
+    );
+    previous = {
+      payload,
+      etag: `W/"tt-community-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}"`,
+    };
+  }
+  const etag = previous.etag;
+  const conditional = request.headers.get("If-None-Match")?.trim();
+  const matches =
+    conditional === "*" ||
+    conditional
+      ?.split(",")
+      .some((value) => value.trim().replace(/^W\//, "") === etag.slice(2));
+  return new Response(matches ? null : payload, {
+    status: matches ? 304 : 200,
+    headers: {
+      ...headers,
+      ETag: etag,
+      Vary: "Accept-Encoding",
+      "Access-Control-Expose-Headers": "ETag",
+    },
+  });
+}
+async function communityPayload(
+  request: Request,
+  db: D1Database,
+  ctx: ExecutionContext,
+) {
+  const url = new URL(request.url);
+  const bypass =
+    request.method !== "GET" ||
+    !!url.search ||
+    [
+      "Authorization",
+      "Cookie",
+      "If-None-Match",
+      "If-Modified-Since",
+      "Range",
+    ].some((h) => request.headers.has(h)) ||
+    /no-cache|no-store|max-age=0/i.test(
+      request.headers.get("Cache-Control") ?? "",
+    ) ||
+    request.cache === "no-store" ||
+    request.cache === "no-cache";
+  const cache = bypass || typeof caches === "undefined" ? null : caches.default;
+  const key = new Request(new URL("/.tt-cache/community-v1", url));
+  if (cache) {
+    try {
+      const response = await cache.match(key);
+      if (
+        response?.status === 200 &&
+        response.headers.get("X-TT-Fragment") === "community-v1"
+      ) {
+        return { payload: await response.text(), state: "hit" };
+      }
+    } catch {}
+  }
+  const payload = await db
+    .prepare("SELECT payload FROM community_snapshot WHERE id = 'total'")
+    .first<string>("payload");
+  if (cache && payload) {
+    ctx.waitUntil(
+      cache
+        .put(
+          key,
+          new Response(payload, {
+            headers: {
+              "Cache-Control": "public, max-age=30",
+              "Content-Type": "application/json",
+              "X-TT-Fragment": "community-v1",
+            },
+          }),
+        )
+        .catch(() => void 0),
+    );
+  }
+  return { payload, state: cache ? "miss" : "bypass" };
+}
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, apikey, If-None-Match",
 };
 
 const api: ExportedHandler<Env> = {
@@ -23,14 +113,14 @@ const api: ExportedHandler<Env> = {
     }
     await scheduledReports(event.cron, env);
   },
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     try {
       const routed =
         (await dispatchUsageMirror(request, env)) ??
         (await dispatchAuth(request, env)) ??
         (await dispatchDevice(request, env)) ??
         (await dispatchBilling(request, env)) ??
-        (await dispatchReports(request, env));
+        (await dispatchReports(request, env, ctx));
       if (routed) return routed;
     } catch {
       return Response.json(
@@ -54,9 +144,7 @@ const api: ExportedHandler<Env> = {
       );
     }
     try {
-      const payload = await env.DB.prepare(
-        "SELECT payload FROM community_snapshot WHERE id = 'total'",
-      ).first<string>("payload");
+      const { payload, state } = await communityPayload(request, env.DB, ctx);
       if (payload === null) {
         return Response.json(
           { error: "community stats snapshot is not ready" },
@@ -70,13 +158,12 @@ const api: ExportedHandler<Env> = {
           },
         );
       }
-      return new Response(payload, {
-        headers: {
-          ...cors,
-          "Content-Type": "application/json",
-          "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
-          "X-Community-Stats-Source": "snapshot",
-        },
+      return await communitySnapshotResponse(request, payload, {
+        ...cors,
+        "Content-Type": "application/json",
+        "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
+        "X-Community-Stats-Source": "snapshot",
+        "Server-Timing": 'community;desc="' + state + '"',
       });
     } catch {
       return Response.json(

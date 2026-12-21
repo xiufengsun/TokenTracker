@@ -1,0 +1,158 @@
+// Exercise the built entrypoint and the complete migration chain together.
+// All data is synthetic and confined to an in-memory SQLite database.
+import { readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync as read } from "node:fs";
+import assert from "node:assert/strict";
+import app from "../.cloudflare/output/v1/workers/default/bundle/index.js";
+const db = new DatabaseSync(":memory:");
+const directory = new URL("../../migrations/", import.meta.url);
+for (const file of readdirSync(directory)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()) {
+  db.exec(read(new URL(file, directory), "utf8"));
+}
+assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+class Query {
+  constructor(sql) {
+    this.q = db.prepare(sql);
+    this.args = [];
+    this.q.setAllowBareNamedParameters(true);
+  }
+  bind(...args) {
+    this.args = args;
+    return this;
+  }
+  all() {
+    let params =
+      this.q.sourceSQL.includes("?1") || /\?[2-9]/.test(this.q.sourceSQL)
+        ? [
+            Object.fromEntries(
+              this.args
+                .map((a, i) => [String(i + 1), a])
+                .filter(([k]) => this.q.sourceSQL.includes("?" + k)),
+            ),
+          ]
+        : this.args;
+    try {
+      const results = this.q.all(...params);
+      return {
+        results,
+        meta: {
+          changes: db.prepare("select changes() n").get().n,
+          duration: 0,
+        },
+      };
+    } catch (e) {
+      console.log(this.q.sourceSQL.slice(0, 150));
+      throw e;
+    }
+  }
+  first(k) {
+    const row = this.all().results[0];
+    return (k ? row?.[k] : row) ?? null;
+  }
+  run() {
+    return this.all();
+  }
+}
+const env = {
+  DB: {
+    withSession() {
+      return this;
+    },
+    prepare: (s) => new Query(s),
+    batch: (qs) => {
+      db.exec("BEGIN");
+      try {
+        const r = qs.map((q) => q.all());
+        db.exec("COMMIT");
+        return r;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  },
+  LEADERBOARD_BLOCKED_USER_IDS: "",
+};
+const now = new Date().toISOString(),
+  d = now.slice(0, 10);
+for (let i = 0; i < 70; i++) {
+  db.prepare(
+    "insert into tt_auth_accounts(id,email,email_verified,created_at) values(?,?,1,?)",
+  ).run("u" + i, "u" + i + "@example.invalid", now);
+  db.prepare(
+    "insert into tokentracker_devices(id,user_id,device_name,created_at) values(?,?,?,?)",
+  ).run("d" + i, "u" + i, "test", now);
+  db.prepare(
+    "insert into tokentracker_user_settings(user_id,leaderboard_public,leaderboard_anonymous,created_at,updated_at) values(?,?,?,?,?)",
+  ).run("u" + i, i !== 2 ? 1 : 0, i === 3 ? 1 : 0, now, now);
+  db.prepare(
+    "insert into tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at) values(?,?,'codex','gpt-5',?,?,?,?,?)",
+  ).run("u" + i, "d" + i, d + "T00:00:00.000000Z", i + 1, i + 1, now, now);
+}
+for (let i = 0; i < 162; i++)
+  db.prepare(
+    "insert into report_dirty_days(day) values(date('now','-3 years',?))",
+  ).run("+" + i + " days");
+const tick = (cron) => app.scheduled({ cron, scheduledTime: Date.now() }, env);
+const readBoard = async (period = "week") => {
+  let res = await app.fetch(
+    new Request(
+      "https://x/functions/tokentracker-leaderboard?limit=100&offset=0&tools=1&user_id=u1&period=" +
+        period,
+    ),
+    env,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(
+    res.headers.get("X-TT-Worker-Commit"),
+    process.env.TT_RELEASE_COMMIT,
+  );
+  let body = await res.json();
+  console.log(period, body.total_entries, body.me?.total_tokens, body.tools);
+  return body;
+};
+await tick("7,37 * * * *");
+let b = await readBoard();
+assert.equal(b.total_entries, 69);
+assert.equal(b.me.total_tokens, 2);
+assert.equal(
+  b.entries.some((r) => r.user_id === "u2" || r.user_id === "u3"),
+  false,
+);
+assert.equal(
+  db.prepare("select count(*) n from report_dirty_days").get().n,
+  162,
+);
+db.exec(
+  "update tokentracker_user_settings set leaderboard_public=0 where user_id='u1'",
+);
+const withdrawn = await readBoard();
+assert.equal(withdrawn.me, null);
+assert.equal(withdrawn.total_entries, 68);
+assert.equal(withdrawn.tools[0].users, 68);
+assert.equal(withdrawn.tools[0].tokens, 2480);
+
+db.exec("delete from report_dirty_days where day<date('now','-2 years')");
+await tick("*/2 * * * *");
+assert.equal((await readBoard("month")).total_entries, 68);
+await tick("23 */6 * * *");
+assert.equal((await readBoard("total")).total_entries, 68);
+await tick("32 */6 * * *");
+assert.ok(
+  db.prepare("select count(*) n from tokentracker_user_badges").get().n > 0,
+);
+
+await tick("17 * * * *");
+assert.equal(
+  JSON.parse(db.prepare("SELECT payload from community_snapshot").get().payload)
+    .total_tokens,
+  2485,
+);
+await tick("41 * * * *");
+await tick("12 4 * * *");
+assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+db.close();
+console.log("Release smoke tests passed");

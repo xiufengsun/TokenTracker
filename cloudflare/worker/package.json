@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
+    "verify": "npm run typecheck && npm test && npm run build -- --mode live && python3 ../scripts/check-report-deployment.py --offline && node test/built-worker-smoke.mjs && node test/parallel-backends.mjs && python3 -m unittest discover -s ../scripts/test -p test_report_release.py",
+    "release:live": "python3 ../scripts/check-report-deployment.py --deploy",
     "test": "vitest run",
     "typecheck": "cf workers types && tsc --noEmit"
   },

@@ -32,14 +32,11 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     env:
-      API: https://srctyff5.us-east.insforge.app/functions/tokentracker-leaderboard
-      # Staleness budgets (hours). Each period's cron cadence + generous slack:
-      #   total  — hourly cron, alert if > 25h stale
-      #   month  — every 2h cron, alert if > 6h stale
-      #   week   — no cron (read-path self-heal), lenient 30h
-      TOTAL_MAX_H: "25"
-      MONTH_MAX_H: "6"
-      WEEK_MAX_H: "30"
+      API: https://api.tokentracker.cc/functions/tokentracker-leaderboard
+      # Allow one missed half-hour refresh, or one hour of slack for lifetime.
+      TOTAL_MAX_MIN: "420"
+      MONTH_MAX_MIN: "60"
+      WEEK_MAX_MIN: "60"
     steps:
       - name: Probe generated_at per period
         id: probe
@@ -47,23 +44,24 @@ jobs:
           set -euo pipefail
           stale=""
           check() {
-            local period="$1" budget_h="$2"
-            local gen
-            gen=$(curl -sS --max-time 20 "$API?period=$period&limit=1" | jq -r '.generated_at // empty')
-            if [ -z "$gen" ]; then
-              stale="${stale}- \`$period\`: no generated_at in response (endpoint error?)\n"
+            local period="$1" budget="$2" gen age
+            if ! gen=$(curl -fsS --max-time 20 "$API?period=$period&limit=100&offset=0&tools=1" |
+              jq -er 'select((.entries | length) > 0 and (.tools | type) == "array") | .generated_at // empty'); then
+              stale="${stale}- \`$period\` failed or returned an empty snapshot\\n"
               return
             fi
-            local age_h
-            age_h=$(( ( $(date -u +%s) - $(date -u -d "$gen" +%s) ) / 3600 ))
-            echo "$period: generated_at=$gen age=${age_h}h budget=${budget_h}h"
-            if [ "$age_h" -gt "$budget_h" ]; then
-              stale="${stale}- \`$period\`: ${age_h}h stale (budget ${budget_h}h, last refresh $gen)\n"
+            if ! age=$(node -e 'const t=Date.parse(process.argv[1]); if(!Number.isFinite(t)) process.exit(1); console.log(Math.floor((Date.now()-t)/60000))' "$gen"); then
+              stale="${stale}- \`$period\` returned an invalid timestamp\\n"
+              return
+            fi
+            echo "$period generated_at=$gen age=${age}m budget=${budget}m"
+            if [ "$age" -gt "$budget" ]; then
+              stale="${stale}- \`$period\` is ${age} minutes old (budget ${budget} minutes)\\n"
             fi
           }
-          check total "$TOTAL_MAX_H"
-          check month "$MONTH_MAX_H"
-          check week  "$WEEK_MAX_H"
+          check total "$TOTAL_MAX_MIN"
+          check month "$MONTH_MAX_MIN"
+          check week "$WEEK_MAX_MIN"
           if [ -n "$stale" ]; then
             {
               echo "stale<<EOF"

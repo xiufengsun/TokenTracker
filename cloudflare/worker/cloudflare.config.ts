@@ -10,12 +10,13 @@ const rehearsalDatabase = "a065bb23-3bf7-4b6f-84c3-ea2473a60d3c";
 const liveHostname = "api.tokentracker.cc";
 const mirrorUsageSchedule = "* * * * *";
 const schedules = [
+  "7,37 * * * *",
   "17,47 * * * *",
   "23 */6 * * *",
   "32 */6 * * *",
   "17 * * * *",
   "41 * * * *",
-  "*/10 * * * *",
+  "*/2 * * * *",
   "12 4 * * *",
 ];
 
@@ -38,6 +39,9 @@ export default defineConfig(({ mode, isPreview }) => {
       },
     };
   const production = mode === "live";
+  // Live releases go through the Git, bundle, schema and binding checks.
+  if (production && !/^[0-9a-f]{40}$/.test(process.env.TT_RELEASE_COMMIT ?? ""))
+    throw new Error("Use npm run release:live -- --expected-version <reviewed-version> from a clean origin/main checkout.");
   const database = production ? process.env.TT_PRODUCTION_D1_ID : qaDatabase;
   if (
     !database ||

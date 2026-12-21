@@ -1,3 +1,4 @@
+import { limitedText } from "./limited-body";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -24,7 +25,16 @@ export async function telemetry(
     return new Response(null, { status: 204, headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const text = await limitedText(req, 16384);
+  if (text === null) return json({ error: "Telemetry too large" }, 413);
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    return json({ error: "Invalid JSON" }, 400);
   const machineHash =
     typeof body.machine_hash === "string" ? body.machine_hash : "";
   if (!MACHINE_HASH_RE.test(machineHash))
@@ -39,8 +49,8 @@ export async function telemetry(
   const shell = typeof body.shell === "string" ? body.shell : "";
   if (!SHELLS.has(shell)) return json({ error: "invalid shell" }, 400);
 
-  const day = new Date().toISOString().slice(0, 10);
   const nowIso = new Date().toISOString();
+  const day = nowIso.slice(0, 10);
 
   await db
     .prepare(

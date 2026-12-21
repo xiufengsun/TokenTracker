@@ -70,6 +70,46 @@ const boardWhere = `
 
 const visibleBoard = boardFrom + boardWhere;
 
+const toolGroups = `SELECT t.key AS source,sum(t.value) AS tokens,count(*) AS users
+  ${boardFrom}
+  JOIN json_each(r.tool_tokens) t ${boardWhere}
+  AND t.value>0 GROUP BY t.key ORDER BY tokens DESC,source`;
+const listTools = `SELECT json_group_array(json_object('source',source,'tokens',tokens,'users',users))
+  FROM (${toolGroups})`;
+const countsFromSnapshot = `SELECT count(*) ${visibleBoard}`;
+async function audienceHash(blocked: Set<string>) {
+  if (!blocked.size) return "empty";
+  const encoded = new TextEncoder().encode(JSON.stringify([...blocked].sort()));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
+  return Array.from(hash, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+export async function publishBoardTotals(
+  db: D1Database,
+  period: string,
+  from: string,
+  to: string,
+  stamp: string,
+  blocked: Set<string>,
+) {
+  const hash = "consent-v1:" + (await audienceHash(blocked));
+  await db
+    .prepare(
+      `INSERT INTO report_board_totals(period,from_day,to_day,generated_at,audience,entries,tools)
+    SELECT ?1,?2,?3,?6,?5,(${countsFromSnapshot}),(${listTools})
+    WHERE EXISTS (SELECT 1 FROM tokentracker_leaderboard_snapshots
+      WHERE period=?1 AND from_day=?2 AND to_day=?3 AND generated_at=?6)
+      AND NOT EXISTS (SELECT 1 FROM tokentracker_leaderboard_snapshots WHERE period=?1
+        AND (to_day>?3 OR (to_day=?3 AND generated_at>?6)))
+    ON CONFLICT(period) DO UPDATE SET from_day=excluded.from_day,to_day=excluded.to_day,
+      generated_at=excluded.generated_at,audience=excluded.audience,entries=excluded.entries,tools=excluded.tools
+      WHERE excluded.generated_at>=report_board_totals.generated_at`,
+    )
+    .bind(period, from, to, JSON.stringify([...blocked]), hash, stamp)
+    .run();
+}
+const cachedTotals =
+  "FROM report_board_totals WHERE period=?1 AND from_day=?2 AND to_day=?3 AND audience=?5";
+
 // Never select a stale identity or expose a stable user ID on an anonymous row.
 const snapshotFields = `
   r.period,r.from_day,r.to_day,r.generated_at,r.total_tokens,r.estimated_cost_usd,
@@ -82,6 +122,8 @@ const throughTarget = `(r.rank,r.user_id) <= (SELECT rank,user_id FROM tokentrac
   WHERE period=?1 AND from_day=?2 AND to_day=?3 AND user_id=?5)`;
 
 interface DbSnapshot extends Record<string, unknown> {
+  badge_json?: string;
+  has_pro?: number;
   tool_tokens?: string | null;
   user_id: string | null;
   display_name: string | null;
@@ -124,20 +166,39 @@ export async function snapshotRow(
   blocked: Set<string>,
 ) {
   if (blocked.has(id.toLowerCase())) return null;
-  const raw = await db
-    .prepare(`SELECT ${snapshotFields},
+  const raw = await snapshotStatement(
+    db,
+    id,
+    period,
+    from,
+    to,
+    blocked,
+  ).first<DbSnapshot>();
+  return raw ? publicRow(raw) : null;
+}
+type Reader = Pick<D1Database, "prepare">;
+export function snapshotStatement(
+  db: Reader,
+  id: string,
+  period: string,
+  from: string,
+  to: string,
+  blocked: Set<string>,
+) {
+  return db
+    .prepare(
+      `SELECT ${snapshotFields},
       CASE WHEN p.user_id IS NOT NULL THEN
         (SELECT count(*) ${visibleBoard} AND ${throughTarget})
       END AS rank
       FROM tokentracker_leaderboard_snapshots r
       LEFT JOIN (${publicMembers} AND s.user_id=?5 AND s.leaderboard_anonymous=0) p ON p.user_id=r.user_id
-      WHERE r.period=?1 AND r.from_day=?2 AND r.to_day=?3 AND r.user_id=?5`)
-    .bind(period, from, to, JSON.stringify([...blocked]), id)
-    .first<DbSnapshot>();
-  return raw ? publicRow(raw) : null;
+      WHERE r.period=?1 AND r.from_day=?2 AND r.to_day=?3 AND r.user_id=?5`,
+    )
+    .bind(period, from, to, JSON.stringify([...blocked]), id);
 }
-export async function fullBadges(db: D1Database, id: string, self: boolean) {
-  const rows = await db
+export function badgesStatement(db: Reader, id: string, self: boolean) {
+  return db
     .prepare(
       `SELECT json_object('id',b.badge_id,'tier',tier,'metric_value',metric_value,
     'thresholds',json_array(bronze,silver,gold,diamond),'lower_is_better',json(CASE WHEN lower_is_better THEN 'true' ELSE 'false' END),
@@ -147,32 +208,31 @@ export async function fullBadges(db: D1Database, id: string, self: boolean) {
     'meta',json(meta),'updated_at',updated_at) AS payload FROM tokentracker_user_badges b JOIN tokentracker_badge_catalog c USING(badge_id)
     WHERE user_id=? AND (? OR tier>=1) ORDER BY tier DESC,sort_order`,
     )
-    .bind(id, Number(self))
-    .all<{ payload: string }>();
+    .bind(id, Number(self));
+}
+export async function fullBadges(db: Reader, id: string, self: boolean) {
+  const rows = await badgesStatement(db, id, self).all<{ payload: string }>();
   return rows.results.map((r) => JSON.parse(r.payload));
 }
-export async function proBadges(db: D1Database, ids: string[]) {
-  if (!ids.length) return new Set<string>();
-  const now = new Date().toISOString();
-  try {
-    const rows = await db
-      .prepare(
-        `SELECT value AS uid FROM json_each(?) u WHERE EXISTS (
+// Only these two internal expressions can be used for billing lookups.
+function proEligibility(owner: "u.value" | "p.user_id", at: "?2" | "'now'") {
+  return `EXISTS (
       SELECT 1 FROM tokentracker_cloud_policy WHERE environment='live' AND phase='active'
-      AND hosting_mode='hosted' AND julianday(launch_at)<=julianday(?2))
-      AND NOT EXISTS (SELECT 1 FROM tokentracker_user_settings WHERE user_id=u.value AND leaderboard_anonymous)
-      AND (EXISTS (SELECT 1 FROM tokentracker_cloud_payments WHERE user_id=u.value AND environment='live'
-        AND julianday(starts_at)<=julianday(?2) AND julianday(ends_at)>julianday(?2)
+      AND hosting_mode='hosted' AND julianday(launch_at)<=julianday(${at}))
+      AND NOT EXISTS (SELECT 1 FROM tokentracker_user_settings WHERE user_id=${owner} AND leaderboard_anonymous)
+      AND (EXISTS (SELECT 1 FROM tokentracker_cloud_payments WHERE user_id=${owner} AND environment='live'
+        AND julianday(starts_at)<=julianday(${at}) AND julianday(ends_at)>julianday(${at})
         AND revoked_at IS NULL AND refunded_cents<amount_cents) OR EXISTS (
-          SELECT 1 FROM tokentracker_cloud_gift_grants WHERE user_id=u.value AND environment='live'
-          AND julianday(starts_at)<=julianday(?2) AND julianday(ends_at)>julianday(?2) AND revoked_at IS NULL))`,
-      )
-      .bind(JSON.stringify(ids), now)
-      .all<{ uid: string }>();
-    return new Set(rows.results.map((r) => r.uid));
-  } catch {
-    return new Set<string>();
-  } // Old deployments render the leaderboard without Pro adornments on a billing error.
+          SELECT 1 FROM tokentracker_cloud_gift_grants WHERE user_id=${owner} AND environment='live'
+          AND julianday(starts_at)<=julianday(${at}) AND julianday(ends_at)>julianday(${at}) AND revoked_at IS NULL))`;
+}
+
+export function proStatement(db: Reader, ids: string[]) {
+  return db
+    .prepare(
+      `SELECT value AS uid FROM json_each(?) u WHERE ${proEligibility("u.value", "?2")}`,
+    )
+    .bind(JSON.stringify(ids), new Date().toISOString());
 }
 function highlight(req: Request, p: URLSearchParams) {
   const id = p.get("user_id") || p.get("userId");
@@ -189,137 +249,248 @@ function highlight(req: Request, p: URLSearchParams) {
     return null;
   }
 }
+function toolPageSql(fields: string, score: string) {
+  return `WITH ordered AS MATERIALIZED (
+    SELECT json_group_array(r.rowid ORDER BY ${score} DESC,r.rank,r.user_id) AS slots,
+      count(*) AS total,max(r.generated_at) AS stamp,
+      max(r.rowid) FILTER (WHERE r.user_id=?7) AS pin
+    ${boardFrom} ${boardWhere} AND ${score}>0
+  ), page AS (
+    SELECT ${fields},n.key+1 AS rank,${score} AS score
+    FROM ordered o CROSS JOIN json_each(o.slots) n
+    CROSS JOIN tokentracker_leaderboard_snapshots r JOIN (${publicMembers}) p ON p.user_id=r.user_id
+    WHERE r.rowid=n.value
+      AND (n.key+1 BETWEEN ?5 AND ?6 OR n.value=o.pin)
+      AND (n.key+1 BETWEEN ?5 AND ?6 OR p.is_anonymous=0)
+    LIMIT CASE WHEN (SELECT pin FROM ordered) IS NULL THEN ?6-?5+1 ELSE -1 END
+  )
+  SELECT p.*,o.total,o.stamp FROM ordered o LEFT JOIN page p ON 1 ORDER BY p.rank`;
+}
+
+// The binding can also return an opaque internal error. Limit retries to
+// idempotent DB reads. Each new batch checks current consent and visibility.
+async function leaderboardRead<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      const message = String(error);
+      if (
+        /10 second window/i.test(message) ||
+        attempt >= 2 ||
+        /SQLITE_(ERROR|CONSTRAINT|MISMATCH)|no such (table|column)|syntax error|bind parameter/i.test(
+          message,
+        )
+      ) {
+        throw error;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, attempt === 0 ? 250 : 1000),
+      );
+    }
+  }
+}
+
 export async function leaderboard(
   req: Request,
   db: D1Database,
   blocked: Set<string>,
-) {
+  billing = true,
+): Promise<Response> {
   const p = new URL(req.url).searchParams,
     period = p.get("period") || "week";
   const limit = Math.min(100, parseInt(p.get("limit") || "20") || 20),
     offset = parseInt(p.get("offset") || "0") || 0;
-  if (limit <= 0 || offset < 0)
-    return reportJson({ error: "Failed to fetch leaderboard" }, 500);
-  const { from_day, to_day } = await snapshotBounds(db, period);
+  if (limit <= 0 || offset < 0 || !Number.isSafeInteger(offset + limit))
+    return reportJson({ error: "Invalid leaderboard page" }, 400);
+  const { from_day, to_day } = await leaderboardRead(() =>
+    snapshotBounds(db, period),
+  );
   const id = highlight(req, p);
   const agent = p.get("agent");
   const includeTools = p.get("tools") === "1";
   const args = [period, from_day, to_day, JSON.stringify([...blocked])];
+  const audience = "consent-v1:" + (await audienceHash(blocked));
   const fixedColumn = agent && agentColumns.get(agent);
-  if (agent !== null && (!/^(?:pi-|prime-agent-)?[a-z0-9][a-z0-9_-]{0,63}$/.test(agent) ||
-    !["week", "month", "total"].includes(period)))
+  if (
+    agent !== null &&
+    (!/^(?:pi-|prime-agent-)?[a-z0-9][a-z0-9_-]{0,63}$/.test(agent) ||
+      !["week", "month", "total"].includes(period))
+  )
     return reportJson({ error: "Unknown leaderboard agent or period" }, 400);
 
   // Use the same consent and blocklist predicates for the tool totals, page
   // and pinned row. The batch is a single D1 read snapshot. No raw log reads.
   const queries: D1PreparedStatement[] = [];
-  const fields = snapshotFields + (includeTools ? ",r.tool_tokens" : "");
+  // Resolve decorations for visible rows in this same snapshot. No account
+  // identifiers or billing details are added to the payload of anonymous rows.
+  const fields =
+    snapshotFields +
+    (includeTools ? ",r.tool_tokens" : "") +
+    `,
+    CASE WHEN p.is_anonymous=0 THEN (
+      SELECT json_group_array(json_object('id',b.badge_id,'tier',b.tier)
+        ORDER BY b.tier DESC,c.sort_order)
+      FROM tokentracker_user_badges b JOIN tokentracker_badge_catalog c USING(badge_id)
+      WHERE b.user_id=p.user_id AND b.tier>=1
+    ) ELSE '[]' END AS badge_json,
+    CASE WHEN p.is_anonymous=0 THEN ${billing ? proEligibility("p.user_id", "'now'") : "0"} ELSE 0 END AS has_pro`;
   if (agent) {
     // Identifiers only come from agentColumns. All other keys are bound paths.
     // Older agent requests use legacy groups. In the tools view, rank by
     // exactly the same key as the summary, even when a legacy column exists.
     const useMap = includeTools || !fixedColumn;
     const path = useMap ? ['$."' + agent + '"'] : [];
-    const scoreAt = (slot: number) => {
-      if (!useMap) return "r." + fixedColumn;
-      const exact = `json_extract(r.tool_tokens,?${slot})`;
-      return fixedColumn
+    const exact = "json_extract(r.tool_tokens,?8)";
+    const score = !useMap
+      ? "r." + fixedColumn
+      : fixedColumn
         ? `CASE WHEN r.tool_tokens IS NULL THEN r.${fixedColumn} ELSE ${exact} END`
         : exact;
-    };
-    const score = scoreAt(8);
-    queries.push(db.prepare(`
-      WITH ranked AS (
-        SELECT r.user_id, ${score} AS score,
-          row_number() OVER (ORDER BY ${score} DESC,r.rank,r.user_id) AS position
-        ${visibleBoard} AND ${score}>0
-      )
-      SELECT ${fields}, n.position AS rank, n.score
-      ${boardFrom} JOIN ranked n ON n.user_id=r.user_id ${boardWhere}
-        AND (n.position BETWEEN ?5 AND ?6 OR (r.user_id=?7 AND p.is_anonymous=0))
-      ORDER BY n.position`)
-      .bind(...args, offset + 1, offset + limit, id, ...path));
-    queries.push(db.prepare(`SELECT count(*) AS total,max(r.generated_at) AS stamp
-      ${visibleBoard} AND ${scoreAt(5)}>0`).bind(...args, ...path));
+    queries.push(
+      db
+        .prepare(toolPageSql(fields, score))
+        .bind(...args, offset + 1, offset + limit, id, ...path),
+    );
   } else {
-    queries.push(db.prepare(`SELECT ${fields} ${visibleBoard} ORDER BY r.rank,r.user_id LIMIT ?5 OFFSET ?6`)
-      .bind(...args, limit, offset));
+    queries.push(
+      db
+        .prepare(
+          `SELECT ${fields} ${visibleBoard} ORDER BY r.rank,r.user_id LIMIT ?5 OFFSET ?6`,
+        )
+        .bind(...args, limit, offset),
+    );
     if (id) {
       queries.push(
-        db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE ${throughTarget}) AS public_rank
-          ${visibleBoard}`).bind(...args, id),
-        db.prepare(`SELECT ${fields} ${visibleBoard} AND r.user_id=?5 AND p.is_anonymous=0`)
+        db
+          .prepare(
+            `SELECT count(*) AS total, count(*) FILTER (WHERE ${throughTarget}) AS public_rank
+          ${visibleBoard}`,
+          )
+          .bind(...args, id),
+        db
+          .prepare(
+            `SELECT ${fields} ${visibleBoard} AND r.user_id=?5 AND p.is_anonymous=0`,
+          )
           .bind(...args, id),
       );
     } else {
-      queries.push(db.prepare(`SELECT count(*) AS total ${visibleBoard}`).bind(...args));
+      queries.push(
+        db
+          .prepare(
+            `SELECT coalesce((SELECT entries ${cachedTotals}),(${countsFromSnapshot})) AS total`,
+          )
+          .bind(...args, audience),
+      );
     }
   }
   if (includeTools) {
-    queries.push(db.prepare(`SELECT t.key AS source,sum(t.value) AS tokens,count(*) AS users
-      ${boardFrom} JOIN json_each(r.tool_tokens) t ${boardWhere}
-      AND t.value>0 GROUP BY t.key ORDER BY tokens DESC,source`).bind(...args));
+    queries.push(
+      db
+        .prepare(
+          `SELECT coalesce((SELECT tools ${cachedTotals}),(${listTools})) AS payload`,
+        )
+        .bind(...args, audience),
+    );
   }
-  const batch = await db.batch(queries);
+  let batch: D1Result[];
+  try {
+    batch = await leaderboardRead(() => db.batch(queries));
+  } catch (error) {
+    // Self-hosted installations can omit the billing schema.
+    if (
+      billing &&
+      /no such table: (?:main\.)?tokentracker_cloud_/i.test(String(error))
+    ) {
+      return leaderboard(req, db, blocked, false);
+    }
+    throw error;
+  }
   const [page, count] = batch;
-  const { total, public_rank, stamp } = count.results[0] as {
-    total: number; public_rank?: number; stamp?: string;
+  const { total, public_rank, stamp } = (agent ? page : count).results[0] as {
+    total: number;
+    public_rank?: number;
+    stamp?: string;
   };
   if (agent && !fixedColumn && !total && !includeTools)
     return reportJson({ error: "Unknown leaderboard agent or period" }, 400);
 
-  const rows = (page.results as DbSnapshot[]).map((row, index) => {
+  const records = page.results as DbSnapshot[];
+  const rows = (
+    agent ? records.filter((row) => row.rank != null) : records
+  ).map((row, index) => {
     if (!agent) return publicRow(row, offset + index + 1);
-    const { score, ...rest } = row;
-    return publicRow({ ...rest, all_tokens: row.total_tokens, total_tokens: Number(score),
-      estimated_cost_usd: null });
+    const { score, total: _total, stamp: _stamp, ...rest } = row;
+    return publicRow({
+      ...rest,
+      all_tokens: row.total_tokens,
+      total_tokens: Number(score),
+      estimated_cost_usd: null,
+    });
   });
-  const visible = agent ? rows.filter(r => r.rank! > offset && r.rank! <= offset + limit) : rows;
-  const me = !agent && id ? batch[2].results[0] as DbSnapshot | undefined : null;
-  const my = agent ? rows.find(r => r.user_id && r.user_id === id) : me ? publicRow(me, public_rank) : null;
-  const ids = [
-    ...new Set([...visible, my].flatMap((r) => r?.user_id ? [r.user_id] : [])),
-  ];
-  const pro = await proBadges(db, ids);
-  const badges = new Map<
-    string,
-    { badges: { id: string; tier: number }[]; badge_count: number }
-  >();
-  if (ids.length) {
-    const rs = await db
-      .prepare(
-        `SELECT b.user_id,b.badge_id,b.tier FROM tokentracker_user_badges b JOIN tokentracker_badge_catalog c USING(badge_id)
-      WHERE user_id IN (SELECT value FROM json_each(?)) AND tier>=1 ORDER BY b.user_id,tier DESC,sort_order`,
-      )
-      .bind(JSON.stringify(ids))
-      .all<{ user_id: string; badge_id: string; tier: number }>();
-    for (const r of rs.results) {
-      const b = badges.get(r.user_id) ?? { badges: [], badge_count: 0 };
-      b.badge_count++;
-      if (b.badges.length < 3) b.badges.push({ id: r.badge_id, tier: r.tier });
-      badges.set(r.user_id, b);
-    }
-  }
-  const decorate = (r: Snapshot) => {
-    const earned = (r.user_id && badges.get(r.user_id)) || { badges: [], badge_count: 0 };
-    const pro_active = r.user_id !== null && pro.has(r.user_id);
+  const visible = agent
+    ? rows.filter((r) => r.rank! > offset && r.rank! <= offset + limit)
+    : rows;
+  const me =
+    !agent && id ? (batch[2].results[0] as DbSnapshot | undefined) : null;
+  const my = agent
+    ? rows.find((r) => r.user_id && r.user_id === id)
+    : me
+      ? publicRow(me, public_rank)
+      : null;
+  const decorate = ({ badge_json, has_pro, ...r }: Snapshot) => {
+    const badges = JSON.parse(badge_json ?? "[]") as {
+      id: string;
+      tier: number;
+    }[];
+    const earned = { badges: badges.slice(0, 3), badge_count: badges.length };
+    const pro_active = has_pro === 1;
     // Preserve the compact agent response used by existing clients. New
     // comparison fields are opt-in, including for the off-page viewer.
     if (agent && !includeTools) {
-      const { rank, user_id, is_public, is_anonymous, display_name, avatar_url, total_tokens } = r;
-      return { rank, user_id, is_public, is_anonymous, display_name, avatar_url, total_tokens,
-        badge_count: earned.badge_count, pro_active, estimated_cost_usd: null };
+      const {
+        rank,
+        user_id,
+        is_public,
+        is_anonymous,
+        display_name,
+        avatar_url,
+        total_tokens,
+      } = r;
+      return {
+        rank,
+        user_id,
+        is_public,
+        is_anonymous,
+        display_name,
+        avatar_url,
+        total_tokens,
+        badge_count: earned.badge_count,
+        pro_active,
+        estimated_cost_usd: null,
+      };
     }
     return {
       ...r,
-      ...(includeTools ? { tool_tokens: r.tool_tokens ? JSON.parse(r.tool_tokens) : null } : {}),
+      ...(includeTools
+        ? { tool_tokens: r.tool_tokens ? JSON.parse(r.tool_tokens) : null }
+        : {}),
       ...earned,
       pro_active,
     };
   };
   return reportJson({
     ...(agent ? { agent } : {}),
-    ...(includeTools ? { tools: batch[batch.length - 1].results } : {}),
+    ...(includeTools
+      ? {
+          tools: JSON.parse(
+            String(
+              (batch[batch.length - 1].results[0] as { payload: string })
+                .payload,
+            ),
+          ),
+        }
+      : {}),
     entries: visible.map((r) => ({
       ...decorate(r),
       is_me: my?.user_id === r.user_id,

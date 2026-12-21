@@ -1,0 +1,3 @@
+ALTER TABLE tokentracker_cloud_machines ADD COLUMN history_window_start TEXT;
+ALTER TABLE tokentracker_cloud_machines ADD COLUMN history_window_batches INTEGER;
+ALTER TABLE tokentracker_cloud_machines ADD COLUMN history_window_rows INTEGER;

@@ -37,7 +37,7 @@ export function membershipQuery(
       FROM tokentracker_cloud_payments,member_args WHERE user_id=uid AND environment=scope),
     gifts AS (SELECT julianday(starts_at) AS starts,julianday(ends_at) AS ends,julianday(revoked_at) AS revoked
       FROM tokentracker_cloud_gift_grants,member_args WHERE user_id=uid AND environment=scope),
-    base AS (SELECT policy.*, (SELECT ends FROM trial) AS trial_end,
+    base AS MATERIALIZED (SELECT policy.*, (SELECT ends FROM trial) AS trial_end,
         CASE WHEN EXISTS(SELECT 1 FROM tokentracker_devices d WHERE d.user_id=policy.uid
           AND julianday(d.created_at)<julianday(policy.launch_at)) THEN julianday(launch_at,'+30 days') END AS transition_end
       FROM policy),
@@ -51,7 +51,7 @@ export function membershipQuery(
       FROM paid,base WHERE NOT refunded AND ends>base.as_of),
     base_connected AS (SELECT ends,sum(starts>max(as_of,coalesce(trial_end,0),coalesce(transition_end,0),coalesce(prior_end,0)))
       OVER (ORDER BY starts,ends ROWS UNBOUNDED PRECEDING) AS gaps FROM base_coverage,base),
-    signals AS (SELECT base.*,
+    signals AS MATERIALIZED (SELECT base.*,
         max(coalesce(trial_end,0),coalesce(transition_end,0),coalesce((SELECT max(ends) FROM base_connected WHERE gaps=0),0)) AS base_end,
         EXISTS(SELECT 1 FROM paid WHERE NOT refunded AND revoked IS NULL AND starts<=as_of AND ends>as_of) AS paid_now,
         EXISTS(SELECT 1 FROM gifts WHERE revoked IS NULL AND starts<=as_of AND ends>as_of) AS gift_now,
@@ -63,7 +63,7 @@ export function membershipQuery(
           UNION ALL SELECT max(min(ends,coalesce(revoked,ends))) FROM gifts WHERE starts<=as_of AND (revoked IS NULL OR revoked>starts)
         )) AS history_end
       FROM base),
-    state AS (SELECT signals.*, CASE WHEN phase='preview' THEN 'legacy_free'
+    state AS MATERIALIZED (SELECT signals.*, CASE WHEN phase='preview' THEN 'legacy_free'
        WHEN paid_now OR gift_now THEN 'active' WHEN trial_end>as_of THEN 'trial'
        WHEN transition_end>as_of THEN 'transition' WHEN history_end IS NOT NULL THEN 'expired' ELSE 'free' END AS status
       FROM signals)
@@ -94,6 +94,9 @@ export async function readMembership(
     .prepare(membershipQuery("?", "?"))
     .bind(userId, environment)
     .first<Membership>();
+  return membershipFromRow(row);
+}
+export function membershipFromRow(row:Membership|null): Membership {
   if (!row) throw new Error("Missing billing policy");
   return {
     ...row,

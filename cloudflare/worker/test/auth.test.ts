@@ -5,7 +5,7 @@ import schema from "../../migrations/0003_account_auth.sql?raw";
 import ambiguous from "../../migrations/0041_auth_ambiguous_email.sql?raw";
 import legacy from "../../migrations/0004_legacy_identities.sql?raw";
 import deletion from "../../migrations/0059_account_deletion.sql?raw";
-import { digest, getAccountId, nonce } from "../src/auth";
+import { digest, getAccountId, issueSession, nonce } from "../src/auth";
 import { legacyDigest, resolveSocial } from "../src/auth-oauth";
 import { dispatchAuth } from "../src/auth-router";
 
@@ -593,4 +593,31 @@ it("allows the isolated app callback only in the sandbox", async () => {
       {...cfg, GITHUB_CLIENT_ID:"client", GITHUB_CLIENT_SECRET:"secret", TOKENTRACKER_BILLING_ENVIRONMENT:mode});
     expect(result?.status).toBe(status);
   }
+});
+
+it("recognizes a committed rotation after the D1 acknowledgement was lost", async () => {
+  const user = { id: crypto.randomUUID(), email: "rotation@example.test", email_verified: 1, profile: "{}", created_at: "2026-01-01" };
+  await env.DB.prepare("INSERT INTO tt_auth_accounts(id,email,email_verified,created_at) VALUES(?,?,1,?)")
+    .bind(user.id, user.email, user.created_at).run();
+  const req = make("/api/auth/refresh?client_type=mobile", {});
+  const initial = await issueSession(req, cfg, user);
+  const { refreshToken } = await initial.json<{ refreshToken: string }>();
+  const previous = { id: (await env.DB.prepare("SELECT id FROM tt_auth_sessions WHERE user_id=?")
+    .bind(user.id).first<string>("id"))!, digest: await digest(refreshToken) };
+  let attempts = 0;
+  const db = {
+    prepare(sql: string) {
+      const stmt = env.DB.prepare(sql);
+      if (!sql.startsWith("UPDATE tt_auth_sessions")) return stmt;
+      return { bind: (...params: unknown[]) => ({ run: async () => {
+        attempts++;
+        await stmt.bind(...params).run();
+        throw new Error("network connection lost");
+      } }) };
+    },
+  } as D1Database;
+  const recovered = await issueSession(req, { ...cfg, DB: db }, user, previous);
+  expect(recovered.status).toBe(200);
+  expect(attempts).toBe(1);
+  expect((await issueSession(req, cfg, user, previous)).status).toBe(401);
 });

@@ -1,3 +1,4 @@
+import {limitedText} from "./limited-body";
 import {
   BillingError,
   object,
@@ -79,10 +80,8 @@ const events = new Set([
 ]);
 
 async function readBody(req: Request, limit: number) {
-  if (Number(req.headers.get("Content-Length") || 0) > limit)
-    throw new BillingError("request_too_large", 413);
-  const raw = await req.text();
-  if (new TextEncoder().encode(raw).byteLength > limit)
+  const raw=await limitedText(req,limit);
+  if(raw===null)
     throw new BillingError("request_too_large", 413);
   return raw;
 }

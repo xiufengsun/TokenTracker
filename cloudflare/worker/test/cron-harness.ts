@@ -7,8 +7,9 @@ const schedules = [
   "32 */6 * * *",
   "17 * * * *",
   "41 * * * *",
-  "*/10 * * * *",
+  "*/2 * * * *",
   "12 4 * * *",
+  "7,37 * * * *",
 ];
 const harness: ExportedHandler<{
   DB: D1Database;

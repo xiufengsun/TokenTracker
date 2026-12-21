@@ -1,3 +1,5 @@
+import resetScope from "../../migrations/0054_live_reset_token_scope.sql?raw";
+import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
 import limitsSchema from "../../migrations/0058_device_limits.sql?raw";
 import resetBanks from "../../migrations/0076_device_limit_reset_banks.sql?raw";
 import { dispatchReports } from "../src/reports";
@@ -78,12 +80,15 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema, resetBanks, usageSeparation]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema, resetBanks, usageSeparation, historyWindows]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")
         .filter((s) => s.trim()))
         await env.DB.prepare(statement).run();
+    }
+    for (const ddl of resetScope.trim().split(/;\s*(?=CREATE |INSERT OR IGNORE INTO device_reset_scope_build|$)/)) {
+      if(ddl.trim()) await env.DB.prepare(ddl).run();
     }
     // The migration contains SQLite trigger bodies; keep each BEGIN ... END intact.
     const rollupStatements = rollups
@@ -278,7 +283,8 @@ describe("Worker device flow and ingest", () => {
       total_tokens: 50,
       snapshot_verified_at: "2026-11-22T02:00:00Z",
     };
-    expect((await write(changed)).status).toBe(200);
+    // Within one payload, the last element can be older than the first.
+    expect((await post("ingest",{upload_id,account_session_states:[changed,snapshot]},token)).status).toBe(200);
     expect((await write(snapshot)).status).toBe(200);
     expect(
       (
@@ -539,6 +545,22 @@ describe("Worker device flow and ingest", () => {
         .first("n"),
     ).toBe(500);
   });
+  it("allows six-hour catchup only for a full historical window",async()=>{
+    const owner=await start("history-catchup");
+    const {token}=await (await post("device-token-issue",{machine_id:"history-window"},owner)).json<{token:string}>();
+    const upload_id=crypto.randomUUID();
+    const history=async(start:number)=>post("ingest",{upload_id,buckets:Array.from({length:500},(_,i)=>({
+      ...bucket(5),hour_start:"2025-01-01T02:00:00Z",model:"old-"+(start+i)
+    }))},token);
+    const first=await history(0);
+    expect(await first.json()).toMatchObject({sync_interval_seconds:86400});
+    const next=await history(500);
+    expect(next.status).toBe(200);
+    const {sync_interval_seconds}=await next.json<{sync_interval_seconds:number}>();
+    expect(sync_interval_seconds).toBeLessThanOrEqual(21600);
+    expect(await env.DB.prepare("SELECT history_window_rows FROM tokentracker_cloud_machines WHERE user_id='history-catchup'").first("history_window_rows")).toBe(1000);
+  });
+
   it("negotiates cost coverage before upload, validates it atomically and acknowledges writes only after commit",async()=>{
     const uid="costs-in-device-flow", owner=await start(uid);
     const pair=await (await post("device-flow-authorize",{machine_id:"cost-fixture"})).json<{user_code:string;device_code:string}>();

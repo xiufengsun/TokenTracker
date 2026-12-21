@@ -39,7 +39,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'dashboard/package-lock.json', 'cloudflare/worker/package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-
 
       - name: Install root dependencies
@@ -47,6 +47,16 @@ jobs:
 
       - name: Install dashboard dependencies
         run: npm ci --prefix dashboard
+
+      - name: Verify production Worker behavior and build contract
+        working-directory: cloudflare/worker
+        env:
+          TT_RELEASE_COMMIT: ${{ github.sha }}
+          TT_PRODUCTION_D1_ID: "00000000-0000-4000-8000-000000000001"
+          TT_EMAIL_FROM: ci@example.invalid
+        run: |
+          npm ci
+          npm run verify
 
       # Build the dashboard up front: the local-runtime install test asserts the
       # bundled dashboard/dist/index.html exists, and a fresh checkout has none.
@@ -59,6 +69,9 @@ jobs:
           VITE_INSFORGE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3OC0xMjM0LTU2NzgtOTBhYi1jZGVmMTIzNDU2NzgiLCJlbWFpbCI6ImFub25AaW5zZm9yZ2UuY29tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODExNDU5NDd9.T0auta_IrVIh0uXW1bob5QSnzvsnJmN28r5XkSGEuQY
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
         run: npm run dashboard:build
+
+      - name: Verify leaderboard and community rendering
+        run: npm --prefix dashboard test -- src/pages/LeaderboardPage.test.jsx src/hooks/use-community-stats.test.js
 
       - name: Test skill management interactions
         run: npm --prefix dashboard test -- src/pages/SkillsPage.test.jsx
@@ -440,6 +453,6 @@ jobs:
         env:
           TOKENTRACKER_NATIVE_POSTGRES: '1'
           TOKENTRACKER_TEST_PGMAJOR: ${{ matrix.postgres }}
-          TOKENTRACKER_TEST_PGPORT: ${{ job.services.postgres.ports[5432] }}
+          TOKENTRACKER_TEST_PGPORT: ${{ job.services.postgres.ports['5432'] }}
           PGPASSWORD: native-fixture-only
         run: node --test --test-timeout=120000 test/native/cloud-order-cancellation-postgres.test.cjs
