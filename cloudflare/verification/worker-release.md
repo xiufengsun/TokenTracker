@@ -18,7 +18,7 @@ before the next release.
    `npm run health:live` with the account, D1 ID and read access to Analytics. Record the
    pre-existing issues so they can be distinguished from a regression. Then run
    `npm run release:live -- --expected-version <reviewed-version-uuid>`.
-   This is the code-only path. It inherits live bindings, checks both versions,
+   This is the code-only path. It inherits live bindings and placement, checks both versions,
    rechecks schedules, schema, remote main and live traffic before activation,
    then verifies build identity and freshness on all three periods.
    A deployment outside this path requires manual reconciliation of its exact
@@ -27,6 +27,26 @@ before the next release.
    visibility, authenticated reports, and the timestamps returned by the public
    API. Check the next scheduled invocation, dirty-day counts and D1 errors.
    A successful upload alone does not confirm publication.
+
+## Trial and reverse Smart Placement
+
+Keep placement separate from code and schema changes. First verify the ordinary
+release. Once the same commit and build digest serve all traffic, use
+`npm run release:live -- --expected-version <active-uuid> --placement smart`.
+The release rejects any artifact change and verifies placement on the inactive
+version before switching traffic. The normal release command preserves the
+active placement. Do not set placement separately in the build config.
+
+Record the activation time and version. Allow up to 15 minutes for analysis.
+Compare the same time window in `workerPlacementAdaptiveGroups` by `isSample`
+and client location. Check `placementUsed` to distinguish actual forwarding from
+eligibility. Also compare overall HTTP request P95, successful requests, 5xx,
+CPU per request and D1 reads and writes. Keep errors and user traffic in scope.
+See [Cloudflare placement metrics](https://developers.cloudflare.com/workers/configuration/placement/).
+
+If service health regresses, recheck the active version and run
+`npm run release:live -- --expected-version <trial-uuid> --placement off` from the
+same verified build. Verify the new deployment, live settings, reports and jobs.
 
 ## Check capacity and writes without scanning production
 

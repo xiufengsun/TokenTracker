@@ -59,6 +59,7 @@ def check_bundle(code):
 
 def check_config(config):
     require(config["name"] == WORKER and config["domains"] == ["api.tokentracker.cc"], "Wrong target.")
+    require(not config.get("placement"), "Manage production placement through release:live --placement.")
     timers = [t["schedule"] for t in config["triggers"] if t["type"] == "scheduled"]
     if config["env"]["USAGE_MIRROR_SOURCE_URL"]["value"]:
         timers.remove("* * * * *")
@@ -233,11 +234,29 @@ def probe(sha):
         print(period, data["generated_at"], data["total_entries"])
 
 
-def deploy(sha, live, code):
+def placement_mode(version_info):
+    placement = version_info.get("placement")
+    if placement is None or placement == {}:
+        return "off"
+    require(placement == {"mode": "smart"}, "Unexpected Worker placement. Review the active configuration.")
+    return "smart"
+
+
+def deploy(sha, live, code, placement=None):
     # Inherit secrets and operational settings. Never update triggers or bindings
     # as a side effect of a code-only release.
     tag = f"git:{sha} sha256:{hashlib.sha256(code).hexdigest()}"
+    current = placement_mode(live)
+    if placement is not None:
+        require(live.get("annotations", {}).get("workers/message") == tag,
+                "A placement change requires the same build already serving all traffic.")
+        require(placement in ("smart", "off") and current != placement,
+                "Expected a change between smart and off placement.")
+    target = placement or current
     meta = {k: live[k] for k in ("main_module", "compatibility_date", "compatibility_flags")}
+    # Version uploads use an omitted placement field to turn routing back off.
+    if target == "smart":
+        meta["placement"] = {"mode": "smart"}
     meta["bindings"] = [{"name": b["name"], "type": "inherit"} for b in live["bindings"]]
     meta["annotations"] = {"workers/message": tag}
     boundary = uuid.uuid4().hex
@@ -249,6 +268,7 @@ def deploy(sha, live, code):
     print("Uploaded inactive candidate", vid, flush=True)
     uploaded, actual = version(vid)
     require(actual == code and uploaded["annotations"].get("workers/message") == tag, "Uploaded code or provenance mismatch.")
+    require(placement_mode(uploaded) == target, "Uploaded placement differs from the reviewed target.")
     for key in ("main_module", "bindings", "compatibility_date", "compatibility_flags"):
         require(uploaded[key] == live[key], "Uploaded settings changed: " + key)
     # Neither a cron edit nor a D1 schema change necessarily creates a Worker version.
@@ -260,7 +280,7 @@ def deploy(sha, live, code):
     request(SCRIPT + "/deployments", {"strategy": "percentage", "versions": [{"version_id": vid, "percentage": 100}],
                                       "annotations": {"workers/message": tag}})
     check_head(vid)
-    print("Confirmed 100% traffic on", vid, flush=True)
+    print("Confirmed 100% traffic on", vid, "placement", target, flush=True)
     probe(sha)
 
 
@@ -270,8 +290,11 @@ def main():
     parser.add_argument("--expected-version")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--deploy", action="store_true")
+    parser.add_argument("--placement", choices=("smart", "off"),
+                        help="Change placement only. A normal code release preserves the live mode.")
     parser.add_argument("--health", action="store_true", help="Read D1 metrics and scheduled outcomes without querying D1.")
     args = parser.parse_args()
+    require(not args.placement or args.deploy, "--placement requires an explicit release.")
     if args.health:
         require(not (args.offline or args.deploy or args.candidate or args.expected_version),
                 "--health is a standalone read-only check.")
@@ -295,7 +318,7 @@ def main():
     live = check_live(args.expected_version, code, config)
     if args.deploy:
         require(sha.encode() in code, "Missing source revision in Worker bundle.")
-        deploy(sha, live, code)
+        deploy(sha, live, code, args.placement)
 
 
 if __name__ == "__main__":

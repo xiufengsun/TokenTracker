@@ -1,5 +1,6 @@
 import importlib.util
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -87,6 +88,54 @@ class ReleaseChecks(unittest.TestCase):
         for responses in [["old", "main"], ["main", "main", " M cloudflare/worker/src/index.ts"]]:
             with patch.object(release, "git", side_effect=responses), self.assertRaises(SystemExit):
                 release.main_head()
+
+
+class PlacementChecks(unittest.TestCase):
+    def setUp(self):
+        self.code = b"verified build"
+        self.live = {
+            "id": "reviewed", "bindings": [{"name": "DB", "id": "db"}],
+            "main_module": "index.js", "compatibility_date": "2026-11-19", "compatibility_flags": [],
+            "annotations": {"workers/message": f"git:sha sha256:{release.hashlib.sha256(self.code).hexdigest()}"},
+        }
+
+    def run_deployment(self, requested, actual):
+        uploaded = {**self.live, "placement": actual}
+        with patch.object(release, "request") as submit, \
+             patch.object(release, "version", return_value=(uploaded, self.code)), \
+             patch.object(release, "main_head", return_value="sha"), \
+             patch.object(release, "check_head"), patch.object(release, "check_schedules"), \
+             patch.object(release, "check_schema"), patch.object(release, "probe"), patch("builtins.print"):
+            self.submit = submit
+            submit.return_value = {"id": "candidate"}
+            release.deploy("sha", self.live, self.code, requested)
+            self.assertEqual([c.args[0] for c in submit.call_args_list],
+                             [release.SCRIPT + "/versions", release.SCRIPT + "/deployments"])
+            body = submit.call_args_list[0].args[1]
+            return json.loads(body.split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0])
+
+    def test_placement_changes_require_the_active_artifact(self):
+        self.live["annotations"]["workers/message"] = "another build"
+        with self.assertRaisesRegex(SystemExit, "same build"):
+            self.run_deployment("smart", {"mode": "smart"})
+        self.submit.assert_not_called()
+
+    def test_activation_preservation_and_reversal(self):
+        smart = {"mode": "smart"}
+        self.assertNotIn("placement", self.run_deployment(None, None))
+        self.assertEqual(self.run_deployment("smart", smart)["placement"], smart)
+        self.live["placement"] = smart
+        self.assertEqual(self.run_deployment(None, smart)["placement"], smart)
+        self.assertNotIn("placement", self.run_deployment("off", None))
+
+    def test_unexpected_or_unconfirmed_placement_never_shifts_traffic(self):
+        with self.assertRaisesRegex(SystemExit, "placement"):
+            self.run_deployment("smart", None)
+        self.assertEqual(self.submit.call_count, 1)
+        self.live["placement"] = {"mode": "targeted", "region": "unknown"}
+        with self.assertRaisesRegex(SystemExit, "placement"):
+            self.run_deployment(None, None)
+        self.submit.assert_not_called()
 
 
 class ControlPlaneChecks(unittest.TestCase):
