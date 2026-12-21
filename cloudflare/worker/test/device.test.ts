@@ -284,6 +284,14 @@ describe("Worker device flow and ingest", () => {
     expect(await env.DB.prepare("SELECT upload_batch_count FROM tokentracker_cloud_machines WHERE upload_id=?")
       .bind(upload_id).first("upload_batch_count")).toBe(2);
 
+    // Preserve the existing total_tokens index entry for counter-only corrections.
+    const split = rows.map((row) => ({ ...row, input_tokens: row.total_tokens - 1, output_tokens: 1 }));
+    expect(await upload(split)).toBe(2 * rows.length + 1);
+    expect(await state()).toMatchObject({ total_tokens: 42, input_tokens: 41, output_tokens: 1 });
+    const mixed = [split[0], rows[1], { ...rows[2], input_tokens: 3, total_tokens: 3 }];
+    expect(await upload(mixed)).toBe(1 + 2 + 3);
+    expect(await upload(mixed)).toBe(1);
+
     await upload([{ ...bucket(42, 2), input_tokens: 39, output_tokens: 3, total_cost_usd: 0.75 }]);
     expect(await state()).toMatchObject({
       total_tokens: 42, input_tokens: 39, output_tokens: 3, conversations: 2, total_cost_usd: "0.75",

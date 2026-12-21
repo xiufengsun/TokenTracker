@@ -51,14 +51,30 @@ const peerAtHour = (op: "<" | ">") => `EXISTS (
   SELECT 1 FROM tokentracker_hourly AS peer INDEXED BY tokentracker_hourly_user_hour
   WHERE peer.user_id=excluded.user_id AND peer.hour_start=excluded.hour_start
     AND peer.device_id${op}excluded.device_id)`;
-const hourlyUpsert = `INSERT INTO tokentracker_hourly AS stored
-  (user_id,device_id,${uploadColumns},created_at,updated_at)
-  SELECT ?1,?2,${uploadColumns.map(incoming)},?3,?3 FROM jsonb_each(?4) j WHERE true
-  ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
-  ${[...bucketValues, "updated_at"].map((c) => c + "=excluded." + c).join(",")}
-  WHERE ?5 IS NULL OR stored.updated_at<?5
-    OR ${bucketValues.map((c) => `stored.${c} IS NOT excluded.${c}`).join(" OR ")}
-    OR ${peerAtHour("<")} OR ${peerAtHour(">")}`;
+// The production total_tokens index is still present. Including that column
+// in SET bills another index write even when only a counter has changed.
+const sameTotal = `EXISTS (SELECT 1 FROM tokentracker_hourly h
+  WHERE h.user_id=?1 AND h.device_id=?2
+    AND ${bucketKey.map((c) => `h.${c}=${incoming(c)}`).join(" AND ")}
+    AND h.total_tokens=${incoming("total_tokens")})`;
+function hourlyUpsert(matchingTotal: boolean) {
+  const update = matchingTotal
+    ? bucketValues.filter((c) => c !== "total_tokens")
+    : bucketValues;
+  const statement = `INSERT INTO tokentracker_hourly AS stored
+    (user_id,device_id,${uploadColumns},created_at,updated_at)
+    SELECT ?1,?2,${uploadColumns.map(incoming)},?3,?3 FROM jsonb_each(?4) j
+    WHERE ${matchingTotal ? "" : "NOT "}${sameTotal}
+    ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET
+    ${[...update, "updated_at"].map((c) => c + "=excluded." + c).join(",")}`;
+  if (!matchingTotal) return statement;
+  return `${statement}
+    WHERE ?5 IS NULL OR stored.updated_at<?5
+      OR ${update.map((c) => `stored.${c} IS NOT excluded.${c}`).join(" OR ")}
+      OR ${peerAtHour("<")} OR ${peerAtHour(">")}`;
+}
+const matchingBuckets = hourlyUpsert(true);
+const newOrCorrectedBuckets = hourlyUpsert(false);
 function timestamp(value: unknown): string {
   const str = String(value ?? "");
   const time = Date.parse(str);
@@ -357,7 +373,8 @@ export async function ingest(
         rows.map((row) => uploadColumns.map((column) => row[column])),
       );
       const replaySince = continuation && uploadId ? stored.last_upload_at : null;
-      tx.write(hourlyUpsert, uid, did, utc, payload, replaySince);
+      tx.write(matchingBuckets, uid, did, utc, payload, replaySince);
+      tx.write(newOrCorrectedBuckets, uid, did, utc, payload);
     }
     if (states.length) {
       const columns = [
