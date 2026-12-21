@@ -3408,12 +3408,63 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // The controller tracks the child, not this request: an account switch
         // must still be able to stop a sync that outlived its HTTP wait.
         controller.done = syncPromise.catch(() => {}).finally(() => activeCloudSyncs.delete(controller));
+        const trackerStateDir = path.dirname(qp);
+        const readQueuePending = () => {
+          try {
+            const queueState = JSON.parse(fs.readFileSync(path.join(trackerStateDir, "queue.state.json"), "utf8"));
+            return fs.statSync(qp).size > Number(queueState.offset || 0) ||
+              hasPendingHourlyRepairs(queueState);
+          } catch { return true; }
+        };
+        const isCloudOwnerSynced = (state, pending) => {
+          if (!state || !extraEnv.TOKENTRACKER_DEVICE_TOKEN) return false;
+          const verifiedOwnerId = browserSession?.ownerId || localSyncDeviceTokenUserId;
+          const lastSuccessMs = Number(state.lastSuccessMs || 0);
+          const lastErrorStatus = Number(state.lastErrorStatus || 0);
+          if (!verifiedOwnerId || lastSuccessMs <= 0) return false;
+          if (lastErrorStatus >= 400 && lastErrorStatus !== 429) return false;
+          if (lastSuccessMs >= syncStartedAt && pending) return false;
+          try {
+            if (readCloudUsageReset(trackerStateDir)) return false;
+            const owner = JSON.parse(fs.readFileSync(path.join(trackerStateDir, "cloud-upload-owner.json"), "utf8"));
+            const expectedBase = normalizeInstanceBaseUrl(localSyncBaseUrl || getRuntime().baseUrl);
+            const ownerBase = normalizeInstanceBaseUrl(owner?.baseUrl);
+            return owner?.ownerId === verifiedOwnerId &&
+              Boolean(expectedBase) &&
+              (ownerBase === expectedBase || (expectedBase === CLOUDFLARE_API_URL && dataBaseUrlFor(ownerBase) === CLOUDFLARE_API_URL));
+          } catch { return false; }
+        };
+        const readUploadThrottleState = () => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(trackerStateDir, "upload.throttle.json"), "utf8"));
+          } catch { return null; }
+        };
+        let throttledOwnerResponse = null;
         const result = await waitForSyncResponse(syncPromise).catch((error) => {
           if (uploadGeneration !== localCloudGeneration) throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 });
           const failure = currentCloudUploadFailure(syncStartedAt, { backoff: auto && drain, deviceToken: extraEnv.TOKENTRACKER_DEVICE_TOKEN, attemptId: extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID });
+          if (auto && drain && failure?.code === "SYNC_UPLOAD_BACKOFF") {
+            const state = readUploadThrottleState();
+            const pending = readQueuePending();
+            if (isCloudOwnerSynced(state, pending)) {
+              throttledOwnerResponse = {
+                ok: true,
+                uploaded: false,
+                pending,
+                throttled: true,
+                owner_synced: true,
+                ...(failure.nextAllowedAt ? { next_allowed_at: failure.nextAllowedAt } : {}),
+              };
+              return null;
+            }
+          }
           if (failure) Object.assign(error, failure);
           throw error;
         });
+        if (throttledOwnerResponse) {
+          json(res, throttledOwnerResponse);
+          return true;
+        }
         if (extraEnv.TOKENTRACKER_DEVICE_TOKEN && uploadGeneration !== localCloudGeneration) throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 });
         const failure = currentCloudUploadFailure(syncStartedAt, { deviceToken: extraEnv.TOKENTRACKER_DEVICE_TOKEN, attemptId: extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID });
         if (failure) throw Object.assign(new Error("Cloud upload failed"), failure);
@@ -3425,16 +3476,15 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         } catch (_e) {
           // ignore if module load fails
         }
-        let cloudAccess = { uploaded: false, pending: true };
-        try {
-          const state = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "upload.throttle.json"), "utf8"));
+        let cloudAccess = { uploaded: false, pending: true, owner_synced: false };
+        const state = readUploadThrottleState();
+        if (state) {
           if (state.nextAllowedAtMs) cloudAccess.next_allowed_at = new Date(state.nextAllowedAtMs).toISOString();
           cloudAccess.uploaded = state.lastSuccessAttemptId === extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID &&
             Number(state.lastSuccessMs || 0) >= syncStartedAt;
-          const queueState = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "queue.state.json"), "utf8"));
-          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0) ||
-            hasPendingHourlyRepairs(queueState);
-        } catch { /* no upload has been attempted yet */ }
+          cloudAccess.pending = readQueuePending();
+          cloudAccess.owner_synced = isCloudOwnerSynced(state, cloudAccess.pending);
+        }
         json(res, { ok: true, ...result, ...cloudAccess });
       } catch (e) {
         json(res, { ok: false, error: e?.message, code: e?.code ?? null, recovery_url: e?.recoveryUrl ?? null, next_allowed_at: e?.nextAllowedAt ?? null, retry_after_seconds: e?.retryAfterMs ? Math.ceil(e.retryAfterMs / 1000) : null, stdout: e?.stdout || "", stderr: e?.stderr || "" }, e?.status || 500);
@@ -3461,7 +3511,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const { renderWrappedHtml } = require("./wrapped-html");
         const lang = url.searchParams.get("lang");
         const handle = url.searchParams.get("handle") || "";
-        const html = renderWrappedHtml(summary, { handle, lang });
+        const theme = url.searchParams.get("theme") === "pixel" ? "pixel" : undefined;
+        const html = renderWrappedHtml(summary, { handle, lang, theme });
         const headers = {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",

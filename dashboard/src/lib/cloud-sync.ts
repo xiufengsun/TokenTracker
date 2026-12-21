@@ -159,7 +159,7 @@ async function syncCloudUsageWithRecovery(
     const deadline = Date.parse((result as any).next_allowed_at);
     if (Number.isFinite(deadline)) setLastCloudSyncTs(deadline - MIN_SYNC_INTERVAL_MS);
     else if ((result as any).uploaded === true) setLastCloudSyncTs(Date.now());
-    if ((result as any).pending !== true && (result as any).uploaded === true) emitCloudUsageSynced();
+    if ((result as any).owner_synced === true || ((result as any).pending !== true && (result as any).uploaded === true)) emitCloudUsageSynced();
     return accessToken;
   } catch (error) {
     if (!await currentAccessToken()) return null;
@@ -180,7 +180,7 @@ async function syncCloudUsageWithRecovery(
     const deadline = Date.parse((result as any).next_allowed_at);
     if (Number.isFinite(deadline)) setLastCloudSyncTs(deadline - MIN_SYNC_INTERVAL_MS);
     else if ((result as any).uploaded === true) setLastCloudSyncTs(Date.now());
-    if ((result as any).pending !== true && (result as any).uploaded === true) emitCloudUsageSynced();
+    if ((result as any).owner_synced === true || ((result as any).pending !== true && (result as any).uploaded === true)) emitCloudUsageSynced();
     return accessToken;
   }
 }

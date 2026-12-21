@@ -675,3 +675,267 @@ test("a sync that outlives the HTTP wait keeps running until it commits; only an
     fs.rmSync(fixture.tmpHome, { recursive: true, force: true });
   }
 });
+
+test("local-sync reports owner_synced when a prior upload for the same owner succeeded despite new pending rows", async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-synced-"));
+  const savedHome = process.env.HOME;
+  const savedUserProfile = process.env.USERPROFILE;
+  const savedBaseUrl = process.env.TOKENTRACKER_INSFORGE_BASE_URL;
+  process.env.HOME = tmpHome;
+  process.env.USERPROFILE = tmpHome;
+  const trackerDir = path.join(tmpHome, ".tokentracker", "tracker");
+  fs.mkdirSync(trackerDir, { recursive: true });
+  const baseUrl = "https://fixture.test";
+  process.env.TOKENTRACKER_INSFORGE_BASE_URL = baseUrl;
+  const ownerId = "00000000-0000-4000-8000-000000000003";
+  const deviceId = "00000000-0000-4000-8000-000000000002";
+  bindFixtureInstance(trackerDir, baseUrl, { deviceToken: "fixture", deviceTokenBaseUrl: baseUrl, user_id: ownerId });
+  fs.writeFileSync(path.join(trackerDir, "cloud-sync-pref.json"), JSON.stringify({ enabled: true }));
+  fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl }));
+  const queuePath = path.join(trackerDir, "queue.jsonl");
+  fs.writeFileSync(queuePath, JSON.stringify({ source: "codex", model: "m", hour_start: "2026-12-21T05:00:00Z", total_tokens: 10 }) + "\n");
+  fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, cloudBaselineOffset: 0 }));
+  fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
+    version: 1,
+    lastSuccessMs: Date.now() - 60_000,
+    lastSuccessAttemptId: "prior-bg-sync",
+    nextAllowedAtMs: Date.now() + 600_000,
+    lastErrorStatus: 0,
+  }));
+
+  t.mock.method(global, "fetch", async (url) => {
+    assert.ok(String(url).endsWith("/functions/tokentracker-device-token-issue"));
+    return Response.json({
+      token: "issued-device-token",
+      device_id: deviceId,
+      issued_at: new Date().toISOString(),
+      user_id: ownerId,
+    });
+  });
+
+  const calls = [];
+  const { mod, restore } = loadLocalApiWithSpawn(createSuccessfulSpawn(calls, async () => {}));
+  try {
+    const handler = mod.createLocalApiHandler({ queuePath, trackerDataDir: trackerDir });
+    const localAuthToken = await getLocalAuthToken(handler);
+    const post = async (pathname, body, headers = {}) => {
+      const res = createResponse();
+      await handler(
+        createRequest({
+          method: "POST",
+          headers: { "x-tokentracker-local-auth": localAuthToken, ...headers },
+          body: JSON.stringify(body),
+        }),
+        res,
+        new URL(`http://127.0.0.1${pathname}`),
+      );
+      return { statusCode: res.statusCode, body: JSON.parse(res.body) };
+    };
+    const jwt = `e30.${Buffer.from(JSON.stringify({ sub: ownerId })).toString("base64url")}.sig`;
+    const session = await post(
+      "/functions/tokentracker-cloud-session",
+      { expectedOwnerId: ownerId, insforgeBaseUrl: baseUrl },
+      { authorization: `Bearer ${jwt}` },
+    );
+    assert.equal(session.statusCode, 200);
+    const syncBody = {
+      auto: true,
+      drain: true,
+      cloudSessionId: session.body.session_id,
+      expectedOwnerId: ownerId,
+      insforgeBaseUrl: baseUrl,
+    };
+
+    const res = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.uploaded, false);
+    assert.equal(res.body.pending, true);
+    assert.equal(res.body.owner_synced, true);
+
+    // Throttled (429) after a prior same-owner success still preserves readiness.
+    fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
+      version: 1,
+      lastSuccessMs: Date.now() - 60_000,
+      lastSuccessAttemptId: "prior-bg-sync",
+      lastErrorStatus: 429,
+    }));
+    assert.equal((await post("/functions/tokentracker-local-sync", syncBody)).body.owner_synced, true);
+
+    // Non-429 auth/membership error suppresses readiness.
+    fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
+      version: 1,
+      lastSuccessMs: Date.now() - 60_000,
+      lastSuccessAttemptId: "prior-bg-sync",
+      lastErrorStatus: 403,
+    }));
+    assert.equal((await post("/functions/tokentracker-local-sync", syncBody)).body.owner_synced, false);
+
+    // A different owner must not inherit readiness from ownerId's prior upload.
+    fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
+      version: 1,
+      lastSuccessMs: Date.now() - 60_000,
+      lastSuccessAttemptId: "prior-bg-sync",
+      lastErrorStatus: 0,
+    }));
+    fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId: "other-user", baseUrl }));
+    assert.equal((await post("/functions/tokentracker-local-sync", syncBody)).body.owner_synced, false);
+
+    // An in-flight cloud usage reset must suppress owner_synced until replay completes.
+    fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl }));
+    fs.writeFileSync(path.join(trackerDir, "cloud-usage-reset.json"), JSON.stringify({
+      version: 1,
+      operationId: "00000000-0000-4000-8000-000000000001",
+      deviceId,
+      ownerId,
+      baseUrl,
+      phase: "uploading",
+    }));
+    const resetting = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(resetting.statusCode, 200);
+    assert.equal(resetting.body.owner_synced, false);
+    fs.unlinkSync(path.join(trackerDir, "cloud-usage-reset.json"));
+  } finally {
+    restore();
+    if (savedBaseUrl === undefined) delete process.env.TOKENTRACKER_INSFORGE_BASE_URL;
+    else process.env.TOKENTRACKER_INSFORGE_BASE_URL = savedBaseUrl;
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedUserProfile;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("auto drain hitting SYNC_UPLOAD_BACKOFF still reports owner_synced only for verified healthy same-owner state", async (t) => {
+  const savedHome = process.env.HOME;
+  const savedUserProfile = process.env.USERPROFILE;
+  const savedBaseUrl = process.env.TOKENTRACKER_INSFORGE_BASE_URL;
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-backoff-"));
+  process.env.HOME = tmpHome;
+  process.env.USERPROFILE = tmpHome;
+  const trackerDir = path.join(tmpHome, ".tokentracker", "tracker");
+  fs.mkdirSync(trackerDir, { recursive: true });
+  const baseUrl = "https://fixture.test";
+  process.env.TOKENTRACKER_INSFORGE_BASE_URL = baseUrl;
+  const ownerId = "00000000-0000-4000-8000-000000000003";
+  const deviceId = "00000000-0000-4000-8000-000000000002";
+  bindFixtureInstance(trackerDir, baseUrl, { deviceToken: "fixture", deviceTokenBaseUrl: baseUrl, user_id: ownerId });
+  fs.writeFileSync(path.join(trackerDir, "cloud-sync-pref.json"), JSON.stringify({ enabled: true }));
+  fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl }));
+  const queuePath = path.join(trackerDir, "queue.jsonl");
+  fs.writeFileSync(queuePath, JSON.stringify({ source: "codex", model: "m", hour_start: "2026-12-21T05:00:00Z", total_tokens: 10 }) + "\n");
+  fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, cloudBaselineOffset: 0 }));
+  const nextAllowedAtMs = Date.now() + 600_000;
+  const healthyThrottle = {
+    version: 1,
+    lastSuccessMs: Date.now() - 60_000,
+    lastSuccessAttemptId: "prior-bg-sync",
+    nextAllowedAtMs,
+    lastErrorStatus: 0,
+  };
+  fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify(healthyThrottle));
+
+  t.mock.method(global, "fetch", async (url) => {
+    assert.ok(String(url).endsWith("/functions/tokentracker-device-token-issue"));
+    return Response.json({
+      token: "issued-device-token",
+      device_id: deviceId,
+      issued_at: new Date().toISOString(),
+      user_id: ownerId,
+    });
+  });
+
+  const { EventEmitter } = require("node:events");
+  const failingSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    process.nextTick(() => {
+      child.stderr.emit("data", "Error: Cloud upload is backed off; retry after the current upload cooldown\n");
+      child.emit("close", 1);
+    });
+    return child;
+  };
+  const { mod, restore } = loadLocalApiWithSpawn(failingSpawn);
+  try {
+    const handler = mod.createLocalApiHandler({ queuePath, trackerDataDir: trackerDir });
+    const localAuthToken = await getLocalAuthToken(handler);
+    const post = async (pathname, body, headers = {}) => {
+      const res = createResponse();
+      await handler(
+        createRequest({
+          method: "POST",
+          headers: { "x-tokentracker-local-auth": localAuthToken, ...headers },
+          body: JSON.stringify(body),
+        }),
+        res,
+        new URL(`http://127.0.0.1${pathname}`),
+      );
+      return { statusCode: res.statusCode, body: JSON.parse(res.body) };
+    };
+    const jwt = `e30.${Buffer.from(JSON.stringify({ sub: ownerId })).toString("base64url")}.sig`;
+    const session = await post(
+      "/functions/tokentracker-cloud-session",
+      { expectedOwnerId: ownerId, insforgeBaseUrl: baseUrl },
+      { authorization: `Bearer ${jwt}` },
+    );
+    assert.equal(session.statusCode, 200);
+    const syncBody = {
+      auto: true,
+      drain: true,
+      cloudSessionId: session.body.session_id,
+      expectedOwnerId: ownerId,
+      insforgeBaseUrl: baseUrl,
+    };
+
+    const ok = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(ok.statusCode, 200);
+    assert.equal(ok.body.ok, true);
+    assert.equal(ok.body.uploaded, false);
+    assert.equal(ok.body.pending, true);
+    assert.equal(ok.body.throttled, true);
+    assert.equal(ok.body.owner_synced, true);
+    assert.equal(ok.body.next_allowed_at, new Date(nextAllowedAtMs).toISOString());
+
+    // Manual drain must keep surfacing the failure instead of converting it to 200.
+    const manual = await post("/functions/tokentracker-local-sync", { ...syncBody, auto: false });
+    assert.notEqual(manual.statusCode, 200);
+
+    // Non-429 error during backoff must fail closed.
+    fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify({
+      ...healthyThrottle,
+      lastErrorStatus: 403,
+      backoffUntilMs: nextAllowedAtMs,
+    }));
+    const forbidden = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(forbidden.statusCode, 429);
+    assert.equal(forbidden.body.code, "SYNC_UPLOAD_BACKOFF");
+
+    // Different owner during backoff must fail closed.
+    fs.writeFileSync(path.join(trackerDir, "upload.throttle.json"), JSON.stringify(healthyThrottle));
+    fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId: "other-user", baseUrl }));
+    const wrongOwner = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(wrongOwner.statusCode, 429);
+    assert.equal(wrongOwner.body.code, "SYNC_UPLOAD_BACKOFF");
+
+    // In-flight reset during backoff must fail closed.
+    fs.writeFileSync(path.join(trackerDir, "cloud-upload-owner.json"), JSON.stringify({ ownerId, baseUrl }));
+    fs.writeFileSync(path.join(trackerDir, "cloud-usage-reset.json"), JSON.stringify({
+      version: 1,
+      operationId: "00000000-0000-4000-8000-000000000001",
+      deviceId,
+      ownerId,
+      baseUrl,
+      phase: "uploading",
+    }));
+    const resetting = await post("/functions/tokentracker-local-sync", syncBody);
+    assert.equal(resetting.statusCode, 429);
+    assert.equal(resetting.body.code, "SYNC_UPLOAD_BACKOFF");
+  } finally {
+    restore();
+    if (savedBaseUrl === undefined) delete process.env.TOKENTRACKER_INSFORGE_BASE_URL;
+    else process.env.TOKENTRACKER_INSFORGE_BASE_URL = savedBaseUrl;
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedUserProfile;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

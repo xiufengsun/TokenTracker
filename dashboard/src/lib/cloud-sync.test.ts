@@ -127,5 +127,13 @@ describe("Cloud local bridge", () => {
     expect(onSynced).not.toHaveBeenCalled(); expect(getLastCloudSyncTs()).toBe(0);
     window.removeEventListener("tt.cloudUsageSynced", onSynced);
   });
+  it("restores Cloud readiness when local-api confirms owner_synced despite new pending rows", async () => {
+    const mock = setupFetch({ ok: true, uploaded: false, pending: true, owner_synced: true });
+    const onSynced = vi.fn(); window.addEventListener("tt.cloudUsageSynced", onSynced);
+    await runCloudUsageSyncNow(async () => ownerJwt("user-a"));
+    expect(getCloudUsageReady()).toBe(true);
+    expect(onSynced).toHaveBeenCalledTimes(1);
+    window.removeEventListener("tt.cloudUsageSynced", onSynced);
+  });
 
 });
