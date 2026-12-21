@@ -1,0 +1,45 @@
+{
+  "version": "1.5.63",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Keep the GitHub icon visible next to the star count when you have already starred the repo",
+      "zh": "已为仓库加星时，在星标数量旁继续显示 GitHub 图标",
+      "zh-TW": "已為倉庫加星時，在星標數量旁繼續顯示 GitHub 圖示",
+      "ja": "スター済みのリポジトリでもスター数の横に GitHub アイコンを表示するよう修正しました",
+      "ko": "이미 스타를 누른 저장소에서도 스타 수 옆에 GitHub 아이콘이 계속 표시되도록 수정했습니다",
+      "de": "GitHub-Symbol neben der Sternzahl auch dann anzeigen, wenn das Repository bereits markiert wurde",
+      "fr": "Conserver l'icône GitHub à côté du nombre d'étoiles lorsque le dépôt est déjà étoilé"
+    },
+    {
+      "type": "fix",
+      "en": "Persist Year in Review dismissals in local config and reclaim regenerable dashboard caches when browser storage fills up, stopping repeated popups",
+      "zh": "年度回顾免打扰状态同步持久化到本地配置，并在浏览器存储写满时自动清理可重建缓存，修复反复弹窗的问题",
+      "zh-TW": "年度回顧免打擾狀態同步持久化至本機設定，並在瀏覽器儲存空間寫滿時自動清理可重建快取，修復重複彈窗的問題",
+      "ja": "年間振り返りの非表示状態を設定ファイルにも保存し、ストレージ容量不足時に再生成可能なキャッシュを自動整理して繰り返し表示される問題を修正しました",
+      "ko": "연간 리뷰 다시 보지 않기 상태를 로컬 설정에도 저장하고 브라우저 저장소가 가득 차면 재생성 가능한 캐시를 자동 정리해 반복 팝업 문제를 수정했습니다",
+      "de": "Ausblendstatus des Jahresrückblicks lokal speichern und neu erzeugbare Dashboard-Caches bei vollem Browser-Speicher automatisch freigeben, um wiederholte Pop-ups zu verhindern",
+      "fr": "Enregistrer localement le masquage de la rétrospective annuelle et libérer automatiquement les caches régénérables lorsque le stockage du navigateur est plein"
+    },
+    {
+      "type": "improve",
+      "en": "Open desktop and local Year in Review entries directly at tokentracker.cc/wrapped and hide the usage toolbar shortcut after clicking it once",
+      "zh": "桌面端与本地仪表盘的年度回顾入口统一直接在浏览器打开 tokentracker.cc/wrapped，工具栏快捷按钮点击一次后自动隐藏",
+      "zh-TW": "桌面端與本機儀表板的年度回顧入口統一直接在瀏覽器開啟 tokentracker.cc/wrapped，工具列捷徑按鈕點擊一次後自動隱藏",
+      "ja": "デスクトップ・ローカルの年間振り返り入口をすべてブラウザの tokentracker.cc/wrapped で直接開くようにし、ツールバーボタンは一度クリックしたら自動で非表示にします",
+      "ko": "데스크톱 및 로컬 연간 리뷰 진입점을 모두 브라우저의 tokentracker.cc/wrapped로 직접 열고, 도구 모음 버튼은 한 번 클릭하면 자동으로 숨깁니다",
+      "de": "Alle Desktop- und lokalen Einträge für den Jahresrückblick direkt im Browser unter tokentracker.cc/wrapped öffnen und die Werkzeugleisten-Schaltfläche nach einmaligem Klick ausblenden",
+      "fr": "Ouvrir directement tous les accès bureau et locaux vers tokentracker.cc/wrapped dans le navigateur et masquer le raccourci de la barre d'outils après un clic"
+    },
+    {
+      "type": "fix",
+      "en": "Add official pricing rates for Gemini Helium Standard (Gemini4Helium), GLM-5.4, GLM-5.3-FlashX, StepFun step-5/step-5-preview, and Xiaomi MiMo V2.6",
+      "zh": "补充 Gemini Helium Standard（Gemini4Helium）、GLM-5.4、GLM-5.3-FlashX、StepFun step-5/step-5-preview 与 Xiaomi MiMo V2.6 的官方定价",
+      "zh-TW": "補充 Gemini Helium Standard（Gemini4Helium）、GLM-5.4、GLM-5.3-FlashX、StepFun step-5/step-5-preview 與 Xiaomi MiMo V2.6 的官方定價",
+      "ja": "Gemini Helium Standard（Gemini4Helium）、GLM-5.4、GLM-5.3-FlashX、StepFun step-5/step-5-preview、Xiaomi MiMo V2.6 の公式料金を追加しました",
+      "ko": "Gemini Helium Standard(Gemini4Helium), GLM-5.4, GLM-5.3-FlashX, StepFun step-5/step-5-preview 및 Xiaomi MiMo V2.6의 공식 요금을 추가했습니다",
+      "de": "Offizielle Preise für Gemini Helium Standard (Gemini4Helium), GLM-5.4, GLM-5.3-FlashX, StepFun step-5/step-5-preview und Xiaomi MiMo V2.6 ergänzt",
+      "fr": "Ajout des tarifs officiels pour Gemini Helium Standard (Gemini4Helium), GLM-5.4, GLM-5.3-FlashX, StepFun step-5/step-5-preview et Xiaomi MiMo V2.6"
+    }
+  ]
+}
