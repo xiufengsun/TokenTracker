@@ -127,14 +127,23 @@ only output source. To avoid double-billing input, each conversation gets an
   it actually bills something). Untimed exact events have no timestamp to
   compare against the fence and bill once at the sync fallback time.
 - when the pending-event buffer reaches its cap, new holds are deferred for
-  both confirmed and unconfirmed transcripts: the event is not marked seen and
-  the affected file's harvest cursor stops before the first deferred event, so a
-  later sync retries it instead of discarding it. A confirmed transcript with
-  readable turns can still take over and supply estimated input; a confirmed but
-  empty transcript (or one without a complete turn) has no readable turn to
-  justify that switch, so the verdict stays undecided and the exact harvest
-  remains retryable. Unconfirmed or incomplete discovery likewise keeps held
-  calls retryable until a complete discovery clears the hold.
+  both confirmed and unconfirmed transcripts. Deferred calls keep their full
+  replayable usage payloads in the persisted cursor (bounded by a deferred-event
+  cap) and the affected file's harvest cursor stops before the first deferred
+  event, so a later sync retries them instead of discarding them. A deferred
+  call counts toward the exact-authority comparison only while its replayable
+  payload is preserved; if the deferred store overflows, the conversation falls
+  back to estimated input when the transcript has readable turns instead of
+  letting exact authority skip calls that were not saved. On retry, preserved
+  payloads are replayed before newly scanned WAL events, so those calls still
+  bill correctly even if IndexedDB compacts the WAL file before the retry.
+  Conversations with accepted holds remain reconcilable with the transcript so
+  those holds release and free pending capacity for deferred calls. A confirmed
+  transcript with readable turns can still take over and supply estimated input;
+  a confirmed but empty transcript (or one without a complete turn) has no
+  readable turn to justify that switch, so the verdict stays undecided and the
+  exact harvest remains retryable. Unconfirmed or incomplete discovery likewise
+  keeps held calls retryable until a complete discovery clears the hold.
 - both sources share one conversation-count marker, so a conversation counted
   from either source is counted only once while its marker remains within the
   5,000-conversation retention cap.

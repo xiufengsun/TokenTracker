@@ -4297,7 +4297,7 @@ test("a covered exact copy stays fenced after conversation-cap admission and evi
   }
 });
 
-test("retained deferred exact calls count toward authority when the pending buffer fills", async () => {
+test("deferred exact payloads count toward authority and replay after WAL compaction", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-doubao-pending-cap-reconcile-"));
   const workspace = path.join(root, "workspace");
   const queuePath = path.join(root, "queue.jsonl");
@@ -4355,7 +4355,20 @@ test("retained deferred exact calls count toward authority when the pending buff
     assert.equal(cursors.doubaoUsage.authority["conv-many"], "exact");
     assert.equal(cursors.doubaoUsage.files[logPath].offset, heldPrefixLength);
     assert.equal(cursors.doubaoUsage.files[logPath].skipEvents, undefined);
+    assert.equal(cursors.doubaoUsage.deferredExactEventTimes, undefined);
+    assert.equal(
+      cursors.doubaoUsage.deferredExactEventOrder.length,
+      totalEvents - 5000,
+    );
+    assert.equal(
+      Object.keys(cursors.doubaoUsage.deferredExactEvents).length,
+      totalEvents - 5000,
+    );
     assert.equal(cursors.doubao.files[trajPath].accountedTurns, totalEvents);
+
+    // LevelDB may reclaim the WAL before the next sync. The persisted
+    // deferred payloads must still settle all calls instead of losing input.
+    fs.rmSync(logPath);
 
     let flushed;
     await withDoubaoClock(now2, async () => {
@@ -4377,9 +4390,8 @@ test("retained deferred exact calls count toward authority when the pending buff
     assert.equal(flushed.eventsAggregated, totalEvents);
     assert.equal(cursors.doubaoUsage.pending["conv-many"], undefined);
     assert.equal(cursors.doubaoUsage.authority["conv-many"], "exact");
-    const cursor = cursors.doubaoUsage.files[logPath];
-    assert.equal(cursor.offset, fs.statSync(logPath).size);
-    assert.equal(cursor.skipEvents, undefined);
+    assert.equal(cursors.doubaoUsage.deferredExactEventOrder.length, 0);
+    assert.equal(Object.keys(cursors.doubaoUsage.deferredExactEvents).length, 0);
     const row = readRows(queuePath)
       .filter(
         (entry) =>
