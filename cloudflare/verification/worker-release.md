@@ -94,9 +94,11 @@ through ten minutes ago. It adds the per-database peaks over the previous
 hour, warns at 4.5 GB, and fails at 4.75 GB. A previous high reading
 can remain visible for the entire window. It checks all production HTTP
 requests, 5xx, scheduled invocations and four account allowances. The
-forecast adds median daily usage over seven complete UTC days to actual
-cycle usage for the remaining time. It includes one-time writes already
-billed. Growth estimates need seven days with comparable storage samples.
+forecasts use median daily usage over seven and fourteen complete UTC
+days for the remaining time, plus all actual cycle usage including bulk
+writes. An overrun on one horizon produces a warning. Both forecasts over
+budget or an exhausted allowance fail the check. Growth estimates need
+seven days with comparable storage samples.
 Treat these as estimates and reconcile against Billing before a bulk load.
 The job emits only fixed messages. It does not publish account usage,
 customer data, or responses in a public issue.

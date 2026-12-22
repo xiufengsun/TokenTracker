@@ -12,13 +12,13 @@ now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
 
 
 def account(at=now):
-    dates = [(at.date() - timedelta(days=i)).isoformat() for i in range(7, 0, -1)]
+    dates = [(at.date() - timedelta(days=i)).isoformat() for i in range(14, 0, -1)]
     sizes = [{"dimensions": {"databaseId": db}, "max": {"databaseSizeBytes": 2_000_000_000}}
              for db in ("first", "second")]
     return {
         "sizes": sizes,
         "storage": [{"dimensions": {**r["dimensions"], "date": day}, "max": dict(r["max"])}
-                    for day in dates for r in sizes],
+                    for day in dates[-7:] for r in sizes],
         "dailyD1": [{"dimensions": {"date": day}, "sum": {"rowsRead": 1_000, "rowsWritten": 10}} for day in dates],
         "dailyWorkers": [{"dimensions": {"date": day}, "sum": {"requests": 2_000, "cpuTimeUs": 50_000}}
                          for day in dates],
@@ -60,11 +60,24 @@ class WatchChecks(unittest.TestCase):
             daily = data["dailyD1" if d1 else "dailyWorkers"]
             daily[0]["sum"][key] = limit
             self.assertEqual(watch.assess_account(data, now, 21), ([], []))
-            for row in daily[:4]:
+            for row in daily[-4:]:
+                row["sum"][key] = limit / 25
+            issues, warnings = watch.assess_account(data, now, 21)
+            self.assertFalse(issues)
+            self.assertIn("seven-day pace", warnings[0])
+            for row in daily[-8:]:
                 row["sum"][key] = limit / 25
             self.assertIn(name + " forecast", watch.assess_account(data, now, 21)[0][0])
             data["cost" if d1 else "workers"][0]["sum"][key] = limit
             self.assertIn(name + " allowance", watch.assess_account(data, now, 21)[0][0])
+
+    def test_prior_burst_does_not_erase_current_improvement(self):
+        data = account()
+        for row in data["dailyD1"][:-4]:
+            row["sum"]["rowsWritten"] = 2_000_000
+        issues, warnings = watch.assess_account(data, now, 21)
+        self.assertFalse(issues)
+        self.assertIn("two-week pace", warnings[0])
 
     def test_renewal_boundary_and_ten_minute_ingestion_lag(self):
         start = now.replace(day=21, hour=0)

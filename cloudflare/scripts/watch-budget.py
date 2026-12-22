@@ -113,9 +113,11 @@ def assess_account(data, end, day):
     elif stored >= 4_500_000_000:
         warnings.append("Account D1 storage reached 90% of the included volume")
 
-    # A seven-day median keeps a single migration from being treated as a
-    # recurring daily workload. All writes still count against the cycle.
+    # Four days of one-time maintenance can dominate a seven-day median.
+    # Keep the short-term signal, and check it against a second week before
+    # treating it as sustained. Every write still counts against the cycle.
     dates = {(end.date() - timedelta(days=i)).isoformat() for i in range(1, 8)}
+    fortnight = {(end.date() - timedelta(days=i)).isoformat() for i in range(1, 15)}
     # Forecast only for databases still present, using complete, comparable
     # days. Deleted rehearsal databases should not look like freed headroom.
     historical = {date: {} for date in dates}
@@ -139,21 +141,27 @@ def assess_account(data, end, day):
     previous = {}
     for group, keys in (("dailyD1", ("rowsRead", "rowsWritten")), ("dailyWorkers", ("requests", "cpuTimeUs"))):
         rows = data[group]
-        require(len(rows) == 7 and {r["dimensions"]["date"] for r in rows} == dates)
+        require(len(rows) == 14 and {r["dimensions"]["date"] for r in rows} == fortnight)
         for key in keys:
-            previous[key] = median(numeric(r["sum"][key]) for r in rows)
+            daily = {r["dimensions"]["date"]: numeric(r["sum"][key]) for r in rows}
+            previous[key] = (median(daily[date] for date in dates), median(daily.values()))
     for key, (label, limit) in release.ALLOWANCES.items():
         group = "cost" if key in ("rowsRead", "rowsWritten") else "workers"
         used = 0
         if end - start >= timedelta(minutes=10):
             require(len(data[group]) == 1)
             used = numeric(data[group][0]["sum"][key])
-        projected = used + previous[key] * (renewal - end).total_seconds() / 86400
+        days_left = (renewal - end).total_seconds() / 86400
+        short, long = (used + pace * days_left for pace in previous[key])
         if used >= limit:
             issues.append(label + " allowance exhausted")
-        elif projected > limit:
-            issues.append(label + " forecast is over the current cycle allowance")
-        elif projected >= 0.9 * limit:
+        elif min(short, long) > limit:
+            issues.append(label + " forecast is over the current cycle allowance on both trends")
+        elif short > limit:
+            warnings.append(label + " seven-day pace is over budget. Check recent spikes or imports")
+        elif long > limit:
+            warnings.append(label + " two-week pace is over budget. Confirm the recent slowdown persists")
+        elif max(short, long) >= 0.9 * limit:
             warnings.append(label + " forecast is above 90% of the current cycle allowance")
 
     require(len(data["service"]) == 1 and len(data["bad"]) <= 1 and len(data["cron"]) == 1)
@@ -179,10 +187,11 @@ def query_account(now, day):
     last_day = end.replace(hour=0, minute=0)
     start, _ = release.billing_window(end, day)
     variables = {"account": os.environ["CLOUDFLARE_ACCOUNT_ID"]}
-    for key, date in (("week", last_day - timedelta(days=7)), ("midnight", last_day),
+    for key, date in (("week", last_day - timedelta(days=7)), ("fortnight", last_day - timedelta(days=14)),
+                      ("midnight", last_day),
                       ("hour", end - timedelta(hours=1)), ("start", start), ("end", end)):
         variables[key] = date.strftime("%Y-%m-%dT%H:%M:%SZ")
-    query = """query($account:string!, $week:Time!, $midnight:Time!, $hour:Time!, $start:Time!, $end:Time!) {
+    query = """query($account:string!, $week:Time!, $fortnight:Time!, $midnight:Time!, $hour:Time!, $start:Time!, $end:Time!) {
       viewer { accounts(filter:{accountTag:$account}) {
         sizes:d1StorageAdaptiveGroups(limit:101,filter:{datetime_geq:$hour,datetime_lt:$end}) {
           dimensions {databaseId} max {databaseSizeBytes}
@@ -190,10 +199,10 @@ def query_account(now, day):
         storage:d1StorageAdaptiveGroups(limit:701,filter:{datetime_geq:$week,datetime_lt:$midnight}) {
           dimensions {date databaseId} max {databaseSizeBytes}
         }
-        dailyD1:d1AnalyticsAdaptiveGroups(limit:8,filter:{datetime_geq:$week,datetime_lt:$midnight}) {
+        dailyD1:d1AnalyticsAdaptiveGroups(limit:15,filter:{datetime_geq:$fortnight,datetime_lt:$midnight}) {
           dimensions {date} sum {rowsRead rowsWritten}
         }
-        dailyWorkers:workersInvocationsAdaptive(limit:8,filter:{datetime_geq:$week,datetime_lt:$midnight}) {
+        dailyWorkers:workersInvocationsAdaptive(limit:15,filter:{datetime_geq:$fortnight,datetime_lt:$midnight}) {
           dimensions {date} sum {requests cpuTimeUs}
         }
         cost:d1AnalyticsAdaptiveGroups(limit:1,filter:{datetime_geq:$start,datetime_lt:$end}) {
