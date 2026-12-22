@@ -17,9 +17,10 @@ export const FALLBACK_MENU_BAR_ITEMS = [
   { id: "codexCredits", label: "Codex Credit Limit", shortLabel: "Cx Cred", category: "limits" },
   { id: "codexSpark5h", label: "Codex Spark 5h Limit", shortLabel: "Cx Spark 5h", category: "limits" },
   { id: "codexSpark7d", label: "Codex Spark 7d Limit", shortLabel: "Cx Spark 7d", category: "limits" },
-  { id: "cursorPlan", label: "Cursor Plan Limit", shortLabel: "Cu Plan", category: "limits" },
-  { id: "cursorAuto", label: "Cursor Auto Limit", shortLabel: "Cu Auto", category: "limits" },
-  { id: "cursorAPI", label: "Cursor API Limit", shortLabel: "Cu API", category: "limits" },
+  { id: "grokMonth", label: "Grok Limit", shortLabel: "Gk", category: "limits" },
+  { id: "grokModels", label: "Grok · Grok Models", shortLabel: "Gk Models", category: "limits" },
+  { id: "grokOtherModels", label: "Grok · Other Models", shortLabel: "Gk Other", category: "limits" },
+  { id: "grokOndemand", label: "Grok Additional usage", shortLabel: "Gk OD", category: "limits" },
   { id: "geminiPro", label: "Gemini Pro Limit", shortLabel: "Gm Pro", category: "limits" },
   { id: "geminiFlash", label: "Gemini Flash Limit", shortLabel: "Gm Flash", category: "limits" },
   { id: "geminiLite", label: "Gemini Lite Limit", shortLabel: "Gm Lite", category: "limits" },
@@ -36,16 +37,24 @@ export const FALLBACK_MENU_BAR_ITEMS = [
   { id: "antigravityGemini5h", label: "Antigravity Gemini 5h Limit", shortLabel: "Ag Gm 5h", category: "limits" },
 ];
 
+const LEGACY_MENU_BAR_ITEM_ALIASES = {
+  cursorPlan: "grokMonth",
+  cursorAuto: "grokModels",
+  cursorAPI: "grokOtherModels",
+};
+
 export function normalizeMenuBarItems(ids, availableItems = FALLBACK_MENU_BAR_ITEMS, maxItems = 2) {
   const allowed = new Set(availableItems.map((item) => item.id));
   const seen = new Set();
   const normalized = Array.isArray(ids)
-    ? ids.filter((id) => {
-        if (id === MENU_BAR_NONE_ID) return true;
-        if (!allowed.has(id) || seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      })
+    ? ids
+        .map((raw) => LEGACY_MENU_BAR_ITEM_ALIASES[raw] || raw)
+        .filter((id) => {
+          if (id === MENU_BAR_NONE_ID) return true;
+          if (!allowed.has(id) || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        })
     : [];
   const fallback = normalized.length > 0 ? normalized : DEFAULT_MENU_BAR_ITEMS;
   return fallback.slice(0, Math.max(1, Number(maxItems) || 2));

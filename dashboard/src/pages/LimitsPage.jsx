@@ -10,6 +10,7 @@ import {
   isNativeLimitsPrefsHydrated,
   useLimitsDisplayPrefs,
 } from "../hooks/use-limits-display-prefs.js";
+import { canonicalLimitProviderId } from "../lib/limits-providers.js";
 import { copy, getCopyLocale } from "../lib/copy";
 import { LimitsPageSkeleton } from "../components/LimitsPageSkeleton.jsx";
 import { UsageLimitsPanel } from "../ui/dashboard/components/UsageLimitsPanel.jsx";
@@ -189,7 +190,7 @@ export function LimitsPage() {
       // subscription knowledge — re-read limits so a newly backed hidden row
       // gets data instead of "not connected". With subscription display off
       // the gate ignores subscriptions entirely, so no re-read is owed.
-      const providerIds = new Set(rows.map((row) => row?.provider).filter(Boolean));
+      const providerIds = new Set(rows.map((row) => canonicalLimitProviderId(row?.provider)).filter(Boolean));
       const previous = subscriptionProviderIdsRef.current;
       const prefsHidden = hiddenProviderIds();
       const changed = previous === null

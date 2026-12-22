@@ -141,7 +141,8 @@ const {
   loadProfileNames,
   resolveScanRoots,
 } = require("../lib/scan-roots");
-const { probeGrokHookState, resolveGrokHome } = require("../lib/grok-hook");
+const { probeGrokHookState } = require("../lib/grok-hook");
+const { GROK_AGENT_HOST_FORMAT } = require("../lib/grok-agent-host");
 const { probeOmpHookState } = require("../lib/omp-hook");
 
 // `filename` may be a list, in which case the first child that exists wins. A
@@ -963,12 +964,14 @@ async function cmdStatus(argv = []) {
   }
   const traeCnUsageOptIn = isTraeCnUsageEnabled(process.env);
 
-  // Grok Build (xAI TUI)
+  // Report files the scanner actually discovers, not empty session directories.
   const grokHookState = await probeGrokHookState({ home, trackerDir, env: process.env });
-  const grokSessions = grokHookState.hasGrokInstall || grokHookState.sessionsDir
-    ? resolveGrokBuildSessions(process.env)
-    : [];
+  const grokSessions = resolveGrokBuildSessions(process.env);
+  const grokAgentHostFiles = grokSessions.filter(s => s.usageFormat === GROK_AGENT_HOST_FORMAT).length;
+  const grokLegacyFiles = grokSessions.length - grokAgentHostFiles;
   const grokInstalled = grokHookState.hasGrokInstall || grokSessions.length > 0;
+  const grokDetail = grokHookState.configured ? "Stop and SessionEnd hooks installed"
+    : grokHookState.managed ? "hook needs update (run tokentracker init)" : "passive scan";
 
   // Hermes Agent — SQLite state.db, resolved via override / native Windows
   // install / WSL auto-discovery. Surface the resolved path (UNC included) and,
@@ -1354,7 +1357,9 @@ async function cmdStatus(argv = []) {
           ? {
               installed: true,
               files: grokSessions.length,
-              detail: grokHookState.configured ? "hook installed" : "detected",
+              legacy_files: grokLegacyFiles,
+              agent_host_files: grokAgentHostFiles,
+              detail: grokDetail,
             }
           : { installed: false },
         hermes: {
@@ -1601,7 +1606,7 @@ async function cmdStatus(argv = []) {
         ];
       })(),
       grokInstalled
-        ? `- Grok Build (xAI): ${grokHookState.configured ? "hook installed" : "detected"} (${grokSessions.length} session${grokSessions.length !== 1 ? "s" : ""} found, hook: ${grokHookState.configured ? "yes" : "no"})`
+        ? `- Grok Build (xAI): ${grokDetail} (${grokSessions.length} session${grokSessions.length !== 1 ? "s" : ""} found, 1.x: ${grokLegacyFiles}, 2.x: ${grokAgentHostFiles})`
         : null,
       ...copilotLines,
       ...(process.platform === "win32" ? (() => {

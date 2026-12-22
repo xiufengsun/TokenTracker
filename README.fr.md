@@ -6,7 +6,7 @@
 
 ### Suivez chaque token d'IA, puis donnez vie à votre utilisation
 
-Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **49 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
+Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **48 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
 
 [![version npm](https://img.shields.io/npm/v/tokentracker-cli.svg?color=blue)](https://www.npmjs.com/package/tokentracker-cli)
 [![téléchargements npm](https://img.shields.io/npm/dm/tokentracker-cli.svg?color=brightgreen)](https://www.npmjs.com/package/tokentracker-cli)
@@ -78,7 +78,7 @@ Ce projet est testé avec BrowserStack.
 
 ## ⚡ Démarrage rapide
 
-> **Prérequis** : Node.js **20+** (la CLI fonctionne sous macOS, Linux et Windows ; l'application de bureau native est disponible pour macOS (barre des menus), Windows (zone de notification) et Linux (AppImage, zone de notification). La lecture des tokens Cursor utilise la commande système `sqlite3` lorsqu'elle est disponible, et se rabat sinon sur `node:sqlite` avec les versions de Node qui le prennent en charge).
+> **Prérequis** : Node.js **20+** (la CLI fonctionne sous macOS, Linux et Windows ; l'application de bureau native est disponible pour macOS (barre des menus), Windows (zone de notification) et Linux (AppImage, zone de notification). La lecture des jetons de compte Grok Build utilise la commande système `sqlite3` lorsqu'elle est disponible, et se rabat sinon sur `node:sqlite` avec les versions de Node qui le prennent en charge).
 
 ```bash
 npx tokentracker-cli
@@ -151,7 +151,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 
 ## ✨ Fonctionnalités
 
-- 🔌 **49 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
+- 🔌 **48 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
 - 🏠 **Local-first** : tout s'exécute sur votre machine. Les journaux sont analysés localement, sans compte ni clé API.
 - 🚀 **Aucune configuration** : les hooks s'installent automatiquement au premier lancement. Vous passez de rien au tableau de bord en 30 secondes.
 - 📊 **Un beau tableau de bord** : tendances d'utilisation, répartition des coûts par modèle, heatmap d'activité façon GitHub, attribution par projet
@@ -159,7 +159,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 - 🐾 **Compagnon de bureau** : un compagnon en pixel art animé par votre activité de code réelle. Il travaille quand vous travaillez, fête vos séries et dort quand vous vous reposez
 - 🎨 **4 widgets de bureau** : épinglez Utilisation / Heatmap d'activité / Modèles les plus utilisés / Limites d'utilisation sur votre bureau
 - 🏆 **15 parcours de succès** : transformez l'utilisation quotidienne, les séries, les outils, les modèles et les jalons en badges à collectionner et à partager
-- 📈 **Limites d'utilisation en temps réel** : fenêtres de quota Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / Antigravity / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin, avec conservation du dernier état valide lorsqu'une application locale du fournisseur est temporairement fermée
+- 📈 **Limites d'utilisation en temps réel** : fenêtres de quota Claude / Codex / Gemini / Kimi / Kiro / Grok / Copilot / Antigravity / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin, avec conservation du dernier état valide lorsqu'une application locale du fournisseur est temporairement fermée
 - **Passerelles de crédits personnalisées** : dans le tableau de bord local, ouvrez **Paramètres → Utilisation et limites → Service de crédit personnalisé** pour connecter une passerelle compatible avec l'API d'utilisation par modèle. Le tableau de bord et la Dynamic Island de macOS affichent l'utilisation des crédits par jour, par semaine et par mois. Dépliez la carte du tableau de bord pour voir jusqu'à 31 jours de crédits facturés ou estimés.
 - 🟢 **Page État des services** : état opérationnel et incidents en direct, issus de 8 pages de statut officielles de fournisseurs
 - 💰 **Moteur de coûts** : plus de 2 200 modèles tarifés via [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (actualisation automatique quotidienne), complétés par des tarifs sélectionnés à la main pour des outils de niche (Kiro, Cursor Composer, Kimi, CodeBuddy hy3). Grâce au cache disque de 24 h et à l'instantané hors ligne embarqué, les montants en USD restent exacts sans connexion Internet. Les modèles dont l'éditeur n'a pas publié de tarif (par exemple Tencent hy3-preview) sont suivis en tokens, mais affichent un coût de 0 $ jusqu'à la publication d'un tarif.
@@ -243,7 +243,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 | **Claude Code** | ✅ Auto | Hook SessionEnd dans `settings.json` |
 | **Codex CLI** | ✅ Auto | Hook notify TOML dans `config.toml` |
 | **AStudio** | ✅ Auto | Hook notify TOML dans `config.toml` |
-| **Cursor** | ✅ Auto | API + jeton d'authentification lu dans SQLite |
+| **Grok Build (Compte)** | ✅ Auto | API + jeton d'authentification lu dans SQLite |
 | **Kiro** | ✅ Auto | Lecture hybride SQLite + JSONL |
 | **Gemini CLI** | ✅ Auto | Hook SessionEnd |
 | **OpenCode** | ✅ Auto | Système de plugins + SQLite |
@@ -258,7 +258,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 | **CodeBuddy** (Tencent) | ✅ Auto | Hook SessionEnd dans `~/.codebuddy/settings.json` (fork de Claude Code) |
 | **WorkBuddy** (Tencent) | ✅ Auto | Hook SessionEnd dans `~/.workbuddy/settings.json` (fork de Claude Code) + analyse passive de `projects/**/*.jsonl` |
 | **WorkBuddy AI** | ✅ Auto | Version internationale : hooks et utilisation passive sous `~/.workbuddy-ai` ; chemin modifiable avec `WORKBUDDY_AI_HOME` |
-| **Grok Build** (xAI) | ✅ Auto | Hook SessionEnd + analyse passive de `updates.jsonl` / `signals.json` (`~/.grok/sessions/**/`) |
+| **Grok Build CLI** | ✅ Auto | Hook Stop / SessionEnd + analyse passive de `updates.jsonl` / `signals.json` (`~/.grok/sessions/**/`, 2.x: `~/.grok/agent-host/sessions/*/usage.json`) |
 | **Kilo CLI** (kilo.ai) | ✅ Auto | Lecteur SQLite passif (`~/.local/share/kilo/kilo.db`, schéma dérivé d'OpenCode) |
 | **Kilo Code** (extension VS Code) | ✅ Auto | Lecteur passif de `ui_messages.json` (globalStorage de Cursor/Code/CodeBuddy/Windsurf) |
 | **Antigravity** | ✅ Auto | Lecteur passif des transcriptions (`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`, ainsi que les profils T3 Code dans `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`) ; consultez [identifiants de quota et configuration du trousseau Linux](docs/antigravity-limits.md). Désactivez la consultation du quota avec `TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA=1` |
@@ -298,8 +298,8 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 > - **oh-my-pi** : l'analyse passive des sessions reste toujours la source de référence pour la facturation et les tokens (`~/.omp/agent/sessions/**/*.jsonl`). Lorsque OMP est détecté, `tokentracker init` écrit aussi une extension notify gérée dans `~/.omp/agent/extensions/tokentracker-notify.ts`, afin que chaque tour puisse déclencher une synchronisation quasi temps réel. Ce fichier n'est considéré comme le nôtre que s'il porte le marqueur de gestion de TokenTracker : une extension du même nom écrite par l'utilisateur n'est jamais écrasée ni supprimée. `tokentracker uninstall` ne supprime l'extension que tant qu'elle est encore gérée.
 > - **OmO** : analyse passive des sessions uniquement (`~/.omo/agent/sessions/**/*.jsonl`, y compris les transcriptions imbriquées des sous-agents). Aucun plugin ni hook n'est installé. Variables de chemin, par ordre de priorité : `TOKENTRACKER_OMO_AGENT_DIR`, puis `TOKENTRACKER_OMO_HOME` / `OMO_HOME` (complétées par `/agent`). `PI_CONFIG_DIR` et `PI_CODING_AGENT_DIR` ne sont pas pris en compte : elles appartiennent à pi/omp.
 > - **Cline** : analyse passive des sessions uniquement (`~/.cline/data/sessions/<id>/*.messages.json`, Cline CLI v3 / application de bureau ; le globalStorage de l'extension VS Code correspond à une installation distincte et plus ancienne, et n'est pas lu). Aucun hook n'est installé. Les `metrics` par tour sont des deltas d'utilisation dans lesquels `inputTokens` contient déjà les lectures et écritures du cache : seul le reste non mis en cache est donc facturé. Variables de chemin, par ordre de priorité : `TOKENTRACKER_CLINE_SESSIONS_DIR`, `TOKENTRACKER_CLINE_DATA_DIR`, `TOKENTRACKER_CLINE_HOME`, puis les variables propres à Cline `CLINE_SESSION_DATA_DIR`, `CLINE_DATA_DIR` et `CLINE_DIR`.
-> - **Lecteurs passifs** (Cursor, Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **OmO**, **pi**, **free-pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) : rien n'est installé dans ces outils. Nous lisons uniquement les fichiers qu'ils produisent déjà (bases SQLite, JSONL, exports OTEL, journaux de session). L'utilisation de Copilot App / CLI est lue requête par requête dans `~/.copilot/session-store.db` ; `data.db` fournit une référence initiale unique, issue de l'ancien format, puis reste en lecture seule une fois que ce store fait référence, tandis que l'extension Chat et l'ancienne CLI continuent de passer par OTEL. TokenTracker coordonne ces sources pour que les requêtes qui se recoupent ne soient comptées qu'une fois. L'utilisation mixte App/CLI antérieure à cette bascule est conservée sous la forme d'un agrégat `github-copilot-legacy`, plutôt que d'être attribuée à un modèle deviné.
-> - **Estimation pour Grok Build** : la télémétrie locale actuelle expose un total cumulatif `totalTokens` dans `updates.jsonl`, mais pas de répartition fiable entre prompt, sortie et cache ; `signals.json` reste une solution de repli, avec des instantanés `contextTokensUsed`. TokenTracker estime donc le coût de Grok en attendant que le détail par appel soit disponible.
+> - **Lecteurs passifs** (Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **OmO**, **pi**, **free-pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) : rien n'est installé dans ces outils. Nous lisons uniquement les fichiers qu'ils produisent déjà (bases SQLite, JSONL, exports OTEL, journaux de session). L'utilisation de Copilot App / CLI est lue requête par requête dans `~/.copilot/session-store.db` ; `data.db` fournit une référence initiale unique, issue de l'ancien format, puis reste en lecture seule une fois que ce store fait référence, tandis que l'extension Chat et l'ancienne CLI continuent de passer par OTEL. TokenTracker coordonne ces sources pour que les requêtes qui se recoupent ne soient comptées qu'une fois. L'utilisation mixte App/CLI antérieure à cette bascule est conservée sous la forme d'un agrégat `github-copilot-legacy`, plutôt que d'être attribuée à un modèle deviné.
+> - **Grok Build** — `cursor` suit l’export du compte (bureau et cloud), `grok` la CLI locale. Seuls les appels uniques identifiés dans les deux sources sont dédupliqués. Sans identifiants communs, des doublons restent possibles. La CLI 2.x fournit les tokens par tour et par modèle, cache et raisonnement compris, sans ouvrir `session.sqlite`. À défaut de coût complet, le tarif du modèle s’applique. Seuls les anciens journaux 1.x sans données par tour nécessitent une estimation à partir du contexte.
 > - **Répartition par produit Grok** : la carte des limites Grok affiche la réserve hebdomadaire ou mensuelle partagée sous la forme d'une seule barre. Le chiffre principal suit le réglage d'affichage Utilisé / Restant, comme pour tous les autres fournisseurs. Dépliez la carte (cliquez dessus dans la barre des menus macOS) pour voir la part de chaque produit (Grok Build, Chat, Voice, Imagine et tout autre produit indiqué par l'API de facturation). Ces pourcentages sont des parts de la quantité utilisée, et non des quotas distincts : en mode Restant, leur somme ne correspond donc pas au chiffre principal. La barre empilée elle-même s'affiche en mode Utilisé.
 >
 > Lancez `tokentracker status` à tout moment pour vérifier l'état de chaque intégration. Si une ligne indique `skipped`, la colonne `detail` en donne la raison (par exemple, la CLI de l'outil est absente du `PATH` ou sa configuration est illisible).
@@ -316,7 +316,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 
 | Capacité | **[TokenTracker](https://github.com/xiufengsun/TokenTracker)** | **[ccusage](https://github.com/ccusage/ccusage)** | **[Tokscale](https://github.com/junhoyeo/tokscale)** |
 |---|:---:|:---:|:---:|
-| **Outils IA pris en charge** | **49** | Multi-agent | Multi-agent |
+| **Outils IA pris en charge** | **48** | Multi-agent | Multi-agent |
 | **Interface principale** | Applications de bureau et tableau de bord web | CLI dans le terminal | TUI et CLI dans le terminal |
 | **Analyse locale** | ✅ | ✅ | ✅ |
 | **Applications de bureau natives** | ✅ macOS, Windows, Linux | ❌ | ❌ |
@@ -332,7 +332,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 
 ```mermaid
 flowchart LR
-    A["Outils IA coding<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · free-pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
+    A["Outils IA coding<br/>Claude Code · Codex · AStudio · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · free-pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
     A -->|hooks déclenchent| B[Token Tracker]
     B -->|parse logs<br/>créneaux 30-min UTC| C[(SQLite Local)]
     C --> D[Dashboard Web]
@@ -342,7 +342,7 @@ flowchart LR
 ```
 
 1. Les outils IA en ligne de commande produisent des journaux au fil de leur utilisation normale
-2. Des hooks légers détectent les changements et déclenchent la synchronisation (Cursor passe par une API plutôt que par des hooks)
+2. Des hooks légers détectent les changements et déclenchent la synchronisation (la synchronisation de compte Grok Build passe par une API plutôt que par des hooks)
 3. Les nombres de tokens sont extraits localement ; les prompts, les réponses et le code ne sont jamais enregistrés ni envoyés
 4. Ils sont agrégés par créneaux de 30 minutes en UTC
 5. Le tableau de bord, l'application de barre des menus et les widgets lisent tous le même instantané local
@@ -403,7 +403,7 @@ Dans le tableau de bord local, ouvrez **Paramètres → Application → Données
 
 Les totaux de l'aperçu et les contributions par appareil suivent la métrique d'affichage actuelle du tableau de bord ; les compteurs d'origine restent dans l'instantané. La répartition du contexte est disponible lorsque cet appareil est sélectionné. Les analyses par projet, par session et par résultat restent propres à cet ordinateur, avec une mention de leur portée lorsque des sources hors ligne sont présentes.
 
-Un instantané complet plus récent remplace l'instantané précédent du même ordinateur ; importer à nouveau le même fichier n'ajoute aucune utilisation. Les exports contiennent uniquement l'historique conservé au niveau de l'appareil pour cet ordinateur : nombres de tokens, outils, modèles, créneaux horaires et libellé de l'appareil. Ils excluent les sources importées, les identifiants, les prompts, les données de projet et de session, ainsi que l'utilisation au niveau du compte pour Cursor et TRAE CN. Les instantanés importés restent locaux et n'entrent jamais dans la file d'envoi vers le cloud. Ne transférez des fichiers qu'entre ordinateurs dont les historiques sont indépendants : des sessions copiées d'une machine à l'autre ne peuvent pas être dédupliquées à partir de l'utilisation agrégée. Les anciennes files synthétiques `tokentracker-sync` nécessitent une migration distincte. La taille des fichiers est limitée à 5 Mio, et vous pouvez importer jusqu'à 32 ordinateurs.
+Un instantané complet plus récent remplace l'instantané précédent du même ordinateur ; importer à nouveau le même fichier n'ajoute aucune utilisation. Les exports contiennent uniquement l'historique conservé au niveau de l'appareil pour cet ordinateur : nombres de tokens, outils, modèles, créneaux horaires et libellé de l'appareil. Ils excluent les sources importées, les identifiants, les prompts, les données de projet et de session, ainsi que l'utilisation au niveau du compte pour Grok Build et TRAE CN. Les instantanés importés restent locaux et n'entrent jamais dans la file d'envoi vers le cloud. Ne transférez des fichiers qu'entre ordinateurs dont les historiques sont indépendants : des sessions copiées d'une machine à l'autre ne peuvent pas être dédupliquées à partir de l'utilisation agrégée. Les anciennes files synthétiques `tokentracker-sync` nécessitent une migration distincte. La taille des fichiers est limitée à 5 Mio, et vous pouvez importer jusqu'à 32 ordinateurs.
 
 ### 🐧 Découverte automatique sous Windows Subsystem for Linux (WSL)
 
@@ -591,9 +591,9 @@ L'application s'ouvre ensuite normalement.
 
 <br/>
 
-Cet accès est nécessaire aux intégrations **Cursor** et **Kiro**. Ces outils stockent leurs jetons d'authentification et leurs données d'utilisation dans leurs propres dossiers `~/Library/Application Support/`, que macOS protège avec l'autorisation Gestion des apps.
+Cet accès est nécessaire aux intégrations **Grok Build** et **Kiro**. Ces outils stockent leurs jetons d'authentification et leurs données d'utilisation dans leurs propres dossiers `~/Library/Application Support/`, que macOS protège avec l'autorisation Gestion des apps.
 
-- ✅ Cliquez sur **Autoriser** si vous utilisez Cursor ou Kiro
+- ✅ Cliquez sur **Autoriser** si vous utilisez Grok Build ou Kiro
 - ❌ Cliquez sur **Ne pas autoriser** dans le cas contraire : ces fournisseurs seront ignorés sans message et tout le reste continuera de fonctionner
 
 Une fois accordée, l'autorisation est mémorisée. Notez que les versions signées ad hoc la redemandent après chaque mise à jour, car chaque build possède une nouvelle identité de signature.

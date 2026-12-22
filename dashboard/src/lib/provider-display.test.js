@@ -3,6 +3,10 @@ import { formatProviderDisplayName } from "./provider-display.js";
 
 describe("formatProviderDisplayName", () => {
   it.each([
+    ["cursor", "Grok"],
+    ["CURSOR", "Grok"],
+    ["grok", "Grok"],
+    ["GROK@Work", "Grok · Work"],
     ["lmstudio", "LM Studio"],
     ["unsloth", "Unsloth Studio"],
   ])("formats %s with its product casing", (value, expected) => {
@@ -17,7 +21,7 @@ describe("formatProviderDisplayName", () => {
   );
 
   it("preserves the existing generic capitalization fallback", () => {
-    expect(formatProviderDisplayName("cursor")).toBe("Cursor");
+    expect(formatProviderDisplayName("codex")).toBe("Codex");
     expect(formatProviderDisplayName("CODEX")).toBe("CODEX");
     expect(formatProviderDisplayName("")).toBe("");
   });

@@ -142,8 +142,8 @@ describe("Grok limits disk-cache fallback", () => {
       assert.deepEqual(Object.keys(disk.grok).sort(), [
         "billing_period_start", "cached_at", "credit_usage_percent", "identity",
         "monthly_credits_limit", "monthly_credits_used", "on_demand_cap",
-        "on_demand_used", "period_type", "plan_label", "primary_window",
-        "products", "secondary_window",
+        "on_demand_unit", "on_demand_used", "period_type", "plan_label", "plan_merged",
+        "prepaid_balance", "primary_window", "products", "secondary_window",
       ]);
       assert.equal(disk.grok.identity, ACCOUNT_SUBJECT);
       assert.equal(disk.grok.plan_label, "SuperGrok");
@@ -474,6 +474,9 @@ describe("Grok limits disk-cache fallback", () => {
       const seenUrls = [];
       const rejected = await getUsageLimits(
         baseOptions(home, {
+          // The Grok cursor::session also signs the Cursor compatibility fetch.
+          // Hide that provider so this assertion stays about Grok's own fallback.
+          hiddenProviders: ["cursor"],
           fetchImpl: (url) => {
             seenUrls.push(String(url));
             if (url === exchangeUrl) return Promise.resolve(errorResponse(401));
@@ -519,7 +522,8 @@ describe("Grok limits disk-cache fallback", () => {
                 okResponse({
                   billingCycleStart: String(startMs),
                   billingCycleEnd: String(endMs),
-                  planUsage: { totalPercentUsed: 55 },
+                  planUsage: { totalPercentUsed: 55, autoPercentUsed: 70, apiPercentUsed: 0 },
+                  spendLimitUsage: { individualLimit: 5000, individualUsed: 1000 },
                   enabled: true,
                 }),
               );
@@ -549,9 +553,14 @@ describe("Grok limits disk-cache fallback", () => {
       assert.equal(live.grok.plan_label, "Premium");
       assert.equal(live.grok.period_type, "weekly");
       assert.equal(live.grok.primary_window.used_percent, 55);
+      assert.equal(live.grok.grok_models_window.used_percent, 70);
+      assert.equal(live.grok.other_models_window.used_percent, 0);
+      assert.equal(live.grok.secondary_window.used_percent, 20);
+      assert.ok(!("cursor_pool" in live.grok));
 
       const disk = JSON.parse(fs.readFileSync(cachePath(home), "utf8"));
       assert.equal(disk.grok.identity, cursorSubject);
+      assert.ok(!("cursor_pool" in disk.grok));
 
       resetUsageLimitsCache();
       const stale = await getUsageLimits(
@@ -562,6 +571,9 @@ describe("Grok limits disk-cache fallback", () => {
       assert.equal(stale.grok.error, null);
       assert.equal(stale.grok.stale, true);
       assert.equal(stale.grok.primary_window.used_percent, 55);
+      assert.deepEqual(stale.grok.grok_models_window, live.grok.grok_models_window);
+      assert.deepEqual(stale.grok.other_models_window, live.grok.other_models_window);
+      assert.deepEqual(stale.grok.secondary_window, live.grok.secondary_window);
       assert.equal(stale.grok.provenance.source, "disk-cache");
 
       // A 401 re-login error must still bypass the stale cache.
@@ -808,6 +820,38 @@ describe("Grok limits disk-cache fallback", () => {
         resetUsageLimitsCache();
         fs.rmSync(home, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("preserves additional usage USD unit and amounts across disk-cache fallback", async () => {
+    const home = buildGrokHome();
+    try {
+      const body = billingBody();
+      body.config.isUnifiedBillingUser = true;
+      body.config.additionalUsageLimit = {
+        limit: { val: 3000 },
+        spent: { val: 3027 },
+        resetsAt: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+      };
+      const live = await getUsageLimits(baseOptions(home, {
+        fetchImpl: grokFetchImpl({ billing: () => okResponse(body) }),
+      }));
+      assert.equal(live.grok.on_demand_cap, 3000);
+      assert.equal(live.grok.on_demand_used, 3027);
+      assert.equal(live.grok.on_demand_unit, "usd_cents");
+
+      resetUsageLimitsCache();
+      const stale = await getUsageLimits(baseOptions(home, {
+        fetchImpl: grokFetchImpl({ billing: () => errorResponse(500) }),
+      }));
+      assert.equal(stale.grok.stale, true);
+      assert.equal(stale.grok.on_demand_cap, 3000);
+      assert.equal(stale.grok.on_demand_used, 3027);
+      assert.equal(stale.grok.on_demand_unit, "usd_cents");
+      assert.equal(stale.grok.secondary_window.used_percent, 100);
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

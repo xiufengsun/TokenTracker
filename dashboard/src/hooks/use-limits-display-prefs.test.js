@@ -150,7 +150,6 @@ describe("useLimitsDisplayPrefs", () => {
         "codingPlan",
         "commandCode",
         "copilot",
-        "cursor",
         "deepseek",
         "customCredits",
         "devin",
@@ -194,6 +193,18 @@ describe("useLimitsDisplayPrefs", () => {
       ...defaultVisibility(),
       claude: false,
     });
+  });
+
+  it("migrates legacy cursor order and visibility into the unified grok provider", () => {
+    setStoredSnapshot({
+      providerOrder: ["cursor", "claude", "grok", "codex"],
+      providerVisibility: { cursor: false, claude: true },
+    });
+    const { result } = renderHook(() => useLimitsDisplayPrefs());
+    expect(result.current.order.slice(0, 3)).toEqual(["grok", "claude", "codex"]);
+    expect(result.current.order).not.toContain("cursor");
+    expect(result.current.visibility.grok).toBe(false);
+    expect(result.current.visibility).not.toHaveProperty("cursor");
   });
 
   it("falls back to used mode when localStorage holds an unknown value", () => {

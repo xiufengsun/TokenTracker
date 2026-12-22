@@ -373,15 +373,6 @@ enum WidgetSnapshotWriter {
             }
         }
 
-        // Cursor
-        if limits.cursor.configured {
-            if let w = limits.cursor.primaryWindow {
-                out.append(LimitProvider(source: "cursor", label: "Cursor",
-                                         fraction: w.usedPercent / 100.0,
-                                         resetsAt: parseISO(w.resetAt)))
-            }
-        }
-
         // Gemini
         if limits.gemini.configured {
             if let w = limits.gemini.primaryWindow {
@@ -419,24 +410,8 @@ enum WidgetSnapshotWriter {
             }
         }
 
-        // Grok Build
-        if let grok = limits.grok, grok.configured {
-            if let w = grok.primaryWindow {
-                let periodLabel: String
-                switch grok.periodType {
-                case "weekly": periodLabel = "Weekly"
-                case "daily": periodLabel = "Daily"
-                default: periodLabel = "Month"
-                }
-                out.append(LimitProvider(source: "grok", label: "Grok Build · \(periodLabel)",
-                                         fraction: w.usedPercent / 100.0,
-                                         resetsAt: parseISO(w.resetAt)))
-            }
-            if let w = grok.secondaryWindow {
-                out.append(LimitProvider(source: "grok", label: "Grok Build · On-demand",
-                                         fraction: w.usedPercent / 100.0,
-                                         resetsAt: parseISO(w.resetAt)))
-            }
+        if let grok = limits.grok {
+            out.append(contentsOf: grok.limitRows.map { $0.widgetProvider(source: "grok", parseReset: parseISO) })
         }
 
         // Antigravity — emit 5h + 7d rows per active model family (Claude / Gemini)

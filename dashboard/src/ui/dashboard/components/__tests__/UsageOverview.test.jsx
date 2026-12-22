@@ -439,7 +439,7 @@ describe("UsageOverview", () => {
     expect(screen.getByText(copy("dashboard.cost_breakdown.subscription_usage")))
       .toHaveAttribute("title", copy("dashboard.cost_breakdown.subscription_usage_hint"));
     expect(screen.queryByText(copy("dashboard.cost_breakdown.unpriced_label"))).not.toBeInTheDocument();
-    await act(async () => { await user.click(screen.getByRole("button", { name: /CURSOR:/i })); });
+    await act(async () => { await user.click(screen.getByRole("button", { name: /Grok:/i })); });
     expect(screen.getByText(copy("dashboard.cost_breakdown.subscription_usage"))).toBeInTheDocument();
   });
 

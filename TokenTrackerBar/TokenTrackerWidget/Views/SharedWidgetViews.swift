@@ -257,7 +257,7 @@ struct LimitBarRow: View {
                 Circle()
                     .fill(WidgetTheme.sourceColor(limit.source))
                     .frame(width: 6, height: 6)
-                Text(limit.label)
+                Text(WidgetStrings.limitLabel(limit))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.primary)
                     .lineLimit(1)

@@ -87,6 +87,6 @@ it("keeps request-only (zero-token) providers out of the dollar ranking", () => 
     label: "GROK", usd: 2, usage: 900,
     models: [{ name: "grok-code", usage: 900, cost: 2 }],
   }]} />);
-  expect(screen.getByText("GROK")).toBeTruthy();
+  expect(screen.getByText("Grok")).toBeTruthy();
   expect(screen.queryByText("QODER")).toBeNull();
 });

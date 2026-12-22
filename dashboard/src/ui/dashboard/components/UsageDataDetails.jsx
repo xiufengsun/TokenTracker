@@ -1,6 +1,6 @@
 import React from "react";
 import { copy } from "../../../lib/copy";
-import { limitProviderName } from "../../../lib/limits-providers";
+import { formatProviderDisplayName } from "../../../lib/provider-display";
 
 export function UsageDataDetails({ health }) {
   if (health?.status !== "partial") return null;
@@ -15,7 +15,7 @@ export function UsageDataDetails({ health }) {
         {Boolean(health.skipped_units) && <p>{copy("usage.evidence.coverage", { skipped: health.skipped_units })}</p>}
         {Boolean(health.discovery_failed_units) && <p>{copy("usage.evidence.discovery", { failed: health.discovery_failed_units })}</p>}
         {failed.map((source) => (
-          <p key={source.source}>{copy("sessions.coverage.source", { source: limitProviderName(source.source), failed: source.failed_units })}</p>
+          <p key={source.source}>{copy("sessions.coverage.source", { source: formatProviderDisplayName(source.source), failed: source.failed_units })}</p>
         ))}
       </div>
     </details>

@@ -24,6 +24,7 @@ const path = require("node:path");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
 const { isAccountLevelSource } = require("./source-metadata");
 const { hourlyUploadIdentity, needsHourlyRepairDiscovery } = require("./upload-queue");
+const { withoutAccountMirror } = require("./grok-account-overlap");
 
 const CHUNK_BYTES = 64 * 1024;
 // drainQueueToCloud spends at most 90 s per run; a marker older than this was
@@ -87,14 +88,17 @@ function readUploadStateSync(queuePath) {
 
 // Mirrors the identity and row shape readQueueBatch (sync.js) uploads, so the
 // "at upload time" side matches what the cloud actually stored.
-function parseUploadRow(line, normalizeRow) {
+function parseUploadRow(line, normalizeRow, codingBillingFrom = null) {
   let row;
   try { row = JSON.parse(line); } catch { return null; }
   if (!row || typeof row !== "object" || row.kind) return null;
   const hourly = hourlyUploadIdentity(row);
   if (!hourly?.hourStart) return null;
   const { key, source, model, hourStart } = hourly;
-  const normalized = { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) };
+  const normalized = withoutAccountMirror(
+    { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) },
+    { codingBillingFrom },
+  );
   // The cloud schema has no backend dimension; upload strips it.
   delete normalized.backend_usage;
   // The account edges ignore a bare provider-reported total (Grok, Cline) and
@@ -114,7 +118,7 @@ function parseUploadRow(line, normalizeRow) {
 
 // Parses complete lines in [start, end). Returns the offset just past the last
 // complete line; a tail a writer is still producing is left for the next read.
-async function readLines(file, start, end, target, normalizeRow) {
+async function readLines(file, start, end, target, normalizeRow, codingBillingFrom = null) {
   const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let position = start;
   let consumed = start;
@@ -129,7 +133,7 @@ async function readLines(file, start, end, target, normalizeRow) {
     while ((newline = chunk.indexOf(0x0a, lineStart)) !== -1) {
       const line = chunk.toString("utf8", lineStart, newline);
       if (line.trim()) {
-        const entry = parseUploadRow(line, normalizeRow);
+        const entry = parseUploadRow(line, normalizeRow, codingBillingFrom);
         if (entry) {
           const previous = target.get(entry.key);
           if (previous) {
@@ -156,13 +160,13 @@ function sameRow(a, b) {
 // offset) and the latest pending entry per key (everything after it).
 // Re-reading the prefix only happens when the offset or the file identity
 // changes, i.e. after an upload; growth parses only the appended bytes.
-function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
+function createPendingUploadReader({ normalizeRow = (row) => row, readCodingBillingFrom = null } = {}) {
   let cache = null;
   // Reads share one cache; an older read must not overwrite the pending rows
   // a newer one already parsed, so they run one at a time.
   let tail = Promise.resolve();
 
-  async function load(queuePath, offset) {
+  async function load(queuePath, offset, codingBillingFrom) {
     let file;
     try {
       file = await fs.open(queuePath, "r");
@@ -176,17 +180,17 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
       const size = stat.size;
       if (offset > size) { cache = null; return null; }
       const reusable = cache && cache.queuePath === queuePath && cache.identity === identity &&
-        cache.offset === offset && size >= cache.consumed;
+        cache.offset === offset && cache.codingBillingFrom === codingBillingFrom && size >= cache.consumed;
       if (!reusable) {
         const uploaded = new Map();
-        const prefixEnd = await readLines(file, 0, offset, uploaded, normalizeRow);
+        const prefixEnd = await readLines(file, 0, offset, uploaded, normalizeRow, codingBillingFrom);
         // The uploader only advances past complete lines, so a mid-line offset
         // means the queue was rewritten under it: skip until it settles.
         if (prefixEnd !== offset) { cache = null; return null; }
-        cache = { queuePath, identity, offset, consumed: offset, uploaded, pending: new Map(), version: 0 };
+        cache = { queuePath, identity, offset, codingBillingFrom, consumed: offset, uploaded, pending: new Map(), version: 0 };
       }
       if (size > cache.consumed) {
-        cache.consumed = await readLines(file, cache.consumed, size, cache.pending, normalizeRow);
+        cache.consumed = await readLines(file, cache.consumed, size, cache.pending, normalizeRow, codingBillingFrom);
         cache.version += 1;
       }
       return cache;
@@ -206,7 +210,10 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     const { key, baselineKnown, uploading } = uploadState;
     const result = { key, baselineKnown, uploading, delta: null };
     if (!uploadState.baselineKnown || uploadState.uploading) return result;
-    const state = await load(queuePath, uploadState.offset);
+    const codingBillingFrom = typeof readCodingBillingFrom === "function"
+      ? await readCodingBillingFrom(queuePath).catch(() => null)
+      : null;
+    const state = await load(queuePath, uploadState.offset, codingBillingFrom);
     if (!state || state.pending.size === 0) return result;
     if (state.changed?.version !== state.version || state.changed.uploadKey !== key) {
       const after = [];

@@ -6,6 +6,7 @@ const { test } = require("node:test");
 
 const { cmdDiagnostics } = require("../src/commands/diagnostics");
 const { collectTrackerDiagnostics } = require("../src/lib/diagnostics");
+const { upsertGrokHook } = require("../src/lib/grok-hook");
 const { withHome } = require("./helpers/with-home");
 
 test("diagnostics redacts device token and home paths", async () => {
@@ -104,7 +105,10 @@ test("diagnostics redacts device token and home paths", async () => {
     assert.equal(data?.config?.device_token, "set");
     assert.equal(data?.notify?.last_openclaw_triggered_sync, "2026-02-12T00:00:00.000Z");
     assert.equal(data?.notify?.openclaw_session_plugin_conversation_access, false);
-    assert.equal(data?.notify?.grok_hook_configured, true);
+    assert.equal(data?.notify?.grok_hook_configured, false, "SessionEnd alone needs an upgrade");
+    assert.equal(data?.notify?.grok_session_end_configured, true);
+    assert.equal(data?.notify?.grok_stop_configured, false);
+    assert.equal(data?.notify?.grok_notify_exists, false);
     assert.equal(data?.notify?.grok_hook_handler_exists, true);
     assert.equal(typeof data?.paths?.codex_home, "string");
     assert.ok(String(data.paths.codex_home).startsWith("~"));
@@ -133,10 +137,25 @@ test("diagnostics reports TokenTracker-prefixed Grok home override", async () =>
   try {
     process.env.TOKENTRACKER_GROK_HOME = path.join(tmp, ".grok-prefixed");
     process.env.GROK_HOME = path.join(tmp, ".grok-legacy");
+    const host = path.join(process.env.TOKENTRACKER_GROK_HOME, "agent-host", "sessions");
+    await fs.mkdir(path.join(host, "private-session"), { recursive: true });
+    await fs.mkdir(path.join(host, "pending"), { recursive: true });
+    await fs.writeFile(path.join(host, "private-session", "usage.json"), "{}");
+    const trackerDir = path.join(tmp, ".tokentracker", "tracker");
+    await upsertGrokHook({ home: tmp, trackerDir });
+    await fs.writeFile(path.join(tmp, ".tokentracker", "bin", "notify.cjs"), "");
 
     const data = await collectTrackerDiagnostics({ home: tmp });
 
     assert.equal(data.paths.grok_home, path.join("~", ".grok-prefixed"));
+    assert.equal(data.notify.grok_sessions_dir, path.join("~", ".grok-prefixed", "sessions"));
+    assert.equal(data.notify.grok_agent_host_sessions_dir,
+      path.join("~", ".grok-prefixed", "agent-host", "sessions"));
+    assert.equal(data.notify.grok_agent_host_usage_files, 1);
+    assert.equal(data.notify.grok_hook_configured, true);
+    assert.equal(data.notify.grok_stop_configured, true);
+    assert.equal(data.notify.grok_session_end_configured, true);
+    assert.ok(!JSON.stringify(data).includes("private-session"));
   } finally {
     if (prevTokenTrackerGrokHome === undefined) delete process.env.TOKENTRACKER_GROK_HOME;
     else process.env.TOKENTRACKER_GROK_HOME = prevTokenTrackerGrokHome;

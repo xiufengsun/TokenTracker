@@ -184,22 +184,19 @@ describe("parseCursorCsv — empty/invalid", () => {
     assert.deepStrictEqual(parseCursorCsv(csv), []);
   });
 
-  it("says which column an export with rows is missing, instead of reading it as empty", () => {
-    // Cost dropped: nothing in the export can be read, and that has to be
-    // said rather than look like "Cursor tracked nothing" (#1128).
+  it("keeps usage when the plan omits Cost without treating the request as free", () => {
     const csv = `Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens
 "2026-06-30T10:15:00.000Z","Included","composer-2-fast","No","120","100","30","40","190"`;
 
-    assert.throws(
-      () => parseCursorCsv(csv),
-      /^Error: Cursor usage export has no Cost column$/,
-    );
+    const [record] = parseCursorCsv(csv);
+    assert.equal(record.cost, null);
+    assert.equal(normalizeCursorUsage(record).total_tokens, 190);
   });
 
   it("names every missing column at once", () => {
     assert.throws(
       () => parseCursorCsv('Date,Model\n"2026-06-30T10:15:00.000Z","composer-2-fast"'),
-      /has no Input \(w\/ Cache Write\), Input \(w\/o Cache Write\), Cache Read, Output Tokens, Total Tokens, Cost columns$/,
+      /has no Input \(w\/ Cache Write\), Input \(w\/o Cache Write\), Cache Read, Output Tokens, Total Tokens columns$/,
     );
   });
 
@@ -399,6 +396,15 @@ describe("isCursorInstalled", () => {
     });
     assert.equal(result, false);
   });
+
+  it("treats a readable Grok Build Cursor session as installed", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-cursor-grok-installed-"));
+    fs.mkdirSync(path.join(home, ".grok"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".grok", "auth.json"), JSON.stringify({
+      "cursor::session": { key: makeCursorJwt("user_GROKONLY") },
+    }));
+    assert.equal(isCursorInstalled({ home, platform: "linux", env: {} }), true);
+  });
 });
 
 // ── extractCursorSessionToken ──
@@ -556,6 +562,82 @@ describe("extractCursorSessionToken", () => {
     assert.equal(extractCursorAuth({ home, env: {}, deps }), null);
     assert.equal(extractCursorSessionToken({ home, env: {}, deps }), null);
     assert.equal(securityCalls, 0);
+  });
+
+  it("falls back to the Grok Build Cursor session when the desktop token is encrypted", () => {
+    const encrypted = `cursor-safe-storage:v1:${Buffer.alloc(40).toString("base64")}`;
+    const jwt = makeCursorJwt("user_GROKSESSION");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-cursor-grok-session-"));
+    const { stateDbPath } = resolveCursorPaths({ home, env: {} });
+    fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
+    fs.writeFileSync(stateDbPath, "", "utf8");
+    fs.mkdirSync(path.join(home, ".grok"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".grok", "auth.json"), JSON.stringify({
+      "cursor::session": {
+        key: jwt,
+        email: "person@example.invalid",
+        refresh_token: "never-read-this",
+        oidc_issuer: "https://cursor.com",
+      },
+    }));
+    const deps = {
+      execFileSync: () => JSON.stringify([{ value: encrypted }]),
+      requireFn: () => { throw new Error("sqlite3 CLI used"); },
+      env: {},
+    };
+
+    assert.equal(isCursorInstalled({ home, env: {} }), true);
+    assert.deepEqual(extractCursorAuth({ home, env: {}, deps }), {
+      cookie: `WorkosCursorSessionToken=user_GROKSESSION%3A%3A${jwt}`,
+      userId: "user_GROKSESSION",
+      accessToken: jwt,
+      source: "grok",
+    });
+    assert.doesNotMatch(JSON.stringify(extractCursorAuth({ home, env: {}, deps })), /example\.invalid|never-read-this/);
+  });
+
+  it("prefers the Grok Build session over a readable Cursor desktop login", () => {
+    const desktopJwt = makeCursorJwt("user_DESKTOP");
+    const grokJwt = makeCursorJwt("user_GROKSESSION");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-cursor-grok-first-"));
+    const { stateDbPath } = resolveCursorPaths({ home, env: {} });
+    fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
+    fs.writeFileSync(stateDbPath, "", "utf8");
+    fs.mkdirSync(path.join(home, ".grok"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".grok", "auth.json"), JSON.stringify({
+      "cursor::session": { key: grokJwt },
+    }));
+    const deps = {
+      execFileSync: () => JSON.stringify([{ value: desktopJwt }]),
+      requireFn: () => { throw new Error("sqlite3 CLI used"); },
+      env: {},
+    };
+
+    assert.deepEqual(extractCursorAuth({ home, env: {}, deps }), {
+      cookie: `WorkosCursorSessionToken=user_GROKSESSION%3A%3A${grokJwt}`,
+      userId: "user_GROKSESSION",
+      accessToken: grokJwt,
+      source: "grok",
+    });
+  });
+
+  it("falls back to a readable Cursor desktop login when Grok Build has no session", () => {
+    const desktopJwt = makeCursorJwt("user_DESKTOP");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-cursor-desktop-fallback-"));
+    const { stateDbPath } = resolveCursorPaths({ home, env: {} });
+    fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
+    fs.writeFileSync(stateDbPath, "", "utf8");
+    const deps = {
+      execFileSync: () => JSON.stringify([{ value: desktopJwt }]),
+      requireFn: () => { throw new Error("sqlite3 CLI used"); },
+      env: {},
+    };
+
+    assert.deepEqual(extractCursorAuth({ home, env: {}, deps }), {
+      cookie: `WorkosCursorSessionToken=user_DESKTOP%3A%3A${desktopJwt}`,
+      userId: "user_DESKTOP",
+      accessToken: desktopJwt,
+    });
   });
 
   it("exposes the bearer token only through the full Cursor auth helper", () => {

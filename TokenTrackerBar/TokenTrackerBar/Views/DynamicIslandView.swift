@@ -376,12 +376,14 @@ struct DynamicIslandView: View {
             return (nil, "5h", limitPercentText(for: metric) ?? "--")
         case .claude7d, .codex7d, .codexSpark7d, .antigravityClaudeWeekly, .antigravityGeminiWeekly:
             return (nil, "7d", limitPercentText(for: metric) ?? "--")
-        case .cursorPlan:
-            return (nil, "Plan", limitPercentText(for: metric) ?? "--")
-        case .cursorAuto:
-            return (nil, "Auto", limitPercentText(for: metric) ?? "--")
-        case .cursorAPI:
-            return (nil, "API", limitPercentText(for: metric) ?? "--")
+        case .grokMonth:
+            return (nil, "Grok", limitPercentText(for: metric) ?? "--")
+        case .grokModels:
+            return (nil, "Grok", limitPercentText(for: metric) ?? "--")
+        case .grokOtherModels:
+            return (nil, "Other", limitPercentText(for: metric) ?? "--")
+        case .grokOndemand:
+            return (nil, "Extra", limitPercentText(for: metric) ?? "--")
         case .geminiPro:
             return (nil, "Pro", limitPercentText(for: metric) ?? "--")
         case .geminiFlash:

@@ -44,6 +44,96 @@ function writeSession(root, sessionId, lines) {
   return dir;
 }
 
+function writeAgentHost(root, id, createdAt, turns) {
+  const dir = path.join(root, "agent-host", "sessions", id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({
+    createdAtMs: Date.parse(createdAt), title: "PRIVATE-SESSION-TITLE", workspacePaths: ["/private/path"],
+  }));
+  fs.writeFileSync(path.join(dir, "usage.json"), JSON.stringify({
+    session: { totalTokens: 9999999 }, turns,
+  }));
+  return dir;
+}
+
+test("2.x context uses owned model deltas and local turn dates without inventing text or tool calls", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-context-host-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const endedAt = "2026-12-21T16:01:00Z";
+  const shared = {
+    turnId: "usage:shared", turnNumber: 3, endedAt,
+    modelUsage: {
+      "grok-4.7": { inputTokens: 100, cachedReadTokens: 40, cacheCreationTokens: 5, outputTokens: 20, reasoningTokens: 8 },
+      "another-model": { inputTokens: 20, outputTokens: 6, reasoningTokens: 2 },
+    },
+  };
+  writeAgentHost(root, "z-original", "2026-12-21T15:00:00Z", [
+    { turnId: "inherited", endedAt: "2026-12-21T14:00:00Z", inputTokens: 9000 },
+    { turnId: "prior-day", endedAt: "2026-12-21T15:59:59Z", inputTokens: 33 },
+    { turnId: "shared", endedAt, inputTokens: 0 },
+    shared,
+    { turnId: "different", turnNumber: 3, endedAt, inputTokens: 7 },
+  ]);
+  writeAgentHost(root, "a-fork", "2026-12-21T15:30:00Z", [
+    { ...shared, turnId: "shared" },
+  ]);
+  const opts = { env: { GROK_HOME: root }, from: "2026-12-22", to: "2026-12-22" };
+  const local = await computeGrokContextBreakdown({ ...opts, timeZoneContext: { timeZone: "Asia/Shanghai" } });
+  assert.equal(local.session_count, 1);
+  assert.equal(local.message_count, 2);
+  assert.deepEqual(local.totals, {
+    input_tokens: 82, cached_input_tokens: 40, cache_creation_input_tokens: 5,
+    output_tokens: 16, reasoning_output_tokens: 10, total_tokens: 153,
+  });
+  assert.equal(local.message_breakdown.categories.reduce((sum, row) => sum + row.totals.total_tokens, 0), 153);
+  assert.deepEqual(local.tool_calls_breakdown.tools, []);
+  assert.deepEqual(local.tool_calls_breakdown.categories, []);
+  assert.deepEqual(local.exec_command_breakdown.by_type, []);
+  assert.equal(local.tool_calls_breakdown.total_calls, null);
+  assert.equal(local.tool_calls_breakdown.unattributed_tokens, 143);
+  assert.equal(local.skills_breakdown.total_calls, null);
+  assert.doesNotMatch(JSON.stringify(local), /PRIVATE-SESSION-TITLE|private\/path|shared|z-original/);
+  assert.equal((await computeGrokContextBreakdown(opts)).totals.total_tokens, 0);
+  const offset = await computeGrokContextBreakdown({ ...opts, timeZoneContext: { offsetMinutes: 480 } });
+  assert.deepEqual(offset.totals, local.totals);
+  assert.equal((await computeGrokContextBreakdown({ env: opts.env })).totals.total_tokens, 186);
+});
+
+test("Grok context invalidates rewritten 2.x usage and metadata without losing 1.x attribution", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-context-migration-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = "migrated";
+  const at = "2026-12-21T23:59:59Z";
+  const update = (sessionUpdate, fields) => JSON.stringify({
+    params: { sessionId: id, update: { sessionUpdate, ...fields }, _meta: { agentTimestampMs: Date.parse(at), promptId: "p" } },
+  });
+  writeSession(root, id, [
+    update("tool_call", { title: "read_file" }),
+    update("turn_completed", { usage: { turnId: "carried", inputTokens: 100 } }),
+  ]);
+  const turns = [
+    { turnId: "carried", endedAt: "2026-12-22T00:00:01Z", inputTokens: 100 },
+    { turnId: "new", endedAt: "2026-12-22T00:00:03Z", inputTokens: 20 },
+  ];
+  const dir = writeAgentHost(root, id, "2026-12-21T23:50:00Z", turns);
+  const opts = { env: { TOKENTRACKER_GROK_HOME: root } };
+  const original = await computeGrokContextBreakdown(opts);
+  assert.equal(original.session_count, 1);
+  assert.equal(original.message_count, 2);
+  assert.equal(original.totals.total_tokens, 120);
+  assert.equal(original.tool_calls_breakdown.tools_total, 100);
+  assert.equal(original.tool_calls_breakdown.tools[0].name, "Read");
+  assert.equal(original.tool_calls_breakdown.unattributed_tokens, 20);
+  assert.equal(await computeGrokContextBreakdown(opts), original);
+  assert.equal((await computeGrokContextBreakdown({ ...opts, from: "2026-12-22" })).totals.total_tokens, 20);
+  turns[1].inputTokens = 30;
+  const usagePath = path.join(dir, "usage.json");
+  fs.writeFileSync(usagePath, JSON.stringify({ turns }));
+  assert.equal((await computeGrokContextBreakdown(opts)).totals.total_tokens, 130);
+  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ createdAtMs: Date.parse("2026-12-22T00:00:04Z") }));
+  assert.equal((await computeGrokContextBreakdown(opts)).totals.total_tokens, 100);
+});
+
 test("computeGrokContextBreakdown attributes turn usage to tools like Codex", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-ctx-"));
   const sid = "019f-grok-ctx-1";

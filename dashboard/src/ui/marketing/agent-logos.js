@@ -5,7 +5,7 @@
 export const AGENT_LOGOS = [
   { id: 1, name: "Claude Code", provider: "claude" },
   { id: 2, name: "Codex", provider: "codex" },
-  { id: 3, name: "Cursor", provider: "cursor" },
+  { id: 15, nameKey: "provider.display.grok", provider: "grok" },
   { id: 4, name: "Gemini", provider: "gemini" },
   { id: 5, name: "Antigravity", provider: "antigravity" },
   { id: 6, name: "Kiro", provider: "kiro" },
@@ -19,7 +19,6 @@ export const AGENT_LOGOS = [
   { id: 13, name: "CodeBuddy", provider: "codebuddy" },
   { id: 14, name: "WorkBuddy", provider: "workbuddy" },
   { id: 44, nameKey: "provider.display.workbuddy_ai", provider: "workbuddy-ai" },
-  { id: 15, name: "Grok", provider: "grok" },
   { id: 16, name: "oh-my-pi", provider: "omp" },
   { id: 17, name: "Pi", provider: "pi" },
   { id: 18, name: "Dots", provider: "dots" },

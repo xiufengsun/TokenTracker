@@ -5,6 +5,7 @@ import { copy } from "../../../lib/copy";
 import { formatCompactNumber, formatUsdCurrency, toFiniteNumber } from "../../../lib/format";
 import { useCurrency } from "../../../hooks/useCurrency.js";
 import { CURRENCY_USD, getCurrencySymbol } from "../../../lib/currency";
+import { formatProviderDisplayName } from "../../../lib/provider-display";
 import { isUnpricedModel } from "../../../lib/model-breakdown";
 
 function formatHeroTotal(value, currency, rate) {
@@ -151,7 +152,7 @@ export const CostAnalysisModal = React.memo(function CostAnalysisModal({
                             role="rowheader"
                             className="flex-1 min-w-0 text-body-sm font-semibold text-oai-black dark:text-oai-white truncate leading-none"
                           >
-                            {fleet.label}
+                            {formatProviderDisplayName(fleet.label)}
                           </span>
                           <span
                             role="cell"

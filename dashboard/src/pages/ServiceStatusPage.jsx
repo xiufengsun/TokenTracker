@@ -41,10 +41,13 @@ export const STATUS_PROVIDERS = [
   },
   {
     id: "cursor",
-    name: "Cursor",
-    icon: "CURSOR",
-    apiUrl: "https://status.cursor.com/api/v2/status.json",
-    pageUrl: "https://status.cursor.com",
+    get name() { return copy("provider.display.cursor"); },
+    icon: "GROK",
+    // status.cursor.com redirects here. The public page is status.x.ai;
+    // /api/v2/status.json is not published, and the compat feed is the
+    // Statuspage-shaped JSON with CORS.
+    apiUrl: "https://status.x.ai/api/compat/status.json",
+    pageUrl: "https://status.x.ai/",
   },
   {
     id: "github",

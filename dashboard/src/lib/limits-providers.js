@@ -4,11 +4,10 @@ import { copy } from "./copy";
 export const LIMIT_PROVIDER_IDS = [
   "claude",
   "codex",
-  "cursor",
+  "grok",
   "gemini",
   "kimi",
   "kiro",
-  "grok",
   "copilot",
   "antigravity",
   "zcode",
@@ -27,11 +26,16 @@ export const LIMIT_PROVIDER_IDS = [
   "customCredits",
 ];
 
+/** Fold legacy Cursor provider ids into the single canonical Grok provider. */
+export function canonicalLimitProviderId(id) {
+  return id === "cursor" ? "grok" : id;
+}
+
 /** Keys for ProviderIcon — mono logos use inline SVG; colored logos use /brand-logos/. */
 export const LIMIT_PROVIDER_ICON_KEYS = {
   claude: "CLAUDE",
   codex: "CODEX",
-  cursor: "CURSOR",
+  cursor: "GROK",
   gemini: "GEMINI",
   kimi: "KIMI",
   kiro: "KIRO",

@@ -17,6 +17,9 @@ const SPECIAL_PROVIDER_NAMES = {
 };
 
 const SPECIAL_PROVIDER_COPY_KEYS = {
+  // Local sessions, the account ledger, and Grok Bot are one usage provider.
+  cursor: "provider.display.cursor",
+  grok: "provider.display.grok",
   deepseek: "provider.display.deepseek_harness",
   dsh: "provider.display.deepseek_harness",
   omp: "provider.display.omp",

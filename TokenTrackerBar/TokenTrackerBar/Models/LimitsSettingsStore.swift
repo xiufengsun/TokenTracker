@@ -44,16 +44,21 @@ final class LimitsSettingsStore: ObservableObject {
     static let shared = LimitsSettingsStore(userDefaults: .standard)
 
     /// All known provider identifiers, in default display order.
-    static let allProviders: [String] = ["claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok", "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao", "customCredits"]
+    static let allProviders: [String] = ["claude", "codex", "grok", "gemini", "kimi", "kiro", "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao", "customCredits"]
+
+    /// Fold legacy Cursor ids into the single canonical Grok provider.
+    static func canonicalProviderID(_ id: String) -> String {
+        id == "cursor" ? "grok" : id
+    }
 
     static let displayNames: [String: String] = [
         "claude": "Claude",
         "codex": "Codex",
-        "cursor": "Cursor",
+        "cursor": GrokBuild.card,
         "gemini": "Gemini",
         "kimi": "Kimi",
         "kiro": "Kiro",
-        "grok": "Grok Build",
+        "grok": GrokBuild.card,
         "copilot": "GitHub Copilot",
         "antigravity": "Antigravity",
         "zcode": "ZCode",
@@ -80,7 +85,8 @@ final class LimitsSettingsStore: ObservableObject {
     static let iconNames: [String: String] = [
         "claude": "ClaudeLogo",
         "codex": "CodexLogo",
-        "cursor": "CursorLogo",
+        "cursor": "GrokLogo",
+        "grok": "GrokLogo",
         "gemini": "GeminiLogo",
         "kimi": "KimiLogo",
         "kiro": "KiroLogo",
@@ -178,7 +184,8 @@ final class LimitsSettingsStore: ObservableObject {
     }
 
     func isVisible(_ id: String) -> Bool {
-        providerVisibility[id] ?? Self.defaultVisibility(forProvider: id)
+        let key = Self.canonicalProviderID(id)
+        return providerVisibility[key] ?? Self.defaultVisibility(forProvider: key)
     }
 
     /// Devin is opt-in (see `optInProviders`); every other provider defaults on.
@@ -214,9 +221,10 @@ final class LimitsSettingsStore: ObservableObject {
     }
 
     func setProviderVisibilityFromMenu(_ id: String, isVisible: Bool) {
-        guard Self.allProviders.contains(id), providerVisibility[id] != isVisible else { return }
+        let canonical = Self.canonicalProviderID(id)
+        guard Self.allProviders.contains(canonical), providerVisibility[canonical] != isVisible else { return }
         var updated = providerVisibility
-        updated[id] = isVisible
+        updated[canonical] = isVisible
         applySnapshot(LimitsPreferencesSnapshot(
             displayMode: displayMode,
             providerOrder: providerOrder,
@@ -360,9 +368,10 @@ final class LimitsSettingsStore: ObservableObject {
         var seen = Set<String>()
         var ordered: [String] = []
         for rawId in raw ?? [] {
-            guard allProviders.contains(rawId), !seen.contains(rawId) else { continue }
-            ordered.append(rawId)
-            seen.insert(rawId)
+            let id = canonicalProviderID(rawId)
+            guard allProviders.contains(id), !seen.contains(id) else { continue }
+            ordered.append(id)
+            seen.insert(id)
         }
         for id in allProviders where !seen.contains(id) {
             ordered.append(id)
@@ -374,6 +383,11 @@ final class LimitsSettingsStore: ObservableObject {
         var visibility = Dictionary(uniqueKeysWithValues: allProviders.map { id in
             (id, rawBool(raw?[id]) ?? defaultVisibility(forProvider: id))
         })
+        // Legacy Cursor visibility migrates into the single Grok switch when
+        // no explicit Grok visibility was stored.
+        if rawBool(raw?["grok"]) == nil, let legacyCursor = rawBool(raw?["cursor"]) {
+            visibility["grok"] = legacyCursor
+        }
         // The unified-row era folded both editions into one `workbuddy`
         // switch. The split rows keep an explicitly stored AI value; without
         // one the AI row inherits the unified switch so a user who had

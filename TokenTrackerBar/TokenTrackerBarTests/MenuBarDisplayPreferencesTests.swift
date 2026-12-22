@@ -26,6 +26,17 @@ final class MenuBarDisplayPreferencesTests: XCTestCase {
         )
     }
 
+    func testLegacyCursorMetricsMigrateToGrok() {
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.normalize(["cursorPlan", "cursorAuto"]),
+            [MenuBarDisplayMetric.grokMonth.rawValue, MenuBarDisplayMetric.grokModels.rawValue]
+        )
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.normalize(["cursorAPI", MenuBarDisplayMetric.todayTokens.rawValue]),
+            [MenuBarDisplayMetric.grokOtherModels.rawValue, MenuBarDisplayMetric.todayTokens.rawValue]
+        )
+    }
+
     func testAvailablePayloadAlwaysStartsWithLocalizedNoneEntry() {
         let payload = MenuBarDisplayPreferences.availableItemsPayload()
 

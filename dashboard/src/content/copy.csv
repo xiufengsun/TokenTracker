@@ -68,7 +68,7 @@ landing.install.command,landing,LandingPage,LandingPage,install_command,"npx --y
 landing.install.action.copy,landing,LandingPage,LandingPage,install_copy,"COPY COMMAND",,active
 landing.install.action.copied,landing,LandingPage,LandingPage,install_copied,"COPIED",,active
 landing.meta.title,landing,LandingPage,Meta,title,"Token Tracker — AI Token Usage & Cost Tracker for Coding CLIs",,active
-landing.meta.description,landing,LandingPage,Meta,description,"Free, open-source, local-first tracker that monitors AI token usage and cost across Claude Code, Codex, Cursor, Gemini and 27 CLIs. One-command install, privacy-first.",,active
+landing.meta.description,landing,LandingPage,Meta,description,"Free, open-source, local-first tracker that monitors AI token usage and cost across Claude Code, Codex, Grok Build, Gemini and 27 CLIs. One-command install, privacy-first.",,active
 landing.meta.og_site_name,landing,LandingPage,Meta,og_site_name,"Token Tracker",,active
 landing.meta.og_type,landing,LandingPage,Meta,og_type,"website",,active
 landing.meta.og_image,landing,LandingPage,Meta,og_image,"https://www.tokentracker.cc/dashboard-dark.png",,active
@@ -98,7 +98,7 @@ landing.v2.nav.status,landing,LandingPage,MarketingLanding,nav_status,"Status",,
 landing.v2.nav.github,landing,LandingPage,MarketingLanding,nav_github,"GitHub",,active
 landing.v2.nav.privacy,landing,LandingPage,MarketingLanding,nav_privacy,"Privacy",,active
 landing.v2.cta.primary,landing,LandingPage,MarketingLanding,cta_primary,"Dashboard",,active
-landing.v2.hero.subtagline,landing,LandingPage,MarketingLanding,hero_subtagline,"Automatically monitor token usage across Claude Code, Cursor, Codex, and more. Local-first, privacy-focused, and zero manual configuration.",,active
+landing.v2.hero.subtagline,landing,LandingPage,MarketingLanding,hero_subtagline,"Automatically monitor token usage across Claude Code, Grok Build, Codex, and more. Local-first, privacy-focused, and zero manual configuration.",,active
 landing.v3.hero.kicker,landing,LandingPage,HeroSection,hero_kicker,"Desktop pet · 4 widgets · Achievements",,active
 landing.v3.hero.subtitle,landing,LandingPage,HeroSection,hero_subtitle,"A living desktop companion powered by real activity from 27 AI coding tools — local-first, open source, and private by design.",,active
 landing.v3.hero.stat_label,landing,LandingPage,HeroSection,hero_stat_label,"Tokens tracked by the community",,active
@@ -111,7 +111,7 @@ landing.v3.how.kicker,landing,LandingPage,HowItWorksSection,how_kicker,"How it w
 landing.v3.how.title,landing,LandingPage,HowItWorksSection,how_title,"From keystroke to dashboard in milliseconds.",,active
 landing.v3.how.subtitle,landing,LandingPage,HowItWorksSection,how_subtitle,"No proxies. No API keys to paste. TokenTracker reads the usage your CLI already writes — entirely on your machine.",,active
 landing.v3.how.step1.title,landing,LandingPage,HowItWorksSection,how_step1_title,"You run your agent",,active
-landing.v3.how.step1.body,landing,LandingPage,HowItWorksSection,how_step1_body,"Claude Code, Codex, Cursor, Gemini — keep working exactly the way you already do.",,active
+landing.v3.how.step1.body,landing,LandingPage,HowItWorksSection,how_step1_body,"Claude Code, Codex, Grok Build, Gemini — keep working exactly the way you already do.",,active
 landing.v3.how.step2.title,landing,LandingPage,HowItWorksSection,how_step2_title,"A hook captures usage",,active
 landing.v3.how.step2.body,landing,LandingPage,HowItWorksSection,how_step2_body,"Every turn's token counts are parsed straight from the CLI's own local session logs.",,active
 landing.v3.how.step3.title,landing,LandingPage,HowItWorksSection,how_step3_title,"Queued on your machine",,active
@@ -206,7 +206,7 @@ widgets.heatmap.description,dashboard,WidgetsPage,WidgetsPage,heatmap_desc,"GitH
 widgets.topModels.name,dashboard,WidgetsPage,WidgetsPage,topmodels_name,"Top Models",,active
 widgets.topModels.description,dashboard,WidgetsPage,WidgetsPage,topmodels_desc,"Your heaviest-used models ranked by token share.",,active
 widgets.limits.name,dashboard,WidgetsPage,WidgetsPage,limits_name,"Usage Limits",,active
-widgets.limits.description,dashboard,WidgetsPage,WidgetsPage,limits_desc,"Live rate-limit progress for Claude, Codex, Cursor, Gemini and more.",,active
+widgets.limits.description,dashboard,WidgetsPage,WidgetsPage,limits_desc,"Live rate-limit progress for Claude, Codex, Grok, Gemini and more.",,active
 dashboard.cost_breakdown.title,ui,CostAnalysisModal,CostAnalysisModal,title,"Cost Breakdown",,active
 dashboard.cost_breakdown.total_label,ui,CostAnalysisModal,CostAnalysisModal,total_label,"Estimated Total Cost",,active
 dashboard.cost_breakdown.close,ui,CostAnalysisModal,CostAnalysisModal,close_label,"Close",,active
@@ -359,7 +359,7 @@ leaderboard.column.total,dashboard,LeaderboardPage,LeaderboardPage,column_total,
 leaderboard.column.codex,dashboard,LeaderboardPage,LeaderboardPage,column_codex,"Codex",,active
 leaderboard.column.claude,dashboard,LeaderboardPage,LeaderboardPage,column_claude,"Claude",,active
 leaderboard.column.gemini,dashboard,LeaderboardPage,LeaderboardPage,column_gemini,"Gemini CLI",,active
-leaderboard.column.cursor,dashboard,LeaderboardPage,LeaderboardPage,column_cursor,"Cursor",,active
+leaderboard.column.cursor,dashboard,LeaderboardPage,LeaderboardPage,column_cursor,"Grok",,active
 leaderboard.column.opencode,dashboard,LeaderboardPage,LeaderboardPage,column_opencode,"OpenCode",,active
 leaderboard.column.openclaw,dashboard,LeaderboardPage,LeaderboardPage,column_openclaw,"OpenClaw",,active
 leaderboard.column.hermes,dashboard,LeaderboardPage,LeaderboardPage,column_hermes,"Hermes",,active
@@ -870,8 +870,8 @@ usage.overview.week_cross_month_hint,ui,DashboardPage,UsageOverview,week_cross_m
 limits.panel.title,ui,LimitsPage,UsageLimitsPanel,title,"Usage Limits",,active
 limits.panel.mode_separator,ui,LimitsPage,UsageLimitsPanel,title_separator," · ",,active
 limits.label.cursor_plan,ui,LimitsPage,UsageLimitsPanel,cursor_plan,"Plan",,active
-limits.label.cursor_auto,ui,LimitsPage,UsageLimitsPanel,cursor_auto,"Auto",,active
-limits.label.cursor_api,ui,LimitsPage,UsageLimitsPanel,cursor_api,"API",,active
+limits.label.cursor_auto,ui,LimitsPage,UsageLimitsPanel,cursor_auto,"Grok Models",,active
+limits.label.cursor_api,ui,LimitsPage,UsageLimitsPanel,cursor_api,"Other Models",,active
 limits.label.cursor_grok_bot,ui,LimitsPage,UsageLimitsPanel,cursor_grok_bot,"Grok Bot",,active
 limits.label.kiro_month,ui,LimitsPage,UsageLimitsPanel,kiro_month,"Month",,active
 limits.label.kiro_bonus,ui,LimitsPage,UsageLimitsPanel,kiro_bonus,"Bonus",,active
@@ -897,21 +897,25 @@ limits.label.copilot_chat,ui,LimitsPage,UsageLimitsPanel,copilot_chat,"Chat",,ac
 limits.label.grok_month,ui,LimitsPage,UsageLimitsPanel,grok_month,"Month",,active
 limits.label.grok_week,ui,LimitsPage,UsageLimitsPanel,grok_week,"Weekly",,active
 limits.label.grok_day,ui,LimitsPage,UsageLimitsPanel,grok_day,"Daily",,active
-limits.label.grok_ondemand,ui,LimitsPage,UsageLimitsPanel,grok_ondemand,"On-demand",,active
+limits.label.grok_ondemand,ui,LimitsPage,UsageLimitsPanel,grok_ondemand,"Additional usage",,active
 limits.label.grok_build,ui,LimitsPage,UsageLimitsPanel,grok_build,"Grok Build",,active
 limits.label.grok_bot,ui,LimitsPage,UsageLimitsPanel,grok_bot,"Grok Bot",,active
 limits.label.grok_chat,ui,LimitsPage,UsageLimitsPanel,grok_chat,"Chat",,active
 limits.label.grok_imagine,ui,LimitsPage,UsageLimitsPanel,grok_imagine,"Imagine",,active
 limits.label.grok_voice,ui,LimitsPage,UsageLimitsPanel,grok_voice,"Voice",,active
-limits.label.grok_cursor,ui,LimitsPage,UsageLimitsPanel,grok_cursor,"Cursor",,active
+limits.label.grok_cursor,ui,LimitsPage,UsageLimitsPanel,grok_cursor,"Grok Build",,active
 limits.grok.shares_are_used,ui,LimitsPage,UsageLimitsPanel,shares_are_used,"Product shares are portions of the amount used.",,active
+limits.grok.prepaid_balance,ui,LimitsPage,UsageLimitsPanel,grok_prepaid_balance,"Prepaid balance: {{amount}}",,active
+limits.grok.additional_usage_detail,ui,LimitsPage,UsageLimitsPanel,grok_additional_usage_detail,"{{used}} / {{limit}} used · {{remaining}} left",,active
 limits.provider.claude,ui,LimitsPage,UsageLimitsPanel,provider_claude,"Claude",,active
 limits.provider.codex,ui,LimitsPage,UsageLimitsPanel,provider_codex,"Codex",,active
-limits.provider.cursor,ui,LimitsPage,UsageLimitsPanel,provider_cursor,"Cursor",,active
+limits.provider.cursor,ui,LimitsPage,UsageLimitsPanel,provider_cursor,"Grok",,active
+provider.display.cursor,ui,*,ProviderDisplay,cursor,"Grok",,active
+provider.display.grok,ui,*,ProviderDisplay,grok,"Grok",,active
 limits.provider.gemini,ui,LimitsPage,UsageLimitsPanel,provider_gemini,"Gemini",,active
 limits.provider.kimi,ui,LimitsPage,UsageLimitsPanel,provider_kimi,"Kimi",,active
 limits.provider.kiro,ui,LimitsPage,UsageLimitsPanel,provider_kiro,"Kiro",,active
-limits.provider.grok,ui,LimitsPage,UsageLimitsPanel,provider_grok,"Grok Build",,active
+limits.provider.grok,ui,LimitsPage,UsageLimitsPanel,provider_grok,"Grok",,active
 limits.provider.copilot,ui,LimitsPage,UsageLimitsPanel,provider_copilot,"GitHub Copilot",,active
 limits.provider.antigravity,ui,LimitsPage,UsageLimitsPanel,provider_antigravity,"Antigravity",,active
 limits.provider.zcode,ui,LimitsPage,UsageLimitsPanel,provider_zcode,"ZCode",,active
@@ -1071,9 +1075,12 @@ dashboard.context_breakdown.bar_aria,dashboard,DashboardPage,ContextBreakdownPan
 dashboard.context_breakdown.system_prefix_tooltip,dashboard,DashboardPage,ContextBreakdownPanel,tooltip,"System prompt, tools schema, skills, rules, and MCP descriptions are cached together as one prefix and can't be separated from the logs.",,active
 dashboard.context_breakdown.footnote,dashboard,DashboardPage,ContextBreakdownPanel,footnote,"Approximate: cache reads accumulate across turns, so conversation history dominates over time. Only Claude Code logs expose the per-message detail this view requires.",,active
 dashboard.context_breakdown.footnote_codex,dashboard,DashboardPage,ContextBreakdownPanel,footnote_codex,"Codex uses non-overlapping token buckets here. Tool and exec drill-downs are separate heuristic attributions over the same turns.",,active
-dashboard.context_breakdown.empty_grok,dashboard,DashboardPage,ContextBreakdownPanel,empty_grok,"No Grok Build activity in the selected period.",,active
-dashboard.context_breakdown.error_grok,dashboard,DashboardPage,ContextBreakdownPanel,error_grok,"Couldn't read Grok Build logs for this view.",,active
-dashboard.context_breakdown.footnote_grok,dashboard,DashboardPage,ContextBreakdownPanel,footnote_grok,"Grok uses non-overlapping token buckets here. Tool and exec drill-downs are separate heuristic attributions over the same turns, using turn_completed.usage as the authoritative total.",,active
+dashboard.context_breakdown.empty_grok,dashboard,DashboardPage,ContextBreakdownPanel,empty_grok,"No Grok activity in the selected period.",,active
+dashboard.context_breakdown.error_grok,dashboard,DashboardPage,ContextBreakdownPanel,error_grok,"Couldn't read Grok logs for this view.",,active
+dashboard.context_breakdown.footnote_grok,dashboard,DashboardPage,ContextBreakdownPanel,footnote_grok,"Grok reports token totals for each turn. Tool and command details are estimates based on those same turns.",,active
+dashboard.context_breakdown.category.unattributed,dashboard,DashboardPage,ContextBreakdownPanel,cat,"Unattributed",,active
+dashboard.context_breakdown.tool_details.unavailable_grok,dashboard,DashboardPage,ContextBreakdownPanel,tool_details_unavailable_grok,"Grok 2.x does not identify which tokens came from tools or commands. Its non-reasoning tokens are unattributed. Any tool details shown are estimates from older logs.",,active
+dashboard.context_breakdown.tool_details.grok_v2_composition,dashboard,DashboardPage,ContextBreakdownPanel,tool_details_grok_v2_composition,"Grok 2.x does not expose per-tool token attribution. Showing conversation history, user input, assistant response, and reasoning from turn usage.",,active
 dashboard.context_breakdown.category.system_prompt,dashboard,DashboardPage,ContextBreakdownPanel,cat,"System prompt",,active
 dashboard.context_breakdown.category.messages,dashboard,DashboardPage,ContextBreakdownPanel,cat,"Messages",,active
 dashboard.context_breakdown.category.tool_calls,dashboard,DashboardPage,ContextBreakdownPanel,cat,"Tool calls",,active
@@ -1310,7 +1317,7 @@ dashboard.expired_gate.button,dashboard,DashboardPage,DashboardView,expired_gate
 shared.app_name,shared,*,*,app_name,"Token Tracker",,active
 dashboard.auth_gate.hero_title,dashboard,DashboardPage,DashboardView,hero_title,"Track every AI agent token seamlessly",,active
 dashboard.auth_gate.hero_subtitle,dashboard,DashboardPage,DashboardView,hero_subtitle,"Clear, transparent, and multi-endpoint control",,active
-dashboard.auth_gate.desc,dashboard,DashboardPage,DashboardView,desc,"Securely sync token quotas, concurrent costs, and latency across Claude Code, Cursor, and Gemini CLI in a beautifully unified real-time dashboard.",,active
+dashboard.auth_gate.desc,dashboard,DashboardPage,DashboardView,desc,"Securely sync token quotas, concurrent costs, and latency across Claude Code, Grok Build, and Gemini CLI in a beautifully unified real-time dashboard.",,active
 dashboard.auth_gate.feature.sync.title,dashboard,DashboardPage,DashboardView,sync_title,"Real-time Cloud Sync",,active
 dashboard.auth_gate.feature.sync.desc,dashboard,DashboardPage,DashboardView,sync_desc,"Automated pipeline harvesting terminal execution costs into secure cloud records.",,active
 dashboard.auth_gate.feature.anal.title,dashboard,DashboardPage,DashboardView,anal_title,"Multi-dimensional Analytics",,active
@@ -1392,7 +1399,7 @@ skills.inventory.read_only_managed,ui,SkillsPage,SkillDetailPanel,inventory_read
 skills.inventory.source,ui,SkillsPage,SkillDetailPanel,inventory_source,"Source: {{source}}",,active
 skills.inventory.devices_title,ui,SkillsPage,SkillDetailPanel,inventory_devices_title,"Installed on other devices",,active
 dashboard.sync.qoder_unreadable,ui,DashboardPage,DashboardPage,sync_qoder_unreadable,"Some Qoder sessions could not be read. Check file access and refresh.",,active
-dashboard.sync.cursor_export_failed,ui,DashboardPage,DashboardPage,sync_cursor_export_failed,"Cursor could not export usage. Check your Cursor connection and try again.",,active
+dashboard.sync.cursor_export_failed,ui,DashboardPage,DashboardPage,sync_cursor_export_failed,"Could not export Grok Build account usage. Check your Cursor connection and try again.",,active
 dashboard.device_filter.all,dashboard,DashboardPage,UsageOverview,option_all,"All devices",,active
 dashboard.device_filter.aria,dashboard,DashboardPage,UsageOverview,select_aria,"Filter by device",,active
 dashboard.profile_filter.all,dashboard,DashboardPage,UsageOverview,profile_option_all,"All profiles",,active
@@ -1603,7 +1610,8 @@ sessions.badge.reported_cost,ui,SessionsPage,SessionsPage,badge_reported_cost,"R
 sessions.badge.partial_usage,ui,SessionsPage,SessionsPage,badge_partial_usage,"Partial usage",,active
 sessions.badge.partial_cost,ui,SessionsPage,SessionsPage,badge_partial_cost,"Partial cost","Tokens are fully observed but at least one model in the session has no public rate.",active
 sessions.cost.partial_title,ui,SessionsPage,SessionsPage,cost_partial_title,"Lower bound - some models in this session have no public rate, so their tokens cost $0 here.","Tooltip on the greater-or-equal cost marker.",active
-sessions.grok.runtime_breakdown,ui,SessionsPage,SessionsPage,grok_runtime_breakdown,"Model calls {{calls}} · API {{seconds}}s · Tools {{tools}} · Errors {{errors}}",,active
+sessions.grok.runtime_breakdown,ui,SessionsPage,SessionsPage,grok_runtime_breakdown,"Model calls {{calls}} · API {{duration}} · Tools {{tools}} · Errors {{errors}}",,active
+sessions.grok.api_duration,ui,SessionsPage,SessionDetailModal,grok_api_duration,"{{seconds}}s",,active
 sessions.grok.context_breakdown,ui,SessionsPage,SessionsPage,grok_context_breakdown,"Context {{used}} / {{window}} ({{percent}}%)",,active
 sessions.badge.subagent,ui,SessionsPage,SessionRow,badge_subagent,"Subagent",,active
 sessions.thread.expand,ui,SessionsPage,SessionRow,thread_expand,"Expand {{count}} subagents",,active
@@ -1832,9 +1840,9 @@ limits.commandCode.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,command_code_h
 limits.commandCode.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,command_code_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.commandCode.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,command_code_hint_snippet_login,"cmd login",,active
 limits.commandCode.setupHint.snippet_login_windows,ui,LimitsPage,UsageLimitsPanel,command_code_hint_snippet_login_windows,"cmdc auth login",,active
-landing.discovery.tracked_usage,landing,LandingPage,index.html,tracked_usage,"Token Tracker tracks input, output, cached, and cache-creation tokens per model, project, and time window. It also detects usage limits for 19 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
+landing.discovery.tracked_usage,landing,LandingPage,index.html,tracked_usage,"Token Tracker tracks input, output, cached, and cache-creation tokens per model, project, and time window. It also detects usage limits for 19 providers, including Claude, Codex, Grok, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
 landing.discovery.limits_summary,landing,LandingPage,index.html,limits_summary,"live quota and subscription status for 19 providers, with last-good caching for local providers such as Antigravity and Qoder.",Build-time static discovery copy,active
-landing.discovery.faq_usage,landing,LandingPage,index.html,faq_usage,"Input, output, cached, and cache-creation tokens per model, project, and time window. It also surfaces usage limits for 19 providers, including Claude, Codex, Cursor, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
+landing.discovery.faq_usage,landing,LandingPage,index.html,faq_usage,"Input, output, cached, and cache-creation tokens per model, project, and time window. It also surfaces usage limits for 19 providers, including Claude, Codex, Grok, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin, WorkBuddy, and Doubao.",Build-time static discovery copy,active
 limits.provider.devin,ui,LimitsPage,UsageLimitsPanel,provider_devin,"Devin",,active
 limits.provider.workbuddy,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy,"WorkBuddy",,active
 limits.provider.workbuddy_ai,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy_ai,"WorkBuddy AI",,active
@@ -2370,7 +2378,7 @@ limits.cursor.connection.expired,dashboard,LimitsPage,CursorConnectionControl,ex
 limits.cursor.connection.failed,dashboard,LimitsPage,CursorConnectionControl,failed,Could not connect to Cursor. Try signing in again.,,active
 limits.cursor.connection.manage,dashboard,LimitsPage,CursorConnectionControl,manage,Cursor connection,,active
 limits.cursor.connection.retry,dashboard,LimitsPage,CursorConnectionControl,retry,Retry connection,,active
-limits.cursor.connection.description,dashboard,LimitsPage,CursorConnectionControl,description,Cursor encrypts its saved sign-in. Connect on Cursor's website to read your usage and limits.,,active
+limits.cursor.connection.description,dashboard,LimitsPage,CursorConnectionControl,description,"Sign in on the Cursor website to read Grok Build account usage and limits for desktop, cloud, and other activity.",,active
 limits.cursor.connection.privacy,dashboard,LimitsPage,CursorConnectionControl,privacy,Your sign-in credentials stay on this device and are never sent to TokenTracker servers.,,active
 dashboard.cost_breakdown.subscription_usage,ui,DashboardPage,UsageOverview,text,Subscription usage,,active
 dashboard.cost_breakdown.subscription_usage_hint,ui,DashboardPage,UsageOverview,text,Grok Bot reports product usage rather than a priced model. No public per-token rate is available; subscription fees are not allocated to these rows.,,active

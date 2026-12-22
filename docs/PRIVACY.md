@@ -85,7 +85,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 | **Exchange rates** | `open.er-api.com` | Nothing but the request itself | Selecting a non-USD display currency |
 | **Desktop pet download** | `codex-pets.net` | The pet id you chose | Importing a pet from a link |
 | **IP check page** | `ip.net.coffee`, `claude.ai`, `1.1.1.1` | Your IP address is, by design, what these endpoints observe — that page exists to tell you how providers see your network | Opening the IP Check page |
-| **Service status page** | Provider status pages (`status.claude.com`, `status.openai.com`, `status.cursor.com`, …) | Nothing but the request itself | Opening the Service Status page |
+| **Service status page** | Provider status pages (`status.claude.com`, `status.openai.com`, `status.x.ai`, …) | Nothing but the request itself | Opening the Service Status page |
 | **Share card fonts** | `fonts.googleapis.com` | Standard web-font request; Google can see your IP address | Generating a share image |
 
 ### 3.3 Never
@@ -152,7 +152,7 @@ Usage deletion and billing-record retention are different requests. Any transact
 | Direct WeChat Pay (historical compatibility only) | Existing Native payment/refund records and notifications | [WeChat Pay service agreement](https://posts.tenpay.com/posts/cbddf0af6088c4080432b952163ea238.html) |
 | Direct Alipay (historical compatibility only) | Existing web/WAP payment/refund records and notifications | [Alipay agreements and privacy policy](https://render.alipay.com/p/c/17qjvbnlkcw0) |
 
-AI providers whose quota endpoints TokenTracker reads (Anthropic, OpenAI, Cursor, GitHub Copilot, Google, Moonshot, Z.ai, Qoder, Devin, …) are governed by their own policies. TokenTracker acts on your behalf with credentials already on your machine; it does not create any new relationship with them. For Qoder Desktop 0.4.x, the limits fallback scans the tails of local `main.log` and `renderer.log` files (at most 8 MiB per file) and extracts only the quota summary fields; no other log content is retained or transmitted, and Electron auth stores, cookies, and tokens are never read.
+AI providers whose quota endpoints TokenTracker reads (Anthropic, OpenAI, xAI / Grok, GitHub Copilot, Google, Moonshot, Z.ai, Qoder, Devin, …) are governed by their own policies. TokenTracker acts on your behalf with credentials already on your machine; it does not create any new relationship with them. For Qoder Desktop 0.4.x, the limits fallback scans the tails of local `main.log` and `renderer.log` files (at most 8 MiB per file) and extracts only the quota summary fields; no other log content is retained or transmitted, and Electron auth stores, cookies, and tokens are never read.
 
 ---
 

@@ -422,7 +422,9 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
     func testCelebrationProviderIconMappingsCoverAssetAndSVGProviders() {
         XCTAssertEqual(LimitResetProviderIconCatalog.assetName(for: "claude"), "ClaudeLogo")
         XCTAssertEqual(LimitResetProviderIconCatalog.assetName(for: "antigravity"), "AntigravityLogo")
-        XCTAssertEqual(LimitResetProviderIconCatalog.svgFilename(for: "cursor"), "cursor.svg")
+        XCTAssertEqual(LimitResetProviderIconCatalog.svgFilename(for: "grok"), "grok.svg")
+        XCTAssertNil(LimitResetProviderIconCatalog.assetName(for: "grok"))
+        XCTAssertEqual(LimitResetProviderIconCatalog.svgFilename(for: "cursor"), "grok.svg")
         XCTAssertNil(LimitResetProviderIconCatalog.assetName(for: "cursor"))
         XCTAssertEqual(LimitResetProviderIconCatalog.svgFilename(for: "kimi"), "kimi.svg")
         XCTAssertEqual(LimitResetProviderIconCatalog.svgFilename(for: "opencodeGo"), "opencode.svg")

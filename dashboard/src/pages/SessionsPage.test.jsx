@@ -946,6 +946,27 @@ describe("SessionsPage", () => {
     expect(document.body.style.overflow).toBe("");
   });
 
+  it("does not turn missing Grok Build CLI 2.x signals into zero or drop a recorded zero", async () => {
+    const session = {
+      ...response.sessions[2],
+      duration_ms: null, edit_turns: null, retry_turns: null, subagent_calls: null,
+      model_calls: 0, tool_calls: null, tool_failures: null, api_duration_ms: null,
+      error_count: null, compaction_count: null, productive: null, first_pass: null,
+      context_tokens_used: null, context_usage_percent: null,
+    };
+    getSessions.mockResolvedValue({ ...response, sessions: [session] });
+    render(<SessionsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "View statistics for Debug local proxy" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Session statistics" }));
+    fireEvent.click(dialog.getByText("Observed activity"));
+    expect(dialog.getByText("Model calls").parentElement).toHaveTextContent("Model calls0");
+    for (const key of ["sessions.detail.tools", "sessions.detail.errors", "sessions.detail.retries", "sessions.col.edits", "sessions.card.subagents"]) {
+      expect(dialog.getByText(copy(key)).parentElement).toHaveTextContent(copy("sessions.detail.not_recorded"));
+    }
+    expect(dialog.getByText("Model calls 0 · API Not recorded · Tools Not recorded · Errors Not recorded")).toBeVisible();
+    expect(dialog.queryByText(/^Context /)).toBeNull();
+  });
+
   it("keeps reported Grok costs when its model has no public rate", async () => {
     const session = {
       ...response.sessions[2],

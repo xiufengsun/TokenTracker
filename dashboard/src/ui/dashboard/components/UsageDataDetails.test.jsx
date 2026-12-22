@@ -28,7 +28,7 @@ it("shows recorded-zero and subscription meaning inside model details only", asy
     models: [{ id: "grok-bot-default", name: "grok-bot-default", share: 100, usage: 100, cost: 0, costSource: "provider_reported", pricing: { status: "unpriced", source: "cursor_subscription" }, tokens: { input: 100, output: 0, cached: 0, cacheCreate: 0, reasoning: 0 } }],
   }]} />);
   expect(screen.queryByText(copy("usage.evidence.reported"))).toBeNull();
-  await user.click(screen.getByRole("button", { name: /CURSOR:/i }));
+  await user.click(screen.getByRole("button", { name: /Grok:/i }));
   await user.click(screen.getByRole("button", { name: /grok-bot-default/i }));
   const explanation = screen.getByText(copy("usage.evidence.reported"), { exact: false });
   expect(explanation).toBeVisible();
@@ -43,7 +43,7 @@ it("keeps allocation explanation when a model combines direct and allocated amou
     source: "grok", label: "GROK", usage: 100, totalPercent: "100", usd: 3,
     models: [{ id: "opaque-worker", name: "opaque-worker", share: 100, usage: 100, cost: 3, costSource: "mixed", hasAllocatedCost: true, pricing: { status: "unpriced" }, tokens: { input: 100 } }],
   }]} />);
-  await user.click(screen.getByRole("button", { name: /GROK:/i }));
+  await user.click(screen.getByRole("button", { name: /Grok:/i }));
   await user.click(screen.getByRole("button", { name: /opaque-worker/i }));
   expect(screen.getByText(copy("usage.evidence.allocated"), { exact: false })).toBeVisible();
   expect(screen.getByText(copy("usage.evidence.mixed"), { exact: false })).toBeVisible();

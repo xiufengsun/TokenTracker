@@ -114,7 +114,7 @@ describe("DeviceUsageCard", () => {
         onSelectDevice={onSelectDevice}
       />,
     );
-    const row = screen.getByText("Cursor");
+    const row = screen.getByText("Grok");
     // Denominator = 600 + 400 devices + 1000 account = 2000 -> 30% / 20% / 50%.
     const text = container.textContent || "";
     expect(text).toContain("30.0%");

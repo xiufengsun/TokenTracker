@@ -55,6 +55,16 @@ const {
   buildDevinUsageEvents,
 } = require("./devin-usage");
 const { USD_TICKS_PER_USD, normalizeGrokUsage, readGrokReportedCost } = require("./grok-usage");
+const {
+  GROK_AGENT_HOST_FORMAT,
+  collectGrokAgentHostTurnOwners,
+  isGrokAgentHostOffset,
+  readGrokAgentHostTokenEvents,
+  readGrokAgentHostTurns,
+  resolveGrokAgentHostSessions,
+  resolveLegacyCutoffMs,
+} = require("./grok-agent-host");
+const { cursorMirrorKey, refreshGrokMirrors } = require("./grok-account-overlap");
 const { resolveTraeDbPaths, readTraeUsageRows } = require("./trae-db");
 const { normalizeTraeUsage, normalizeTraeModel, traeTimestamp } = require("./trae-usage");
 
@@ -3779,6 +3789,13 @@ async function preserveCodexModelBuckets(hourlyState, touchedBuckets, queuePath)
   hourlyState.modelAttributionPolicy = { ...hourlyState.modelAttributionPolicy, codex: "observed" };
 }
 
+function usageBucketKey(bucket, totals) {
+  let key = totalsKey(totals);
+  if (bucket.usage_precision) key += `|${bucket.usage_precision}`;
+  if (bucket.cursorMirror) key += `|mirror:${totalsKey(bucket.cursorMirror)}`;
+  return key;
+}
+
 async function enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets }) {
   if (!touchedBuckets || touchedBuckets.size === 0) return 0;
 
@@ -3912,7 +3929,7 @@ async function enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets })
       for (const [model, bucket] of group.buckets.entries()) {
         const totals = bucket.totals;
         const usagePrecision = bucket.usage_precision || null;
-        const key = usagePrecision ? `${totalsKey(totals)}|${usagePrecision}` : totalsKey(totals);
+        const key = usageBucketKey(bucket, totals);
         if (bucket.queuedKey === key) continue;
         toAppend.push(JSON.stringify({
           source: group.source,
@@ -3928,6 +3945,7 @@ async function enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets })
           total_cost_usd: totals.total_cost_usd || 0,
           ...(totals.cost_coverage ? { cost_coverage: totals.cost_coverage } : {}),
           usage_precision: usagePrecision || undefined,
+          cursor_mirror: bucket.cursorMirror,
           ...prioritySubsetOf(totals),
           ...(totals.backend_usage ? { backend_usage: totals.backend_usage } : {}),
           conversation_count: totals.conversation_count,
@@ -4002,7 +4020,7 @@ async function enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets })
           addTotals(totals, unknownBucket.totals);
         }
         const usagePrecision = bucket.usage_precision || null;
-        const key = usagePrecision ? `${totalsKey(totals)}|${usagePrecision}` : totalsKey(totals);
+        const key = usageBucketKey(bucket, totals);
         if (bucket.queuedKey === key) continue;
         toAppend.push(
           JSON.stringify({
@@ -4019,6 +4037,7 @@ async function enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets })
             total_cost_usd: totals.total_cost_usd || 0,
             ...(totals.cost_coverage ? { cost_coverage: totals.cost_coverage } : {}),
             usage_precision: usagePrecision || undefined,
+            cursor_mirror: bucket.cursorMirror,
             ...prioritySubsetOf(totals),
             ...(totals.backend_usage ? { backend_usage: totals.backend_usage } : {}),
             conversation_count: totals.conversation_count,
@@ -8446,6 +8465,13 @@ function cursorBillingWindowStart(ms) {
  * and every fetched range rebuilds its Grok Bot buckets from the billing items
  * alone. Retract older export-only buckets during hand-over, but do not
  * retract established billing history on a later empty or sparse read.
+ *
+ * `codingBilling` is the same shape for the merged Cursor / Grok Build coding
+ * products. Grok Build local usage stays the primary ledger. Historical CSV
+ * remains the Cursor supplement through its last recorded row
+ * (`cursors.cursorApi.csvLastRecordTimestamp`). Billing items after that
+ * watermark (`cursors.cursorApi.codingBillingFrom`) supplement later Cursor
+ * history the local Grok files no longer hold.
  */
 async function parseCursorApiIncremental({
   records,
@@ -8455,6 +8481,7 @@ async function parseCursorApiIncremental({
   source,
   grokBotRecords = [],
   grokBotBilling = null,
+  codingBilling = null,
 }) {
   await ensureDir(path.dirname(queuePath));
   const defaultSource = normalizeSourceInput(source) || "cursor";
@@ -8512,6 +8539,70 @@ async function parseCursorApiIncremental({
     }
     records = records.concat(billed);
   }
+
+  const coding = codingBilling && Array.isArray(codingBilling.records) &&
+    Number.isFinite(codingBilling.sinceMs) && Number.isFinite(codingBilling.untilMs) &&
+    codingBilling.sinceMs < codingBilling.untilMs
+    ? codingBilling : null;
+  const alreadyCoding = Boolean(cursors?.cursorApi?.codingBillingFrom);
+  let csvWatermark = cursors?.cursorApi?.csvLastRecordTimestamp || null;
+  // After the merged ledger takes over, keep the export watermark frozen.
+  // A later CSV refresh must not move the split and hide billing-only usage.
+  if (!alreadyCoding) {
+    for (const record of csvRecords) {
+      if (record?.date && (!csvWatermark || record.date > csvWatermark)) csvWatermark = record.date;
+    }
+  }
+  const codingRecords = [];
+  if (coding) {
+    for (const record of coding.records) {
+      if (!record?.date || isCursorGrokBot(record.model)) continue;
+      if (csvWatermark && record.date <= csvWatermark) continue;
+      codingRecords.push(record);
+    }
+  }
+  let codingFrom = cursors?.cursorApi?.codingBillingFrom || null;
+  if (!codingFrom && codingRecords.length > 0) {
+    codingFrom = csvWatermark
+      ? toUtcHalfHourStart(csvWatermark)
+      : cursorBillingWindowStart(coding.sinceMs);
+  }
+  if (codingFrom) {
+    records = records.filter(record => {
+      if (isCursorGrokBot(record?.model)) return true;
+      if (csvWatermark && String(record?.date || "") > csvWatermark) return false;
+      // Later refreshes leave the watermark half-hour untouched: billing items
+      // in that bucket may sit outside the current fetch window. Re-adding the
+      // export rows would double them.
+      if (!alreadyCoding) return true;
+      const bucket = toUtcHalfHourStart(record?.date);
+      return !bucket || bucket < codingFrom;
+    });
+  }
+  if (coding && codingFrom && codingRecords.length) {
+    const fetchedStart = cursorBillingWindowStart(coding.sinceMs);
+    const windowStart = fetchedStart > codingFrom ? fetchedStart : codingFrom;
+    const windowStartMs = Date.parse(windowStart);
+    const billed = codingRecords.filter(record => {
+      const ms = Date.parse(record?.date);
+      return Number.isFinite(ms) && ms >= windowStartMs && ms < coding.untilMs;
+    });
+    const handover = !alreadyCoding;
+    const coverage = hour => handover ? hour.slice(0, 10) : hour;
+    const replacements = new Set(billed.map(record => coverage(toUtcHalfHourStart(record.date))));
+    const windowEnd = new Date(coding.untilMs).toISOString();
+    for (const [key, bucket] of Object.entries(hourlyState.buckets || {})) {
+      const parsed = parseBucketKey(key);
+      if ((normalizeSourceInput(parsed.source) || DEFAULT_SOURCE) !== defaultSource) continue;
+      if (isCursorGrokBot(parsed.model) || !bucket?.totals) continue;
+      if (!parsed.hourStart || parsed.hourStart < windowStart || parsed.hourStart >= windowEnd) continue;
+      if (!replacements.has(coverage(parsed.hourStart))) continue;
+      bucket.totals = initTotals();
+      delete bucket.grokCandidates;
+      touchedBuckets.add(key);
+    }
+    records = records.concat(billed);
+  }
   const total = records.length;
 
   if (csvRecords.length > 0) {
@@ -8538,7 +8629,11 @@ async function parseCursorApiIncremental({
         if (sourceKey !== defaultSource || isCursorGrokBot(parsed.model)) continue;
         if (!bucket?.totals) continue;
         if (parsed.hourStart && parsed.hourStart < earliestBucketStart) continue;
+        // After coding billing takes over, a later CSV refresh must not wipe
+        // the buckets the export can no longer rebuild.
+        if (alreadyCoding && codingFrom && parsed.hourStart && parsed.hourStart >= codingFrom) continue;
         bucket.totals = initTotals();
+        delete bucket.grokCandidates;
         touchedBuckets.add(key);
       }
     }
@@ -8569,6 +8664,8 @@ async function parseCursorApiIncremental({
       previousBotTotals.set(key, bucket.totals);
       bucket.totals = initTotals();
     }
+    const mirrorKey = defaultSource === "cursor" && cursorMirrorKey(record, delta);
+    if (mirrorKey) (bucket.grokCandidates ||= []).push(mirrorKey);
     addTotals(bucket.totals, delta);
     touchedBuckets.add(key);
 
@@ -8600,6 +8697,10 @@ async function parseCursorApiIncremental({
       current.total_cost_usd = prior.total_cost_usd;
     }
   }
+  if (defaultSource === "cursor" && (csvRecords.length || codingFrom)) {
+    refreshGrokMirrors({ hourlyState, offsets: cursors.grok?.updateOffsets, touchedBuckets,
+      hourFor: toUtcHalfHourStart, initTotals, addTotals, codingBillingFrom: codingFrom });
+  }
   const bucketsQueued = await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets });
   hourlyState.updatedAt = new Date().toISOString();
   cursors.hourly = hourlyState;
@@ -8610,6 +8711,8 @@ async function parseCursorApiIncremental({
     cursors.cursorApi.lastRecordTimestamp = latestTs;
   }
   if (billing && billingFrom) cursors.cursorApi.grokBotBillingFrom = billingFrom;
+  if (csvWatermark) cursors.cursorApi.csvLastRecordTimestamp = csvWatermark;
+  if (coding && codingFrom) cursors.cursorApi.codingBillingFrom = codingFrom;
   cursors.cursorApi.updatedAt = new Date().toISOString();
 
   return { recordsProcessed: total, eventsAggregated, bucketsQueued };
@@ -22469,6 +22572,8 @@ async function parseCopilotAppDbIncremental({
 // turn_completed.usage exposes the reported input/output/cache/reasoning split
 // and, on current Grok builds, exact server cost ticks. Older/partial sessions
 // without that event retain the explicitly isolated context-watermark fallback.
+// Grok Build 2.x moved to agent-host/sessions/<id>/usage.json; grok-agent-host.js
+// reads that format into the same turn events.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const GROK_ESTIMATED_INPUT_RATIO = 0.8;
@@ -22491,6 +22596,12 @@ function resolveGrokBuildHome(env = process.env) {
 function resolveGrokBuildSessions(env = process.env) {
   const home = resolveGrokBuildHome(env);
   if (!home) return [];
+  // 1.x first: its snapshots decide which turns of a carried-over session the
+  // 2.x file must not count again.
+  return [...resolveGrokLegacySessions(home), ...resolveGrokAgentHostSessions(home)];
+}
+
+function resolveGrokLegacySessions(home) {
   const sessionsRoot = path.join(home, "sessions");
   if (!fssync.existsSync(sessionsRoot)) return [];
 
@@ -22543,6 +22654,7 @@ function normalizeGrokSessionSnapshots(grokState) {
         model: normalizeModelInput(snapshot.model) || null,
         source: normalizeModelInput(snapshot.source) || null,
         lastEventId: normalizeModelInput(snapshot.lastEventId) || null,
+        lastTurnId: normalizeModelInput(snapshot.lastTurnId) || null,
         lastEventTimestamp: normalizeModelInput(snapshot.lastEventTimestamp) || null,
         updatedAt: normalizeModelInput(snapshot.updatedAt) || null,
         legacySeen: snapshot.legacySeen === true,
@@ -22878,6 +22990,8 @@ async function readGrokUpdateTokenEvents(updatesPath, fallbackTimestamp, prevOff
         lineIndex,
       );
       if (turns.length > 0) {
+        const turnId = record?.params?.update?.usage?.turnId;
+        if (typeof turnId === "string") turns[turns.length - 1].turnId = turnId;
         turnEvents.push(...turns);
         continue;
       }
@@ -22938,6 +23052,16 @@ function addGrokBucketTotals(target, delta, historicalRebuildDeferred) {
     return;
   }
   addTotals(target, delta);
+}
+
+function retractGrokBucketTotals(target, event, historicalRebuildDeferred) {
+  if (historicalRebuildDeferred && !target.cost_coverage && target.total_cost_usd > 0) {
+    const { cost_coverage: _coverage, ...legacyDelta } = event;
+    subtractTotals(target, legacyDelta);
+    return;
+  }
+  subtractTotals(target, event);
+  if (target.cost_coverage?.reported_events === 0) target.cost_coverage.origins = [];
 }
 
 function clearSourceHourlyBuckets(hourlyState, source) {
@@ -23008,6 +23132,7 @@ async function retractStaleSourceQueueRows(queuePath, source, keepKeys) {
 function pruneMissingGrokProjectUpdateOffsets(projectUpdateOffsets) {
   if (!projectUpdateOffsets || typeof projectUpdateOffsets !== "object") return;
   for (const updatesPath of Object.keys(projectUpdateOffsets)) {
+    if (isGrokAgentHostOffset(projectUpdateOffsets[updatesPath])) continue;
     if (typeof updatesPath !== "string" || !updatesPath) {
       delete projectUpdateOffsets[updatesPath];
       continue;
@@ -23042,6 +23167,8 @@ function resolveGrokSessionCwd(sess, summary) {
   const summaryCwd = summary?.info?.cwd;
   if (typeof summaryCwd === "string" && summaryCwd.trim()) return summaryCwd.trim();
   if (typeof sess?.cwd === "string" && sess.cwd.trim()) return sess.cwd.trim();
+  // 2.x directories are named by session id only; there is no cwd to decode.
+  if (sess?.usageFormat === GROK_AGENT_HOST_FORMAT) return null;
   if (grokEncodedCwdLooksEncoded(sess?.encodedCwd)) {
     const decoded = grokTryDecodeUriComponent(sess.encodedCwd);
     if (decoded) return decoded;
@@ -23186,6 +23313,7 @@ async function parseGrokBuildIncremental({
 
   // Keep offsets for missing v5 logs until their historical rebuild completes.
   const updateOffsets = historicalRebuildDeferred ? { ...prevUpdateOffsets } : {};
+  const agentHostTurnOwners = collectGrokAgentHostTurnOwners(prevUpdateOffsets);
   const touchedBuckets = new Set();
 
   let eventsAggregated = 0;
@@ -23209,7 +23337,7 @@ async function parseGrokBuildIncremental({
     const previous = sessionSnapshots[sessionId] || {};
     const previousTotal = normalizeNonNegativeNumber(previous.totalTokens);
     const previousMessageCount = normalizeNonNegativeNumber(previous.messageCount);
-    const messageCount = grokMessageCountFromSignals(safeSignals);
+    let messageCount = grokMessageCountFromSignals(safeSignals);
     const model = grokModelFromSignals(safeSignals);
     const lastActive = grokLastActiveFromSignals(safeSignals, summary);
 
@@ -23218,6 +23346,7 @@ async function parseGrokBuildIncremental({
     let finalTouchedHourStart = null;
     let source = previous.source || null;
     let lastEventId = previous.lastEventId || null;
+    let lastTurnId = previous.lastTurnId || null;
     let lastEventTimestamp = previous.lastEventTimestamp || null;
     let lastModel = previous.model || model;
     let sawTurnUsage = source === "turn_usage" || previous.source === "turn_usage";
@@ -23227,18 +23356,41 @@ async function parseGrokBuildIncremental({
 
     const updatesPath = grokUpdatesPathForSession(sess);
     const requireOffset = historicalRebuildDeferred && previousTotal > 0;
-    const updates = await readGrokUpdateTokenEvents(
-      updatesPath,
-      lastActive,
-      updatesPath ? prevUpdateOffsets[updatesPath] : null,
-      { fallbackModel: model, requireOffset },
-    );
+    const isAgentHost = sess?.usageFormat === GROK_AGENT_HOST_FORMAT;
+    const legacySession = isAgentHost
+      ? sessionSnapshots[sess.nativeSessionId] || originalSessionSnapshots[sess.nativeSessionId] : null;
+    const legacyCutoffMs = isAgentHost ? resolveLegacyCutoffMs(previousOffsets[updatesPath], legacySession) : null;
+    const hostTurns = isAgentHost ? readGrokAgentHostTurns(updatesPath) : null;
+    // The global and project queues keep separate cursors over the same file.
+    const readTokenEvents = (previousOffset, offsetRequired) => (isAgentHost
+      ? readGrokAgentHostTokenEvents(sess, previousOffset, {
+          extractEvents: extractGrokTurnUsageEvents,
+          turns: hostTurns,
+          legacyCutoffMs,
+          legacyTurnId: previousOffsets[updatesPath]?.legacyTurnId ?? legacySession?.lastTurnId ?? null,
+          turnOwners: agentHostTurnOwners,
+          requireOffset: offsetRequired,
+        })
+      : readGrokUpdateTokenEvents(updatesPath, lastActive, previousOffset, {
+          fallbackModel: model,
+          requireOffset: offsetRequired,
+        }));
+    const updates = await readTokenEvents(updatesPath ? prevUpdateOffsets[updatesPath] : null, requireOffset);
     if (needsTurnUsageMigration && prevVersion >= 5 && updates.readFailed && originalSessionSnapshots[sessionId]?.source === "turn_usage") {
       throw new Error("Grok usage rebuild deferred: a session could not be read");
     }
     if (requireOffset && updates.readFailed) continue;
     if (updatesPath && updates.offsetEntry) {
       updateOffsets[updatesPath] = updates.offsetEntry;
+    }
+    if (isAgentHost) messageCount = updates.messageCount ?? previousMessageCount;
+    for (const old of updates.retractions || []) {
+      const hourStartStr = toUtcHalfHourStart(old.timestamp);
+      const bucket = getHourlyBucket(hourlyState, "grok", old.model, hourStartStr);
+      retractGrokBucketTotals(bucket.totals, old, historicalRebuildDeferred);
+      touchedBuckets.add(bucketKey("grok", old.model, hourStartStr));
+      cumulativeTotal -= old.total_tokens;
+      tokenDeltaForSession -= old.total_tokens;
     }
 
     // Preferred path: each turn_completed carries true cumulative API usage for
@@ -23258,16 +23410,19 @@ async function parseGrokBuildIncremental({
         billable_total_tokens: event.billable_total_tokens,
         total_cost_usd: event.total_cost_usd,
         ...(event.cost_coverage ? { cost_coverage: event.cost_coverage } : {}),
-        conversation_count: event.conversation_count || 1,
+        conversation_count: event.conversation_count ?? 1,
       };
       pendingBucketDeltas.push({ model: eventModel, hourStartStr, delta, usagePrecision: "reported" });
       cumulativeTotal += event.total_tokens;
       tokenDeltaForSession += event.total_tokens;
       finalTouchedHourStart = hourStartStr;
       source = "turn_usage";
-      lastEventId = event.eventId || lastEventId;
-      lastEventTimestamp = event.timestamp || lastEventTimestamp;
-      lastModel = eventModel;
+      if (!isAgentHost || !lastEventTimestamp || event.timestamp >= lastEventTimestamp) {
+        lastEventId = event.eventId || lastEventId;
+        lastTurnId = event.turnId || null;
+        lastEventTimestamp = event.timestamp || lastEventTimestamp;
+        lastModel = eventModel;
+      }
     }
 
     // Fallback only when this session never emitted turn_completed usage
@@ -23344,6 +23499,7 @@ async function parseGrokBuildIncremental({
         model: lastModel || model,
         source: source || previous.source || null,
         lastEventId,
+        ...(lastTurnId ? { lastTurnId } : {}),
         lastEventTimestamp,
         updatedAt: new Date().toISOString(),
       };
@@ -23391,17 +23547,26 @@ async function parseGrokBuildIncremental({
           const projectPendingDeltas = [];
 
           const requireProjectOffset = historicalRebuildDeferred && projectPreviousTotal > 0;
-          const projectUpdates = await readGrokUpdateTokenEvents(
-            updatesPath,
-            lastActive,
+          const projectUpdates = await readTokenEvents(
             updatesPath ? projectUpdateOffsets[updatesPath] : null,
-            { fallbackModel: model, requireOffset: requireProjectOffset },
+            requireProjectOffset,
           );
 
           if (migrateProjectCosts && projectUpdates.readFailed && originalSessionSnapshots[sessionId]?.source === "turn_usage") {
             throw new Error("Grok usage rebuild deferred: a project session could not be read");
           }
           if (requireProjectOffset && projectUpdates.readFailed) continue;
+
+          for (const old of projectUpdates.retractions || []) {
+            const hourStartStr = toUtcHalfHourStart(old.timestamp);
+            const projectBucket = getProjectBucket(projectState, projectKey, "grok", hourStartStr, projectRef);
+            const delta = old.model === "grok-build-free"
+              ? { ...old, total_cost_usd: 0, cost_coverage: eventCostCoverage(old, null, null) } : old;
+            retractGrokBucketTotals(projectBucket.totals, delta, historicalRebuildDeferred);
+            projectTouchedBuckets.add(projectBucketKey(projectKey, "grok", hourStartStr));
+            projectCumulativeTotal -= old.total_tokens;
+            projectTokenDelta -= old.total_tokens;
+          }
 
           for (const event of projectUpdates.turnEvents) {
             projectSawTurnUsage = true;
@@ -23421,7 +23586,7 @@ async function parseGrokBuildIncremental({
               billable_total_tokens: event.billable_total_tokens,
               total_cost_usd: eventModel === "grok-build-free" ? 0 : event.total_cost_usd || 0,
               cost_coverage: eventModel === "grok-build-free" ? eventCostCoverage(event, null, null) : event.cost_coverage,
-              conversation_count: event.conversation_count || 1,
+              conversation_count: event.conversation_count ?? 1,
             };
             projectPendingDeltas.push({ model: eventModel, hourStartStr, delta });
             projectCumulativeTotal += event.total_tokens;
@@ -23529,6 +23694,23 @@ async function parseGrokBuildIncremental({
     }
   }
 
+  // A 2.x session that disappears and comes back, or whose turns survive in a
+  // fork, must still find what was already counted — bounded to 90 days so
+  // deleted sessions do not grow cursors.json without limit.
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const missingRetentionMs = 90 * 24 * 60 * 60 * 1000;
+  for (const [updatesPath, entry] of Object.entries(prevUpdateOffsets)) {
+    if (!isGrokAgentHostOffset(entry)) continue;
+    if (updateOffsets[updatesPath]) {
+      if (updateOffsets[updatesPath].missingSince) delete updateOffsets[updatesPath].missingSince;
+      continue;
+    }
+    const missingSince = typeof entry.missingSince === "string" ? entry.missingSince : nowIso;
+    const missingMs = Date.parse(missingSince);
+    if (Number.isFinite(missingMs) && nowMs - missingMs > missingRetentionMs) continue;
+    updateOffsets[updatesPath] = entry.missingSince ? entry : { ...entry, missingSince };
+  }
   if (projectEnabled && !historicalRebuildDeferred) pruneMissingGrokProjectUpdateOffsets(projectUpdateOffsets);
 
   if (needsTurnUsageMigration && prevVersion >= 5) {
@@ -23556,6 +23738,11 @@ async function parseGrokBuildIncremental({
     }
   }
 
+  if (touchedBuckets.size) {
+    refreshGrokMirrors({ hourlyState, offsets: updateOffsets, touchedBuckets,
+      hourFor: toUtcHalfHourStart, initTotals, addTotals,
+      codingBillingFrom: cursors?.cursorApi?.codingBillingFrom || null });
+  }
   let bucketsQueued = queuePath
     ? await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets })
     : 0;

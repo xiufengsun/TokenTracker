@@ -12,6 +12,7 @@ import {
 } from "../../../lib/subscription-display";
 import {
   LIMIT_PROVIDER_IDS,
+  canonicalLimitProviderId,
   limitProviderIconKey,
   limitProviderName,
 } from "../../../lib/limits-providers.js";
@@ -97,7 +98,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
         // disabled in the picker so the clash never happens. The record
         // being edited keeps its own tool selectable.
         const taken = (subscriptions || []).some(
-          (subscription) => subscription.provider === id && subscription.id !== editingId,
+          (subscription) => canonicalLimitProviderId(subscription.provider) === id && subscription.id !== editingId,
         );
         const name = limitProviderName(id);
         return {
@@ -138,7 +139,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
   const openEdit = useCallback((subscription) => {
     setForm({
       plan: subscription.plan || "",
-      provider: subscription.provider || "",
+      provider: canonicalLimitProviderId(subscription.provider) || "",
       cycle: subscription.cycle || "monthly",
       autoRenew: subscription.autoRenew,
       // The form collects the subscription date; derive it from the stored
@@ -175,8 +176,9 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
       // One subscription per tool: an account can only hold one active plan,
       // so the record represents the tool's current subscription. Editing a
       // record keeps its own provider exempt from this check.
+      const canonicalProvider = canonicalLimitProviderId(form.provider);
       const duplicate = (subscriptions || []).some(
-        (subscription) => subscription.provider === form.provider && subscription.id !== editingId,
+        (subscription) => canonicalLimitProviderId(subscription.provider) === canonicalProvider && subscription.id !== editingId,
       );
       if (duplicate) {
         setProviderTaken(true);

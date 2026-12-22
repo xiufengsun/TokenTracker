@@ -39,6 +39,15 @@ const { resolveZcodeNativeDbPath, resolveInstallPaths } = require("./install-res
 const { resolveOpencodeNativeRoots } = require("./opencode-discovery");
 const { readCursorStateSummary } = require("./cursor-store");
 const { USD_TICKS_PER_USD } = require("./grok-usage");
+const {
+  META_FILENAME: GROK_META_FILENAME,
+  TALLY_FILENAME: GROK_TALLY_FILENAME,
+  isGrokAgentHostUsagePath,
+  readGrokAgentHostMeta,
+  readGrokAgentHostTokenEvents,
+  resolveGrokAgentHostSessions,
+  resolveLegacyCutoffMs,
+} = require("./grok-agent-host");
 const wsl = require("./wsl-probe");
 const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = require("./kimi-session");
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
@@ -127,6 +136,8 @@ const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
 const CLAUDE_DEDUP_VERSION = 1;
+// Rebuild Grok usage and its cross-file ownership without expiring other providers.
+const GROK_SESSION_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
 const ANTIGRAVITY_SESSION_VERSION = 2;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
@@ -166,6 +177,16 @@ function sessionHash(source, id) {
 function finite(value) {
   const number = Number(value || 0);
   return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+// Explicit null means the source can't observe the metric. Older rows with
+// omitted fields retain the browser's existing zero default.
+function nullableMetric(value) {
+  return value === null ? null : finite(value);
+}
+
+function sumMetrics(a, b) {
+  return a === null || b === null ? null : finite(a) + finite(b);
 }
 
 function tokenTotals(usage) {
@@ -440,6 +461,7 @@ function repriceSessionRecord(record) {
   if (modelUsage.length > 0) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
+      if (record.edit_turns === null) row.edit_turns = null;
       row.cost_usd = sessionModelCost(record, row);
       row.pricing = sessionModelPricing(record, row);
       if (sessionRowHasUnpricedUsage(record, row)) hasUnpricedUsage = true;
@@ -668,16 +690,17 @@ function extractCodexSignalTools(payload) {
 
 function finalizeRecord(record) {
   delete record._last_ts_ms;
-  record.active_ms = Math.max(0, finite(record.active_ms));
+  record.active_ms = nullableMetric(record.active_ms);
   record.duration_ms = record.active_ms;
   record.total_tokens = finite(record.total_tokens || record.tokens?.total_tokens);
   record.performance = normalizePerformance(record.performance);
   repriceSessionRecord(record);
-  record.productive = record.edit_turns > 0;
+  record.productive = record.edit_turns === null ? null : record.edit_turns > 0;
   // A first-pass delivery has exactly one user turn containing an observed
   // edit and no repeated user request. The legacy one_shot field stays as an
   // API/CSV alias, but now follows this cross-provider definition.
-  record.first_pass = record.edit_turns === 1 && record.retry_turns === 0;
+  record.first_pass = record.edit_turns === null || record.retry_turns === null
+    ? null : record.edit_turns === 1 && record.retry_turns === 0;
   record.one_shot = record.first_pass;
   record.tokens_per_edit = record.edit_turns > 0 ? record.total_tokens / record.edit_turns : null;
   record.cost_per_edit = record.edit_turns > 0 ? record.cost_usd / record.edit_turns : null;
@@ -1101,12 +1124,16 @@ function resolveGrokHome(home = os.homedir(), env = process.env) {
   return path.join(home, ".grok");
 }
 
+// Grok Build 2.x keeps usage.json + meta.json + a counter file per session
+// instead (see grok-agent-host.js), so the sidecar names depend on the format.
 function grokSummaryPathFor(updatesPath) {
-  return path.join(path.dirname(updatesPath), "summary.json");
+  const name = isGrokAgentHostUsagePath(updatesPath) ? GROK_META_FILENAME : "summary.json";
+  return path.join(path.dirname(updatesPath), name);
 }
 
 function grokSignalsPathFor(updatesPath) {
-  return path.join(path.dirname(updatesPath), "signals.json");
+  const name = isGrokAgentHostUsagePath(updatesPath) ? GROK_TALLY_FILENAME : "signals.json";
+  return path.join(path.dirname(updatesPath), name);
 }
 
 function readJsonFileSync(filePath) {
@@ -1202,7 +1229,148 @@ async function listGrokSessionFiles(sessionsRoot) {
   return found;
 }
 
-async function scanGrokSession(filePath) {
+function addGrokUsageBucket(usageBuckets, usage, timestampMs, fallbackModel) {
+  if (!Number.isFinite(timestampMs) || !(usage.total_tokens > 0)) return;
+  const timestamp = new Date(Math.floor(timestampMs / 60_000) * 60_000).toISOString();
+  const bucketModel = usage.model || fallbackModel || "unknown";
+  const bucketKey = `${timestamp}\u0000${bucketModel}`;
+  const bucket = usageBuckets.get(bucketKey) || { timestamp, model: bucketModel, ...emptyTotals(), usage_events: 0, provider_cost_usd: 0 };
+  addTotals(bucket, usage);
+  mergeUsageMetadata(bucket, usage);
+  if (usage.cost_is_partial) bucket.cost_is_partial = true;
+  if (usage.usage_is_incomplete) bucket.usage_is_incomplete = true;
+  bucket.usage_events = finite(bucket.usage_events) + 1;
+  if (usage.cost_coverage?.reported_events > 0) {
+    bucket.provider_cost_usd = finite(bucket.provider_cost_usd) + Number(usage.total_cost_usd);
+  }
+  usageBuckets.set(bucketKey, bucket);
+  return bucket;
+}
+
+function grokModelUsageFromBuckets(usageBuckets) {
+  const modelUsage = new Map();
+  for (const bucket of usageBuckets.values()) {
+    const row = modelUsage.get(bucket.model) || { model: bucket.model, ...emptyTotals() };
+    addTotals(row, bucket);
+    modelUsage.set(bucket.model, row);
+  }
+  return [...modelUsage.values()];
+}
+
+function grokAgentHostMetrics(buckets) {
+  const usageIsIncomplete = buckets.some((bucket) => bucket.usage_is_incomplete);
+  const sum = (key) => buckets.reduce((total, bucket) => sumMetrics(total, bucket[key]), 0);
+  return {
+    turns: sum("turns"),
+    usage_events: sum("usage_events"),
+    model_calls: buckets.length ? sum("model_calls") : null,
+    api_duration_ms: buckets.length ? sum("api_duration_ms") : null,
+    usage_is_incomplete: usageIsIncomplete,
+    usage_precision: usageIsIncomplete ? "reported_incomplete" : (buckets.length ? "reported" : "unavailable"),
+  };
+}
+
+// The 2.x usage ledger knows when turns ended, not how long the user worked,
+// what they asked for, or which tools ran. Never infer those from the gaps.
+function scanGrokAgentHostSession(session, { turnOwners, legacyCutoffs } = {}) {
+  const { updatesPath: filePath, nativeSessionId: sessionId } = session;
+  const { turnEvents, readFailed } = readGrokAgentHostTokenEvents(session, null, {
+    extractEvents: extractGrokTurnUsageEvents,
+    turnOwners,
+    ...legacyCutoffs?.get(sessionId),
+  });
+  if (readFailed) throw new Error("Grok session usage could not be read");
+  const tally = readJsonFileSync(grokSignalsPathFor(filePath)) || {};
+  const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const tokens = emptyTotals();
+  const usageBuckets = new Map();
+  const bounds = emptyBounds();
+  const turnIds = new Set();
+  let providerCostEvents = 0;
+  let providerCostUsd = 0;
+  let costIsPartial = false;
+  if (session.createdAtMs != null) updateBounds(bounds, new Date(session.createdAtMs).toJSON());
+  for (const usage of turnEvents) {
+    updateBounds(bounds, usage.timestamp);
+    addTotals(tokens, usage);
+    costIsPartial ||= usage.cost_is_partial;
+    if (usage.cost_coverage?.reported_events > 0) {
+      providerCostEvents += 1;
+      providerCostUsd += usage.total_cost_usd;
+    }
+    const bucket = addGrokUsageBucket(usageBuckets, usage, Date.parse(usage.timestamp), null);
+    // A multi-model turn and its usage: supplement count only once. Retain
+    // minute counts in the sidecar, never the raw turn IDs.
+    bucket.turns = finite(bucket.turns) + (turnIds.has(usage.baseTurnId) ? 0 : 1);
+    turnIds.add(usage.baseTurnId);
+    bucket.model_calls = sumMetrics(bucket.model_calls, usage.model_calls);
+    bucket.api_duration_ms = sumMetrics(bucket.api_duration_ms, usage.api_duration_ms);
+  }
+  const buckets = [...usageBuckets.values()];
+  const metrics = grokAgentHostMetrics(buckets);
+  const modelUsage = grokModelUsageFromBuckets(usageBuckets);
+  const hasCompleteProviderCost = turnEvents.length > 0
+    && providerCostEvents === turnEvents.length
+    && !metrics.usage_is_incomplete
+    && !costIsPartial;
+  return finalizeRecord({
+    version: SIDECAR_VERSION,
+    session_hash: sessionHash("grok", sessionId),
+    session_id: sessionId,
+    // Local-only: stripped in summarizeSessions before any cloud/CSV export.
+    title: cleanSessionTitle(session.title),
+    source: "grok",
+    ...sessionStorageUsage(grokSessionStorageFiles(filePath)),
+    project_key: session.cwd ? projectKey(session.cwd, filePath) : "unknown",
+    project_ref: session.cwd || null,
+    model: modelUsage[0]?.model || "unknown",
+    ...bounds,
+    ...metrics,
+    active_ms: null,
+    edit_turns: null,
+    retry_turns: null,
+    subagent_calls: null,
+    subagent_types: null,
+    tokens,
+    usage_buckets: buckets,
+    model_usage: modelUsage,
+    cost_is_partial: costIsPartial,
+    cost_source: hasCompleteProviderCost ? "provider_reported" : "model_pricing",
+    provider_cost_usd: hasCompleteProviderCost
+      ? Math.round(providerCostUsd * USD_TICKS_PER_USD) / USD_TICKS_PER_USD
+      : null,
+    context_tokens_used: null,
+    context_window_tokens: null,
+    context_usage_percent: null,
+    tool_calls: count(tally.toolCalls),
+    tool_failures: null,
+    error_count: null,
+    compaction_count: count(tally.compactions),
+    provenance: {
+      source: "local-session-log",
+      usage: "agent-host/usage.json",
+      confidence: metrics.usage_is_incomplete ? "partial" : "observed",
+      retry_confidence: "unavailable",
+      content_retained: false,
+    },
+  });
+}
+
+function grokSessionStorageFiles(filePath) {
+  const files = [filePath, grokSummaryPathFor(filePath), grokSignalsPathFor(filePath)];
+  // Size only; the conversation database is never opened.
+  if (isGrokAgentHostUsagePath(filePath)) files.push(path.join(path.dirname(filePath), "session.sqlite"));
+  return files;
+}
+
+async function scanGrokSession(filePath, options = {}) {
+  if (isGrokAgentHostUsagePath(filePath)) {
+    const sessionDir = path.dirname(filePath);
+    const meta = readGrokAgentHostMeta(sessionDir);
+    return scanGrokAgentHostSession({
+      ...meta, updatesPath: filePath, nativeSessionId: path.basename(sessionDir), metaUnreadable: meta.unreadable,
+    }, options);
+  }
   const summary = readJsonFileSync(grokSummaryPathFor(filePath)) || {};
   const signals = readJsonFileSync(grokSignalsPathFor(filePath)) || {};
   const tokens = emptyTotals();
@@ -1303,6 +1471,13 @@ async function scanGrokSession(filePath) {
       closeTurn();
       const usage = update.usage;
       const normalizedEvents = extractGrokTurnUsageEvents(obj, grokTimestampIso(obj), model, usageEvents);
+      const lastEventTimestamp = normalizedEvents[0]?.timestamp;
+      if (options.legacyCutoffs && lastEventTimestamp) {
+        options.legacyCutoffs.set(dirName, {
+          legacyCutoffMs: resolveLegacyCutoffMs(null, { lastEventTimestamp }),
+          legacyTurnId: usage?.turnId || null,
+        });
+      }
       for (const normalizedUsage of normalizedEvents) {
         usageEvents += 1;
         addTotals(tokens, normalizedUsage);
@@ -1316,22 +1491,7 @@ async function scanGrokSession(filePath) {
             (providerCostUsd + normalizedUsage.total_cost_usd) * USD_TICKS_PER_USD,
           ) / USD_TICKS_PER_USD;
         }
-        const usageMs = Date.parse(grokTimestampIso(obj));
-        if (Number.isFinite(usageMs) && normalizedUsage.total_tokens > 0) {
-          const timestamp = new Date(Math.floor(usageMs / 60_000) * 60_000).toISOString();
-          const bucketModel = normalizedUsage.model || model || "unknown";
-          const bucketKey = `${timestamp}\u0000${bucketModel}`;
-          const bucket = usageBuckets.get(bucketKey) || { timestamp, model: bucketModel, ...emptyTotals(), usage_events: 0, provider_cost_usd: 0 };
-          addTotals(bucket, normalizedUsage);
-          mergeUsageMetadata(bucket, normalizedUsage);
-          if (normalizedUsage.cost_is_partial) bucket.cost_is_partial = true;
-          if (normalizedUsage.usage_is_incomplete) bucket.usage_is_incomplete = true;
-          bucket.usage_events = finite(bucket.usage_events) + 1;
-          if (normalizedUsage.cost_coverage?.reported_events > 0) {
-            bucket.provider_cost_usd = finite(bucket.provider_cost_usd) + Number(normalizedUsage.total_cost_usd);
-          }
-          usageBuckets.set(bucketKey, bucket);
-        }
+        addGrokUsageBucket(usageBuckets, normalizedUsage, Date.parse(normalizedUsage.timestamp), model);
       }
       const candidate = pickGrokModel(usage, model);
       if (candidate && candidate !== "unknown") model = candidate;
@@ -1356,13 +1516,6 @@ async function scanGrokSession(filePath) {
     model = normalizeSessionModel(signals.primaryModelId) || model;
   }
 
-  const modelUsage = new Map();
-  for (const bucket of usageBuckets.values()) {
-    const row = modelUsage.get(bucket.model) || { model: bucket.model, ...emptyTotals() };
-    addTotals(row, bucket);
-    modelUsage.set(bucket.model, row);
-  }
-
   const hasCompleteProviderCost = usageEvents > 0
     && providerCostEvents === usageEvents
     && !usageIsIncomplete
@@ -1375,7 +1528,7 @@ async function scanGrokSession(filePath) {
     // Local-only: stripped in summarizeSessions before any cloud/CSV export.
     title,
     source: "grok",
-    ...sessionStorageUsage([filePath, grokSummaryPathFor(filePath), grokSignalsPathFor(filePath)]),
+    ...sessionStorageUsage(grokSessionStorageFiles(filePath)),
     project_key: projectKey(cwd, filePath),
     project_ref: cwd || null,
     model: model || "unknown",
@@ -1387,7 +1540,7 @@ async function scanGrokSession(filePath) {
     subagent_types: Object.fromEntries([...subagentTypes.entries()].sort()),
     tokens,
     usage_buckets: [...usageBuckets.values()],
-    model_usage: [...modelUsage.values()],
+    model_usage: grokModelUsageFromBuckets(usageBuckets),
     usage_events: usageEvents,
     usage_precision: usageIsIncomplete ? "reported_incomplete" : (usageEvents > 0 ? "reported" : "unavailable"),
     usage_is_incomplete: usageIsIncomplete,
@@ -2283,7 +2436,7 @@ async function scanDshSession(filePath) {
 }
 
 async function discoverSessionFiles(home, env = process.env, deps = {}) {
-  const grokHome = resolveGrokHome(home);
+  const grokHome = resolveGrokHome(home, env);
   // config.scanRoots (#657): read from the tracker config unless the caller
   // injects it (tests). A missing or malformed config yields no extras.
   const scanRootsConfig = deps.scanRootsConfig !== undefined
@@ -2313,12 +2466,14 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     const state = scanRootDirState(dir);
     if (state.error !== null) incomplete.push({ path: dir, error: state.error });
   }
-  const [claudeGroups, codexGroups, archivedGroups, grok] = await Promise.all([
+  const [claudeGroups, codexGroups, archivedGroups, grokLegacy] = await Promise.all([
     Promise.all(claudeProjectsDirs.map((dir) => listClaudeProjectFiles(dir))),
     Promise.all(codexRoots.map((r) => listRolloutFilesDeep(path.join(r, "sessions")))),
     Promise.all(codexRoots.map((r) => listRolloutFilesDeep(path.join(r, "archived_sessions")))),
     listGrokSessionFiles(path.join(grokHome, "sessions")),
   ]);
+  const grokAgentHostSessions = resolveGrokAgentHostSessions(grokHome);
+  const grok = [...grokLegacy, ...grokAgentHostSessions.map((session) => session.updatesPath)];
   const allClaude = groupClaudeFilesAcrossRoots(claudeGroups);
   const codex = [...new Set(codexGroups.flat())];
   const archived = [...new Set(archivedGroups.flat())];
@@ -2429,7 +2584,7 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   const antigravity = await discoverAntigravitySessions(
     dedupeDirsByRealpath(Object.values(geminiPaths).filter(Boolean)), incomplete,
     deps.knownAntigravityFiles);
-  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, antigravity, incomplete };
+  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, grokAgentHostSessions, zcode, opencode, kimi, omp, dsh, pi, antigravity, incomplete };
 }
 
 // Warn once per unreadable directory per process: the dashboard polls this
@@ -2489,6 +2644,29 @@ function sessionFileCacheKey(source, filePath) {
     .update(`${source}\0${filePaths.map((value) => path.resolve(value)).join("\0")}`)
     .digest("hex")
     .slice(0, 24);
+}
+
+// Agent-host forks share turns. Reuse the whole ownership group or rebuild
+// it oldest first, including any 1.x logs needed for migration cutoffs. This
+// keeps turn IDs out of the sidecar and unrelated 1.x logs independently cached.
+function grokScanEntries(files, agentSessions, previousFiles, previousRowsByFile) {
+  const hosts = new Map(agentSessions.map((session) => [session.updatesPath, session]));
+  const migrated = new Set(agentSessions.map((session) => session.nativeSessionId));
+  const group = new Set(files.filter((file) => hosts.has(file) || migrated.has(path.basename(path.dirname(file)))));
+  const groupKey = `grok-v${GROK_SESSION_VERSION}:${filesSignature([...group].flatMap(grokSessionStorageFiles))}`;
+  const reuse = [...group].every((file) => {
+    const key = sessionFileCacheKey("grok", file);
+    return previousFiles[key]?.stat_key === groupKey && previousRowsByFile.has(key);
+  });
+  const options = { turnOwners: new Map(), legacyCutoffs: new Map() };
+  return files.map((filePath) => {
+    const host = hosts.get(filePath);
+    if (!group.has(filePath)) return { source: "grok", filePath, scan: scanGrokSession };
+    return {
+      source: "grok", filePath, groupKey, reuse,
+      scan: () => host ? scanGrokAgentHostSession(host, options) : scanGrokSession(filePath, options),
+    };
+  });
 }
 
 function sessionFileStatKey(filePath) {
@@ -2602,7 +2780,7 @@ function analyticsEntryStatKey(source, filePath) {
 const SESSION_STORAGE_FILES = {
   claude: (filePath) => [filePath].flat().filter(Boolean),
   codex: (filePath) => [filePath].flat().filter(Boolean),
-  grok: (filePath) => [filePath, grokSummaryPathFor(filePath), grokSignalsPathFor(filePath)],
+  grok: grokSessionStorageFiles,
 };
 
 const BATCH_SESSION_SOURCES = new Set(["zcode", "opencode", "kimi", "omp", "dsh", "pi"]);
@@ -2772,6 +2950,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
         Boolean(previousMeta.signature) &&
+        previousMeta.grok_session_version === GROK_SESSION_VERSION &&
         !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
@@ -2783,7 +2962,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // Force bypasses cached rows, but must retain knowledge of tracked installs.
   const knownAntigravityFiles = Array.isArray(provenanceMeta?.antigravity_files)
     ? provenanceMeta.antigravity_files.filter((filePath) => typeof filePath === "string") : [];
-  const discovered = await discoverSessionFiles(home, process.env, { knownAntigravityFiles });
+  const { grokAgentHostSessions, ...discovered } = await discoverSessionFiles(home, process.env, { knownAntigravityFiles });
   // Incomplete discovery (an unreadable projects/ or sessions/ dir): never let
   // a partial inventory replace a complete snapshot. Serve the last complete
   // sidecar when there is one — the previous version's too, right after a
@@ -2801,8 +2980,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   }
   // Codex thread titles are stored separately from rollout files. Include the
   // index in the overall signature so an index-only rename reaches the
-  // per-file dependency check below on the next refresh. Grok titles/metadata
-  // live in sibling summary.json / signals.json next to updates.jsonl.
+  // per-file dependency check below on the next refresh. Include Grok's
+  // sibling metadata and counters; session.sqlite contributes only its stat.
   const signature = filesSignature([
     ...discovered.claude.flat(),
     ...discovered.codex.flat(),
@@ -2815,9 +2994,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...antigravitySessionDependencies(discovered.antigravity),
     ...piSessionDependencies(discovered.pi),
     ...discovered.dsh,
-    ...discovered.grok,
-    ...discovered.grok.map(grokSummaryPathFor),
-    ...discovered.grok.map(grokSignalsPathFor),
+    ...discovered.grok.flatMap(grokSessionStorageFiles),
     // db + its WAL sidecar (omit -shm, which read-only SQLite opens mutate).
     ...[...(discovered.zcode || []), ...(discovered.opencode || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`]),
   ]);
@@ -2827,7 +3004,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
+  if (!force && previousMeta?.grok_session_version === GROK_SESSION_VERSION &&
+      !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -2852,7 +3030,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const entries = [
     ...discovered.claude.map((filePaths) => ({ source: "claude", filePath: filePaths, scan: scanClaudeSession })),
     ...discovered.codex.map((filePaths) => ({ source: "codex", filePath: filePaths, scan: scanCodexSession })),
-    ...discovered.grok.map((filePath) => ({ source: "grok", filePath, scan: scanGrokSession })),
+    ...grokScanEntries(discovered.grok, grokAgentHostSessions, previousFiles, previousRowsByFile),
     ...(discovered.zcode.length ? [{ source: "zcode", filePath: discovered.zcode, scan: scanZcodeSessions }] : []),
     ...(discovered.opencode.length ? [{ source: "opencode", filePath: discovered.opencode, scan: scanOpencodeSessions }] : []),
     ...(discovered.kimi.length ? [{ source: "kimi", filePath: discovered.kimi, scan: scanKimiSessions }] : []),
@@ -3010,7 +3188,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
 
-    const statKey = analyticsEntryStatKey(entry.source, entry.filePath);
+    const statKey = entry.groupKey || analyticsEntryStatKey(entry.source, entry.filePath);
     if (!statKey) {
       health.failed_units += 1;
       skippedFiles += 1;
@@ -3029,7 +3207,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // so reusing it still reports the row as partial, and a refresh rescans it.
     let partialFiles = 0;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+    if (!force && entry.reuse !== false &&
+      !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
       (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
@@ -3065,7 +3244,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
         }
         const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
-        if (!BATCH_SESSION_SOURCES.has(entry.source) && !(scanned?.skippedFiles > 0)) {
+        if (!entry.groupKey && !BATCH_SESSION_SOURCES.has(entry.source) && !(scanned?.skippedFiles > 0)) {
           // Record the digest only if every file was read and none changed
           // during the scan, so it describes the bytes the rows came from.
           const digest = transcriptDigest(entry.filePath);
@@ -3174,6 +3353,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       version: SIDECAR_VERSION,
       codex_usage_version: CODEX_USAGE_VERSION,
       claude_dedup_version: CLAUDE_DEDUP_VERSION,
+      grok_session_version: GROK_SESSION_VERSION,
       antigravity_session_version: ANTIGRAVITY_SESSION_VERSION,
       performance_windows: 1,
       antigravity_files: [...new Set(discovered.antigravity.map(antigravityDirectoryKey))],
@@ -3236,6 +3416,7 @@ function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_0
     meta.version !== SIDECAR_VERSION ||
     meta.codex_usage_version !== CODEX_USAGE_VERSION ||
     meta.claude_dedup_version !== CLAUDE_DEDUP_VERSION ||
+    meta.grok_session_version !== GROK_SESSION_VERSION ||
     meta.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION ||
     meta.performance_windows !== 1
   ) {
@@ -3398,10 +3579,40 @@ function scopeSessionUsage(row, from, to, context) {
     byModel.set(modelName, model);
   }
   const providerScoped = row.cost_source === "provider_reported" && bucketProviderCostEvents > 0;
+  const agentHostOnly = row.source === "grok" && buckets.length > 0 && buckets.every((bucket) => bucket.turns != null);
+  // The tally has no timestamps. It is only valid for the entire session.
+  const scopedMetrics = agentHostOnly ? grokAgentHostMetrics(buckets) : {};
+  if (row.source === "grok" && row.edit_turns === null && buckets.length !== row.usage_buckets.length) {
+    scopedMetrics.tool_calls = null;
+    scopedMetrics.compaction_count = null;
+  }
   return repriceSessionRecord({ ...row, tokens, total_tokens: tokens.total_tokens,
+    ...scopedMetrics,
     model_usage: [...byModel.values()], usage_buckets: buckets, cost_usd: 0,
     ...(providerScoped ? { provider_cost_usd: bucketProviderCost } : {}),
     lifetime_total_tokens: row.total_tokens, lifetime_cost_usd: row.cost_usd });
+}
+
+// Usage-only sessions still contribute tokens and cost, but do not report a
+// failed delivery (or depress the edit rate) when no edit data is available.
+function withDeliveryRates({ observedDeliveries, ...row }) {
+  const rate = observedDeliveries ? row.productive_sessions / observedDeliveries : null;
+  const firstPass = row.productive_sessions ? row.one_shot_sessions / row.productive_sessions : null;
+  if (row.sessions && !observedDeliveries) {
+    row.productive_sessions = row.one_shot_sessions = row.edit_turns = row.retries = null;
+    row.edit_tokens = row.edit_cost_usd = null;
+  }
+  return {
+    ...row,
+    productive_rate: rate,
+    one_shot_rate: firstPass,
+    edit_sessions: row.productive_sessions,
+    first_pass_sessions: row.one_shot_sessions,
+    edit_session_rate: rate,
+    first_pass_rate: firstPass,
+    tokens_per_edit: row.edit_turns ? row.edit_tokens / row.edit_turns : null,
+    cost_per_edit: row.edit_turns ? row.edit_cost_usd / row.edit_turns : null,
+  };
 }
 
 function summarizeSessions(sessions, { from = "", to = "", includeSessions = true, timeZone, offsetMinutes } = {}) {
@@ -3416,6 +3627,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
   const subagents = new Map();
   const totals = {
     sessions: 0,
+    observedDeliveries: 0,
     productive_sessions: 0,
     one_shot_sessions: 0,
     edit_turns: 0,
@@ -3428,6 +3640,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
   };
   for (const row of filtered) {
     totals.sessions += 1;
+    if (row.edit_turns !== null) totals.observedDeliveries += 1;
     if (row.productive) totals.productive_sessions += 1;
     if (row.first_pass ?? row.one_shot) totals.one_shot_sessions += 1;
     totals.edit_turns += finite(row.edit_turns);
@@ -3454,6 +3667,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
       const agg = byModel.get(key) || {
         model: key,
         sessions: 0,
+        observedDeliveries: 0,
         productive_sessions: 0,
         one_shot_sessions: 0,
         edit_turns: 0,
@@ -3469,6 +3683,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
         model_attribution: "selected",
       };
       agg.sessions += 1;
+      if (row.edit_turns !== null) agg.observedDeliveries += 1;
       if (row.productive) agg.productive_sessions += 1;
       if (row.first_pass ?? row.one_shot) agg.one_shot_sessions += 1;
       agg.total_tokens += finite(usage.total_tokens);
@@ -3529,17 +3744,8 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
       subagents.set(name, sub);
     }
   }
-  const by_model = [...byModel.values()].map((row) => ({
-    ...row,
-    productive_rate: row.sessions ? row.productive_sessions / row.sessions : null,
-    one_shot_rate: row.productive_sessions ? row.one_shot_sessions / row.productive_sessions : null,
-    edit_sessions: row.productive_sessions,
-    first_pass_sessions: row.one_shot_sessions,
-    edit_session_rate: row.sessions ? row.productive_sessions / row.sessions : null,
-    first_pass_rate: row.productive_sessions ? row.one_shot_sessions / row.productive_sessions : null,
-    tokens_per_edit: row.edit_turns ? row.edit_tokens / row.edit_turns : null,
-    cost_per_edit: row.edit_turns ? row.edit_cost_usd / row.edit_turns : null,
-  })).sort((a, b) => b.edit_turns - a.edit_turns || b.productive_sessions - a.productive_sessions || b.sessions - a.sessions);
+  const by_model = [...byModel.values()].map(withDeliveryRates)
+    .sort((a, b) => b.edit_turns - a.edit_turns || b.productive_sessions - a.productive_sessions || b.sessions - a.sessions);
   return {
     available: filtered.length > 0,
     // Local filesystem paths and raw session ids are required internally for
@@ -3565,17 +3771,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
       }) => row)
       : [],
     session_count: filtered.length,
-    summary: {
-      ...totals,
-      productive_rate: totals.sessions ? totals.productive_sessions / totals.sessions : null,
-      one_shot_rate: totals.productive_sessions ? totals.one_shot_sessions / totals.productive_sessions : null,
-      edit_sessions: totals.productive_sessions,
-      first_pass_sessions: totals.one_shot_sessions,
-      edit_session_rate: totals.sessions ? totals.productive_sessions / totals.sessions : null,
-      first_pass_rate: totals.productive_sessions ? totals.one_shot_sessions / totals.productive_sessions : null,
-      tokens_per_edit: totals.edit_turns ? totals.edit_tokens / totals.edit_turns : null,
-      cost_per_edit: totals.edit_turns ? totals.edit_cost_usd / totals.edit_turns : null,
-    },
+    summary: withDeliveryRates(totals),
     by_model,
     subagents: [...subagents.values()].sort((a, b) => b.calls - a.calls),
     provenance: {
@@ -3659,11 +3855,11 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
     performance: normalizePerformance(row.performance),
     started_at: row.started_at || null,
     ended_at: row.ended_at || null,
-    duration_ms: finite(row.duration_ms),
+    duration_ms: nullableMetric(row.duration_ms),
     turns: finite(row.turns),
-    edit_turns: finite(row.edit_turns),
-    retry_turns: finite(row.retry_turns),
-    subagent_calls: finite(row.subagent_calls),
+    edit_turns: nullableMetric(row.edit_turns),
+    retry_turns: nullableMetric(row.retry_turns),
+    subagent_calls: nullableMetric(row.subagent_calls),
     input_tokens: finite(tokens.input_tokens),
     cached_input_tokens: finite(tokens.cached_input_tokens),
     cache_creation_input_tokens: finite(tokens.cache_creation_input_tokens),
@@ -3685,17 +3881,17 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
     usage_is_incomplete: Boolean(row.usage_is_incomplete),
     cost_is_partial: Boolean(row.cost_is_partial),
     usage_events: finite(row.usage_events),
-    model_calls: finite(row.model_calls),
-    api_duration_ms: finite(row.api_duration_ms),
-    context_tokens_used: finite(row.context_tokens_used),
-    context_window_tokens: finite(row.context_window_tokens),
-    context_usage_percent: finite(row.context_usage_percent),
-    tool_calls: finite(row.tool_calls),
-    tool_failures: finite(row.tool_failures),
-    error_count: finite(row.error_count),
-    compaction_count: finite(row.compaction_count),
-    productive: Boolean(row.productive),
-    first_pass: Boolean(row.first_pass ?? row.one_shot),
+    model_calls: nullableMetric(row.model_calls),
+    api_duration_ms: nullableMetric(row.api_duration_ms),
+    context_tokens_used: nullableMetric(row.context_tokens_used),
+    context_window_tokens: nullableMetric(row.context_window_tokens),
+    context_usage_percent: nullableMetric(row.context_usage_percent),
+    tool_calls: nullableMetric(row.tool_calls),
+    tool_failures: nullableMetric(row.tool_failures),
+    error_count: nullableMetric(row.error_count),
+    compaction_count: nullableMetric(row.compaction_count),
+    productive: row.productive === null ? null : Boolean(row.productive),
+    first_pass: row.first_pass === null ? null : Boolean(row.first_pass ?? row.one_shot),
     resume_command: resumeCommandFor(row.source, row.session_id, row.antigravity_variant),
   };
 }
@@ -3728,10 +3924,10 @@ function mergeSessionFragments(rows) {
     }
     cur._single_priced = false;
     cur.turns = finite(cur.turns) + finite(row.turns);
-    cur.edit_turns = finite(cur.edit_turns) + finite(row.edit_turns);
-    cur.retry_turns = finite(cur.retry_turns) + finite(row.retry_turns);
+    cur.edit_turns = sumMetrics(cur.edit_turns, row.edit_turns);
+    cur.retry_turns = sumMetrics(cur.retry_turns, row.retry_turns);
     cur.performance = mergePerformance(cur.performance, row.performance);
-    cur.subagent_calls = finite(cur.subagent_calls) + finite(row.subagent_calls);
+    cur.subagent_calls = sumMetrics(cur.subagent_calls, row.subagent_calls);
     addTotals(cur.tokens, row.tokens);
     if (Array.isArray(row.usage_buckets)) {
       cur.usage_buckets = [...(cur.usage_buckets || []), ...row.usage_buckets];
@@ -3745,21 +3941,18 @@ function mergeSessionFragments(rows) {
     cur.cost_usd = finite(cur.cost_usd) + finite(row.cost_usd);
     cur.provider_cost_usd = finite(cur.provider_cost_usd) + finite(row.provider_cost_usd);
     cur.usage_events = finite(cur.usage_events) + finite(row.usage_events);
-    cur.model_calls = finite(cur.model_calls) + finite(row.model_calls);
-    cur.api_duration_ms = finite(cur.api_duration_ms) + finite(row.api_duration_ms);
-    cur.tool_calls = finite(cur.tool_calls) + finite(row.tool_calls);
-    cur.tool_failures = finite(cur.tool_failures) + finite(row.tool_failures);
-    cur.error_count = finite(cur.error_count) + finite(row.error_count);
-    cur.compaction_count = finite(cur.compaction_count) + finite(row.compaction_count);
-    cur.context_tokens_used = Math.max(finite(cur.context_tokens_used), finite(row.context_tokens_used));
-    cur.context_window_tokens = Math.max(finite(cur.context_window_tokens), finite(row.context_window_tokens));
-    cur.context_usage_percent = Math.max(finite(cur.context_usage_percent), finite(row.context_usage_percent));
+    for (const key of ["model_calls", "api_duration_ms", "tool_calls", "tool_failures", "error_count", "compaction_count"]) {
+      cur[key] = sumMetrics(cur[key], row[key]);
+    }
+    for (const key of ["context_tokens_used", "context_window_tokens", "context_usage_percent"]) {
+      cur[key] = cur[key] === null || row[key] === null ? null : Math.max(finite(cur[key]), finite(row[key]));
+    }
     cur.usage_is_incomplete = Boolean(cur.usage_is_incomplete) || Boolean(row.usage_is_incomplete);
     cur.cost_is_partial = Boolean(cur.cost_is_partial) || Boolean(row.cost_is_partial);
     if (cur.usage_precision !== row.usage_precision) cur.usage_precision = "mixed";
     if (cur.cost_source !== row.cost_source) cur.cost_source = "mixed";
-    cur.productive = Boolean(cur.productive) || Boolean(row.productive);
-    cur.active_ms = finite(cur.active_ms) + finite(row.active_ms);
+    cur.productive = cur.edit_turns === null ? null : Boolean(cur.productive) || Boolean(row.productive);
+    cur.active_ms = sumMetrics(cur.active_ms, row.active_ms);
     if (!cur.title && row.title) cur.title = row.title;
     if (!cur.parent_session_id && row.parent_session_id) cur.parent_session_id = row.parent_session_id;
     if (cur.parent_session_id && row.parent_session_id && cur.parent_session_id !== row.parent_session_id) {
@@ -3795,8 +3988,9 @@ function mergeSessionFragments(rows) {
     delete row._single_priced;
     // Active time is additive across fragments (see IDLE_GAP_MS); the
     // wall-clock span between first and last line is not.
-    row.duration_ms = finite(row.active_ms);
-    row.first_pass = finite(row.edit_turns) === 1 && finite(row.retry_turns) === 0;
+    row.duration_ms = nullableMetric(row.active_ms);
+    row.first_pass = row.edit_turns === null || row.retry_turns === null
+      ? null : finite(row.edit_turns) === 1 && finite(row.retry_turns) === 0;
     row.one_shot = row.first_pass;
     // Only a complete per-model breakdown can reprice merged usage safely.
     // Claude fragments may use different models: their summed cost is exact,

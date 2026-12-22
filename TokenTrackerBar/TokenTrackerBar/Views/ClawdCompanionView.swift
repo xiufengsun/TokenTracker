@@ -1585,9 +1585,6 @@ struct ClawdCompanionView: View {
             if let window = codex.sparkSecondaryWindow { add("codex", "Spark 7d", Double(window.usedPercent), epochDate(window.resetAt)) }
         }
 
-        generic("cursor", configured: limits.cursor.configured, error: limits.cursor.error, windows: [
-            (Strings.cursorPlanLabel, limits.cursor.primaryWindow), (Strings.cursorAutoLabel, limits.cursor.secondaryWindow), ("API", limits.cursor.tertiaryWindow), (Strings.cursorGrokBotLabel, limits.cursor.quaternaryWindow)
-        ])
         generic("gemini", configured: limits.gemini.configured, error: limits.gemini.error, windows: [
             ("Pro", limits.gemini.primaryWindow), ("Flash", limits.gemini.secondaryWindow), ("Lite", limits.gemini.tertiaryWindow)
         ])
@@ -1600,10 +1597,9 @@ struct ClawdCompanionView: View {
             (Strings.kiroMonthLabel, limits.kiro.primaryWindow), (Strings.kiroBonusLabel, limits.kiro.secondaryWindow)
         ])
         if let grok = limits.grok {
-            generic("grok", configured: grok.configured, error: grok.error, windows: [
-                (Strings.grokPrimaryLabel(periodType: grok.periodType), grok.primaryWindow),
-                (Strings.grokOndemandLabel, grok.secondaryWindow),
-            ])
+            for row in grok.limitRows {
+                add("grok", row.kind.label(), row.window.usedPercent, isoDate(row.window.resetAt))
+            }
             if grok.configured, grok.error == nil {
                 for entry in grok.products ?? [] {
                     guard let product = entry.product, !product.isEmpty, let window = entry.window else { continue }
@@ -1816,11 +1812,10 @@ struct ClawdCompanionView: View {
             if models.count >= 3 {
                 pool.append(Strings.modelCount(models.count))
             }
-            // Source variety
-            let sources = Set(models.map { $0.source })
-            if sources.count >= 2 {
-                let names = sources.map { $0.capitalized }.sorted().joined(separator: " + ")
-                pool.append(Strings.multiToolSetup(names))
+            // Source variety (fold legacy "cursor" + "grok" into one "Grok" display label before counting)
+            let names = Set(models.map { GrokBuild.usageSourceName($0.source) ?? $0.source.capitalized }).sorted()
+            if names.count >= 2 {
+                pool.append(Strings.multiToolSetup(names.joined(separator: " + ")))
             }
         }
 

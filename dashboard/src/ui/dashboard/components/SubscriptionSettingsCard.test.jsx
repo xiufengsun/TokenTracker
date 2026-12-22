@@ -197,7 +197,7 @@ describe("SubscriptionSettingsCard", () => {
     fireEvent.click(screen.getByLabelText("Linked tool"));
     expect(screen.getByRole("option", { name: "Codex (already subscribed)" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("option", { name: "Claude (already subscribed)" })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("option", { name: "Cursor" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("option", { name: "Grok" })).not.toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByText("Cancel"));
 
     // Editing: the record's own tool stays selectable while the other taken
@@ -206,6 +206,26 @@ describe("SubscriptionSettingsCard", () => {
     fireEvent.click(screen.getByLabelText("Linked tool"));
     expect(screen.getByRole("option", { name: "Codex" })).not.toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("option", { name: "Claude (already subscribed)" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("treats a legacy cursor subscription as occupying the single Grok option", () => {
+    render(
+      <SubscriptionSettingsCard
+        subscriptions={[
+          makeSubscription({ id: "sub-cursor", service: "Cursor", provider: "cursor" }),
+        ]}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("Add subscription"));
+    fireEvent.click(screen.getByLabelText("Linked tool"));
+    expect(screen.getByRole("option", { name: "Grok (already subscribed)" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByText("Cancel"));
+
+    fireEvent.click(screen.getByText("Cursor"));
+    fireEvent.click(screen.getByLabelText("Linked tool"));
+    expect(screen.getByRole("option", { name: "Grok" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("keeps allowing a record to keep its own tool when edited", async () => {

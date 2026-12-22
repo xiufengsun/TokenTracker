@@ -17,6 +17,7 @@ import {
 import {
   LIMIT_PROVIDER_ICON_KEYS,
   LIMIT_PROVIDER_IDS,
+  canonicalLimitProviderId,
   limitProviderIconKey,
   limitProviderName,
 } from "../lib/limits-providers.js";
@@ -126,7 +127,8 @@ function defaultVisibility() {
 function normalizeOrder(value) {
   const known = [];
   if (Array.isArray(value)) {
-    for (const id of value) {
+    for (const rawId of value) {
+      const id = canonicalLimitProviderId(rawId);
       if (ALL_LIMIT_PROVIDERS.includes(id) && !known.includes(id)) {
         known.push(id);
       }
@@ -145,6 +147,11 @@ function normalizeVisibility(value) {
   }
   for (const id of ALL_LIMIT_PROVIDERS) {
     if (typeof value[id] === "boolean") merged[id] = value[id];
+  }
+  // Legacy Cursor visibility migrates into the single Grok switch when no
+  // explicit Grok visibility was stored.
+  if (typeof value.grok !== "boolean" && typeof value.cursor === "boolean") {
+    merged.grok = value.cursor;
   }
   // The unified-row era folded both editions into one `workbuddy` switch.
   // Without an explicit stored AI value the AI row inherits that switch, so

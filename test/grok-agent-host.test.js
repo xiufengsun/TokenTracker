@@ -1,0 +1,550 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { parseCursorApiIncremental, parseGrokBuildIncremental, resolveGrokBuildSessions } = require("../src/lib/rollout");
+const { parseCursorCsv } = require("../src/lib/cursor-config");
+const { filterRowsByUsageScope } = require("../src/lib/source-metadata");
+const { readQueueBatch, repairGrokQueueFromSessionSnapshots } = require("../src/commands/sync");
+const { probeGrokHookState } = require("../src/lib/grok-hook");
+const { scanGrokSession, listSessionsForBrowser } = require("../src/lib/session-analytics");
+
+const CREATED = Date.parse("2026-12-22T05:00:00.000Z");
+const ID_A = "11111111-1111-4111-8111-111111111111";
+const ID_B = "22222222-2222-4222-8222-222222222222";
+
+function usage(input, output, extra = {}) {
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    cachedReadTokens: 0,
+    cacheCreationTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: input + output,
+    modelCalls: 1,
+    ...extra,
+  };
+}
+
+function turn(turnId, endedAt, models, turnNumber = 1) {
+  const total = usage(0, 0, { modelCalls: 0 });
+  for (const entry of Object.values(models)) {
+    for (const key of Object.keys(entry)) total[key] = (total[key] || 0) + entry[key];
+  }
+  return { turnNumber, turnId, endedAt, primaryModelId: Object.keys(models)[0] || "grok-4.7", ...total, modelUsage: models };
+}
+
+const homes = [];
+test.afterEach(() => {
+  for (const root of homes.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+function makeHome() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-host-"));
+  homes.push(root);
+  return { root, env: { TOKENTRACKER_GROK_HOME: root }, queuePath: path.join(root, "queue.jsonl") };
+}
+
+function writeSession(root, id, turns, { createdAtMs = CREATED, cwd = "/work/project", title = "A title", meta } = {}) {
+  const dir = path.join(root, "agent-host", "sessions", id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "usage.json"), JSON.stringify({
+    sessionId: id,
+    updatedAt: turns.at(-1)?.endedAt || "2026-12-22T05:00:00Z",
+    session: { primaryModelId: "grok-4.7" },
+    turns,
+  }));
+  fs.writeFileSync(path.join(dir, "meta.json"), meta ?? JSON.stringify({
+    schemaVersion: 1, sessionId: id, origin: "host-native", createdAtMs, title, workspacePaths: [cwd],
+  }));
+  return path.join(dir, "usage.json");
+}
+
+function writeLegacySession(root, id, turns) {
+  const dir = path.join(root, "sessions", encodeURIComponent("/work/project"), id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "updates.jsonl"), turns.map((entry, index) => JSON.stringify({
+    params: {
+      sessionId: id,
+      update: { sessionUpdate: "turn_completed", usage: entry },
+      _meta: { eventId: `${id}-${index}`, agentTimestampMs: Date.parse(entry.endedAt) },
+    },
+  })).join("\n") + "\n");
+  fs.writeFileSync(path.join(dir, "signals.json"), JSON.stringify({ primaryModelId: "grok-4.7" }));
+  return dir;
+}
+
+function latestRows(queuePath) {
+  if (!fs.existsSync(queuePath)) return [];
+  const rows = new Map();
+  for (const line of fs.readFileSync(queuePath, "utf8").split("\n").filter(Boolean)) {
+    const row = JSON.parse(line);
+    rows.set(`${row.source}|${row.model}|${row.hour_start}`, row);
+  }
+  return [...rows.values()].sort((a, b) => `${a.hour_start}${a.model}`.localeCompare(`${b.hour_start}${b.model}`));
+}
+
+const sum = (rows, field) => rows.reduce((total, row) => total + (row[field] || 0), 0);
+const sync = (home, cursors, extra = {}) => parseGrokBuildIncremental({
+  sessions: resolveGrokBuildSessions(home.env), cursors, queuePath: home.queuePath, env: home.env, ...extra,
+});
+
+test("2.x usage.json is counted per turn and model, once", async () => {
+  const home = makeHome();
+  writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00.123456+00:00", {
+      "grok-4.7": usage(1000, 100, { cachedReadTokens: 600, cacheCreationTokens: 50, reasoningTokens: 40 }),
+      "claude-opus-5-6": usage(200, 20),
+    }),
+    turn("t2", "2026-12-22T05:40:00+00:00", { "grok-4.7": usage(500, 50) }, 2),
+  ]);
+  const cursors = {};
+  const first = await sync(home, cursors);
+  assert.equal(first.eventsAggregated, 3);
+  const rows = latestRows(home.queuePath);
+  assert.deepEqual(rows.map((row) => [row.hour_start, row.model, row.total_tokens, row.conversation_count]), [
+    ["2026-12-22T05:00:00.000Z", "claude-opus-5-6", 220, 1],
+    ["2026-12-22T05:00:00.000Z", "grok-4.7", 1100, 1],
+    ["2026-12-22T05:30:00.000Z", "grok-4.7", 550, 1],
+  ]);
+  const { input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens, reasoning_output_tokens, usage_precision } = rows[1];
+  assert.deepEqual(
+    [input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens, reasoning_output_tokens, usage_precision],
+    [350, 600, 50, 60, 40, "reported"],
+  );
+  const second = await sync(home, cursors);
+  assert.equal(second.eventsAggregated, 0);
+  assert.equal(second.bucketsQueued, 0);
+});
+
+test("zero-token turns, late usage rows and growing turns add only what is new", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  writeSession(home.root, ID_A, [turn("t1", end, {}), turn("t2", end, { "grok-4.7": usage(100, 10) }, 2)]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 110);
+
+  writeSession(home.root, ID_A, [
+    turn("t1", end, {}),
+    turn("t2", end, { "grok-4.7": usage(300, 30) }, 2),
+    turn("usage:t1", end, { "grok-4.7": usage(1000, 100) }),
+    turn("usage:t2", end, { "grok-4.7": usage(40, 4) }, 2),
+  ]);
+  await sync(home, cursors);
+  const rows = latestRows(home.queuePath);
+  assert.equal(sum(rows, "total_tokens"), 330 + 1100 + 44);
+  assert.equal(sum(rows, "input_tokens"), 1340);
+  assert.equal(sum(rows, "conversation_count"), 3, "each additive usage row contributes its reported modelCalls");
+  assert.equal((await sync(home, cursors)).eventsAggregated, 0);
+});
+
+test("child rollups count their reported modelCalls and stay invariant when replaced by the child file", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const childId = "44444444-4444-4444-8444-444444444444";
+  writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10, { modelCalls: 5 }) }),
+    turn(`usage:${childId}:1:roll`, "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2, { modelCalls: 3 }) }, 2),
+  ]);
+  await sync(home, cursors);
+  let rows = latestRows(home.queuePath);
+  assert.equal(sum(rows, "total_tokens"), 132);
+  assert.equal(sum(rows, "conversation_count"), 8, "parent turn (5) + child rollup (3) model calls");
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].messageCount, 1, "child rollup does not inflate turn count");
+
+  writeSession(home.root, childId, [
+    turn("child-turn", "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2, { modelCalls: 3 }) }),
+  ], { createdAtMs: Date.parse("2026-12-22T05:10:30Z") });
+  await sync(home, cursors);
+  rows = latestRows(home.queuePath);
+  assert.equal(sum(rows, "total_tokens"), 132, "the child file replaces the parent rollup");
+  assert.equal(sum(rows, "conversation_count"), 8, "replacing rollup with child file keeps request count invariant");
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+});
+
+test("multi-call turns and legacy turn-count cursors self-heal to reported modelCalls idempotently", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const childId = "55555555-5555-4555-8555-555555555555";
+  const end = "2026-12-22T13:05:00Z";
+  const file = writeSession(home.root, ID_A, [
+    turn("t1", end, { "gpt-6.3-astra": usage(1000, 100, { modelCalls: 15 }) }),
+    turn("t2", end, { "gpt-6.3-astra": usage(2000, 200, { modelCalls: 42 }) }, 2),
+    turn(`usage:${childId}:1:roll`, end, { "gpt-6.3-astra": usage(3000, 300, { modelCalls: 30 }) }, 3),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "conversation_count"), 87);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].messageCount, 2);
+
+  // Simulate an older cursor whose packed rows pinned turn-level counts (1, 1, 0)
+  // while buckets held total conversation_count = 2.
+  const offsetRows = cursors.grok.updateOffsets[file].rows;
+  offsetRows["t1|gpt-6.3-astra"][8] = 1;
+  offsetRows["t2|gpt-6.3-astra"][8] = 1;
+  offsetRows[`usage:${childId}:1:roll|gpt-6.3-astra`][8] = 0;
+  cursors.hourly.buckets["grok|gpt-6.3-astra|2026-12-22T13:00:00.000Z"].totals.conversation_count = 2;
+
+  const healed = await sync(home, cursors);
+  assert.equal(healed.eventsAggregated, 3);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 6600);
+  assert.equal(sum(latestRows(home.queuePath), "conversation_count"), 87);
+  // Consecutive second sync must be a complete no-op.
+  const second = await sync(home, cursors);
+  assert.equal(second.eventsAggregated, 0);
+  assert.equal(second.bucketsQueued, 0);
+});
+
+test("falls back to per-turn conversation_count when modelCalls is absent", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  const withoutCalls = (input, output) => {
+    const entry = usage(input, output);
+    delete entry.modelCalls;
+    return entry;
+  };
+  const makeNoCallsTurn = (id, models, n = 1) => {
+    const t = turn(id, end, models, n);
+    delete t.modelCalls;
+    return t;
+  };
+  writeSession(home.root, ID_A, [
+    makeNoCallsTurn("t1", { "grok-4.7": withoutCalls(100, 10) }, 1),
+    makeNoCallsTurn("usage:t1", { "grok-4.7": withoutCalls(20, 2) }, 1),
+    makeNoCallsTurn("t2", { "grok-4.7": withoutCalls(50, 5) }, 2),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "conversation_count"), 2);
+  // Re-syncing after a cache correction keeps the original count instead of dropping to 0.
+  writeSession(home.root, ID_A, [
+    makeNoCallsTurn("t1", { "grok-4.7": { ...withoutCalls(100, 10), cachedReadTokens: 50 } }, 1),
+    makeNoCallsTurn("usage:t1", { "grok-4.7": withoutCalls(20, 2) }, 1),
+    makeNoCallsTurn("t2", { "grok-4.7": withoutCalls(50, 5) }, 2),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "conversation_count"), 2);
+});
+
+test("a half-written usage.json or meta.json is retried without losing the cursor", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const turns = [turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) })];
+  const file = writeSession(home.root, ID_A, turns);
+  await sync(home, cursors);
+  fs.writeFileSync(file, '{"turns":[{"turnId":"t1"');
+  assert.equal((await sync(home, cursors)).eventsAggregated, 0);
+  writeSession(home.root, ID_A, turns, { meta: "{" });
+  assert.equal((await sync(home, cursors)).eventsAggregated, 0);
+  turns.push(turn("t2", "2026-12-22T05:12:00Z", { "grok-4.7": usage(5, 5) }, 2));
+  writeSession(home.root, ID_A, turns);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 120);
+});
+
+test("a fork is billed only for its own turns", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const parentTurn = turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) });
+  writeSession(home.root, ID_B, [parentTurn]);
+  // Inherited turn under a new id: excluded by the fork's creation time.
+  writeSession(home.root, ID_A, [
+    { ...parentTurn, turnId: "copied" },
+    turn("t2", "2026-12-22T05:20:00Z", { "grok-4.7": usage(7, 3) }, 2),
+  ], { createdAtMs: Date.parse("2026-12-22T05:15:00Z") });
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 120);
+
+  // Same turn id, creation time also copied: the first session keeps it, even
+  // after that session is deleted and later restored.
+  const forkId = "33333333-3333-4333-8333-333333333333";
+  writeSession(home.root, forkId, [parentTurn]);
+  await sync(home, cursors);
+  fs.rmSync(path.join(home.root, "agent-host", "sessions", ID_B), { recursive: true });
+  await sync(home, cursors);
+  writeSession(home.root, ID_B, [parentTurn]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 120);
+});
+
+test("a 1.x session continued in 2.x does not repeat its old turns", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const old = turn("t1", "2026-12-20T05:10:00Z", { "grok-4.7": usage(100, 10) });
+  writeLegacySession(home.root, ID_A, [old]);
+  await sync(home, cursors);
+  writeSession(home.root, ID_A, [
+    { ...old, endedAt: "2026-12-20T05:10:02Z" },
+    turn("t2", "2026-12-22T05:20:00Z", { "grok-4.7": usage(7, 3) }, 2),
+  ], { createdAtMs: Date.parse("2026-12-20T05:00:00Z") });
+  await sync(home, cursors);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 120);
+  assert.equal(cursors.grok.sessionSnapshots[ID_A].totalTokens, 110);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].totalTokens, 10);
+});
+
+test("2.x usage syncs while a v5 cursor waits for 1.x logs that are gone", async () => {
+  const home = makeHome();
+  const oldRow = {
+    source: "grok", model: "grok-4.7", hour_start: "2026-11-20T05:00:00.000Z",
+    input_tokens: 900, output_tokens: 100, cached_input_tokens: 0, cache_creation_input_tokens: 0,
+    reasoning_output_tokens: 0, total_tokens: 1000, conversation_count: 1,
+  };
+  fs.writeFileSync(home.queuePath, `${JSON.stringify(oldRow)}\n`);
+  const { source, model, hour_start, ...totals } = oldRow;
+  const cursors = {
+    hourly: { version: 3, buckets: { [`${source}|${model}|${hour_start}`]: { totals, queuedKey: null } }, groupQueued: {} },
+    grok: { version: 5, sessionSnapshots: { gone: { totalTokens: 1000, source: "turn_usage", model } }, updateOffsets: { "/gone/updates.jsonl": { size: 10 } } },
+  };
+  const turns = [turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) })];
+  writeSession(home.root, ID_A, turns);
+  const first = await sync(home, cursors);
+  assert.equal(first.historicalRebuildDeferred, true);
+  assert.equal(first.eventsAggregated, 1);
+  turns.push(turn("t2", "2026-12-22T05:12:00Z", { "grok-4.7": usage(5, 5) }, 2));
+  writeSession(home.root, ID_A, turns);
+  assert.equal((await sync(home, cursors)).eventsAggregated, 1);
+  assert.equal((await sync(home, cursors)).eventsAggregated, 0);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 1120);
+  assert.equal(cursors.grok.version, 5);
+});
+
+test("a full v5 to v6 rebuild counts both formats exactly once", async () => {
+  const home = makeHome();
+  const cursors = {};
+  writeLegacySession(home.root, ID_B, [turn("t0", "2026-12-20T05:10:00Z", { "grok-4.7": usage(200, 20) })]);
+  writeSession(home.root, ID_A, [turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) })]);
+  await sync(home, cursors);
+  cursors.grok.version = 5;
+  const rebuilt = await sync(home, cursors);
+  assert.equal(rebuilt.historicalRebuildDeferred, undefined);
+  assert.equal(cursors.grok.version, 6);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 330);
+  assert.equal((await sync(home, cursors)).eventsAggregated, 0);
+});
+
+test("a reported cost that arrives late never charges tokens twice", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  const reported = (input, output, usd) => usage(input, output, { costUsdTicks: usd * 1e10 });
+  writeSession(home.root, ID_A, [
+    turn("t1", end, { "grok-4.7": reported(100, 10, 1) }),
+    turn("t2", "2026-12-22T05:40:00Z", { "grok-4.7": usage(100, 10) }, 2),
+  ]);
+  await sync(home, cursors);
+  writeSession(home.root, ID_A, [
+    turn("t1", end, { "grok-4.7": reported(200, 20, 3) }),
+    turn("t2", "2026-12-22T05:40:00Z", { "grok-4.7": reported(200, 20, 3) }, 2),
+  ]);
+  await sync(home, cursors);
+  const [first, second] = latestRows(home.queuePath);
+  assert.equal(first.total_cost_usd, 3);
+  assert.equal(second.total_cost_usd, 3, "the reported cost replaces all previous estimates");
+  assert.equal(second.cost_coverage.missing_events, 0);
+  assert.equal(second.cost_coverage.reported_events, 1);
+  assert.equal(second.total_tokens, 220);
+});
+
+test("same total: correct cache, reasoning, late price and then model/time without erasing neighbors", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  const neighbor = turn("neighbor", end, { "grok-4.7": usage(10, 2) });
+  writeSession(home.root, ID_A, [neighbor, turn("t", end, { "grok-4.7": usage(100, 20) })]);
+  await sync(home, cursors);
+  const corrected = usage(100, 20, { cachedReadTokens: 75, reasoningTokens: 5, costUsdTicks: 1230000000 });
+  writeSession(home.root, ID_A, [turn("t", end, { "grok-4.7": corrected })]);
+  await sync(home, cursors);
+  const [row] = latestRows(home.queuePath);
+  assert.deepEqual([row.input_tokens, row.cached_input_tokens, row.output_tokens, row.reasoning_output_tokens,
+    row.total_tokens, row.total_cost_usd, row.conversation_count], [35, 75, 17, 5, 132, 0.123, 2]);
+  assert.equal(row.cost_coverage.unreported_tokens.input_tokens, 10);
+  assert.equal(row.cost_coverage.missing_events, 1);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].messageCount, 2);
+  writeSession(home.root, ID_A, [turn("t", "2026-12-22T06:10:00Z", { "composer-2.5": corrected })]);
+  await sync(home, cursors);
+  const rows = latestRows(home.queuePath);
+  assert.deepEqual(rows.map(r => [r.model, r.total_tokens, r.total_cost_usd, r.conversation_count]),
+    [["grok-4.7", 12, 0, 1], ["composer-2.5", 120, 0.123, 1]]);
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+  assert.equal(await repairGrokQueueFromSessionSnapshots({ cursors, queuePath: home.queuePath }), false);
+  assert.deepEqual(latestRows(home.queuePath), rows);
+});
+
+test("a short new turn immediately after a 1.x session and a later passive refresh are both safe", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const old = turn("old", "2026-12-22T05:10:00Z", { "grok-4.7": usage(30, 10) });
+  writeLegacySession(home.root, ID_A, [old]);
+  writeSession(home.root, ID_A, [
+    { ...old, endedAt: "2026-12-22T05:10:02Z" },
+    turn("new", "2026-12-22T05:10:04Z", { "grok-4.7": usage(5, 5) }),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 50);
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+});
+
+test("only proven CLI mirrors are netted, in either arrival order; personal and project history stay local", async () => {
+  for (const accountFirst of [true, false]) {
+    const home = makeHome();
+    const cursors = {};
+    const end = "2026-12-22T05:10:00Z";
+    const mirror = turn(ID_B, end, { "grok-4.7": usage(100, 20, { cachedReadTokens: 75, reasoningTokens: 8 }) });
+    writeSession(home.root, ID_A, [mirror, turn("other", end, { "grok-4.7": usage(7, 3) })]);
+    const header = "Date,Source,Session ID,Turn ID,Cloud Agent ID,Automation ID,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens";
+    const line = `${end},CLI,${ID_A},${ID_B},,,grok-4.7,25,25,75,20,120`;
+    const account = (data = line) => parseCursorApiIncremental({
+      cursors, records: parseCursorCsv(`${header}\n${data}`), queuePath: home.queuePath,
+    });
+    if (accountFirst) await account();
+    await sync(home, cursors);
+    if (!accountFirst) await account();
+    const rows = latestRows(home.queuePath);
+    assert.equal(sum(filterRowsByUsageScope(rows, "all"), "total_tokens"), 130);
+    assert.equal(sum(filterRowsByUsageScope(rows, "personal"), "total_tokens"), 130);
+    const { buckets } = await readQueueBatch(home.queuePath, 0, 200);
+    assert.equal(sum(buckets, "total_tokens"), 130);
+    assert.ok(!JSON.stringify(buckets).includes("cursor_mirror"));
+    assert.ok(!fs.readFileSync(home.queuePath, "utf8").includes(ID_B));
+    assert.equal((await account()).bucketsQueued, 0);
+    assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+    for (const different of [
+      line.replace(ID_A, ID_B), line.replace(ID_B, ID_A), line.replace("CLI", "Cloud"),
+      line.replace(",,,", ",agent,,"), line.replace(",,,", ",,auto,"),
+      line.replace("05:10:00", "05:10:01"), line.replace("25,25,75", "26,26,74"),
+      line.replace(`${ID_A},${ID_B}`, ","), `${line}\n${line}`,
+    ]) {
+      await account(different);
+      assert.equal(sum(filterRowsByUsageScope(latestRows(home.queuePath)), "total_tokens"),
+        different.includes("\n") ? 370 : 250, different);
+    }
+    await account();
+    writeSession(home.root, ID_A, [{ ...mirror, modelCalls: 3 }]);
+    await sync(home, cursors);
+    assert.equal(sum(filterRowsByUsageScope(latestRows(home.queuePath)), "total_tokens"), 250);
+  }
+});
+
+test("2.x usage is attributed to the project in meta.json", async () => {
+  const home = makeHome();
+  const repo = path.join(home.root, "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/widget.git\n');
+  writeSession(home.root, ID_A, [turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) })], { cwd: repo });
+  const projectQueuePath = path.join(home.root, "project.queue.jsonl");
+  const extra = {
+    projectQueuePath,
+    publicRepoResolver: async ({ projectRef }) => ({ status: "public_verified", projectKey: "acme/widget", projectRef }),
+  };
+  const cursors = {};
+  await sync(home, cursors, extra);
+  assert.equal((await sync(home, cursors, extra)).projectBucketsQueued, 0);
+  const rows = fs.readFileSync(projectQueuePath, "utf8").split("\n").filter(Boolean).map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].project_key, "acme/widget");
+  assert.equal(rows[0].total_tokens, 110);
+  writeSession(home.root, ID_A, [turn("t1", "2026-12-22T05:10:00Z", {
+    "grok-4.7": usage(100, 10, { cachedReadTokens: 75, costUsdTicks: 1230000000 }),
+  })], { cwd: repo });
+  await sync(home, cursors, extra);
+  const [updated] = latestRows(projectQueuePath);
+  assert.deepEqual([updated.input_tokens, updated.cached_input_tokens, updated.total_tokens], [25, 75, 110]);
+  assert.equal((await sync(home, cursors, extra)).projectBucketsQueued, 0);
+});
+
+test("a 2.x-only home counts as a Grok install", async () => {
+  const home = makeHome();
+  const trackerDir = path.join(home.root, "tracker");
+  assert.equal((await probeGrokHookState({ trackerDir, env: home.env })).hasGrokInstall, false);
+  writeSession(home.root, ID_A, []);
+  assert.equal((await probeGrokHookState({ trackerDir, env: home.env })).hasGrokInstall, true);
+});
+
+test("session browser shows a 2.x session without its inherited turns", async () => {
+  const home = makeHome();
+  const file = writeSession(home.root, ID_A, [
+    turn("old", "2026-12-22T04:00:00Z", { "grok-4.7": usage(9000, 900) }),
+    turn("t1", "2026-12-22T05:10:00Z", {}, 2),
+    turn("usage:t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10), "claude-opus-5-6": usage(20, 2) }, 2),
+    turn("t2", "2026-12-22T05:40:00Z", { "grok-4.7": usage(50, 5) }, 3),
+  ]);
+  fs.writeFileSync(path.join(path.dirname(file), "grok-session-tally"), '{"toolCalls":4,"compactions":1}');
+  const session = await scanGrokSession(file);
+  assert.equal(session.session_id, ID_A);
+  assert.equal(session.title, "A title");
+  assert.equal(session.project_ref, "/work/project");
+  assert.equal(session.model, "mixed");
+  assert.equal(session.turns, 2);
+  assert.equal(session.total_tokens, 187);
+  assert.equal(session.tool_calls, 4);
+  assert.equal(session.compaction_count, 1);
+  assert.equal(session.model_usage.length, 2);
+  const [row] = listSessionsForBrowser([session]).sessions;
+  assert.equal(row.resume_command, `grok --resume ${ID_A}`);
+});
+
+test("a fork missing meta.json does not hijack turn ownership from an older session", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const sharedTurn = turn("shared-turn", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) });
+  // Older parent session has a valid createdAtMs and a higher UUID (ID_B).
+  writeSession(home.root, ID_B, [sharedTurn], { createdAtMs: CREATED });
+  // Newer fork has a lexicographically smaller UUID (ID_A) and is missing meta.json.
+  const forkPath = writeSession(home.root, ID_A, [sharedTurn]);
+  fs.unlinkSync(path.join(path.dirname(forkPath), "meta.json"));
+
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 110);
+  // Ownership must remain on ID_B (which had createdAtMs), not be hijacked by the meta-less fork ID_A.
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_B}`]?.totalTokens, 110);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`]?.totalTokens ?? 0, 0);
+});
+
+test("an empty or corrupt child usage.json does not cause the parent to drop its child rollup", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const childId = "44444444-4444-4444-8444-444444444444";
+  writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) }),
+    turn(`usage:${childId}:1:roll`, "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }, 2),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132);
+
+  // Child directory exists with an empty/corrupt usage.json (no billed turns).
+  const childDir = path.join(home.root, "agent-host", "sessions", childId);
+  fs.mkdirSync(childDir, { recursive: true });
+  fs.writeFileSync(path.join(childDir, "usage.json"), JSON.stringify({ sessionId: childId, turns: [] }));
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "empty child file must not retract parent rollup");
+
+  fs.writeFileSync(path.join(childDir, "usage.json"), "{corrupt");
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "corrupt child file must not retract parent rollup");
+});
+
+test("deleted 2.x offsets are retained temporarily and pruned after 90 days", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const file = writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) }),
+  ]);
+  await sync(home, cursors);
+  assert.ok(cursors.grok.updateOffsets[file]);
+
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  await sync(home, cursors);
+  assert.ok(cursors.grok.updateOffsets[file], "recently deleted offset stays for delete+restore protection");
+  assert.equal(typeof cursors.grok.updateOffsets[file].missingSince, "string");
+
+  // Simulate > 90 days passing without the file reappearing.
+  cursors.grok.updateOffsets[file].missingSince = new Date(Date.now() - 91 * 86_400_000).toISOString();
+  await sync(home, cursors);
+  assert.equal(cursors.grok.updateOffsets[file], undefined, "expired deleted offset is pruned");
+});

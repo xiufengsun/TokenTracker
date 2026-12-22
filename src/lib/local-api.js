@@ -241,6 +241,26 @@ function resolveQueuePath() {
   return path.join(home, ".tokentracker", "tracker", "queue.jsonl");
 }
 
+async function readCodingBillingFrom(queuePath) {
+  try {
+    const trackerDir = path.dirname(queuePath);
+    const { readCursorStateSummary } = require("./cursor-store");
+    const summary = await readCursorStateSummary({ trackerDir });
+    const value = summary?.cursors?.cursorApi?.codingBillingFrom;
+    return typeof value === "string" && value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readLatestQueueRows(queuePath) {
+  return readQueueData(queuePath);
+}
+
+async function readGrokCoveredHours(queuePath) {
+  return require("./source-metadata").grokCoveredHours(await readQueueData(queuePath));
+}
+
 // Pseudo-project written by the pre-fix claude-mem observer attribution;
 // mirrored Claude Code sessions, not a real repository. Excluded at read
 // time so historical rows never surface on the Project Usage panel. Derived
@@ -1668,7 +1688,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // Only offline IDs select a snapshot; other IDs retain the local fallback.
     const device = selected.startsWith("local:") ? selected : "";
     const allRows = url.pathname.startsWith("/functions/tokentracker-usage-") ? await localUsage.view(ownRows, device) : ownRows;
-    const scoped = filterRowsByUsageScope(allRows, scope);
+    const scoped = filterRowsByUsageScope(allRows, scope, {
+      codingBillingFrom: await readCodingBillingFrom(queuePath),
+    });
     // ?profile=claude@work (or ?profile=claude for the native ~/.claude)
     // narrows every usage endpoint to that one source.
     const rollingRows = filterRowsByProfile(scoped, url.searchParams.get("profile"));
@@ -2250,7 +2272,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   // Folds this device's not-yet-uploaded usage into the cloud aggregate (see
   // account-pending-overlay.js). Free-tier uploads run once per UTC day, so
   // without this the account view's Today stayed at 0 until tomorrow (#1132).
-  const pendingUploadReader = createPendingUploadReader({ normalizeRow: normalizeQueueRow });
+  const pendingUploadReader = createPendingUploadReader({
+    normalizeRow: normalizeQueueRow,
+    readCodingBillingFrom,
+  });
   const ACCOUNT_FALLBACK_UPLOAD_IN_PROGRESS = "transient-upload-in-progress";
 
   // Local URLs that rebuild the delta over the cloud response's own bounds, so
@@ -5266,7 +5291,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const queueRows = await readQueueData(qp);
       const { listAnnualAwards, listAnnualCatalog } = require("./wrapped-awards");
       const emblems = require("./wrapped/emblems.json");
-      const annualAwards = listAnnualAwards(filterRowsByUsageScope(queueRows, getRequestedUsageScope(url)), {
+      const annualAwards = listAnnualAwards(filterRowsByUsageScope(queueRows, getRequestedUsageScope(url), {
+        codingBillingFrom: await readCodingBillingFrom(qp),
+      }), {
         tzOffsetMinutes: timeZoneContext.offsetMinutes,
       });
       // The one-time dashboard notice needs only the latest medal. Avoid
@@ -5479,6 +5506,9 @@ module.exports = {
   isAllowedHostHeader,
   resolveAllowedInsforgeBaseUrl,
   resolveQueuePath,
+  readCodingBillingFrom,
+  readGrokCoveredHours,
+  readLatestQueueRows,
   // Exported for cross-consumer tests (pricing + native contract lock).
   MODEL_PRICING,
   getModelPricing,

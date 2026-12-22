@@ -407,21 +407,22 @@ describe("UsageLimitsPanel", () => {
       <UsageLimitsPanel
         claude={{ configured: true, error: "Claude API returned 403" }}
         codex={{ configured: false }}
-        cursor={{
+        grok={{
           configured: true,
           error: null,
+          period_type: "monthly",
           primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
         }}
-        order={["claude", "codex", "cursor"]}
+        order={["claude", "codex", "grok"]}
       />,
     );
 
     expect(screen.getByText("Claude")).toBeInTheDocument();
     expect(screen.getByText("Codex")).toBeInTheDocument();
-    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.getByText("Grok")).toBeInTheDocument();
     expect(screen.getByText(/Claude API returned 403/)).toBeInTheDocument();
     expect(screen.getByText("Not connected")).toBeInTheDocument();
-    expect(screen.getByText("Plan")).toBeInTheDocument();
+    expect(screen.getByText("Month")).toBeInTheDocument();
   });
 
   it("renders Claude model-scoped weekly windows with their server-provided labels", () => {
@@ -815,36 +816,135 @@ describe("UsageLimitsPanel", () => {
     expect(within(group).queryByText(copy("limits.explain.body"))).not.toBeInTheDocument();
   });
 
-  it("renders Cursor pace markers from the exact billing-cycle duration (issue 445)", () => {
+  it("renders Grok pace markers from exact billing-cycle duration including Grok Bot (issue 445)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-20T03:32:21.000Z"));
     render(
       <UsageLimitsPanel
-        cursor={{
+        grok={{
           configured: true,
           error: null,
+          period_type: "monthly",
           primary_window: {
             used_percent: 42.4,
             reset_at: "2026-09-04T03:32:21.000Z",
             limit_window_seconds: 31 * 24 * 60 * 60,
           },
-          quaternary_window: {
+          grok_bot_window: {
             used_percent: 0,
             reset_at: "2026-08-31T10:37:44.547Z",
             limit_window_seconds: 407741,
           },
         }}
-        order={["cursor"]}
+        order={["grok"]}
       />,
     );
 
-    const group = screen.getByText("Cursor").closest("[role='button']");
+    const group = screen.getByText("Grok").closest("[role='button']");
     expect(group).not.toBeNull();
     expect(within(group).getByText(copy("limits.label.cursor_grok_bot"))).toBeInTheDocument();
     expect(within(group).getByText("0%")).toBeInTheDocument();
     expect(group.querySelectorAll("div.absolute.top-0.h-full")).toHaveLength(2);
     fireEvent.click(group);
     expect(within(group).getByText(copy("limits.explain.body"))).toBeInTheDocument();
+  });
+
+  it("renders unified Grok pool, independent Grok Bot, additional usage, and product shares on one card", () => {
+    const window = (used_percent) => ({ used_percent, reset_at: "2099-09-01T00:00:00Z" });
+    render(createElement(UsageLimitsPanel, {
+      order: ["cursor", "grok"],
+      cursor: { configured: false },
+      grok: {
+        configured: true,
+        period_type: "weekly",
+        primary_window: window(60),
+        grok_models_window: window(0),
+        other_models_window: window(22),
+        grok_bot_window: window(5),
+        secondary_window: window(8),
+        products: [{ product: "Cursor", window: window(40) }],
+      },
+    }));
+    const groups = screen.getAllByRole("button", { name: /^Grok/ });
+    expect(groups).toHaveLength(1);
+    const pool = groups[0];
+    const labels = [...pool.querySelectorAll("[data-limit-label]")].map((el) => el.textContent);
+    expect(labels).toEqual(["Weekly", "Grok Bot", "Additional usage"]);
+    expect(within(pool).queryByText("0%")).toBeNull();
+    fireEvent.click(pool);
+    expect(within(pool).getByText("Grok Build")).toBeInTheDocument();
+    expect(pool.querySelectorAll("[data-limit-segment]")).toHaveLength(1);
+  });
+
+  it("reveals prepaid balance on expand without showing the shared-pool disclaimer", () => {
+    render(createElement(UsageLimitsPanel, {
+      order: ["grok"],
+      cursor: { configured: false },
+      grok: {
+        configured: true,
+        plan_label: "Premium",
+        period_type: "weekly",
+        connection_source: "browser",
+        primary_window: { used_percent: 37, reset_at: "2099-09-01T00:00:00Z" },
+        secondary_window: { used_percent: 100, reset_at: "2099-10-01T00:00:00Z" },
+        prepaid_balance: 0,
+      },
+    }));
+    const group = screen.getByText("Grok Premium").closest("[role='button']");
+    expect(screen.getByText(copy("limits.label.grok_ondemand"))).toBeInTheDocument();
+    const prepaid = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(0);
+    const prepaidText = copy("limits.grok.prepaid_balance", { amount: prepaid });
+    expect(within(group).queryByText(prepaidText)).toBeNull();
+    expect(group.textContent).not.toContain("Grok products share");
+
+    fireEvent.click(group);
+    expect(within(group).getByText(prepaidText)).toBeInTheDocument();
+  });
+
+  it("reveals Grok additional usage USD amounts on expand when tagged as usd_cents and omits dollars for legacy counters", () => {
+    const usd = (cents) => new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(cents / 100);
+    const { rerender } = render(createElement(UsageLimitsPanel, {
+      order: ["grok"],
+      cursor: { configured: false },
+      grok: {
+        configured: true,
+        plan_label: "Premium",
+        period_type: "weekly",
+        primary_window: { used_percent: 44, reset_at: "2099-09-01T00:00:00Z" },
+        secondary_window: { used_percent: 100, reset_at: "2099-10-01T00:00:00Z" },
+        on_demand_cap: 3000,
+        on_demand_used: 3027,
+        on_demand_unit: "usd_cents",
+      },
+    }));
+    const expectedDetail = copy("limits.grok.additional_usage_detail", {
+      used: usd(3027),
+      limit: usd(3000),
+      remaining: usd(0),
+    });
+    // Hidden while collapsed, matching Weekly's product shares.
+    expect(document.querySelector("[data-limit-inline-detail]")).toBeNull();
+
+    const group = screen.getByText("Grok Premium").closest("[role='button']");
+    fireEvent.click(group);
+    const inlineDetail = document.querySelector("[data-limit-inline-detail]");
+    expect(inlineDetail).not.toBeNull();
+    expect(inlineDetail.textContent).toBe(expectedDetail);
+
+    rerender(createElement(UsageLimitsPanel, {
+      order: ["grok"],
+      cursor: { configured: false },
+      grok: {
+        configured: true,
+        period_type: "monthly",
+        primary_window: { used_percent: 10, reset_at: "2099-09-01T00:00:00Z" },
+        secondary_window: { used_percent: 50, reset_at: "2099-10-01T00:00:00Z" },
+        on_demand_cap: 50,
+        on_demand_used: 25,
+        on_demand_unit: null,
+      },
+    }));
+    expect(document.querySelector("[data-limit-inline-detail]")).toBeNull();
   });
 
   it("shows Grok's weekly pace marker below 5% usage in remaining mode", () => {
@@ -862,7 +962,7 @@ describe("UsageLimitsPanel", () => {
       displayMode: "remaining",
     }));
 
-    const group = screen.getByText("Grok Build").closest("[role='button']");
+    const group = screen.getByText("Grok").closest("[role='button']");
     expect(within(group).getByText("97%")).toBeInTheDocument();
     const markers = group.querySelectorAll("div.absolute.top-0.h-full");
     expect(markers).toHaveLength(2);
@@ -942,7 +1042,7 @@ describe("UsageLimitsPanel", () => {
       secondary_window: { used_percent: 20 },
       products,
     }} />);
-    const group = screen.getByRole("button", { name: /^Grok Build/ });
+    const group = screen.getByRole("button", { name: /^Grok/ });
     expect(within(group).getByText("100%")).toBeInTheDocument();
     expect(within(group).getByText("80%")).toBeInTheDocument();
     fireEvent.click(group);
@@ -960,7 +1060,7 @@ describe("UsageLimitsPanel", () => {
         { product: "GrokVoice", window: { used_percent: 1 } },
       ],
     }} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Grok Build/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Grok/ }));
     const slices = [...document.querySelectorAll("[data-limit-segment]")];
     expect(slices.map((slice) => Number(slice.style.flexGrow))).toEqual([first, 1, 1]);
     for (const slice of slices) {
@@ -1251,47 +1351,34 @@ describe("UsageLimitsPanel", () => {
   it("appends plan_label to the provider title when present", () => {
     render(
       <UsageLimitsPanel
-        cursor={{
+        grok={{
           configured: true,
           error: null,
           plan_label: "Pro",
           primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
         }}
-        order={["cursor"]}
+        order={["grok"]}
       />,
     );
 
-    expect(screen.getByText("Cursor Pro")).toBeInTheDocument();
-    expect(screen.queryByText("Cursor")).not.toBeInTheDocument();
+    expect(screen.getByText("Grok Pro")).toBeInTheDocument();
+    expect(screen.queryByText("Grok")).not.toBeInTheDocument();
   });
 
-  it("renders just the provider name when plan_label is null or absent", () => {
-    const { rerender } = render(
+  it.each([null, undefined])("renders just the provider name when plan_label is %s", (plan_label) => {
+    render(
       <UsageLimitsPanel
-        cursor={{
+        grok={{
           configured: true,
           error: null,
-          plan_label: null,
+          plan_label,
           primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
         }}
-        order={["cursor"]}
+        order={["grok"]}
       />,
     );
 
-    expect(screen.getByText("Cursor")).toBeInTheDocument();
-
-    rerender(
-      <UsageLimitsPanel
-        cursor={{
-          configured: true,
-          error: null,
-          primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
-        }}
-        order={["cursor"]}
-      />,
-    );
-
-    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.getByText("Grok")).toBeInTheDocument();
   });
 
   it("renders Antigravity pace markers only for windows with a reset and known duration", () => {
@@ -1594,17 +1681,17 @@ describe("UsageLimitsPanel", () => {
 
     render(
       <UsageLimitsPanel
-        cursor={{
+        grok={{
           configured: true,
           error: null,
           primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
         }}
-        order={["cursor"]}
+        order={["grok"]}
         subscriptions={[subscription]}
       />,
     );
 
-    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.getByText("Grok")).toBeInTheDocument();
     // Collapsed: top-right auto-renew icon badge and the "Subscription" bar label.
     expect(screen.getByRole("img", { name: "Auto-renew" })).toBeInTheDocument();
     expect(screen.getByText("Subscription")).toBeInTheDocument();
@@ -1618,7 +1705,7 @@ describe("UsageLimitsPanel", () => {
     expect(measured).toContain("Subscription");
 
     // Expanding reveals the subscription detail line.
-    fireEvent.click(screen.getByText("Cursor").closest("[role='button']"));
+    fireEvent.click(screen.getByText("Grok").closest("[role='button']"));
     expect(screen.getByText("Next renewal")).toBeInTheDocument();
     expect(screen.getByText("Auto-renew on")).toBeInTheDocument();
   });
@@ -1626,17 +1713,17 @@ describe("UsageLimitsPanel", () => {
   it("does not render subscription rows for a provider without a linked subscription", () => {
     render(
       <UsageLimitsPanel
-        cursor={{
+        grok={{
           configured: true,
           error: null,
           primary_window: { used_percent: 50, reset_at: "2026-05-10T10:39:54.000Z" },
         }}
-        order={["cursor"]}
+        order={["grok"]}
         subscriptions={[]}
       />,
     );
 
-    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.getByText("Grok")).toBeInTheDocument();
     expect(screen.queryByText("Auto-renew")).not.toBeInTheDocument();
     expect(screen.queryByText("Subscription")).not.toBeInTheDocument();
   });

@@ -29,10 +29,9 @@ enum LimitResetProviderIconCatalog {
     /// Bundled brand-logo SVG filename for providers rendered from `Resources/brand-logos`, or `nil` for asset-catalog icons.
     static func svgFilename(for provider: String) -> String? {
         switch provider {
-        case "cursor": return "cursor.svg"
+        case "cursor", "grok": return "grok.svg"
         case "kimi": return "kimi.svg"
         case "kiro": return "kiro.svg"
-        case "grok": return "grok.svg"
         case "copilot": return "copilot.svg"
         case "zcode": return "zcode.svg"
         case "opencodeGo": return "opencode.svg"
@@ -251,12 +250,11 @@ extension UsageLimitsResponse {
             }
         }
 
-        addGeneric("cursor", cursor.configured, cursor.error, [("primary", Strings.cursorPlanLabel, cursor.primaryWindow), ("secondary", Strings.cursorAutoLabel, cursor.secondaryWindow), ("tertiary", "API", cursor.tertiaryWindow), ("quaternary", Strings.cursorGrokBotLabel, cursor.quaternaryWindow)])
         addGeneric("gemini", gemini.configured, gemini.error, [("primary", "Pro", gemini.primaryWindow), ("secondary", "Flash", gemini.secondaryWindow), ("tertiary", "Lite", gemini.tertiaryWindow)])
         addGeneric("kiro", kiro.configured, kiro.error, [("primary", Strings.kiroMonthLabel, kiro.primaryWindow), ("secondary", Strings.kiroBonusLabel, kiro.secondaryWindow)])
         addGeneric("antigravity", antigravity.configured, antigravity.error, [("primary", "Claude 7d", antigravity.primaryWindow), ("secondary", "Claude 5h", antigravity.secondaryWindow), ("tertiary", "Gemini 7d", antigravity.tertiaryWindow), ("quaternary", "Gemini 5h", antigravity.quaternaryWindow)])
         if let kimi { addGeneric("kimi", kimi.configured, kimi.error, [("primary", Strings.kimiWeeklyLabel, kimi.primaryWindow), ("secondary", Strings.kimiFiveHourLabel, kimi.secondaryWindow), ("tertiary", Strings.kimiTotalLabel, kimi.tertiaryWindow)]) }
-        if let grok { addGeneric("grok", grok.configured, grok.error, [("primary", Strings.grokPrimaryLabel(periodType: grok.periodType), grok.primaryWindow), ("secondary", Strings.grokOndemandLabel, grok.secondaryWindow)]) }
+        if let grok { addGeneric("grok", grok.configured, grok.error, grok.limitRows.map { ($0.key, $0.kind.label(), $0.window) }) }
         if let copilot { addGeneric("copilot", copilot.configured, copilot.error, [("primary", "Premium", copilot.primaryWindow), ("secondary", "Chat", copilot.secondaryWindow)]) }
         if let zcode, zcode.planKind != "coding-plan", let buckets = zcode.labeledBuckets {
             // Start plans: one reading per server-labelled bucket, keyed by entitlement so

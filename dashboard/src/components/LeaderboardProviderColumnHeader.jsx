@@ -7,6 +7,7 @@ import { ProviderIcon } from "../ui/dashboard/components/ProviderIcon.jsx";
  */
 const INVERT_IN_DARK = new Set([
   "/brand-logos/cursor.svg",
+  "/brand-logos/grok.svg",
   "/brand-logos/kimi.svg",
   "/brand-logos/kiro.svg",
   "/brand-logos/copilot.svg",

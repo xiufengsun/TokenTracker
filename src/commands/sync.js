@@ -211,6 +211,7 @@ const {
   fetchCursorUsageCsv,
   fetchCursorGrokBotUsage,
   fetchCursorGrokBotBillingItems,
+  fetchCursorCodingBillingItems,
   parseCursorCsv,
 } = require("../lib/cursor-config");
 const { purgeProjectUsage } = require("../lib/project-usage-purge");
@@ -896,13 +897,24 @@ async function cmdSync(argv, context = {}) {
           // billing items own Grok Bot, the usage-event RPC has nothing left
           // to add and is no longer called.
           const billingFetcher = cursorSyncDeps.fetchGrokBotBillingItems || fetchCursorGrokBotBillingItems;
+          // Tests inject Cursor fetchers and must not reach the live ledger.
+          // Production leaves cursorSyncDeps empty and reads both coding products.
+          const codingBillingFetcher = cursorSyncDeps.fetchCodingBillingItems
+            || (Object.keys(cursorSyncDeps).length ? async () => [] : fetchCursorCodingBillingItems);
           const billingFrom = Date.parse(cursors.cursorApi?.grokBotBillingFrom || "");
           const billingChecked = cursors.cursorApi?.grokBotBillingSyncedThrough || 0;
+          const codingFrom = Date.parse(cursors.cursorApi?.codingBillingFrom || "");
+          const codingChecked = cursors.cursorApi?.codingBillingSyncedThrough || 0;
           const halfHourMs = 30 * 60 * 1000;
           const billingSinceMs = Math.floor(Math.max(
             untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
             billingChecked ? billingChecked - 2 * hourMs : 0,
             Number.isFinite(billingFrom) ? billingFrom : 0,
+          ) / halfHourMs) * halfHourMs;
+          const codingSinceMs = Math.floor(Math.max(
+            untilMs - CURSOR_GROK_BOT_BILLING_BACKFILL_DAYS * 24 * hourMs,
+            codingChecked ? codingChecked - 2 * hourMs : 0,
+            Number.isFinite(codingFrom) ? codingFrom : 0,
           ) / halfHourMs) * halfHourMs;
           const csvAccount = cursorAuth.userId
             ? require("node:crypto").createHash("sha256").update(cursorAuth.userId).digest("hex") : null;
@@ -915,7 +927,7 @@ async function cmdSync(argv, context = {}) {
             csvOptions.untilMs = untilMs;
           }
           let slowExport = false;
-          const [csv, bots, billing] = await Promise.allSettled([
+          const [csv, bots, billing, codingBillingResult] = await Promise.allSettled([
             Promise.resolve().then(() => cursorUsageFetcher(csvOptions)).then(text => {
               slowExport = Date.now() - untilMs >= CURSOR_SLOW_EXPORT_MS;
               return text;
@@ -924,6 +936,7 @@ async function cmdSync(argv, context = {}) {
               ? grokBotFetcher({ accessToken: cursorAuth.accessToken, sinceMs, untilMs })
               : null,
             billingFetcher({ cookie: cursorAuth.cookie, sinceMs: billingSinceMs, untilMs }),
+            codingBillingFetcher({ cookie: cursorAuth.cookie, sinceMs: codingSinceMs, untilMs }),
           ]);
           if (billing.status === "rejected") {
             // Once billing items own Grok Bot nothing else reports it, so a
@@ -939,6 +952,16 @@ async function cmdSync(argv, context = {}) {
           }
           const grokBotBilling = billing.status === "fulfilled" && Array.isArray(billing.value)
             ? { records: billing.value, sinceMs: billingSinceMs, untilMs }
+            : null;
+          if (codingBillingResult.status === "rejected") {
+            const codingUnavailable = codingBillingResult.reason?.code === "CURSOR_BILLING_UNAVAILABLE" &&
+              !Number.isFinite(codingFrom);
+            if (!codingUnavailable) {
+              warnProviderParseFailure("Cursor coding usage", codingBillingResult.reason, opts, { force: true });
+            }
+          }
+          const codingBilling = codingBillingResult.status === "fulfilled" && Array.isArray(codingBillingResult.value)
+            ? { records: codingBillingResult.value, sinceMs: codingSinceMs, untilMs }
             : null;
           // An export that could not be fetched, or that has rows this parser
           // cannot read, is said so either way — in the desktop apps' automatic
@@ -957,7 +980,7 @@ async function cmdSync(argv, context = {}) {
             warnProviderParseFailure("Cursor", csv.reason, opts, { force: true });
           }
           const grokBotRecords = bots.status === "fulfilled" ? bots.value || [] : [];
-          if (records.length || grokBotRecords.length || grokBotBilling) {
+          if (records.length || grokBotRecords.length || grokBotBilling || codingBilling) {
             if (progress?.enabled) {
               progress.start(
                 `Parsing Cursor ${renderBar(0)} 0/${formatNumber(records.length)} records | buckets 0`,
@@ -967,6 +990,7 @@ async function cmdSync(argv, context = {}) {
               records,
               grokBotRecords,
               grokBotBilling,
+              codingBilling,
               cursors,
               queuePath,
               onProgress: (p) => {
@@ -998,6 +1022,11 @@ async function cmdSync(argv, context = {}) {
           if (grokBotBilling) {
             if (!cursors.cursorApi) cursors.cursorApi = {};
             cursors.cursorApi.grokBotBillingSyncedThrough = untilMs;
+            cursorApiCheckpointAdvanced = true;
+          }
+          if (codingBilling) {
+            if (!cursors.cursorApi) cursors.cursorApi = {};
+            cursors.cursorApi.codingBillingSyncedThrough = untilMs;
             cursorApiCheckpointAdvanced = true;
           }
         } catch (err) {
@@ -3603,6 +3632,9 @@ async function cmdSync(argv, context = {}) {
     if (isFullSourceScan && opts.repairGrok) {
       await repairGrokQueueFromSessionSnapshots({ cursors, queuePath, queueStatePath });
     }
+    if (await requeueCursorCodingSupplement({ queuePath, cursors })) {
+      cursorApiCheckpointAdvanced = true;
+    }
 
     // ── GitHub Copilot App / CLI unified local runtime ──
     //
@@ -4559,6 +4591,7 @@ module.exports = {
   cmdSync,
   acquireSyncLock,
   readQueueBatch,
+  requeueCursorCodingSupplement,
   drainQueueToCloud,
   migrateCursorUnknownBuckets,
   migrateRolloutCumulativeDeltaBuckets,
@@ -5075,6 +5108,10 @@ async function ensureHourlyRepairDiscovery(queuePath, queueStatePath, state) {
 async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, queueStatePath, maxBatches = 5, batchSize = 200, maxDurationMs = UPLOAD_BUDGET_MS, mirrorUsageToCloudflare, canUpload = () => true, replay, recentFirst = false, uploadId = crypto.randomUUID() }) {
   const state = (await readJson(queueStatePath)) || { offset: 0 };
   await ensureHourlyRepairDiscovery(queuePath, queueStatePath, state);
+  const codingBillingFrom = await require("../lib/local-api").readCodingBillingFrom(queuePath);
+  const grokCoveredHours = codingBillingFrom
+    ? await require("../lib/local-api").readGrokCoveredHours(queuePath)
+    : null;
   let offset = Number(state.offset || 0);
   let inserted = 0;
   let skipped = 0;
@@ -5166,7 +5203,7 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
     while (plan && batches < batchBudget && Date.now() < deadline) {
       const repairBatch = plan.send.slice(sentRepairs, sentRepairs + limit);
       const result = await readQueueBatch(queuePath, offset, limit, repairs, replay, {
-        expectedFileId: plan.fileId, repairBatch, end: queueSize,
+        expectedFileId: plan.fileId, repairBatch, end: queueSize, codingBillingFrom, grokCoveredHours,
       });
       if (result.inputChanged || await queueFileIdentity(queuePath) !== plan.fileId) {
         plan = await replanChangedInput();
@@ -5319,16 +5356,71 @@ async function drainQueueToCloud({ baseUrl, anonKey, deviceToken, queuePath, que
   return resultSoFar();
 }
 
-function normalizeUploadBucket(bucket) {
+async function requeueCursorCodingSupplement({ queuePath, cursors }) {
+  const codingBillingFrom = cursors?.cursorApi?.codingBillingFrom;
+  if (!codingBillingFrom) return 0;
+  const rows = await require("../lib/local-api").readLatestQueueRows(queuePath);
+  const metadata = require("../lib/source-metadata");
+  const hours = metadata.grokCoveredHours(rows);
+  const previous = new Set(Array.isArray(cursors.cursorApi.codingSupplementHours)
+    ? cursors.cursorApi.codingSupplementHours : []);
+  // Track only hours that currently have a non-GrokBot Cursor row suppressed
+  // by local Grok usage — bounds cursor growth and re-uploads the original
+  // Cursor row if a Grok bucket is later retracted to 0.
+  const current = new Set();
+  const cursorRows = [];
+  for (const row of rows) {
+    if (row?.source !== "cursor" || metadata.isCursorGrokBotModel(row.model)) continue;
+    const hour = String(row.hour_start || "");
+    if (!hour || hour < codingBillingFrom) continue;
+    cursorRows.push(row);
+    if (hours.has(hour)) current.add(hour);
+  }
+  const changed = new Set();
+  for (const hour of current) if (!previous.has(hour)) changed.add(hour);
+  for (const hour of previous) if (!current.has(hour)) changed.add(hour);
+  if (!changed.size) return 0;
+  const lines = [];
+  for (const row of cursorRows) {
+    if (changed.has(String(row.hour_start || ""))) lines.push(JSON.stringify(row));
+  }
+  if (lines.length) await fs.appendFile(queuePath, `${lines.join("\n")}\n`);
+  if (!cursors.cursorApi) cursors.cursorApi = {};
+  cursors.cursorApi.codingSupplementHours = [...current].sort();
+  return lines.length || changed.size;
+}
+
+function normalizeUploadBucket(bucket, codingBillingFrom = null, grokCoveredHours = null) {
   // Apply legacy token corrections exactly as the local reader does. Backend
   // origins are local provenance and have no dimension in cloud accounting.
   bucket = require("../lib/local-api").normalizeQueueRow(bucket);
   delete bucket.backend_usage;
+  bucket = require("../lib/grok-account-overlap").withoutAccountMirror(bucket, { codingBillingFrom });
+  // Combined cloud totals keep Grok Build and let Cursor coding rows fill only
+  // the hours that ledger has not recorded. Zero a supplemented Cursor bucket
+  // so a previously uploaded row is retracted; the local queue keeps the full
+  // account history.
+  if (require("../lib/source-metadata").cursorCodingSupplementedByGrok(
+    bucket, codingBillingFrom, grokCoveredHours,
+  )) {
+    return {
+      ...bucket,
+      input_tokens: 0,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: 0,
+      reasoning_output_tokens: 0,
+      total_tokens: 0,
+      billable_total_tokens: 0,
+      conversation_count: 0,
+      total_cost_usd: 0,
+    };
+  }
   return bucket;
 }
 
 function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay,
-  { expectedFileId = replay?.fileId, repairBatch, end = Infinity } = {}) {
+  { expectedFileId = replay?.fileId, repairBatch, end = Infinity, codingBillingFrom = null, grokCoveredHours = null } = {}) {
   return withQueueFile(queuePath, async (handle, fileId, size) => {
     if (expectedFileId !== undefined && expectedFileId !== fileId) return { inputChanged: true };
     if (repairBatch?.length) {
@@ -5336,7 +5428,7 @@ function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay
       const repairFingerprints = {};
       const buckets = rows.map(({ fingerprint, ...row }, i) => {
         repairFingerprints[repairBatch[i].key] = fingerprint;
-        return normalizeUploadBucket(row);
+        return normalizeUploadBucket(row, codingBillingFrom, grokCoveredHours);
       });
       return { buckets, sessionStates: [], nextOffset: startOffset, repairFingerprints };
     }
@@ -5429,7 +5521,7 @@ function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay
           if (hourlyUploadIdentity(hoisted)?.key === hourly.key) {
             hoisted.source = hourly.source;
             hoisted.model = hourly.model;
-            bucketMap.set(hourly.key, normalizeUploadBucket(hoisted));
+            bucketMap.set(hourly.key, normalizeUploadBucket(hoisted, codingBillingFrom, grokCoveredHours));
             replay.delivered.add(hourly.key);
             linesRead += 1;
             if (linesRead >= maxBuckets) break;
@@ -5440,7 +5532,7 @@ function readQueueBatch(queuePath, startOffset, maxBuckets, repairs = {}, replay
       if (replay?.delivered?.has(hourly.key) && record.start >= replay.from && offset <= replay.end) continue;
       bucket.source = hourly.source;
       bucket.model = hourly.model;
-      bucketMap.set(hourly.key, normalizeUploadBucket(bucket));
+      bucketMap.set(hourly.key, normalizeUploadBucket(bucket, codingBillingFrom, grokCoveredHours));
       linesRead += 1;
       if (linesRead >= maxBuckets) break;
     }
@@ -6390,6 +6482,10 @@ async function repairGrokQueueFromSessionSnapshots({ cursors, queuePath, queueSt
   if (hasAppliedGrokRepairMigration(migrations[GROK_APPEND_ONLY_REPAIR_MIGRATION_KEY])) {
     return false;
   }
+  // The legacy repair estimates an entire session in one bucket at 80/20.
+  // It cannot reproduce a turn ledger, even if some 1.x files are missing.
+  if (Object.values(grokState.sessionSnapshots || {}).some(snapshot => snapshot?.source === "turn_usage") ||
+      Object.values(grokState.updateOffsets || {}).some(offset => offset?.format === "agent-host")) return false;
 
   let raw = "";
   try {
@@ -6435,6 +6531,9 @@ async function repairGrokQueueFromSessionSnapshots({ cursors, queuePath, queueSt
     return false;
   }
 
+  if ([...latestGrokRows.values()].some(row =>
+    row.usage_precision === "reported" || row.usage_precision === "mixed" ||
+    row.cost_coverage || row.total_cost_usd > 0)) return false;
   const repairRows = buildGrokRepairRowsFromSnapshots(grokState.sessionSnapshots);
   if (repairRows.length === 0) {
     migrations[GROK_APPEND_ONLY_REPAIR_MIGRATION_KEY] = {

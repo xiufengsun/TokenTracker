@@ -6,6 +6,7 @@ import { copy, getCopyLocale } from "../../../lib/copy";
 import { LIMIT_DISPLAY_MODES } from "../../../hooks/use-limits-display-prefs.js";
 import {
   LIMIT_PROVIDER_IDS,
+  canonicalLimitProviderId,
   limitProviderIconKey,
   limitProviderName,
 } from "../../../lib/limits-providers.js";
@@ -162,7 +163,7 @@ function buildWindowHoverDetail(spec, pace, mode) {
   if (exact) {
     lines.push(copy(spec.timeKind === "expiry" ? "limits.hover.expires_at" : "limits.hover.resets_at", { time: exact }));
   }
-  const quota = buildQuotaDetail(spec.window, spec.creditPrecision);
+  const quota = buildQuotaDetail(spec.window, spec.creditPrecision) ?? spec.inlineDetail ?? null;
   if (quota) lines.push(quota);
   return lines.join("\n");
 }
@@ -621,6 +622,15 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
               paceOver={pace.paceOver}
               title={buildWindowHoverDetail(spec, pace, rowMode)}
             />
+            {expanded && spec.inlineDetail ? (
+              <div
+                data-limit-inline-detail=""
+                className="-mt-1 text-[11px] leading-snug tabular-nums text-oai-gray-500 dark:text-oai-gray-400"
+                style={{ paddingLeft: "calc(var(--tt-limits-label-w, 0px) + 0.5rem)" }}
+              >
+                {spec.inlineDetail}
+              </div>
+            ) : null}
             {shareSegments ? (
               <>
                 <LimitSegmentLegend segments={shareSegments} fillColor={barColor(pct, LIMIT_DISPLAY_MODES.USED)} />
@@ -870,7 +880,16 @@ function DeepseekBalanceSection({ data }) {
   );
 }
 
-function renderProviderExtra(kind, data) {
+function renderProviderExtra(kind, data, { expanded = false } = {}) {
+  if (kind === "grok_shared_pool") {
+    if (!expanded) return null;
+    const prepaid = Number(data?.prepaid_balance);
+    const prepaidAmount = Number.isFinite(prepaid)
+      ? new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(prepaid / 100)
+      : null;
+    if (!prepaidAmount) return null;
+    return <StatusLine>{copy("limits.grok.prepaid_balance", { amount: prepaidAmount })}</StatusLine>;
+  }
   if (kind === "deepseek_balance") {
     return <DeepseekBalanceSection data={data} />;
   }
@@ -1025,7 +1044,7 @@ export function LimitProfileWindows({ provider, data, mode }) {
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
         {rows.map(({ spec }) => {
           const reset = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
-          const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
+          const quota = (spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision)) || spec.inlineDetail;
           if (!reset && !quota) return null;
           return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
             reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
@@ -1044,7 +1063,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
     .windows(data)
     .filter((s) => s.window)
     .map((s) => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
-  const extra = renderProviderExtra(spec.extra, data);
+  const extra = renderProviderExtra(spec.extra, data, { expanded });
   const incompleteCreditWindows = id === "customCredits" && data.partial === true && rows.length !== 0;
   return (
     <ToolGroup
@@ -1056,7 +1075,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       onToggle={onToggle}
       badge={badge}
       rightAdornment={subscription ? <SubscriptionRightBadge subscription={subscription} /> : null}
-      actions={id === "cursor" && data.connection_source === "browser" ? <CursorConnectionControl connected onSaved={onKeySaved} /> : null}
+      actions={id === "grok" && data.connection_source === "browser" ? <CursorConnectionControl connected onSaved={onKeySaved} /> : null}
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
@@ -1113,8 +1132,8 @@ function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscriptio
 
 /** Render a single provider group across unlinked, error, reauth, stale, and healthy quota states. */
 function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = null, now = Date.now(), onKeySaved = null) {
-  if (!PROVIDER_LIMIT_SPECS[id]) return null;
-  const connectionActions = id === "cursor"
+  if (id === "cursor" || !PROVIDER_LIMIT_SPECS[id]) return null;
+  const connectionActions = id === "grok"
     ? <CursorConnectionControl connected={data?.connection_source === "browser"} onSaved={onKeySaved} />
     : null;
   if (id === "claude" && data?.limits_status === "not_applicable") {
@@ -1143,7 +1162,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
     return renderUnlinkedProvider(
       id,
       <>
-        {id === "cursor" ? (
+        {id === "grok" ? (
           <div className="space-y-2">
             <div className="space-y-1 text-xs leading-relaxed text-oai-gray-600 dark:text-oai-gray-300">
               <p>{copy("limits.cursor.connection.description")}</p>
@@ -1184,7 +1203,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
     return renderUnlinkedProvider(
       id,
       <>
-        <StatusLine tone="error">{id === "cursor" && data.auth_action_required === "reauth" ? copy("limits.cursor.connection.expired") : data.error}</StatusLine>
+        <StatusLine tone="error">{id === "grok" && data.auth_action_required === "reauth" && data.connection_source === "browser" ? copy("limits.cursor.connection.expired") : data.error}</StatusLine>
         {id === "customCredits" ? <CustomCreditHistory endDate={data.daily_history_end} entries={data.daily_history} /> : null}
         {id === "kiro"
           ? renderProviderExtra(PROVIDER_LIMIT_SPECS.kiro.extra, data)
@@ -1767,7 +1786,7 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);
   const [now, setNow] = useState(() => Date.now());
-  const effectiveOrder = [...new Set(Array.isArray(order) && order.length > 0 ? order : DEFAULT_ORDER)];
+  const effectiveOrder = [...new Set((Array.isArray(order) && order.length > 0 ? order : DEFAULT_ORDER).map(canonicalLimitProviderId))];
   const effectiveMode = displayMode === LIMIT_DISPLAY_MODES.REMAINING
     ? LIMIT_DISPLAY_MODES.REMAINING
     : LIMIT_DISPLAY_MODES.USED;
@@ -1788,11 +1807,12 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
   if (showSubscriptions) {
     for (const subscription of subscriptions || []) {
       if (!subscription?.provider) continue;
+      const providerId = canonicalLimitProviderId(subscription.provider);
       const endMs = new Date(subscription.nextBillingAt).getTime();
       if (!Number.isFinite(endMs)) continue;
-      const existing = subscriptionByProvider.get(subscription.provider);
+      const existing = subscriptionByProvider.get(providerId);
       if (!existing) {
-        subscriptionByProvider.set(subscription.provider, subscription);
+        subscriptionByProvider.set(providerId, subscription);
         continue;
       }
       const existingMs = new Date(existing.nextBillingAt).getTime();
@@ -1802,7 +1822,7 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
         (upcoming && (!existingUpcoming || existingMs > endMs)) ||
         (!upcoming && !existingUpcoming && endMs > existingMs)
       ) {
-        subscriptionByProvider.set(subscription.provider, subscription);
+        subscriptionByProvider.set(providerId, subscription);
       }
     }
   }
