@@ -17,7 +17,8 @@ import { refreshAchievements } from "../src/report-achievements";
 import { rebuildReportDayStatements, refreshRanking } from "../src/report-refresh";
 import moderation from "../../migrations/0034_report_moderation.sql?raw";
 import {detectAnomalies,pruneSnapshots,quarantineAudit,reconcileQueue} from "../src/report-moderation";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import hourly from "../../migrations/0002_hourly.sql?raw";
 import devices from "../../migrations/0010_devices.sql?raw";
 import auth from "../../migrations/0003_account_auth.sql?raw";
@@ -547,6 +548,54 @@ it("rejects anonymous private report access, enforces the profile's separate own
 });
 
 const publicEnv = { DB: db, LEADERBOARD_BLOCKED_USER_IDS: "" };
+it("limits the signed GitHub monitor identity to one protected read on main", async () => {
+  const signing = await generateKeyPair("RS256");
+  const jwk = { ...await exportJWK(signing.publicKey), alg: "RS256", kid: "fixture", use: "sig" };
+  const issuer = "https://token.actions.githubusercontent.com";
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+    expect(String(target)).toBe(issuer + "/.well-known/jwks");
+    expect(init?.redirect).toBe("manual");
+    return Response.json({ keys: [jwk] });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const repo = "xiufengsun/TokenTracker";
+  const token = (patch: Record<string, unknown> = {}) => new SignJWT({
+    iss: issuer, aud: "https://api.tokentracker.cc/maintenance",
+    sub: `repo:${repo}:environment:cloudflare-monitor`, exp: now + 300, iat: now,
+    repository: repo, repository_id: "1201960789", repository_owner_id: "10932671",
+    workflow_ref: repo + "/.github/workflows/leaderboard-freshness.yml@refs/heads/main",
+    environment: "cloudflare-monitor", runner_environment: "github-hosted",
+    ref: "refs/heads/main", ref_type: "branch", event_name: "schedule", ...patch,
+  }).setProtectedHeader({ alg: "RS256", kid: jwk.kid }).sign(signing.privateKey);
+  const call = (identity: string, method = "GET", path = "leaderboard-refresh?maintenance=1") =>
+    dispatchReports(new Request("https://x/functions/tokentracker-" + path, {
+      method, headers: { "x-tt-maintenance-identity": identity },
+    }), publicEnv);
+  try {
+    const valid = await token();
+    expect((await call(valid))?.status).toBe(200);
+    expect((await call(await token({
+      sub: "repo:xiufengsun@10932671/TokenTracker@1201960789:environment:cloudflare-monitor",
+      event_name: "workflow_dispatch",
+    })))?.status).toBe(200);
+    expect((await call(valid, "POST"))?.status).toBe(401);
+    expect((await call(valid, "GET", "user-badges-refresh?status=1"))?.status).toBe(401);
+    for (const patch of [
+      { iss: "https://example.invalid" }, { aud: "another-service" }, { sub: "repo:fork" },
+      { iat: now - 390 }, { exp: now - 60 }, { exp: undefined }, { repository_id: "1" },
+      { repository_owner_id: "2" }, { repository: "someone/TokenTracker" },
+      { environment: "preview" }, { ref: "refs/heads/dev" }, { ref_type: "tag" },
+      { workflow_ref: repo + "/.github/workflows/other.yml@refs/heads/main" },
+      { runner_environment: "self-hosted" }, { event_name: "pull_request_target" },
+    ]) expect((await call(await token(patch)))?.status).toBe(401);
+    const [header, payload, signature] = valid.split(".");
+    expect((await call([header, payload, signature.slice(2)].join(".")))?.status).toBe(401);
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    request.mockRestore();
+  }
+});
+
 it("keeps operational receipts private and limits the maintenance probe", async () => {
   const url = "https://x/functions/tokentracker-leaderboard-refresh?maintenance=1";
   const auth = { ...publicEnv, LEADERBOARD_REFRESH_SECRET: "test-only" };

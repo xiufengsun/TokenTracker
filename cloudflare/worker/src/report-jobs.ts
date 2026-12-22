@@ -1,4 +1,5 @@
 import { maintainHourlyHistory, maintenanceHealth } from "./hourly-maintenance";
+import { maintenanceIdentity } from "./maintenance-identity";
 import { limitedText } from "./limited-body";
 import { getAccountId } from "./auth";
 import { reportJson } from "./report-account";
@@ -197,7 +198,7 @@ export async function reportJob(req: Request, env: JobEnv, name: string) {
   }
   if (req.method === "GET" && name === "leaderboard-refresh") {
     if (params.get("maintenance") === "1") {
-      if (!(await privileged(req, env)))
+      if (!(await privileged(req, env)) && !(await maintenanceIdentity(req)))
         return reportJson({ error: "Unauthorized" }, 401);
       return reportJson(await maintenanceHealth(env.DB));
     }

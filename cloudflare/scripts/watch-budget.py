@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import median
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 spec = importlib.util.spec_from_file_location("release", Path(__file__).with_name("check-report-deployment.py"))
@@ -43,6 +44,22 @@ def read(req):
         except (TimeoutError, URLError):
             pass
     raise RuntimeError("Metrics unavailable")
+
+
+def maintenance_request():
+    # Request a short-lived, audience-bound identity from the GitHub runner.
+    # Never forward the runner credential to the Worker or follow redirects.
+    url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https" and (parsed.hostname or "").endswith(".actions.githubusercontent.com")
+            and parsed.port in (None, 443) and not parsed.username and not parsed.password and not parsed.fragment)
+    query = urlencode({"audience": "https://api.tokentracker.cc/maintenance"})
+    token = read(Request(url + ("&" if parsed.query else "?") + query, headers={
+        "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+    }))["value"]
+    require(isinstance(token, str) and token.count(".") == 2 and len(token) <= 16_384)
+    return Request("https://api.tokentracker.cc/functions/tokentracker-leaderboard-refresh?maintenance=1",
+                   headers={"x-tt-maintenance-identity": token, "User-Agent": "TokenTracker-Maintenance/1.0"})
 
 
 def numeric(value):
@@ -247,10 +264,7 @@ def main():
         if args.account:
             issues, warnings = query_account(now, args.billing_day)
         else:
-            api = "https://api.tokentracker.cc/functions/tokentracker-leaderboard-refresh?maintenance=1"
-            req = Request(api, headers={"x-refresh-secret": os.environ["LEADERBOARD_REFRESH_SECRET"],
-                                        "User-Agent": "TokenTracker-Maintenance/1.0"})
-            issues, warnings = assess_maintenance(read(req), now)
+            issues, warnings = assess_maintenance(read(maintenance_request()), now)
     except HTTPError as error:
         raise SystemExit(f"::error::Health request failed with HTTP {error.code}") from None
     except Exception:

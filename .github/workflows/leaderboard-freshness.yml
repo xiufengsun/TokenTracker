@@ -38,6 +38,7 @@ jobs:
       deployment: false
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,8 +51,6 @@ jobs:
         run: python3 -I cloudflare/scripts/watch-budget.py --account --billing-day 21
       - name: Check maintenance progress and community freshness
         if: success() || failure()
-        env:
-          LEADERBOARD_REFRESH_SECRET: ${{ secrets.LEADERBOARD_REFRESH_SECRET }}
         run: python3 -I cloudflare/scripts/watch-budget.py --maintenance
 
   probe:

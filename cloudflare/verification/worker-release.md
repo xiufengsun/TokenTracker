@@ -104,8 +104,11 @@ The existing leaderboard freshness workflow has an independent read-only
 job for production. Its `cloudflare-monitor` environment must accept only
 `main`. Set environment secrets `TT_CF_ACCOUNT_ID` and
 `TT_CF_ANALYTICS_TOKEN` with **Account Analytics Read** for this account.
-The separate maintenance step uses the existing `LEADERBOARD_REFRESH_SECRET`.
-Never give the workflow a Worker deployment or database write token.
+The separate maintenance step uses a short-lived GitHub Actions OIDC token.
+The Worker accepts this only for reading status, for the specific repository
+and owner IDs, workflow, main branch, event types and protected environment.
+The job needs `id-token: write` to request that identity. Never give this
+monitor a refresh secret, Worker deployment or database write token.
 After the new Worker serves all traffic and writes an idle receipt, enable
 the job with the repository variable `TT_CLOUD_HEALTH=enabled`. Dispatch
 `leaderboard-freshness.yml` on main and check both steps. Review Actions

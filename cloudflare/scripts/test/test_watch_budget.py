@@ -43,6 +43,26 @@ def maintenance():
 
 
 class WatchChecks(unittest.TestCase):
+    def test_runner_bearer_and_maintenance_identity_are_never_forwarded_to_each_other(self):
+        url = "https://runner.actions.githubusercontent.com/token?api-version=2.0"
+        with patch.dict(os.environ, ACTIONS_ID_TOKEN_REQUEST_URL=url,
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner-placeholder"), \
+                patch.object(watch, "read", return_value={"value": "fixture.claims.signature"}) as request:
+            probe = watch.maintenance_request()
+            exchange = request.call_args.args[0]
+            self.assertIn("&audience=https%3A%2F%2Fapi.tokentracker.cc%2Fmaintenance", exchange.full_url)
+            self.assertEqual(exchange.get_header("Authorization"), "Bearer runner-placeholder")
+            self.assertNotIn("runner-placeholder", str(probe.headers))
+            self.assertIsNone(probe.get_header("Authorization"))
+            self.assertIsNone(probe.get_header("X-refresh-secret"))
+            self.assertEqual(probe.get_header("X-tt-maintenance-identity"), "fixture.claims.signature")
+            self.assertEqual(probe.host, "api.tokentracker.cc")
+        for untrusted in ("http://runner.actions.githubusercontent.com", "https://not-actions.githubusercontent.com",
+                          "https://runner.actions.githubusercontent.com@untrusted.invalid/"):
+            with patch.dict(os.environ, ACTIONS_ID_TOKEN_REQUEST_URL=untrusted), patch.object(watch, "read") as read:
+                self.assertRaises(ValueError, watch.maintenance_request)
+                read.assert_not_called()
+
     def test_combined_storage_threshold_and_forecast(self):
         data = account()
         self.assertEqual(watch.assess_account(data, now, 21), ([], []))
