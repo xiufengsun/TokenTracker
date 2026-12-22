@@ -49,6 +49,7 @@ export type BucketSize = "day" | "month" | "hour" | "hour-of-day" | "all";
 export interface Clock {
   day(at: Date): string;
   offsetMinutes(time: number): number;
+  fixedOffsetMinutes?: number;
 }
 
 export function reportClock(tz: string | null, offset: string | null): Clock {
@@ -77,6 +78,8 @@ export function reportClock(tz: string | null, offset: string | null): Clock {
   }
   return {
     offsetMinutes,
+    fixedOffsetMinutes: !formatter ? offsetMinutes(0)
+      : formatter.resolvedOptions().timeZone === "UTC" ? 0 : undefined,
     day: (at) =>
       new Date(+at + offsetMinutes(+at) * 60_000).toISOString().slice(0, 10),
   };
@@ -85,6 +88,8 @@ export function reportClock(tz: string | null, offset: string | null): Clock {
 // SQLite has no IANA timezone database. Bind UTC offsets for each DST interval so
 // the database can group on local dates without sending every hourly row out to JS.
 function clockExpression(clock: Clock, start: number, end: number) {
+  if (clock.fixedOffsetMinutes !== undefined)
+    return { expression: "?", parameters: [clock.fixedOffsetMinutes] };
   const parameters: (number | string)[] = [];
   const steps: string[] = [];
   let previous = clock.offsetMinutes(start);
@@ -146,13 +151,17 @@ export function deviceTotalsStatement(
   const window = usageWindow(from, to, clock);
   if (!window) return null;
   const { fromStamp, toStamp, offset } = window;
+  // Filter streams before decoding archived hours. Reuse the same binding
+  // in both arms of the UNION, including a user's multi-alias machine.
+  const filter = allowedDevices
+    ? "h.device_id IN (SELECT value FROM json_each(?4))"
+    : undefined;
   return db
     .prepare(
       `SELECT h.device_id,sum(h.total_tokens) AS tokens
-    FROM (${ownerHours("h.device_id,h.user_id,h.source,h.hour_start,h.total_tokens")}) h JOIN tokentracker_devices d ON d.user_id=h.user_id AND d.id=h.device_id
+    FROM (${ownerHours("h.device_id,h.user_id,h.source,h.hour_start,h.total_tokens", undefined, filter)}) h JOIN tokentracker_devices d ON d.user_id=h.user_id AND d.id=h.device_id
     WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3 AND d.revoked_at IS NULL
       AND h.source NOT IN ('cursor','trae-cn')
-      ${allowedDevices ? "AND h.device_id IN (SELECT value FROM json_each(?))" : ""}
       AND date(datetime(h.hour_start, printf('%d minutes', ${offset.expression}))) BETWEEN ? AND ?
     GROUP BY h.device_id`,
     )
@@ -196,14 +205,14 @@ const reportSources =
 
 // Apply the device guard and projection inside each arm. A join to a UNION view
 // would otherwise decode and materialize all counters even on the skipped arm.
-function ownerHours(columns: string, rank?: boolean, filter = reportSources) {
+function ownerHours(columns: string, rank?: boolean, filter?: string) {
   const scope = rank === undefined ? "" : "hourly_devices d CROSS JOIN ";
   const join = rank
     ? "LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id"
     : "";
   const guard = rank === undefined
-    ? ""
-    : `AND d.needs_ranking=${rank ? 1 : 0} AND (${filter})`;
+    ? filter ? `AND (${filter})` : ""
+    : `AND d.needs_ranking=${rank ? 1 : 0} AND (${filter ?? reportSources})`;
   const select = (table: string, range: string) =>
     `SELECT ${columns} FROM ${scope}${table} h ${join} WHERE h.user_id=?1 AND ${range} ${guard}`;
   return `${select("tokentracker_hourly", "h.hour_start>=?2 AND h.hour_start<?3")}
@@ -228,18 +237,27 @@ function rollingQuery(
   clock: Clock,
   projection: (localDay: string) => string,
   bounds: string[],
+  allowedDevice?: string,
 ) {
   if (to < from) return null;
   const window = usageWindow(from, to, clock);
   if (!window) return null;
-  const sql = `WITH RECURSIVE ${reportDevices}, ${hourlyDevices}, observed AS (
+  // A scoped machine cannot contribute another device's Cursor hours or
+  // account-level session states. Revalidate the authorized ID in this batch.
+  const input = allowedDevice !== undefined
+    ? `active AS (SELECT id FROM tokentracker_devices WHERE user_id=?1
+        AND revoked_at IS NULL AND id=?5 AND (?4 IS NULL OR id=?4)),
+       observed AS (${ownerHours(hourTotals + ",h.conversations", undefined,
+         "h.device_id IN active AND h.source<>'trae-cn'")})`
+    : `${reportDevices}, ${hourlyDevices}, observed AS (
     SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS total_tokens,
       json_group_array(h.conversations ORDER BY h.total_tokens DESC,h.updated_at DESC,h.device_id)->>0 AS conversations
     FROM (${ownerHours(`${hourTotals},h.conversations,h.updated_at,h.device_id,${clusterKey} AS cluster`, true)}) h
     GROUP BY h.cluster,h.hour_start,h.source,h.model
     UNION ALL ${ownerHours(hourTotals + ",h.conversations", false)}
     UNION ALL SELECT bucket_start,source,model,total_tokens,1 ${sessionScope}
-  ) ${projection(`date(hour_start,printf('%d minutes',${window.offset.expression}))`)}`;
+  )`;
+  const sql = `WITH RECURSIVE ${input} ${projection(`date(hour_start,printf('%d minutes',${window.offset.expression}))`)}`;
   return db
     .prepare(sql)
     .bind(
@@ -247,7 +265,7 @@ function rollingQuery(
       window.fromStamp,
       window.toStamp,
       deviceId,
-      0,
+      allowedDevice ?? 0,
       ...window.offset.parameters,
       ...bounds,
     );
@@ -259,6 +277,7 @@ export function rollingUsageStatement(
   from: string,
   to: string,
   clock: Clock,
+  allowedDevice?: string,
 ) {
   return rollingQuery(
     db,
@@ -274,6 +293,7 @@ export function rollingUsageStatement(
      SELECT bucket,sum(total_tokens) AS total_tokens,sum(conversations) AS conversations
      FROM local WHERE bucket BETWEEN ? AND ? GROUP BY bucket,source,model,pricing_tier ORDER BY bucket,source,model,pricing_tier`,
     [from, to],
+    allowedDevice,
   );
 }
 export function rollingTotalsStatement(
@@ -284,6 +304,7 @@ export function rollingTotalsStatement(
   to: string,
   clock: Clock,
   weekStart: string,
+  allowedDevice?: string,
 ) {
   return rollingQuery(
     db,
@@ -303,6 +324,7 @@ export function rollingTotalsStatement(
        total(conversations) FILTER(WHERE in_week) AS week_conversations,
        total(abs(CAST(total_tokens AS REAL)))+total(abs(CAST(conversations AS REAL))) AS magnitude FROM periods`,
     [weekStart, from, to],
+    allowedDevice,
   );
 }
 export async function heatmapUsage(
@@ -373,14 +395,10 @@ export function accountUsageStatement(
   const sourceFilter = allowedDevices
     ? "h.device_id IN selected AND h.source<>'trae-cn' AND (?5=0 OR h.source='cursor')"
     : reportSources;
-  const query = `
-    WITH RECURSIVE ${
-      allowedDevices
-        ? `active AS (SELECT id FROM tokentracker_devices
-        WHERE user_id=?1 AND revoked_at IS NULL AND id IN (SELECT value FROM json_each(?6))),
-      selected AS (SELECT id FROM active WHERE id=?4 OR ?4 IS NULL)`
-        : reportDevices
-    }, ${hourlyDevices},
+  // The server-authorized singleton has at most one row per hour/source/model,
+  // even for Cursor. A client device filter alone never grants this shortcut.
+  const single = allowedDevices?.length === 1;
+  const ranking = single ? "" : `${hourlyDevices},
     base AS NOT MATERIALIZED (
       ${ownerHours(
         `h.user_id,h.device_id,h.hour_start,h.source,h.model,h.updated_at,${quantities.map((c) => "h." + c)}
@@ -394,13 +412,21 @@ export function accountUsageStatement(
         : `ranked AS (
       SELECT *,row_number() OVER(PARTITION BY user_id,cluster,hour_start,source,model ORDER BY total_tokens DESC,updated_at DESC,device_id) AS place FROM base
     ), picked AS (SELECT * FROM ranked WHERE place=1)`
-    },
+    },`;
+  const query = `
+    WITH RECURSIVE ${
+      allowedDevices
+        ? `active AS (SELECT id FROM tokentracker_devices
+        WHERE user_id=?1 AND revoked_at IS NULL AND id IN (SELECT value FROM json_each(?6))),
+      selected AS (SELECT id FROM active WHERE id=?4 OR ?4 IS NULL)`
+        : reportDevices
+    }, ${ranking}
     observed AS (
-      SELECT hour_start,source,model,${fields}${withEvidence ? ",total_cost_usd,cost_coverage,cost_conflict" : ""} FROM picked
-      UNION ALL
+      ${single ? "" : `SELECT hour_start,source,model,${fields}${withEvidence ? ",total_cost_usd,cost_coverage,cost_conflict" : ""} FROM picked
+      UNION ALL`}
       ${ownerHours(
-        `h.hour_start,h.source,h.model,${fields}${withEvidence ? ",h.total_cost_usd,h.cost_coverage,0" : ""}`,
-        false,
+        `h.hour_start,h.source,h.model,${fields}${withEvidence ? ",h.total_cost_usd,h.cost_coverage,0 AS cost_conflict" : ""}`,
+        single ? undefined : false,
         sourceFilter,
       )}
       ${

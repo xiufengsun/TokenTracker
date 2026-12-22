@@ -4,10 +4,12 @@ import deletion from "../../migrations/0059_account_deletion.sql?raw";
 import storage from "../../migrations/0085_hourly_storage.sql?raw";
 import invalidation from "../../migrations/0086_hourly_invalidation.sql?raw";
 import cursor from "../../migrations/0087_hourly_pack_cursor.sql?raw";
+import maintenance from "../../migrations/0088_hourly_maintenance.sql?raw";
 
 export async function hourlySchema(db: D1Database, reports = false) {
   await install(db, storage);
   await install(db, cursor);
+  await install(db, maintenance);
   if (reports) await installInvalidation(db);
 }
 

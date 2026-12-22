@@ -237,6 +237,40 @@ it("limits every report and both rolling windows to the remaining physical machi
   await empty(jwt);
 });
 
+it("keeps both sides of a rolling window scoped across mixed storage and a subsequent revocation", async () => {
+  const { id, jwt, first, second } = await twoMachines();
+  await trial(id, -31);
+  await dispatchBillingDevices(db, id, "sandbox", "remove-device", { machine_id: second.machine_id });
+  const middle = shiftDay(day, -1);
+  async function summary(start: string, end: string) {
+    const url = cfg.AUTH_ORIGIN + "/functions/tokentracker-account-summary?" +
+      new URLSearchParams({ from: start, to: end, tz: "UTC", device_scope: "single_if_free" });
+    const res = await serve(new IncomingRequest(url, { headers: { Authorization: "Bearer " + jwt } }), {});
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  const before = await summary(middle, middle);
+  expect(before).toMatchObject({
+    totals: { total_tokens: 5 },
+    rolling: {
+      last_7d: { active_days: 2, totals: { billable_total_tokens: 25 } },
+      last_30d: { active_days: 3, totals: { billable_total_tokens: 29 } },
+    },
+  });
+  const devices = await body(jwt, "devices");
+  await sql(`INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id=?
+    AND (hour_start<? OR source='cursor')`, id, at).run();
+  expect(await summary(middle, middle)).toEqual(before);
+  expect(await body(jwt, "devices")).toEqual(devices);
+  expect(await summary(shiftDay(day, -29), day)).toMatchObject({
+    totals: { total_tokens: 29 }, rolling: { last_30d: { active_days: 3 } },
+  });
+  await sql("UPDATE tokentracker_devices SET revoked_at='now' WHERE id=?", first.device_id).run();
+  expect(await summary(middle, middle)).toMatchObject({
+    totals: { total_tokens: 0 }, rolling: { last_30d: { active_days: 0 } },
+  });
+});
+
 it("preserves multi-machine subscriber and trial views, including the read-only grace window", async () => {
   const { id, jwt, first } = await twoMachines();
   const current = await body(jwt, "summary");

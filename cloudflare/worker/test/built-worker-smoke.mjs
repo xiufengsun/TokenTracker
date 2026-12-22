@@ -189,9 +189,9 @@ assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
 // for recently corrected rows, and no change to any logical business data.
 db.exec(`
   INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at)
-    WITH RECURSIVE offsets(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM offsets WHERE i<100)
+    WITH RECURSIVE offsets(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM offsets WHERE i<400)
     SELECT 'u4','d4','codex','cold-fixture',
-      strftime('%Y-%m-%dT%H:%M:%S.000000Z','now','start of day','-8 days',printf('+%d minutes',i*30)),
+      strftime('%Y-%m-%dT%H:%M:%S.000000Z','now','start of day','-20 days',printf('+%d minutes',i*30)),
       i,'2020-11-01',CASE WHEN i=0 THEN datetime('now') ELSE '2020-11-02' END FROM offsets;
   INSERT INTO report_refresh_claim VALUES ('hourly-storage-paused',datetime('now'));
 `);
@@ -199,12 +199,14 @@ const history = () => db.prepare("SELECT * FROM hourly_usage WHERE user_id='u4' 
 const hot = () => db.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE user_id='u4' AND model='cold-fixture'").get().n;
 const initial = history();
 await tick("*/2 * * * *");
-assert.equal(hot(), 101);
+assert.equal(hot(), 401);
 db.exec("DELETE FROM report_refresh_claim WHERE kind='hourly-storage-paused'");
 await tick("*/2 * * * *");
-assert.equal(hot(), 5);
+assert.equal(hot(), 17);
+assert.equal(db.prepare("SELECT sum(packed) n FROM hourly_maintenance_daily").get().n, 384);
 await tick("*/2 * * * *");
 assert.equal(hot(), 1);
+assert.equal(db.prepare("SELECT sum(packed) n FROM hourly_maintenance_daily").get().n, 400);
 assert.deepEqual(history(), initial);
 assert.equal(db.prepare("SELECT total_tokens FROM tokentracker_hourly WHERE model='cold-fixture'").get().total_tokens, 0);
 assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
@@ -232,4 +234,5 @@ assert.deepEqual(history(), blockedPage);
 assert.equal(db.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE model='legacy-time'").get().n, 160);
 assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
 db.close();
+await import("./community-maintenance.mjs");
 console.log("Release smoke tests passed");

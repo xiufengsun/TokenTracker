@@ -20,9 +20,41 @@ type Counts = [string, ...(number | string)[]][];
 type Entry = {
   lower_owner: string;
   upper_owner: string | null;
+  format: number;
+  through_day: string;
   payload: string | null;
 };
-const communityCacheFormat = 1;
+type SliceStats = Record<Part, Counts>;
+type CachedSlice = SliceStats & {
+  last_active: Counts;
+  future: boolean;
+};
+const communityCacheFormat = 2;
+const maxNewSlices = 32;
+const refreshBudgetMs = 35_000;
+
+// A developer belongs to exactly one owner range. A histogram of their last
+// active day preserves the rolling distinct count even if they were active
+// on multiple days. No user IDs are added to the cached payload.
+function reuseRange(entry: Entry, today: string, since: string): SliceStats | null {
+  if (!entry.payload || entry.through_day > today) return null;
+  if (entry.format === 1)
+    return entry.through_day === today ? JSON.parse(entry.payload) : null;
+  if (entry.format !== communityCacheFormat) return null;
+  const stats: CachedSlice = JSON.parse(entry.payload);
+  if (entry.through_day === today) return stats;
+  // Previously hidden future usage could have entered the report overnight.
+  if (stats.future !== false || !Array.isArray(stats.last_active)) return null;
+  stats.daily = stats.daily.filter(([day]) => day >= since);
+  const active = stats.last_active.reduce(
+    (n, [day, count]) => day >= since ? n + BigInt(count) : n, 0n,
+  );
+  const tokens = stats.daily.reduce((n, [, value]) => n + BigInt(value), 0n);
+  stats.totals[0][3] = active.toString();
+  stats.totals[0][4] = tokens.toString();
+  return stats;
+}
+
 function communitySlice(after: ">" | ">=", bounded: boolean) {
   return `WITH boundary AS MATERIALIZED (
     SELECT user_id FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user
@@ -48,10 +80,14 @@ function communitySlice(after: ">" | ">=", bounded: boolean) {
     ), models AS (SELECT model AS name,sum(tokens) AS tokens FROM usage GROUP BY model),
     providers AS (SELECT source AS name,sum(tokens) AS tokens,count(DISTINCT user_id) AS developers FROM usage WHERE source<>'' GROUP BY source),
     daily AS (SELECT day,sum(tokens) AS tokens,count(DISTINCT user_id) AS developers FROM usage WHERE day>=date(?1,'-29 days') GROUP BY day),
-    users AS (SELECT user_id,sum(tokens) AS tokens FROM usage GROUP BY user_id),
+    users AS (SELECT user_id,sum(tokens) AS tokens,max(day) AS last_day FROM usage GROUP BY user_id),
+    activity AS (SELECT last_day,count(*) AS developers FROM users WHERE last_day>=date(?1,'-29 days') GROUP BY last_day),
     bands AS (SELECT CASE WHEN tokens<1000000 THEN 1 WHEN tokens<10000000 THEN 2 WHEN tokens<100000000 THEN 3 WHEN tokens<1000000000 THEN 4 ELSE 5 END AS pos,
       count(*) AS developers,sum(tokens) AS tokens FROM users GROUP BY pos)
     SELECT (SELECT user_id FROM boundary) AS cursor,
+      EXISTS(SELECT 1 FROM tokentracker_leaderboard_rollup_daily_v2 f INDEXED BY report_rollup_user
+        WHERE f.user_id ${after} ?2 AND f.user_id<=(SELECT last_user FROM bounds) AND f.day>?1) AS future,
+      (SELECT json_group_array(json_array(last_day,developers)) FROM activity) AS last_active,
       (SELECT json_array(json_array('',cast(tokens AS TEXT),developers,developers_30d,cast(tokens_30d AS TEXT),
         cast(input AS TEXT),cast(output AS TEXT),cast(cache_read AS TEXT),cast(cache_write AS TEXT),cast(reasoning AS TEXT))) FROM totals) AS totals,
       (SELECT json_group_array(json_array(name,cast(tokens AS TEXT))) FROM models) AS models,
@@ -120,6 +156,8 @@ async function collectCommunityInputs(
 ) {
   const totals = communityAccumulator();
   const offset = 8191;
+  const since = new Date(Date.parse(today) - 29 * 86_400_000).toISOString().slice(0, 10);
+  const start = Date.now();
   let lower = "",
     slices = 0,
     reused = 0;
@@ -130,11 +168,10 @@ async function collectCommunityInputs(
       page = (
         await session
           .prepare(
-            `SELECT lower_owner,upper_owner,
-        CASE WHEN through_day=?1 AND format=?2 THEN payload END AS payload
-        FROM community_aggregate_cache WHERE lower_owner>=?3 ORDER BY lower_owner LIMIT 8`,
+            `SELECT lower_owner,upper_owner,through_day,format,payload
+        FROM community_aggregate_cache WHERE lower_owner>=? ORDER BY lower_owner LIMIT 8`,
           )
-          .bind(today, communityCacheFormat, lower)
+          .bind(lower)
           .all<Entry>()
       ).results;
       lastPage = page.length < 8;
@@ -143,13 +180,24 @@ async function collectCommunityInputs(
     if (cached && cached.lower_owner !== lower)
       throw new Error("Community cache range gap");
     let upper = cached?.upper_owner ?? null;
-    let stats: Record<string, Counts>;
-    if (cached?.payload) {
-      stats = JSON.parse(cached.payload);
+    let stats = cached && reuseRange(cached, today, since);
+    // Upgrade a few current v1 ranges opportunistically. A deployment must
+    // not invalidate the entire live cache or block a fresh publication.
+    if (stats && cached?.format === 1 &&
+        slices < maxNewSlices / 2 && Date.now() - start < 12_000) {
+      stats = null;
+    }
+    if (stats) {
       reused++;
     } else {
+      // Reuse all completed slices on the next repair tick. Never publish an
+      // incomplete aggregate. The caller retains the request and drops the lease.
+      if (slices >= maxNewSlices || Date.now() - start >= refreshBudgetMs) return null;
       const range = communityAccumulator();
+      const activity: Group = new Map();
+      let future = false;
       let cursor = lower;
+      let split = false;
       for (;;) {
         const args = [
           today,
@@ -161,11 +209,13 @@ async function collectCommunityInputs(
         const result = await session
           .prepare(communitySlice(cursor === "" ? ">=" : ">", upper !== null))
           .bind(...args)
-          .all<Record<Part, string> & { cursor: string | null }>();
+          .all<Record<Part, string> & { cursor: string | null; future: number; last_active: string }>();
         const row = result.results[0];
         if (!row) return null;
         for (const part of communityParts)
           mergeCommunityRows(range[part], JSON.parse(row[part]));
+        mergeCommunityRows(activity, JSON.parse(row.last_active));
+        future ||= row.future !== 0;
         slices++;
         if (row.cursor !== null || upper !== null) {
           const wait = Math.max(200, Math.ceil(result.meta.duration * 5));
@@ -176,17 +226,27 @@ async function collectCommunityInputs(
           break;
         }
         if (row.cursor === null || row.cursor === upper) break;
+        if (slices >= maxNewSlices || Date.now() - start >= refreshBudgetMs) {
+          // A previously cached range can grow. Split it at an owner boundary
+          // so each invocation can commit progress even in a very wide range.
+          upper = row.cursor;
+          split = true;
+          break;
+        }
         cursor = row.cursor;
       }
       stats = packCommunityGroups(range);
-      const payload = JSON.stringify(stats);
-      const stored = await session
+      const payload = JSON.stringify({
+        ...stats, future,
+        last_active: [...activity].map(([day, [count]]) => [day, count.toString()]),
+      });
+      const writeRange = session
         .prepare(
           `INSERT INTO community_aggregate_cache(lower_owner,upper_owner,through_day,format,payload)
         SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM community_refresh_guard WHERE slot=1 AND token=?6)
         ON CONFLICT(lower_owner) DO UPDATE SET upper_owner=excluded.upper_owner,
           through_day=excluded.through_day,format=excluded.format,payload=excluded.payload
-        WHERE upper_owner IS excluded.upper_owner OR upper_owner IS NULL`,
+        WHERE upper_owner IS ?7`,
         )
         .bind(
           lower,
@@ -197,8 +257,24 @@ async function collectCommunityInputs(
             ? payload
             : null,
           token,
-        )
-        .run();
+          cached?.upper_owner ?? null,
+        );
+      if (split) {
+        // Insert the remainder only when our guarded prefix was accepted.
+        // A conflicting boundary aborts the entire split.
+        await session.batch([
+          writeRange,
+          session.prepare(`INSERT INTO community_aggregate_cache
+              (lower_owner,upper_owner,through_day,format,payload)
+            SELECT ?1,?2,?3,?4,NULL WHERE EXISTS (
+              SELECT 1 FROM community_refresh_guard WHERE slot=1 AND token=?5
+            ) AND EXISTS (SELECT 1 FROM community_aggregate_cache
+              WHERE lower_owner=?6 AND upper_owner=?1)`)
+            .bind(upper, cached!.upper_owner, today, communityCacheFormat, token, lower),
+        ]);
+        return null;
+      }
+      const stored = await writeRange.run();
       if (!stored.meta.changes) return null;
     }
     for (const part of communityParts)
@@ -208,9 +284,8 @@ async function collectCommunityInputs(
     lower = upper;
   }
 }
-export async function refreshCommunity(db: D1Database) {
-  const now = new Date().toISOString(),
-    today = now.slice(0, 10),
+export async function refreshCommunity(db: D1Database, now = new Date().toISOString()) {
+  const today = now.slice(0, 10),
     token = crypto.randomUUID();
   const session = db.withSession("first-primary");
   const defer = async () => {
@@ -269,7 +344,7 @@ export async function refreshCommunity(db: D1Database) {
       SELECT 1 FROM community_platform_build WHERE slot=1 AND compatible=1 AND after_hash IS NULL
     ) AS ready),
     machines AS (SELECT lower(trim(platform)) AS name,row_number() OVER(PARTITION BY machine_hash ORDER BY last_seen_at DESC) AS n
-      FROM platform_state CROSS JOIN tokentracker_telemetry_daily
+      FROM platform_state CROSS JOIN tokentracker_telemetry_daily INDEXED BY telemetry_day
       WHERE ready=0 AND day>=date(?1,'-29 days') AND trim(platform)<>''),
     platforms AS (
       SELECT platform AS name,sum(machines) AS n FROM platform_state CROSS JOIN community_platform_counts

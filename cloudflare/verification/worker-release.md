@@ -76,6 +76,38 @@ writes plus any completed writes too recent to be metered. Subtract writes
 already included in the measured window from the reservation. A short month
 uses its last day when necessary. Recheck the renewal day after plan changes.
 
+### Continuous capacity and health checks
+
+The existing leaderboard freshness workflow has an independent read-only
+job for production. Its `cloudflare-monitor` environment must accept only
+`main`. Set environment secrets `TT_CF_ACCOUNT_ID` and
+`TT_CF_ANALYTICS_TOKEN` with **Account Analytics Read** for this account.
+The separate maintenance step uses the existing `LEADERBOARD_REFRESH_SECRET`.
+Never give the workflow a Worker deployment or database write token.
+After the new Worker serves all traffic and writes an idle receipt, enable
+the job with the repository variable `TT_CLOUD_HEALTH=enabled`. Dispatch
+`leaderboard-freshness.yml` on main and check both steps. Review Actions
+failures and warnings. GitHub can delay scheduled runs.
+
+`watch-budget.py --account --billing-day 21` queries account analytics
+through ten minutes ago. It adds the per-database peaks over the previous
+hour, warns at 4.5 GB, and fails at 4.75 GB. A previous high reading
+can remain visible for the entire window. It checks all production HTTP
+requests, 5xx, scheduled invocations and four account allowances. The
+forecast adds median daily usage over seven complete UTC days to actual
+cycle usage for the remaining time. It includes one-time writes already
+billed. Growth estimates need seven days with comparable storage samples.
+Treat these as estimates and reconcile against Billing before a bulk load.
+The job emits only fixed messages. It does not publish account usage,
+customer data, or responses in a public issue.
+
+`watch-budget.py --maintenance` checks a private, uncached read of the
+next bounded page, the most recent seven daily receipts, pending repairs
+and community publication. A stale receipt, prolonged backlog, missing
+telemetry or paused worker fails the check. Inspect the active deployment,
+queue and D1 errors first. A single empty page cannot certify that an
+entire table is caught up.
+
 Do not run an unbounded `COUNT(*)`, table-size scan or integrity check on a large
 production table. A covering index can still keep the primary busy for tens of
 seconds. Use telemetry for volume and a local fixture for full scans. If D1
@@ -146,8 +178,24 @@ Install the empty `hourly_pack_cursor` table and its ledger entry in a single
 batch before shipping the scheduler. No backfill or new hourly index is needed.
 Leave the table in place if returning to a reviewed dual-reader release.
 
-The existing two-minute report repair can pack up to 96 cold rows at the
-end of an idle tick once an archive exists. Each statement selects at most
+Rehearse 0088 against the preceding schema and repeat the rollback checks
+with the receipt in the same batch. Install `hourly_maintenance_daily` and
+the migration record together before deploying its writer. Each daily row
+contains only counts and timestamps. `packed` counts moves, including a new
+move after a correction. It cannot be used as a count of distinct stored rows.
+Run `node test/hourly-volume.mjs` from the Worker directory for an offline
+peak and rollover rehearsal. It simulates idle slots and pressure separately
+from actual Cloudflare execution time.
+
+The existing two-minute report repair can run up to four sequential batches
+of 96 cold rows at the end of an idle tick once an archive exists. Each
+batch rechecks pending work and yields between transactions. It stops on a
+slow batch, accumulated database pressure, or a short time budget. The
+transaction enforces a shared 153,600-move limit per UTC day. This is
+independent of D1 billed rows, which also include index and metadata writes.
+At 384 moves per tick, 288 uninterrupted idle ticks can move 110,592
+records. Verify the observed pace with receipts before relying on that rate.
+Each statement selects at most
 160 keys via the update index before filtering. Both timestamps must precede
 midnight UTC two days ago. An entirely ineligible full page advances a
 single cursor in the same transaction as the move. It wraps at the end of
@@ -157,6 +205,17 @@ No data is aged out. To pause just these moves, set the
 timestamp. Remove that single claim after the incident is resolved. Active
 report repairs, a pending board refresh and a pending moderation job take
 priority. The initial bulk operation has its own write budget and stop control.
+
+### Cross-day publication
+
+Community cache format 2 adds a histogram of the latest active day per
+developer in each disjoint range. On rollover, only invalid, incompatible
+or future-dated ranges need new queries. Each pass computes at most 32 new
+slices, checks the publication guard and keeps the previous complete
+snapshot while more work is pending. If a lifetime build fails, its
+owner can release that specific lease. Leave newer leases and queued
+requests intact. Check the next two-minute recovery tick and all public
+snapshot timestamps after any publication failure.
 
 After the first packed row, keep a dual-reader Worker live. Roll forward a
 tested fix if needed. An old reader would hide packed rows. To reverse a small

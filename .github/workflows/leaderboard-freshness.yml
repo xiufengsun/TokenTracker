@@ -12,8 +12,8 @@ name: leaderboard freshness
 # generated_at timestamp. If a period's snapshot goes stale past its refresh
 # cadence, it opens (or updates) a GitHub issue.
 #
-# Read-only: hits the public leaderboard endpoint with no credentials. No prod
-# DB access, no secrets beyond the default GITHUB_TOKEN used to file the alert.
+# The leaderboard probe uses the public API. Its issue-writing token is not
+# shared with the separate, read-only capacity and maintenance checks.
 
 on:
   schedule:
@@ -29,6 +29,31 @@ permissions:
   issues: write
 
 jobs:
+  cloud-health:
+    if: github.repository == 'xiufengsun/TokenTracker' && github.ref == 'refs/heads/main' && vars.TT_CLOUD_HEALTH == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment:
+      name: cloudflare-monitor
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: cloudflare/scripts
+      - name: Check shared D1 storage and Workers Paid budgets
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.TT_CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TT_CF_ANALYTICS_TOKEN }}
+        run: python3 -I cloudflare/scripts/watch-budget.py --account --billing-day 21
+      - name: Check maintenance progress and community freshness
+        if: success() || failure()
+        env:
+          LEADERBOARD_REFRESH_SECRET: ${{ secrets.LEADERBOARD_REFRESH_SECRET }}
+        run: python3 -I cloudflare/scripts/watch-budget.py --maintenance
+
   probe:
     runs-on: ubuntu-latest
     env:

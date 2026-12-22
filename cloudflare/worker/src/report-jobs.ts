@@ -1,4 +1,4 @@
-import { packIdleHours } from "./hourly-maintenance";
+import { maintainHourlyHistory, maintenanceHealth } from "./hourly-maintenance";
 import { limitedText } from "./limited-body";
 import { getAccountId } from "./auth";
 import { reportJson } from "./report-account";
@@ -92,6 +92,7 @@ async function maintainReports(env: JobEnv, allowPacking: boolean): Promise<unkn
     !(await db
       .prepare(
         `SELECT 1 FROM community_snapshot WHERE id='total'
+      AND generated_at >= date('now')
       AND generated_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 minutes')
       AND NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='community-requested' AND started_at>generated_at)`,
       )
@@ -113,7 +114,7 @@ async function maintainReports(env: JobEnv, allowPacking: boolean): Promise<unkn
       env,
     );
 
-  if (allowPacking && Date.now() < deadline) await packIdleHours(db);
+  if (allowPacking && Date.now() < deadline) await maintainHourlyHistory(db, deadline);
 }
 
 export async function scheduledReports(
@@ -195,6 +196,11 @@ export async function reportJob(req: Request, env: JobEnv, name: string) {
     );
   }
   if (req.method === "GET" && name === "leaderboard-refresh") {
+    if (params.get("maintenance") === "1") {
+      if (!(await privileged(req, env)))
+        return reportJson({ error: "Unauthorized" }, 401);
+      return reportJson(await maintenanceHealth(env.DB));
+    }
     if (params.get("quarantine_audit") === "1")
       return reportJson(await quarantineAudit(env.DB, publicBlocklist(env)));
     if (params.get("anomalies") === "1")

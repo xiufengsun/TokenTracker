@@ -447,7 +447,7 @@ async function summaryReport(
     true,
     allowed,
   );
-  if (allowed) {
+  if (allowed && allowed.length !== 1) {
     const coversMonth = from <= first && to >= today;
     const [main2, extra] = await reportRows<[UsageRecord, UsageRecord]>(db, [
       selected,
@@ -482,7 +482,7 @@ async function summaryReport(
     [
       selected,
       ...gaps.map(([start, end]) =>
-        rollingTotalsStatement(db, user, id, start, end, clock, weekStart),
+        rollingTotalsStatement(db, user, id, start, end, clock, weekStart, allowed?.[0]),
       ),
     ],
   );
@@ -502,7 +502,7 @@ async function summaryReport(
       >(db, [
         selected,
         ...gaps.map(([start, end]) =>
-          rollingUsageStatement(db, user, id, start, end, clock),
+          rollingUsageStatement(db, user, id, start, end, clock, allowed?.[0]),
         ),
       ]);
       const current = decodeUsage(precise);

@@ -547,6 +547,28 @@ it("rejects anonymous private report access, enforces the profile's separate own
 });
 
 const publicEnv = { DB: db, LEADERBOARD_BLOCKED_USER_IDS: "" };
+it("keeps operational receipts private and limits the maintenance probe", async () => {
+  const url = "https://x/functions/tokentracker-leaderboard-refresh?maintenance=1";
+  const auth = { ...publicEnv, LEADERBOARD_REFRESH_SECRET: "test-only" };
+  for (const supplied of ["", "mismatch", "test-only"]) {
+    const r = await dispatchReports(new Request(url, {
+      headers: { "x-refresh-secret": supplied },
+    }), auth);
+    if (supplied !== "test-only") {
+      expect(r?.status).toBe(401);
+      continue;
+    }
+    expect(r?.status).toBe(200);
+    expect(r?.headers.get("cache-control")).toContain("no-store");
+    const status = await r!.json() as any;
+    expect(status.version).toBe(1);
+    expect(status.page.scanned).toBeLessThanOrEqual(160);
+    expect(status.daily.length).toBeLessThanOrEqual(7);
+    expect(status.reports.pending_capped).toBeLessThanOrEqual(257);
+    expect(JSON.stringify(status)).not.toContain(user);
+    expect(JSON.stringify(status)).not.toContain("device_id");
+  }
+});
 
 async function account(id: string) {
   await db.prepare("INSERT INTO tt_auth_accounts(id,email,email_verified,created_at) VALUES (?,?,1,?)")
@@ -933,6 +955,34 @@ it("releases only the rejected lifetime build after a new missing day appears", 
   await refreshRanking(publicEnv, "total", true);
   expect(await claims("total-build")).toBeNull();
   expect(await claims("total-requested")).toBeNull();
+});
+
+it("retains the last complete total and releases a failed build for the next tick", async () => {
+  const snapshot = async () => (await db.prepare(
+    "SELECT user_id,total_tokens,generated_at FROM tokentracker_leaderboard_snapshots WHERE period='total' ORDER BY user_id",
+  ).all()).results;
+  const claim = (kind: string) => db.prepare(
+    "SELECT started_at FROM report_refresh_claim WHERE kind=?",
+  ).bind(kind).first("started_at");
+  await refreshRanking(publicEnv, "total", true);
+  const before = await snapshot();
+  expect(before.length).toBeGreaterThan(0);
+  for (const table of ["report_total_parts", "tokentracker_leaderboard_snapshots"]) {
+    await db.prepare(`CREATE TRIGGER fail_publication BEFORE INSERT ON ${table} BEGIN
+      SELECT RAISE(ABORT,'injected publication failure');
+    END`).run();
+    try {
+      await expect(refreshRanking(publicEnv, "total", true)).rejects.toThrow(/injected publication failure/);
+      expect(await claim("total-build")).toBeNull();
+      expect(await claim("total-requested")).toBeTruthy();
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await db.prepare("DROP TRIGGER fail_publication").run();
+    }
+  }
+  await refreshRanking(publicEnv, "total", true);
+  expect(await claim("total-build")).toBeNull();
+  expect(await claim("total-requested")).toBeNull();
 });
 
 it("publishes the current UTC week even with more than 32 unresolved historical days", async () => {

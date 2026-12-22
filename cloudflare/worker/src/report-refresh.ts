@@ -607,6 +607,37 @@ export async function refreshRanking(
   period: RankPeriod,
   force = false,
 ) {
+  const token = period === "total" ? crypto.randomUUID() : null;
+  try {
+    return await publishRanking(env, period, force, token);
+  } catch (error) {
+    // A statement failure rolls back its own batch, not a lease acquired
+    // earlier. A late response may even follow a successful publication.
+    // Check ownership in the cleanup itself. Never replay the publication,
+    // clear a pending request, or release a newer attempt's lease.
+    if (token) {
+      try {
+        await releaseTotalBuild(env.DB, token).run();
+      } catch {
+        console.warn("Lifetime build cleanup deferred to lease expiry");
+      }
+    }
+    throw error;
+  }
+}
+
+function releaseTotalBuild(db: D1Database, token: string) {
+  return db.prepare(
+    "DELETE FROM report_refresh_claim WHERE kind='total-build' AND started_at=?",
+  ).bind(token);
+}
+
+async function publishRanking(
+  env: PublicEnv,
+  period: RankPeriod,
+  force: boolean,
+  token: string | null,
+) {
   const db = env.DB,
     blocked = publicBlocklist(env);
   if (!blocked) throw new Error("Leaderboard configuration unavailable");
@@ -678,7 +709,6 @@ export async function refreshRanking(
   const claimIsCurrent =
     "(SELECT started_at FROM report_refresh_claim WHERE kind=?1)=?4";
   // The lifetime ranking spans all days. Publish only parts owned by this run.
-  const token = period === "total" ? crypto.randomUUID() : null;
   const cas = token
     ? claimIsCurrent +
       " AND " +
@@ -798,11 +828,7 @@ export async function refreshRanking(
           // A late upload can introduce a missing day during staging. The
           // publication guard then rejects this build. Release only our own
           // marker so repair can run next tick, leaving the request pending.
-          db
-            .prepare(
-              "DELETE FROM report_refresh_claim WHERE kind='total-build' AND started_at=?",
-            )
-            .bind(token),
+          releaseTotalBuild(db, token),
         ]
       : []),
   ]);
