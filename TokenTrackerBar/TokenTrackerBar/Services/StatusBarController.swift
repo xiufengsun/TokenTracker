@@ -278,6 +278,15 @@ final class StatusBarController: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closePopoverIfShown() }
         }
+
+        // A running loop does not re-read Reduce Motion on its own.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.animator?.applyCurrentState() }
+        }
     }
 
     // MARK: - Status Item
@@ -342,6 +351,12 @@ final class StatusBarController: NSObject {
             }
         }
         accountUploadMonitor.start()
+
+        // Reset countdowns change with time alone. An unchanged label writes nothing.
+        let countdownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatsDisplay() }
+        }
+        countdownTimer.tolerance = 5
 
         updateStatsDisplay()
     }
