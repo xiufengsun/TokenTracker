@@ -24704,6 +24704,7 @@ function readAntigravityConversationDb(dbPath) {
     const stepBorrowed = new Map();
     const inheritedSteps = new Set();
     const inheritedGenerationIndexes = new Set();
+    const ownedGenerationIndexes = new Set();
     const sessionId = path.basename(dbPath, ".db");
     for (const r of queries.length ? read(queries.join(" UNION ALL ") + " ORDER BY kind,idx") : []) {
       if (!r.hex) continue;
@@ -24716,6 +24717,9 @@ function readAntigravityConversationDb(dbPath) {
           inheritedGenerationIndexes.add(step.generationIndex);
         }
         if (step) stepBorrowed.set(r.idx, step.borrowed === true);
+        if (step && step.borrowed !== true && step.generationIndex != null) {
+          ownedGenerationIndexes.add(step.generationIndex);
+        }
         if (step && completed) {
           const generation = generationsByIndex.get(step.generationIndex);
           nativeSteps.set(r.idx, { ...step, model: generation?.model, generationIdentity: generation?.generationIdentity });
@@ -24729,10 +24733,14 @@ function readAntigravityConversationDb(dbPath) {
     }
     // Step rows sort after generation rows, so ownership is settled here. The
     // planner step a generation produced decides it; the step's own generation
-    // reference covers generations that carry no step link.
+    // reference covers generations that carry no step link, and there one of
+    // this session's own steps outranks a copied step: a copied step that omits
+    // its generation index would otherwise claim the session's generation 0.
     for (const [idx, info] of generationsByIndex) {
       const producedBy = info.lastStepIndex == null ? undefined : stepBorrowed.get(info.lastStepIndex + 1);
-      if (producedBy ?? inheritedGenerationIndexes.has(idx)) info.inherited = true;
+      if (producedBy ?? (inheritedGenerationIndexes.has(idx) && !ownedGenerationIndexes.has(idx))) {
+        info.inherited = true;
+      }
       if (!(info.hasUsageMetadata || info.contextTokens > 0)) continue;
       // Inherited generations were billed by the cascade that ran them. Keeping
       // them out of this map keeps every billing pass away from them.

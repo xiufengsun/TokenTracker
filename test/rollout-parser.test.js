@@ -13707,6 +13707,40 @@ test("Antigravity never bills a fork for the generations it inherited from its p
   assert.equal((await sync()).bucketsQueued, 0);
 });
 
+test("Antigravity keeps an unlinked generation that one of the session's own steps references", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-unlinked-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so only step references place them.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = (origin, generationIndex) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step(parent, 0)}'), (3, 15, 5, X'${step(parent, 1)}'), (5, 15, 5, X'${step(child, 0)}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  // A copied step that omits its index defaults to 0, the index the session's
+  // own step names; generation 1 is referenced by a copied step alone.
+  assert.equal(database.generations.size, 1);
+  assert.equal([...database.generations.values()][0].uncachedInput, 30);
+});
+
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {
   const proto = buildAntigravityTestProto({
     model: "gemini-3.8-flash",
