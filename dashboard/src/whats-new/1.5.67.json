@@ -1,0 +1,35 @@
+{
+  "version": "1.5.67",
+  "items": [
+    {
+      "type": "fix",
+      "en": "The animated Mac menu bar icon no longer keeps WindowServer busy. On displays without focus it now stays still.",
+      "zh": "修复 Mac 菜单栏动画图标让 WindowServer 持续占用 CPU 的问题。非焦点屏幕上的图标现在保持静止。",
+      "zh-TW": "修正 Mac 選單列動畫圖示讓 WindowServer 持續佔用 CPU 的問題。非焦點螢幕上的圖示現在保持靜止。",
+      "ja": "Mac のメニューバーのアニメーションアイコンが WindowServer の CPU を使い続ける問題を修正しました。フォーカスのないディスプレイではアイコンは静止します。",
+      "ko": "Mac 메뉴 막대의 애니메이션 아이콘이 WindowServer CPU를 계속 사용하던 문제를 수정했습니다. 포커스가 없는 디스플레이에서는 아이콘이 멈춰 있습니다.",
+      "de": "Das animierte Symbol in der Mac-Menüleiste belastet WindowServer nicht mehr dauerhaft. Auf Displays ohne Fokus bleibt es stehen.",
+      "fr": "L’icône animée de la barre des menus sur Mac ne sollicite plus WindowServer en continu. Sur les écrans inactifs, elle reste fixe."
+    },
+    {
+      "type": "improve",
+      "en": "The local dashboard refreshes much faster when you have a long usage history.",
+      "zh": "使用记录较多时，本地仪表盘刷新明显更快。",
+      "zh-TW": "使用紀錄較多時，本機儀表板重新整理明顯更快。",
+      "ja": "利用履歴が多い場合でも、ローカルダッシュボードの更新が大幅に速くなりました。",
+      "ko": "사용 기록이 많아도 로컬 대시보드가 훨씬 빠르게 새로고침됩니다.",
+      "de": "Das lokale Dashboard wird bei langer Nutzungshistorie deutlich schneller aktualisiert.",
+      "fr": "Le tableau de bord local s’actualise beaucoup plus vite avec un long historique d’utilisation."
+    },
+    {
+      "type": "new",
+      "en": "Added pricing for Claude Opus 5.5 Fast, Fable 5.1, Opus 5.6, Sonnet 5.6, GPT-6.3 Astra Law, Kimi K3.2 Flash and OpenAI Cyber models.",
+      "zh": "新增 Claude Opus 5.5 Fast、Fable 5.1、Opus 5.6、Sonnet 5.6、GPT-6.3 Astra Law、Kimi K3.2 Flash 和 OpenAI Cyber 系列模型的价格。",
+      "zh-TW": "新增 Claude Opus 5.5 Fast、Fable 5.1、Opus 5.6、Sonnet 5.6、GPT-6.3 Astra Law、Kimi K3.2 Flash 和 OpenAI Cyber 系列模型的價格。",
+      "ja": "Claude Opus 5.5 Fast、Fable 5.1、Opus 5.6、Sonnet 5.6、GPT-6.3 Astra Law、Kimi K3.2 Flash、OpenAI Cyber モデルの料金を追加しました。",
+      "ko": "Claude Opus 5.5 Fast, Fable 5.1, Opus 5.6, Sonnet 5.6, GPT-6.3 Astra Law, Kimi K3.2 Flash, OpenAI Cyber 모델의 가격을 추가했습니다.",
+      "de": "Preise für Claude Opus 5.5 Fast, Fable 5.1, Opus 5.6, Sonnet 5.6, GPT-6.3 Astra Law, Kimi K3.2 Flash und die OpenAI-Cyber-Modelle ergänzt.",
+      "fr": "Ajout des tarifs de Claude Opus 5.5 Fast, Fable 5.1, Opus 5.6, Sonnet 5.6, GPT-6.3 Astra Law, Kimi K3.2 Flash et des modèles OpenAI Cyber."
+    }
+  ]
+}
