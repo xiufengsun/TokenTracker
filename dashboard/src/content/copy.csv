@@ -730,6 +730,8 @@ settings.menubar.launchAtLogin,ui,SettingsPage,SettingsPage,mb_login,"Launch at 
 settings.menubar.launchAtLoginHint,ui,SettingsPage,SettingsPage,mb_login_hint,"Start TokenTrackerBar automatically when you sign in to macOS.",,active
 settings.menubar.silentStart,ui,SettingsPage,SettingsPage,mb_silent_start,"Silent Start",,active
 settings.menubar.silentStartHint,ui,SettingsPage,SettingsPage,mb_silent_start_hint,"Stay in the menu bar/tray on next launch — no dashboard or pet.",,active
+settings.menubar.quitOnClose,ui,SettingsPage,SettingsPage,mb_quit_on_close,"Quit when closing the dashboard",,active
+settings.menubar.quitOnCloseHint,ui,SettingsPage,SettingsPage,mb_quit_on_close_hint,"Quit TokenTracker instead of keeping it in the system tray. This also stops the built-in server.",,active
 settings.menubar.syncNow,ui,SettingsPage,SettingsPage,mb_sync_now,"Sync now",,active
 settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Trigger an immediate parse and upload of local AI tool logs.",,active
 settings.menubar.syncing,ui,SettingsPage,SettingsPage,mb_syncing,"Syncing…",,active

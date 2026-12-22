@@ -51,6 +51,8 @@ internal sealed class DashboardWindow : Window
     private WebViewActivity? _activity;
     private bool _backdropEnabled;
     private bool _exiting;
+    internal DashboardClosePolicy ClosePolicy { get; } = new();
+    public event Action? QuitRequested;
     private bool _oauthInFlight;
     private long _oauthAttempt;
     private CancellationTokenSource? _oauthTimeout;
@@ -627,7 +629,7 @@ internal sealed class DashboardWindow : Window
                 case "theme": ThemeChanged?.Invoke(); break;
                 case "win:min": WindowState = WindowState.Minimized; break;
                 case "win:max": ToggleMaximize(); break;
-                case "win:close": CloseOrHideForOAuth(); break;
+                case "win:close": RequestUserClose(); break;
                 case "win:drag":
                     // Hand the drag off to the OS so Aero-snap / move works natively.
                     ReleaseCapture();
@@ -1034,6 +1036,14 @@ internal sealed class DashboardWindow : Window
         CompleteNativeOAuth();
     }
 
+    private void RequestUserClose()
+    {
+        // Shutdown() closes this same WPF window. Let the initiating OnClosing
+        // (or WebView2 message callback) unwind before entering the tray's Quit path.
+        ClosePolicy.Request(_oauthInFlight, CloseOrHideForOAuth,
+            () => Dispatcher.BeginInvoke(new Action(() => QuitRequested?.Invoke())));
+    }
+
     private void CloseOrHideForOAuth()
     {
         // Keep the initialized WebView2 alive while the dashboard is hidden. This
@@ -1186,13 +1196,11 @@ internal sealed class DashboardWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        // A close can also arrive from WPF/window-manager commands instead of the
-        // injected title-bar button. Treat every non-shutdown close as a hide so the
-        // dashboard instance remains reusable and startup stays fast.
+        // Alt+F4 and the injected title-bar button use the same close policy.
         if (!_exiting)
         {
             e.Cancel = true;
-            Hide();
+            RequestUserClose();
             return;
         }
         _server.StatusChanged -= OnServerStatusChanged;

@@ -510,6 +510,8 @@
   "settings.menubar.launchAtLoginHint": "Démarrer TokenTrackerBar automatiquement à l'ouverture de votre session macOS.",
   "settings.menubar.silentStart": "Démarrage silencieux",
   "settings.menubar.silentStartHint": "Rester dans la barre des menus/zone de notification au prochain lancement, sans tableau de bord ni compagnon.",
+  "settings.menubar.quitOnClose": "Quitter à la fermeture du tableau de bord",
+  "settings.menubar.quitOnCloseHint": "Quitter TokenTracker au lieu de le laisser dans la zone de notification. Le serveur intégré s’arrête également.",
   "settings.menubar.syncNow": "Synchroniser maintenant",
   "settings.menubar.syncNowHint": "Lancer immédiatement l'analyse et l'envoi des journaux locaux des outils IA.",
   "settings.menubar.syncing": "Synchronisation…",
