@@ -37,7 +37,8 @@ async function readAntigravityNativeSession(dbPath) {
 
 async function readAntigravityNativeSnapshot(dbPath, originalPath) {
   if (!fs.existsSync(dbPath)) throw new Error("Antigravity conversation database disappeared");
-  const options = { readOnly: true, throwOnReadFailure: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024, label: "Antigravity" };
+  // Sized like readAntigravityConversationDb: a long cascade and its forks exceed 64 MiB of hex.
+  const options = { readOnly: true, throwOnReadFailure: true, timeout: 15_000, maxBuffer: 256 * 1024 * 1024, label: "Antigravity" };
   const tables = new Set((await readSqliteJsonRowsAsync(dbPath,
     "SELECT name FROM sqlite_master WHERE type='table'", options)).map((row) => row.name));
   if (!tables.has("gen_metadata") && !tables.has("steps")) throw new Error("Unsupported Antigravity conversation schema");

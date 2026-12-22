@@ -15,6 +15,13 @@ command output is retained in the sidecar or returned by the session API.
 - Native `ModelUsageStats` field 1 is a model enum, field 2 is uncached input,
   fields 3/9/10 are total/thinking/visible output, field 4 is cache write, and
   field 5 is cache read. Thinking is counted once, separately from visible output.
+- A fork or `/btw` side question starts as a copy of its parent: the parent's
+  planner steps (mostly cleared, status 5) and generation metadata are written
+  into the child database. A step's metadata names the cascade that produced it
+  (field 20.4); a generation whose step names another cascade is inherited and
+  is billed only by that origin, never by the copy. Extractor revision 4 retracts
+  inherited generations from sessions that still exist. History inherited from a
+  conversation that was deleted before it was ever synced is not recoverable.
 - Both views share the decoder and normalization. Extractor revision 3 repairs
   previously parsed Antigravity contributions on the next local sync; repeated
   sync must not append another correction. It preserves the existing legacy
