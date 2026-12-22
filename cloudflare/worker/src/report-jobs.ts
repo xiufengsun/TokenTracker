@@ -114,8 +114,11 @@ async function maintainReports(env: JobEnv, allowPacking: boolean): Promise<unkn
       AND (c.kind='moderation-requested' OR (
         NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority') AND (
           (c.kind='badges-requested' AND NOT EXISTS (
-            SELECT 1 FROM report_refresh_claim WHERE kind='badges'
-              AND julianday(started_at)>julianday('now','-5 minutes')))
+            SELECT 1 FROM report_refresh_claim active WHERE active.kind='badges' AND (
+              julianday(active.started_at)>julianday('now','-5 minutes') OR (
+                julianday(active.started_at)>julianday('now','-15 minutes')
+                AND NOT EXISTS (SELECT 1 FROM report_refresh_claim done
+                  WHERE done.kind='badges-completed' AND done.started_at>=active.started_at)))))
           OR (c.kind='badges' AND julianday(c.started_at)<=julianday('now','-30 minutes')
             AND NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-completed'
               AND started_at>=c.started_at AND julianday(started_at)>julianday('now','-390 minutes')))

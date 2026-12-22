@@ -260,6 +260,13 @@ The same fallback covers a missing six-hour trigger after an extra 30 minutes.
 An interrupted run can leave a failure timestamp and fixed category in
 the private maintenance status. If D1 rejected the diagnostic write too,
 compare the claim against the last completion time.
+An active, incomplete run gets 15 minutes before another run can take its
+claim. Idle compaction yields during that interval. A D1 overload can occur
+within a ten-second window even when the invocation has calls left. Pace
+model discovery, badge measurements and writes by their database duration.
+Only the read-only model and badge queries may retry the explicit overload
+response, at most twice per run, after a 12-second pause and an ownership
+check. Never immediately replay an uncertain award or completion write.
 Retries compare existing awards and seed serials from persisted maxima.
 Never clear previously issued serials or force a completion marker.
 

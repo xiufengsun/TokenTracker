@@ -60,6 +60,13 @@ export async function verifyReportBatches(db, env, app, ranges) {
   await tick("32 */6 * * *");
   assert.equal(claim("badges-requested"), generated_at);
   assert.equal(claim("badges"), failed);
+  db.exec(`UPDATE report_refresh_claim SET started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 minutes')
+    WHERE kind='badges'`);
+  const slow = claim("badges");
+  await tick("*/2 * * * *");
+  await tick("32 */6 * * *");
+  assert.equal(claim("badges"), slow, "a paced run cannot lose ownership to a second job");
+  assert.equal(claim("badges-requested"), generated_at);
 
   // A terminated task may leave only the claim, with no queued request.
   db.exec(`DELETE FROM report_refresh_claim WHERE kind='badges-requested';

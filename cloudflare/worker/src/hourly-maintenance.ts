@@ -29,6 +29,10 @@ const idle = `EXISTS (SELECT 1 FROM hourly_slots LIMIT 1)
   AND NOT EXISTS (SELECT 1 FROM report_dirty_days)
   AND NOT EXISTS (SELECT 1 FROM community_refresh_guard
     WHERE slot=1 AND julianday(started_at)>julianday('now')-10.0/1440)
+  AND NOT EXISTS (SELECT 1 FROM report_refresh_claim b
+    WHERE b.kind='badges' AND julianday(b.started_at)>julianday('now','-15 minutes')
+      AND NOT EXISTS (SELECT 1 FROM report_refresh_claim
+        WHERE kind='badges-completed' AND started_at>=b.started_at))
   AND NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind IN (
     'hourly-storage-paused','moderation-requested','badges-requested','total-requested','community-requested'
   ))`;

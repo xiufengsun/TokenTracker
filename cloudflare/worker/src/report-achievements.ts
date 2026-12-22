@@ -4,6 +4,7 @@ import {
   ReportBackfillPending,
 } from "./report-refresh";
 import { rangesPerGroup, reportOwnerGroups } from "./report-ranges";
+import { badgeDelay, badgeOverload, BadgePressure } from "./badge-pressure";
 
 const thresholds = ["bronze", "silver", "gold", "diamond"] as const;
 const facts = [
@@ -101,7 +102,7 @@ const badgeWrite = `INSERT INTO tokentracker_user_badges AS b
   ON CONFLICT(user_id,badge_id) DO UPDATE SET
     tier=max(b.tier,excluded.tier),metric_value=excluded.metric_value,meta=excluded.meta,updated_at=excluded.updated_at,
     ${thresholds.flatMap((t) => ["at", "no"].map((s) => `${t}_${s}=coalesce(b.${t}_${s},excluded.${t}_${s})`)).join(",")}`;
-async function badgeRanges(session: D1DatabaseSession, day: string) {
+async function badgeRanges(session: D1DatabaseSession, day: string, pressure: BadgePressure) {
   const models = new Map<
     string,
     { model: string; first_day: string; owners: number }
@@ -111,14 +112,14 @@ async function badgeRanges(session: D1DatabaseSession, day: string) {
   for await (const group of reportOwnerGroups(session)) {
     // Owners cannot straddle groups. Count each model's distinct owners
     // across four ranges at once, without summing overlapping populations.
-    const page = await session
-      .prepare(
+    const page = await pressure.select<{ model: string; first_day: string; owners: number }>(
+      session.prepare(
         `SELECT model,min(day) AS first_day,count(DISTINCT user_id) AS owners
       FROM tokentracker_leaderboard_rollup_daily_v2 INDEXED BY report_rollup_user
       WHERE user_id>?1 AND user_id<=?2 AND day<=?3 GROUP BY model`,
       )
-      .bind(group[0][0], group[group.length - 1][1], day)
-      .all<{ model: string; first_day: string; owners: number }>();
+      .bind(group[0][0], group[group.length - 1][1], day),
+    );
     for (const row of page.results) {
       const known = models.get(row.model);
       if (!known) models.set(row.model, row);
@@ -147,6 +148,7 @@ type BadgeAttempt = {
 
 function failureClass(error: unknown) {
   const message = error instanceof Error ? error.message : "";
+  if (badgeOverload(error)) return "overload";
   if (/too many subrequests|too many (?:D1 |API )?(?:requests|queries)|query limit/i.test(message)) return "limit";
   if (/timeout|timed out|connection|network|overloaded/i.test(message)) return "transport";
   if (/ownership changed|refresh interrupted/i.test(message)) return "ownership";
@@ -166,6 +168,7 @@ export async function refreshAchievements(db: D1Database) {
     // replay an ambiguous write, or record a failure after a committed run.
     console.warn("Badge refresh failed", { kind });
     try {
+      if (badgeOverload(error)) await badgeDelay(12_000);
       await db.prepare(`INSERT INTO report_refresh_claim(kind,started_at)
         SELECT ?2,?1 WHERE ${ownsRun} AND NOT EXISTS (
           SELECT 1 FROM report_refresh_claim WHERE kind='badges-completed' AND started_at>=?1)
@@ -185,7 +188,10 @@ async function computeAchievements(db: D1Database, attempt: BadgeAttempt) {
       `INSERT INTO report_refresh_claim(kind,started_at)
     SELECT 'badges',?1 WHERE NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority')
     ON CONFLICT(kind) DO UPDATE SET started_at=excluded.started_at
-    WHERE julianday(started_at)<=julianday(excluded.started_at)-300.0/86400`,
+    WHERE julianday(started_at)<=julianday(excluded.started_at,'-5 minutes')
+      AND (julianday(started_at)<=julianday(excluded.started_at,'-15 minutes')
+        OR EXISTS (SELECT 1 FROM report_refresh_claim done WHERE done.kind='badges-completed'
+                    AND done.started_at>=report_refresh_claim.started_at))`,
     )
     .bind(now)
     .run();
@@ -213,7 +219,11 @@ async function computeAchievements(db: D1Database, attempt: BadgeAttempt) {
   if (outstanding.results.length > 1024) throw new ReportBackfillPending();
   const pending = new Set(outstanding.results.map((row) => row.user_id));
   attempt.phase = "ranges";
-  const { bounds, debuts } = await badgeRanges(session, day);
+  const pressure = new BadgePressure(async () => Boolean(await db.prepare(
+    `SELECT 1 WHERE ${ownsRun} AND NOT EXISTS (
+      SELECT 1 FROM report_refresh_claim WHERE kind='badges-completed' AND started_at>=?1)`,
+  ).bind(now).first()));
+  const { bounds, debuts } = await badgeRanges(session, day, pressure);
   attempt.phase = "serials";
   const maxima = await session
     .prepare(
@@ -229,19 +239,15 @@ async function computeAchievements(db: D1Database, attempt: BadgeAttempt) {
   let changes = 0;
   const writes: (string | number | null)[][] = [];
   for (const [index, [lower, upper]] of bounds.entries()) {
-    if (lower) await new Promise((resolve) => setTimeout(resolve, 80));
     attempt.phase = "measures";
-    const page = await session
-      .prepare(badgeSql)
-      .bind(now, lower, upper, debuts)
-      .all<{
-        user_id: string;
-        badge_id: string;
-        tier: number;
-        metric: number;
-        metadata: string;
-        prior: number | null;
-      }>();
+    const page = await pressure.select<{
+      user_id: string;
+      badge_id: string;
+      tier: number;
+      metric: number;
+      metadata: string;
+      prior: number | null;
+    }>(session.prepare(badgeSql).bind(now, lower, upper, debuts));
     for (const row of page.results) {
       if (pending.has(row.user_id)) continue;
       const next = counters.get(row.badge_id);
@@ -270,6 +276,7 @@ async function computeAchievements(db: D1Database, attempt: BadgeAttempt) {
       if (result.meta.changes !== batch.length)
         throw new Error("Badge refresh ownership changed");
       changes += result.meta.changes;
+      await pressure.yieldAfter(result.meta.duration);
     }
     writes.length = 0;
   }

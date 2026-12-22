@@ -41,7 +41,7 @@ it("advances through tied legacy pages without skipping the valid middle or expo
   const history = async () => (await db.prepare("SELECT * FROM hourly_usage ORDER BY model").all()).results;
   const before = await history();
   for (const kind of ["hourly-storage-paused", "community-requested", "badges-requested",
-                      "moderation-requested", "total-requested"]) {
+                      "moderation-requested", "total-requested", "badges"]) {
     await db.prepare("INSERT INTO report_refresh_claim VALUES (?,datetime('now'))").bind(kind).run();
     await packIdleHours(db);
     expect(await cursor()).toBeNull();
