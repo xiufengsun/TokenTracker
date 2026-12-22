@@ -85,6 +85,29 @@ describe("Cloudflare account reads", () => {
 });
 
 describe("account response cache", () => {
+  it("separates combined responses from daily-only data and applies the shorter summary TTL", async () => {
+    vi.useFakeTimers();
+    const calls: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      calls.push(url);
+      return json({ data: [], ...(url.searchParams.get("include_summary") === "1"
+        ? { summary: { totals: { total_tokens: calls.length } } } : {}) });
+    }));
+    const args = { accessToken: jwt(), from: "2026-10-01", to: "2026-10-02", device: "dev-a" };
+    const both = () => fetchCloudUsageDaily({ ...args, includeSummary: true });
+    expect(await fetchCloudUsageDaily(args)).not.toHaveProperty("summary");
+    const [a, b] = await Promise.all([both(), both()]);
+    expect(a).toEqual(b);
+    expect(a.summary.totals.total_tokens).toBe(2);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].searchParams.get("device_id")).toBe("dev-a");
+    vi.advanceTimersByTime(121_000);
+    expect((await both()).summary.totals.total_tokens).toBe(3);
+    expect(await fetchCloudUsageDaily(args)).not.toHaveProperty("summary");
+    expect(calls).toHaveLength(3);
+  });
+
   it("uses 120s for summary and 300s for chart reads, while invalidation forces a fetch", async () => {
     vi.useFakeTimers();
     let count = 0;

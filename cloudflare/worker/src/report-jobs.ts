@@ -1,3 +1,4 @@
+import { packIdleHours } from "./hourly-maintenance";
 import { limitedText } from "./limited-body";
 import { getAccountId } from "./auth";
 import { reportJson } from "./report-account";
@@ -25,7 +26,7 @@ const kinds = ["week", "month", "total"] as const;
 
 // Bound D1 work per tick. Alternate current and historical dates so a long
 // replay cannot delay a new week or starve old uploads.
-async function maintainReports(env: JobEnv): Promise<unknown> {
+async function maintainReports(env: JobEnv, allowPacking: boolean): Promise<unknown> {
   const db = env.DB;
   if (await buildingTotal(db)) return { skipped: true };
   // A community aggregation uses a consistent rollup generation. Writing
@@ -111,9 +112,15 @@ async function maintainReports(env: JobEnv): Promise<unknown> {
       pending === "badges-requested" ? "32 */6 * * *" : "41 * * * *",
       env,
     );
+
+  if (allowPacking && Date.now() < deadline) await packIdleHours(db);
 }
 
-export async function scheduledReports(cron: string, env: JobEnv) {
+export async function scheduledReports(
+  cron: string,
+  env: JobEnv,
+  { allowPacking = true } = {},
+) {
   // Replay a deferred moderation or badge job as soon as the queue drains.
   if (cron === "32 */6 * * *" || cron === "41 * * * *") {
     const kind =
@@ -152,7 +159,7 @@ export async function scheduledReports(cron: string, env: JobEnv) {
       return await refreshCommunity(env.DB);
     case "*/10 * * * *": // Old triggers can fire while the schedule propagates.
     case "*/2 * * * *":
-      return await maintainReports(env);
+      return await maintainReports(env, allowPacking && cron === "*/2 * * * *");
     case "12 4 * * *":
       return { pruned: (await pruneSnapshots(env.DB)).meta.changes };
     default:

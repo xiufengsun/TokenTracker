@@ -38,15 +38,24 @@ jobs:
       MONTH_MAX_MIN: "60"
       WEEK_MAX_MIN: "60"
     steps:
-      - name: Probe generated_at per period
+      - name: Verify the serving Worker and snapshot age per period
         id: probe
         run: |
           set -euo pipefail
           stale=""
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
           check() {
-            local period="$1" budget="$2" gen age
-            if ! gen=$(curl -fsS --max-time 20 "$API?period=$period&limit=100&offset=0&tools=1" |
-              jq -er 'select((.entries | length) > 0 and (.tools | type) == "array") | .generated_at // empty'); then
+            local period="$1" budget="$2" gen age revision
+            if ! revision=$(curl -fsS --max-time 20 -o "$response" -w '%header{x-tt-worker-commit}' \
+              "$API?period=$period&limit=100&offset=0&tools=1"); then
+              stale="${stale}- \`$period\` request failed\\n"
+              return
+            fi
+            if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+              stale="${stale}- \`$period\` is not serving an identifiable Worker build\\n"
+            fi
+            if ! gen=$(jq -er 'select((.entries | type) == "array" and (.entries | length) > 0 and (.tools | type) == "array") | .generated_at // empty' "$response"); then
               stale="${stale}- \`$period\` failed or returned an empty snapshot\\n"
               return
             fi
@@ -55,7 +64,7 @@ jobs:
               return
             fi
             echo "$period generated_at=$gen age=${age}m budget=${budget}m"
-            if [ "$age" -gt "$budget" ]; then
+            if [ "$age" -lt -1 ] || [ "$age" -gt "$budget" ]; then
               stale="${stale}- \`$period\` is ${age} minutes old (budget ${budget} minutes)\\n"
             fi
           }

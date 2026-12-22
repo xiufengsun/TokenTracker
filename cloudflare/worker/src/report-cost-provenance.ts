@@ -192,32 +192,34 @@ export function rankedCostRows() {
     "total_cost_usd",
     "cost_coverage",
   ];
-  const chosen = values
-    .map(
-      (column) =>
-        `CASE WHEN g.copies=1 THEN g.${column} ELSE h.${column} END AS ${column}`,
-    )
-    .join(",");
-  return `observation_groups AS (
+  // Join only the selected keys. A LEFT JOIN to a UNION view can materialize
+  // every owner's history even for a single hour.
+  const winner = (table: string) => `SELECT g.user_id,g.hour_start,g.source,g.model,g.copies,g.devices,
+      ${values.map((c) => "h." + c)}
+    FROM observation_groups g CROSS JOIN ${table} h ON h.user_id=g.user_id
+      AND h.device_id=g.devices->>0 AND h.source=g.source AND h.model=g.model AND h.hour_start=g.hour_start
+    WHERE g.copies>1`;
+  const tied = (table: string) => `SELECT peer.* FROM json_each(w.devices) dev CROSS JOIN ${table} peer
+    ON peer.user_id=w.user_id AND peer.device_id=dev.value AND peer.source=w.source
+      AND peer.model=w.model AND peer.hour_start=w.hour_start
+    WHERE peer.total_tokens=w.total_tokens AND peer.updated_at=w.updated_at`;
+  return `observation_groups AS MATERIALIZED (
     SELECT user_id,hour_start,source,model,${values.join(",")},count(*) AS copies,
       json_group_array(device_id ORDER BY total_tokens DESC,updated_at DESC,
         CASE WHEN ${relevantCostSql} THEN ${hasReport} END DESC,
         CASE WHEN ${relevantCostSql} THEN cost_coverage IS NOT NULL END DESC,
-        CASE WHEN ${relevantCostSql} THEN device_id END) AS devices
+        device_id) AS devices
     FROM base GROUP BY user_id,cluster,hour_start,source,model
   ), winners AS (
-    SELECT g.user_id,g.hour_start,g.source,g.model,g.copies,g.devices,${chosen}
-    FROM observation_groups g LEFT JOIN tokentracker_hourly h ON h.user_id=g.user_id
-      AND h.device_id=CASE WHEN g.copies>1 THEN g.devices->>0 END
-      AND h.source=g.source AND h.model=g.model AND h.hour_start=g.hour_start
+    SELECT user_id,hour_start,source,model,copies,devices,${values}
+    FROM observation_groups WHERE copies=1
+    UNION ALL ${winner("tokentracker_hourly")}
+    UNION ALL ${winner("hourly_archive")}
   ), picked AS (
     SELECT w.*,CASE WHEN copies=1 OR NOT ${relevantCostSql} THEN 0
     WHEN NOT ${hasReport} THEN 0 ELSE (
       WITH tied AS (
-        SELECT peer.* FROM json_each(w.devices) dev CROSS JOIN tokentracker_hourly peer
-          ON peer.user_id=w.user_id AND peer.device_id=dev.value AND peer.source=w.source
-          AND peer.model=w.model AND peer.hour_start=w.hour_start
-        WHERE peer.total_tokens=w.total_tokens AND peer.updated_at=w.updated_at
+        ${tied("tokentracker_hourly")} UNION ALL ${tied("hourly_archive")}
       ), proofs AS (
         SELECT ${evidenceFingerprint} AS fingerprint,json_array(${COST_TOKEN_FIELDS}) AS basis FROM tied
       ) SELECT min(fingerprint) IS NOT max(fingerprint)

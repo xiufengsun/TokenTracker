@@ -84,7 +84,7 @@ function cachedAccountJsonGet(url: URL, accessToken: string, request: () => Prom
   const generation = accountCacheGeneration;
   const now = Date.now();
   const cached = accountResponseCache.get(key);
-  const ttl = url.pathname.endsWith("tokentracker-account-summary")
+  const ttl = url.pathname.endsWith("tokentracker-account-summary") || url.searchParams.get("include_summary") === "1"
     ? ACCOUNT_SUMMARY_RESPONSE_TTL_MS : ACCOUNT_RESPONSE_TTL_MS;
   const tokenKey = `${url.origin}\0${accessToken}\0${anonEpoch}`;
   const authenticated = verifiedAccountTokens.has(tokenKey);
@@ -1146,13 +1146,14 @@ export async function fetchCloudUsageDaily({
   device,
   timeZone,
   tzOffsetMinutes,
+  includeSummary = false,
   accessToken,
 }: AnyRecord = {}) {
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
   const filterParams = buildFilterParams({ source, model, device });
   return fetchAccountFunction(
     ACCOUNT_PATHS.daily,
-    { from, to, ...filterParams, ...tzParams },
+    { from, to, ...filterParams, ...tzParams, ...(includeSummary ? { include_summary: "1" } : {}) },
     accessToken,
   );
 }

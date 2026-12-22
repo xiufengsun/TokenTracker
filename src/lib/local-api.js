@@ -1796,15 +1796,27 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
   }
 
-  function accountViewFailureUntil(failureKey) {
-    const until = accountViewFailures.get(failureKey) || 0;
-    if (until > Date.now()) return until;
-    if (until) accountViewFailures.delete(failureKey);
-    return 0;
+  function isPlanDenial(error) {
+    return (error?.status === 402 || error?.status === 403) &&
+      (error.code === "cloud_membership_required" || error.code === "cloud_read_only_expired");
   }
 
-  function rememberAccountViewFailure(failureKey) {
-    accountViewFailures.set(failureKey, Date.now() + ACCOUNT_VIEW_FAILURE_BACKOFF_MS);
+  function rememberAccountViewFailure(failureKey, error) {
+    if (error?.status === 400) {
+      accountViewFailures.delete(failureKey);
+      return;
+    }
+    const previous = accountViewFailures.get(failureKey);
+    const rejected = error?.code === "auth_rejected" && error.status === 401;
+    const denied = isPlanDenial(error);
+    // Only extend the pause after repeated definitive rejections of the same
+    // credential. Network failures retain the normal short retry window.
+    const delay = rejected && previous?.rejected
+      ? Math.min(15 * 60_000, previous.delay * 2) : ACCOUNT_VIEW_FAILURE_BACKOFF_MS;
+    accountViewFailures.set(failureKey, {
+      until: Date.now() + delay, delay, rejected, denied,
+      reason: denied ? classifyAccountFallback(error) : "transient-backoff",
+    });
     // Refresh-token rotation or account switching can produce many keys over a
     // long-lived tray session. Bound the map without affecting the active key.
     while (accountViewFailures.size > 16) {
@@ -2233,11 +2245,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       Boolean(uploadAtStart?.baselineKnown || uploadAtStart?.uploading);
     if (overlayApplies && (key !== (uploadAtStart?.key ?? "") || uploading)) return ACCOUNT_FALLBACK_UPLOAD_IN_PROGRESS;
     if (!delta) return cloud;
-    const plan = overlayBuildPlan(usageSlug, url, cloud);
+    // A combined response can cover one selected day and two longer rolling
+    // windows. Build the local delta once across all of those dates.
+    const combined = usageSlug === "tokentracker-usage-daily" && cloud.summary?.totals;
+    const plan = combined
+      ? overlayBuildPlan("tokentracker-usage-summary", url, { from: cloud.from, to: cloud.to, rolling: cloud.summary.rolling })
+      : overlayBuildPlan(usageSlug, url, cloud);
     if (!plan) return cloud;
     const [plus, minus] = await Promise.all([plan.build(delta.after, plan.url), plan.build(delta.before, plan.url)]);
     let newlyActiveDays;
-    if (usageSlug === "tokentracker-usage-summary") {
+    if (combined || usageSlug === "tokentracker-usage-summary") {
       // The cloud counts a day as active once any device uploaded a row for
       // it. Days this device had already uploaded rows for are active there;
       // a day only its pending rows touch is counted as new. (Another device
@@ -2292,14 +2309,19 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const uploadAtStart = includeLocalPending ? readUploadStateSync(qp) : null;
     const runtime = getRuntime();
     if (runtime.configurationError) return ACCOUNT_FALLBACK_SIGNED_OUT;
-    const failureKey = `${runtime.baseUrl}\0${refreshToken}`;
     const sessionAtStart = getCloudAccountSessionGeneration();
     const cloudPrefAtStart = cloudSyncPrefGeneration;
+    // A single-device report can succeed even if the account-wide view is denied.
+    const scope = url.searchParams.get("device_scope") === "single_if_free" ? "single" : "account";
+    const keyFor = (token) => `${runtime.baseUrl}\0${token}\0${sessionAtStart}\0${cloudPrefAtStart}\0${scope}`;
+    let failureKey = keyFor(refreshToken);
     const params = new URLSearchParams(url.searchParams);
     params.sort();
-    const requestKey = `${failureKey}\0${sessionAtStart}\0${cloudPrefAtStart}\0${accountUploadState}\0${usageSlug}\0${params}`;
-    if (url.searchParams.get("refresh") !== "1" && accountViewFailureUntil(failureKey) > Date.now()) {
-      return "transient-backoff";
+    const requestKey = `${failureKey}\0${accountUploadState}\0${usageSlug}\0${params}`;
+    const failure = accountViewFailures.get(failureKey);
+    const automatic = url.searchParams.get("refresh") !== "1";
+    if (automatic && failure?.until > Date.now()) {
+      return failure.reason;
     }
     const envTimeout = process.env.TOKENTRACKER_HTTP_TIMEOUT_MS
       ? parseInt(process.env.TOKENTRACKER_HTTP_TIMEOUT_MS, 10)
@@ -2313,18 +2335,24 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // served instead of timing out again.
     const responseTimeoutMs = envTimeout > 0 ? envTimeout : 4000;
     const requestTimeoutMs = responseTimeoutMs * ACCOUNT_VIEW_BACKGROUND_TIMEOUT_FACTOR;
+    let received = false;
     try {
       // An identical overlapping read shares the entire probe, including its
       // token mint. A healthy pending read must not look like a cloud outage
       // and trigger the native client's account recovery loop.
       let pending = accountViewInFlight.get(requestKey);
       if (!pending) {
-        pending = fetchAccountUsage({
+        // Once a plan denial expires, let one panel recheck access. Followers
+        // share only that decision and still fetch their own data on recovery.
+        const recheck = automatic && failure?.denied && scope === "account";
+        const preceding = recheck && failure.probe;
+        let sharedFailure = false;
+        const read = (token) => fetchAccountUsage({
           usageSlug,
           searchParams: url.searchParams,
           baseUrl: runtime.baseUrl || DEFAULT_BASE_URL,
           anonKey: runtime.anonKey,
-          refreshToken,
+          refreshToken: token,
           preferCloudflare: true,
           timeoutMs: requestTimeoutMs,
           onSessionRefreshed: (session) => {
@@ -2332,10 +2360,43 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             if (sessionAtStart !== getCloudAccountSessionGeneration()) {
               throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed" });
             }
-            if (session.refreshToken) setRelayRefreshToken(session.refreshToken);
+            if (session.refreshToken) {
+              setRelayRefreshToken(session.refreshToken);
+              if (recheck && accountViewFailures.get(failureKey) === failure) {
+                accountViewFailures.delete(failureKey);
+                accountViewFailures.set(keyFor(session.refreshToken), failure);
+              }
+              failureKey = keyFor(session.refreshToken);
+            }
             if (session.csrfToken) setRelayCsrfToken(session.csrfToken);
           },
         });
+        if (preceding) {
+          pending = preceding.then((denial) => {
+            if (denial) {
+              sharedFailure = true;
+              throw denial;
+            }
+            getRuntime();
+            const current = getRefreshTokenForCloud();
+            if (!current || sessionAtStart !== getCloudAccountSessionGeneration() ||
+                cloudPrefAtStart !== cloudSyncPrefGeneration) {
+              throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed" });
+            }
+            failureKey = keyFor(current);
+            return read(current);
+          });
+        } else {
+          pending = read(refreshToken);
+          if (recheck) {
+            // A bad date or other query-specific error says nothing about
+            // access to another report. Never share a successful payload.
+            failure.probe = pending.then(
+              () => null,
+              (e) => isPlanDenial(e) || e?.status === 401 ? e : null,
+            );
+          }
+        }
         accountViewInFlight.set(requestKey, pending);
         const cleanup = () => {
           if (accountViewInFlight.get(requestKey) === pending) accountViewInFlight.delete(requestKey);
@@ -2345,7 +2406,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // every caller has already stopped waiting.
         pending.then(
           (out) => { if (out && out.data != null) accountViewFailures.delete(failureKey); },
-          (e) => { if (e?.code !== "auth_session_changed") rememberAccountViewFailure(failureKey); },
+          (e) => {
+            if (!sharedFailure && e?.code !== "auth_session_changed") rememberAccountViewFailure(failureKey, e);
+          },
         );
       }
       let responseTimer;
@@ -2356,6 +2419,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       let out;
       try {
         out = await Promise.race([pending, responseDeadline]);
+        received = true;
       } finally {
         clearTimeout(responseTimer);
       }
@@ -2427,7 +2491,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       if (getRuntime().debug) {
         console.warn(`[LocalAPI] account view fallback (${reason}) for ${usageSlug}:`, e?.message || e);
       }
-      rememberAccountViewFailure(failureKey);
+      // A rejected shared probe already updated the cooldown once for all callers.
+      if (received) rememberAccountViewFailure(failureKey, e);
       return reason;
     }
   }

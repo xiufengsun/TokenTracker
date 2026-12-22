@@ -92,6 +92,10 @@ for (let i = 0; i < 70; i++) {
     "insert into tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at) values(?,?,'codex','gpt-5',?,?,?,?,?)",
   ).run("u" + i, "d" + i, d + "T00:00:00.000000Z", i + 1, i + 1, now, now);
 }
+// Keep both physical formats active through all scheduled handlers.
+db.exec("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id<'u4'");
+assert.ok(db.prepare("SELECT 1 FROM hourly_archive LIMIT 1").get());
+assert.equal(db.prepare("SELECT count(*) n FROM hourly_usage").get().n, 70);
 for (let i = 0; i < 162; i++)
   db.prepare(
     "insert into report_dirty_days(day) values(date('now','-3 years',?))",
@@ -153,6 +157,79 @@ assert.equal(
 );
 await tick("41 * * * *");
 await tick("12 4 * * *");
+assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+
+// Exercise the compiled scheduler. A full-day delete/reinsert can produce the
+// right leaderboard while charging thousands of unnecessary writes per tick.
+db.exec(`
+  CREATE TEMP TABLE rollup_writes (op TEXT, owner TEXT);
+  CREATE TEMP TRIGGER record_insert AFTER INSERT ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('insert',NEW.user_id); END;
+  CREATE TEMP TRIGGER record_update AFTER UPDATE ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('update',NEW.user_id); END;
+  CREATE TEMP TRIGGER record_delete AFTER DELETE ON tokentracker_leaderboard_rollup_daily_v2
+    BEGIN INSERT INTO rollup_writes VALUES ('delete',OLD.user_id); END;
+  UPDATE tokentracker_hourly SET total_tokens=55,input_tokens=55 WHERE user_id='u4';
+`);
+await tick("*/2 * * * *");
+assert.deepEqual(
+  db.prepare("SELECT op,owner FROM rollup_writes").all().map((r) => [r.op, r.owner]),
+  [["update", "u4"]],
+  "One changed owner must not rewrite a day of rollups",
+);
+assert.equal(
+  db.prepare("SELECT total_tokens FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id='u4'").get().total_tokens,
+  55,
+);
+db.exec("DELETE FROM rollup_writes; UPDATE tokentracker_hourly SET updated_at='2099-01-01' WHERE user_id='u4'");
+await tick("*/2 * * * *");
+assert.equal(db.prepare("SELECT count(*) n FROM rollup_writes").get().n, 0);
+assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+// Exercise idle compaction in the built scheduler. No extra timer, no work
+// for recently corrected rows, and no change to any logical business data.
+db.exec(`
+  INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at)
+    WITH RECURSIVE offsets(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM offsets WHERE i<100)
+    SELECT 'u4','d4','codex','cold-fixture',
+      strftime('%Y-%m-%dT%H:%M:%S.000000Z','now','start of day','-8 days',printf('+%d minutes',i*30)),
+      i,'2020-11-01',CASE WHEN i=0 THEN datetime('now') ELSE '2020-11-02' END FROM offsets;
+  INSERT INTO report_refresh_claim VALUES ('hourly-storage-paused',datetime('now'));
+`);
+const history = () => db.prepare("SELECT * FROM hourly_usage WHERE user_id='u4' AND model='cold-fixture' ORDER BY hour_start").all();
+const hot = () => db.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE user_id='u4' AND model='cold-fixture'").get().n;
+const initial = history();
+await tick("*/2 * * * *");
+assert.equal(hot(), 101);
+db.exec("DELETE FROM report_refresh_claim WHERE kind='hourly-storage-paused'");
+await tick("*/2 * * * *");
+assert.equal(hot(), 5);
+await tick("*/2 * * * *");
+assert.equal(hot(), 1);
+assert.deepEqual(history(), initial);
+assert.equal(db.prepare("SELECT total_tokens FROM tokentracker_hourly WHERE model='cold-fixture'").get().total_tokens, 0);
+assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+
+// Legacy timestamps sort ahead of valid buckets. A blocked first page must
+// still leave a path for future valid uploads without touching legacy values.
+db.exec(`
+  INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at)
+    WITH RECURSIVE offsets(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM offsets WHERE i<159)
+    SELECT 'u4','d4','codex','legacy-time',
+      strftime('%Y-%m-%dT%H:%M:%SZ','now','start of day','-12 days',printf('+%d minutes',i*30)),
+      i,'2019-01-01','2019-01-02' FROM offsets;
+  INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at)
+    VALUES ('u4','d4','codex','cold-fixture',strftime('%Y-%m-%dT01:00:00.123456Z','now','-4 days'),1,'2020','2021'),
+           ('u4','d4','codex','cold-fixture',strftime('%Y-%m-%dT00:00:00.000000Z','now','-2 days'),2,'2020','2021');
+  INSERT INTO report_refresh_claim VALUES ('hourly-storage-paused',datetime('now'));
+`);
+const blockedPage = history();
+await tick("*/2 * * * *");
+assert.equal(hot(), 3);
+db.exec("DELETE FROM report_refresh_claim WHERE kind='hourly-storage-paused'");
+await tick("*/2 * * * *");
+assert.equal(hot(), 2);
+assert.deepEqual(history(), blockedPage);
+assert.equal(db.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE model='legacy-time'").get().n, 160);
 assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
 db.close();
 console.log("Release smoke tests passed");

@@ -920,7 +920,7 @@ test("a successful account read carries no fallback header", async () => {
 });
 
 // The free-tier upload ran once this morning, before the `pending` row existed.
-async function readDailyWithPendingRow({ state = {}, query = "", onCloudRead } = {}) {
+async function readDailyWithPendingRow({ state = {}, query = "", onCloudRead, combinedTo, lastDay = false } = {}) {
   const queuePath = path.join(tmpHome, "queue.jsonl");
   const uploaded = { ...SAMPLE_ROW, hour_start: "2026-11-17T10:00:00.000Z" };
   const pending = { ...SAMPLE_ROW, hour_start: "2026-11-18T08:00:00.000Z", input_tokens: 500, output_tokens: 0, total_tokens: 500 };
@@ -934,12 +934,29 @@ async function readDailyWithPendingRow({ state = {}, query = "", onCloudRead } =
   const cloud = { from: "2026-11-17", to: "2026-11-18", data: [
     { day: "2026-11-17", total_tokens: 120, billable_total_tokens: 120, total_cost_usd: 0, conversation_count: 1, models: { "claude-sonnet-4-6": 120 } },
   ] };
+  if (combinedTo) {
+    cloud.to = combinedTo;
+    cloud.summary = {
+      from: cloud.from, to: combinedTo, days: 1,
+      totals: { total_tokens: 120, billable_total_tokens: 120, conversation_count: 1 },
+      rolling: {
+        last_7d: { from: "2026-11-12", to: "2026-11-18", active_days: 1, totals: { billable_total_tokens: 120, conversation_count: 1 } },
+        last_30d: { from: "2026-10-20", to: "2026-11-18", active_days: 1, totals: { billable_total_tokens: 120, conversation_count: 1 }, avg_per_active_day: 120 },
+      },
+    };
+  }
+  if (lastDay) {
+    cloud.summary.from = cloud.to;
+    cloud.summary.days = 0;
+    cloud.summary.totals = { total_tokens: 0, billable_total_tokens: 0, conversation_count: 0 };
+  }
   const realFetch = global.fetch;
   global.fetch = async (urlStr) => {
     if (String(urlStr).includes("/api/auth/refresh")) {
       return { ok: true, status: 200, json: async () => ({ accessToken: accessJwt }) };
     }
     if (String(urlStr).includes("/tokentracker-account-daily")) {
+      if (lastDay) assert.equal(new URL(urlStr).searchParams.get("include_summary"), "last_day");
       onCloudRead?.({ statePath, queuePath });
       return { ok: true, status: 200, json: async () => cloud };
     }
@@ -948,15 +965,49 @@ async function readDailyWithPendingRow({ state = {}, query = "", onCloudRead } =
   try {
     const handler = freshHandler(queuePath);
     const res = await call(handler, {
-      endpoint: `/functions/tokentracker-usage-daily?from=2026-11-17&to=2026-11-18&tz=UTC&account=1${query}`,
+      endpoint: `/functions/tokentracker-usage-daily?from=2026-11-17&to=${cloud.to}&tz=UTC&account=1${lastDay ? "&include_summary=last_day" : combinedTo ? "&include_summary=1" : ""}${query}`,
     });
     const fallback = res._headers["x-tokentracker-account-fallback"];
     if (res._headers["x-tokentracker-account-view"] !== "1") return { fallback };
+    if (combinedTo) return res.json();
     return { fallback, days: Object.fromEntries(res.json().data.map((d) => [d.day, d.total_tokens])) };
   } finally {
     global.fetch = realFetch;
   }
 }
+
+test("combined daily data and rolling totals account for pending rows exactly once", async () => {
+  for (const to of ["2026-11-17", "2026-11-18"]) {
+    const { data, summary } = await readDailyWithPendingRow({ combinedTo: to });
+    assert.deepEqual(data.map((row) => row.day), to === "2026-11-17" ? ["2026-11-17"] : ["2026-11-17", "2026-11-18"]);
+    assert.equal(summary.totals.total_tokens, data.reduce((n, row) => n + row.total_tokens, 0));
+    assert.equal(summary.days, data.length);
+    for (const window of Object.values(summary.rolling)) {
+      assert.equal(window.totals.billable_total_tokens, 620);
+      assert.equal(window.totals.conversation_count, 2);
+      assert.equal(window.active_days, 2);
+    }
+    assert.equal(summary.rolling.last_30d.avg_per_active_day, 310);
+  }
+});
+
+test("the menu trend keeps the full daily range and applies pending usage to today separately", async () => {
+  const { data, summary } = await readDailyWithPendingRow({ combinedTo: "2026-11-18", lastDay: true });
+  assert.deepEqual(data.map((row) => row.total_tokens), [120, 500]);
+  assert.equal(summary.from, "2026-11-18");
+  assert.equal(summary.days, 1);
+  assert.equal(summary.totals.total_tokens, 500);
+  assert.equal(summary.rolling.last_30d.totals.billable_total_tokens, 620);
+});
+
+test("combined reports leave remote device and unverified baseline totals alone", async () => {
+  for (const options of [{ query: "&device_id=2faf0823-a6df-4eed-9387-735a29b879db" }, { state: { cloudBaselineOffset: undefined } }]) {
+    const { data, summary } = await readDailyWithPendingRow({ combinedTo: "2026-11-18", ...options });
+    assert.equal(data.length, 1);
+    assert.equal(summary.totals.total_tokens, 120);
+    assert.equal(summary.rolling.last_30d.totals.billable_total_tokens, 120);
+  }
+});
 
 test("account view adds usage the daily upload window has not sent yet (#1132)", async () => {
   assert.deepEqual(await readDailyWithPendingRow(), {
@@ -1621,4 +1672,143 @@ test("a Cloud membership denial serves intact local statistics with its recovery
   assert.equal(response.status,200);assert.equal(response.headers.get("x-tokentracker-account-fallback"),"cloud-read-only-expired");
   assert.equal(response.headers.get("x-tokentracker-account-view"),"0");
   assert.ok(readCookies().insforge_refresh_token.includes("membership-rotated"));
+});
+
+test("a rotated membership denial keeps its reason across background reads without blocking single-device use", async (t) => {
+  const { root, realFetch, readCookies } = await startAccountHttpFixture(t);
+  const access = `e30.${Buffer.from(JSON.stringify({ sub: "denied-owner", exp: Date.now() / 1000 + 3600 })).toString("base64url")}.sig`;
+  let reads = 0, paid = false;
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      res.end(JSON.stringify({ accessToken: access, refreshToken: "rotated-membership" }));
+      return;
+    }
+    reads++;
+    if (paid || url.searchParams.get("device_scope") === "single_if_free") {
+      res.end(JSON.stringify({ totals: { total_tokens: 777 } }));
+      return;
+    }
+    res.statusCode = 402;
+    res.end(JSON.stringify({ code: "cloud_membership_required", membership: { can_read_cloud: false } }));
+  });
+  const get = (kind, extra = "") => realFetch(root + "/functions/tokentracker-usage-" + kind +
+    "?account=1&from=2026-04-20&to=2026-04-20" + extra);
+  for (const kind of ["summary", "daily", "summary"]) {
+    const response = await get(kind);
+    assert.equal(response.headers.get("x-tokentracker-account-view"), "0");
+    assert.equal(response.headers.get("x-tokentracker-account-fallback"), "cloud-membership-required");
+    await response.json();
+  }
+  assert.equal(reads, 1);
+  assert.ok(readCookies().insforge_refresh_token.includes("rotated-membership"));
+  const one = await get("summary", "&device_scope=single_if_free");
+  assert.equal(one.headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await one.json()).totals.total_tokens, 777);
+  assert.equal((await get("daily")).headers.get("x-tokentracker-account-fallback"), "cloud-membership-required");
+  assert.equal(reads, 2);
+  paid = true;
+  assert.equal((await get("daily", "&refresh=1")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await get("summary")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal(reads, 4);
+});
+
+test("repeatedly rejected refresh credentials back off across passive reads and an explicit refresh can recover", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  let calls = 0;
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      if (++calls <= 2) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: "Invalid session" }));
+      } else {
+        res.end(JSON.stringify({ accessToken: "current", refreshToken: "replacement" }));
+      }
+      return;
+    }
+    res.end(JSON.stringify({ totals: { total_tokens: 17 } }));
+  });
+  const get = (suffix = "") => realFetch(root + "/functions/tokentracker-usage-summary?account=1&from=2026-04-20&to=2026-04-20" + suffix);
+  const reason = async () => (await get()).headers.get("x-tokentracker-account-fallback");
+  assert.equal(await reason(), "transient-auth");
+  now += 121_000;
+  assert.equal(await reason(), "transient-auth");
+  now += 121_000;
+  assert.equal(await reason(), "transient-backoff");
+  assert.equal(calls, 2);
+  assert.equal((await get("&refresh=1")).headers.get("x-tokentracker-account-view"), "1");
+  assert.equal(calls, 3);
+});
+
+test("after an account-wide plan denial the next panel retries once, then recovers every view", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  const now = Date.now();
+  let elapsed = 0, reads = 0, paid = false, rotations = 0;
+  t.mock.method(Date, "now", () => now + elapsed);
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") {
+      const accessToken = `e30.${Buffer.from(JSON.stringify({ sub: "plan-owner", exp: Date.now()/1000 + 110 })).toString("base64url")}.sig`;
+      res.end(JSON.stringify({ accessToken, refreshToken: "rotated-" + ++rotations }));
+      return;
+    }
+    reads++;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    if (!paid) {
+      res.statusCode = 402;
+      res.end(JSON.stringify({ code: "cloud_read_only_expired" }));
+    } else {
+      res.end(JSON.stringify({ slug: url.pathname, totals: { total_tokens: 500 } }));
+    }
+  });
+  const get = (slug) => realFetch(root + "/functions/tokentracker-usage-" + slug +
+    "?account=1&from=2026-04-20&to=2026-04-20&tz=UTC");
+  const panel = () => Promise.all(["summary", "daily", "model-breakdown", "heatmap"].map(get));
+  await (await get("summary")).json();
+  elapsed += 121_000;
+  for (const response of await panel()) {
+    assert.equal(response.headers.get("x-tokentracker-account-fallback"), "cloud-read-only-expired");
+    await response.json();
+  }
+  assert.equal(reads, 2);
+  paid = true;
+  elapsed += 121_000;
+  const restored = await panel();
+  assert.equal(reads, 6);
+  assert.equal(rotations, 3);
+  for (const response of restored) {
+    assert.equal(response.headers.get("x-tokentracker-account-view"), "1");
+    const slug = new URL(response.url).pathname.replace("usage-", "account-");
+    assert.equal((await response.json()).slug, slug);
+  }
+});
+
+test("a range error from the access recheck does not deny the other reports", async (t) => {
+  const { root, realFetch } = await startAccountHttpFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const jwt = `e30.${Buffer.from(JSON.stringify({ sub: "time-owner", exp: now / 1000 + 3600 })).toString("base64url")}.sig`;
+  let checks = 0;
+  await startAccountUpstreamFixture(t, async (_req, res, url) => {
+    if (url.pathname === "/api/auth/refresh") return res.end(JSON.stringify({ accessToken: jwt }));
+    if (++checks === 1) {
+      res.statusCode = 402;
+      return res.end(JSON.stringify({ code: "cloud_membership_required" }));
+    }
+    if (url.pathname.endsWith("account-hourly")) {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ code: "cloud_history_window_exceeded" }));
+    }
+    res.end(JSON.stringify({ totals: { total_tokens: 909 } }));
+  });
+  const get = (kind) => realFetch(root + "/functions/tokentracker-usage-" + kind +
+    "?account=1&from=2026-04-20&to=2026-04-20&day=2026-04-20");
+  await (await get("summary")).json();
+  now += 121_000;
+  const [old, current] = await Promise.all([get("hourly"), get("summary")]);
+  assert.equal(old.headers.get("x-tokentracker-account-fallback"), "cloud-history-window-exceeded");
+  assert.equal(current.headers.get("x-tokentracker-account-view"), "1");
+  assert.equal((await current.json()).totals.total_tokens, 909);
 });

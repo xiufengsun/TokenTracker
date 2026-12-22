@@ -749,6 +749,12 @@ test("real HTTP account reads obey summary/chart TTLs and explicit refresh", asy
   assert.equal((await read("daily")).data.totals.total_tokens, 2);
   clock += PAYLOAD_TTL_MS;
   assert.equal((await read("daily")).data.totals.total_tokens, 3);
+  assert.equal((await read("daily", "&include_summary=1")).data.totals.total_tokens, 4);
+  assert.equal((await read("daily", "&include_summary=last_day")).data.totals.total_tokens, 5);
+  clock += SUMMARY_PAYLOAD_TTL_MS;
+  assert.equal((await read("daily", "&include_summary=1")).data.totals.total_tokens, 6);
+  assert.equal((await read("daily", "&include_summary=last_day")).data.totals.total_tokens, 7);
+  assert.equal((await read("daily")).data.totals.total_tokens, 3);
 });
 
 test("real HTTP account cache keys isolate escaped query values and normalize duplicate wire params", async (t) => {
@@ -937,4 +943,27 @@ test("Cloud membership denials preserve login and forward the recovery address",
     assert.equal(error.invalidatedSessionGeneration,undefined);return true;
   });
   assert.equal(refreshCount,1,"membership status must not invalidate the valid access-token cache");
+});
+
+test("a confirmed plan denial evicts older cloud payloads but does not drop the live login", async () => {
+  __resetCloudAccountCacheForTests();
+  let minted = 0, reads = 0;
+  const args = {
+    refreshToken: "plan-cache-owner",
+    baseUrl: "https://cloud.example",
+    fetchImpl: async (url) => {
+      if (url.includes("/api/auth/refresh")) {
+        minted++;
+        return jsonResponse({ accessToken: makeJwtFor("plan-owner", Date.now() / 1000 + 3600) });
+      }
+      reads++;
+      if (reads === 2) return jsonResponse({ code: "cloud_membership_required" }, false, 402);
+      return jsonResponse({ observed: reads });
+    },
+  };
+  const summary = () => fetchAccountUsage({ ...args, usageSlug: "tokentracker-usage-summary" });
+  assert.equal((await summary()).data.observed, 1);
+  await assert.rejects(fetchAccountUsage({ ...args, usageSlug: "tokentracker-usage-daily" }), { status: 402 });
+  assert.equal((await summary()).data.observed, 3);
+  assert.equal(minted, 1);
 });

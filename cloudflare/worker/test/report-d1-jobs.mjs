@@ -150,7 +150,8 @@ try{
    if(job==="total_warm") await run("DELETE FROM "+shadow("report_refresh_claim")+" WHERE kind='total'");
    meter={queries:0,read:0,written:0,sql_ms:0,max_statement_ms:0};measuring=true;
    const t=Date.now();
-   try{await scheduledReports(schedule,{DB:db,LEADERBOARD_BLOCKED_USER_IDS:""});output.jobs[job]={ok:true};}
+   // Rehearsals only write shadow report tables. Never pack the source database.
+   try{await scheduledReports(schedule,{DB:db,LEADERBOARD_BLOCKED_USER_IDS:""},{allowPacking:false});output.jobs[job]={ok:true};}
    catch(error){output.jobs[job]={ok:false,error:error.message.slice(0,300)};}
    measuring=false;output.jobs[job]={...output.jobs[job],...meter,wall_ms:Date.now()-t};
    save();console.log(job,JSON.stringify(output.jobs[job]));

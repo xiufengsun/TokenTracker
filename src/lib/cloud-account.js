@@ -526,13 +526,19 @@ async function fetchAccountUsage({
           fetchImpl, timeoutMs: getRemainingTimeout(),
         });
         if (generation === payloadGeneration && version === (payloadVersions.get(cacheKey) || 0) && cacheKey && data != null) {
-          payloadCacheSet(cacheKey, data, now, slug === "tokentracker-account-summary" ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
+          const hasSummary = slug === "tokentracker-account-summary" ||
+            (slug === "tokentracker-account-daily" && ["1", "last_day"].includes(searchParams?.get("include_summary")));
+          payloadCacheSet(cacheKey, data, now, hasSummary ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
         }
         return JSON.stringify(data);
       } catch (error) {
         if (error.status === 401 && sessionAtStart === sessionGeneration) {
           invalidateCloudAccountPayloadCache({ sessionChanged: true });
           error.invalidatedSessionGeneration = sessionGeneration;
+        } else if ((error.status === 402 || error.status === 403) && generation === payloadGeneration) {
+          // A plan denial revokes cached report access, not the login. Older
+          // in-flight results must not warm the cache again after the denial.
+          invalidateCloudAccountPayloadCache();
         }
         throw error;
       }

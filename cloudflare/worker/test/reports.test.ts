@@ -1,3 +1,4 @@
+import { hourlySchema } from "./hourly-schema";
 import profileGeneration from "../../migrations/0071_profile_generation.sql?raw";
 import cacheConsent from "../../migrations/0081_consent_cache_invalidation.sql?raw";
 import toolSummary from "../../migrations/0074_tool_summary.sql?raw";
@@ -80,6 +81,7 @@ beforeAll(async () => {
   for (const stmt of (toolSummary+profileGeneration+cacheConsent).replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE |$)/)) {
     if(stmt.trim()) await db.prepare(stmt).run();
   }
+  await hourlySchema(db, true);
   await account(user);
   await account(other);
   for (const d of [d1, d2, "revoked", "otherdev"]) {
@@ -118,6 +120,9 @@ beforeAll(async () => {
       .bind(d === "otherdev" ? other : user, d, src, "gpt-5", at, n, n, 2, t, t)
       .run();
   }
+  // Mix devices, clusters and revocations across storage formats.
+  await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE device_id IN (?, 'revoked')")
+    .bind(d2).run();
   await db
     .prepare(
       "INSERT INTO tokentracker_account_session_states VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -327,6 +332,56 @@ it("prices official GPT-6.3 Astra rates with strict aliases in Worker account an
     expect(publicRowCost(row(model)), model).toBe(0);
   }
   expect(computeRowCost(row("gpt-6.2-astra"))).toBeCloseTo(58.4, 9);
+});
+
+it("returns daily rows and the matching rolling summary from one authorized D1 batch", async () => {
+  for (const range of [
+    "from=2026-11-01&to=2026-11-01&tz=America%2FNew_York",
+    "from=2026-10-28&to=2026-11-04&device_id=" + d1,
+    "from=2026-10-28&to=2026-11-01&tz=America%2FNew_York",
+    "from=2026-10-29&to=2026-10-29&tz=Asia%2FSingapore",
+    "from=2026-11-01&to=" + new Date().toISOString().slice(0, 10),
+  ]) {
+    let batches = 0, reads = 0;
+    const counted = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        batches++;
+        const result = await db.batch(statements);
+        reads += result.reduce((n, r) => n + r.meta.rows_read, 0);
+        return result;
+      },
+    } as D1Database;
+    const report = async (kind: string, extra = "") => {
+      const request = new Request("https://x/?" + range + extra);
+      const res = await accountReport(request, counted, user, kind, allowed);
+      expect(res.status).toBe(200);
+      return res.json<Record<string, unknown>>();
+    };
+    const daily = await report("daily");
+    expect(daily).not.toHaveProperty("summary");
+    batches = reads = 0;
+    const summary = await report("summary");
+    const before = reads;
+    batches = reads = 0;
+    const pair = await report("daily", "&include_summary=1");
+    expect(pair).toEqual({ ...daily, summary });
+    expect(batches).toBe(1);
+    expect(reads).toBe(before);
+    const last = new URL("https://x/?" + range);
+    last.searchParams.set("from", last.searchParams.get("to")!);
+    const today = await accountReport(new Request(last), counted, user, "summary", allowed);
+    expect(today.status).toBe(200);
+    batches = reads = 0;
+    const trend = await report("daily", "&include_summary=last_day");
+    expect(trend).toEqual({ ...daily, summary: await today.json() });
+    expect(batches).toBe(1);
+    expect(reads).toBe(before);
+  }
+  const denied = await accountReport(new Request("https://x/?include_summary=1"),
+    db, user, "daily", { ...allowed, can_read_cloud: false });
+  expect(denied.status).toBe(402);
+  expect(await denied.json()).not.toHaveProperty("summary");
 });
 
 it("serves all account usage representations and enforces older history and membership", async () => {
@@ -845,6 +900,41 @@ it("does not invalidate a running total build on the next maintenance tick", asy
   }
 });
 
+it("releases only the rejected lifetime build after a new missing day appears", async () => {
+  const claims = (kind: string) => db.prepare(
+    "SELECT started_at FROM report_refresh_claim WHERE kind=?",
+  ).bind(kind).first("started_at");
+  const snapshot = async () => (await db.prepare(
+    "SELECT user_id,total_tokens,generated_at FROM tokentracker_leaderboard_snapshots WHERE period='total' ORDER BY user_id",
+  ).all()).results;
+  await refreshRanking(publicEnv, "total", true);
+  const before = await snapshot();
+  expect(before.length).toBeGreaterThan(0);
+  for (const superseded of [false, true]) {
+    await db.prepare("DELETE FROM report_total_parts").run();
+    await db.prepare(`CREATE TRIGGER new_day_during_build AFTER INSERT ON report_total_parts BEGIN
+      INSERT OR IGNORE INTO report_dirty_days VALUES ('2001-02-03');
+      ${superseded ? "UPDATE report_refresh_claim SET started_at='newer-owner' WHERE kind='total-build';" : ""}
+    END`).run();
+    try {
+      expect(await refreshRanking(publicEnv, "total", true)).toMatchObject({
+        skipped: true, caught_up: false, upserted: 0,
+      });
+      expect(await claims("total-build")).toBe(superseded ? "newer-owner" : null);
+      expect(await claims("total-requested")).toBeTruthy();
+      expect(await db.prepare("SELECT 1 FROM report_dirty_days WHERE day='2001-02-03'").first()).toBeTruthy();
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await db.prepare("DROP TRIGGER new_day_during_build").run();
+      await db.prepare("DELETE FROM report_refresh_claim WHERE kind='total-build' AND started_at='newer-owner'").run();
+      await db.prepare("DELETE FROM report_dirty_days WHERE day='2001-02-03'").run();
+    }
+  }
+  await refreshRanking(publicEnv, "total", true);
+  expect(await claims("total-build")).toBeNull();
+  expect(await claims("total-requested")).toBeNull();
+});
+
 it("publishes the current UTC week even with more than 32 unresolved historical days", async () => {
   const day = new Date().toISOString().slice(0, 10);
   const date = day + "T00:00:00.000000Z";
@@ -924,6 +1014,7 @@ it("rejects equal-ranked conflicting recorded costs for an account-level source 
     await db.prepare("INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,total_cost_usd,cost_coverage,created_at,updated_at) VALUES(?,?,'cursor','grok-bot-x',?,5,5,?,?,?,?)")
       .bind(u,device,hour,String(usd),JSON.stringify(cov),t,t).run();
   }
+  await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE device_id='tie-laptop-a'").run();
   const req=new Request("https://x/?from="+day+"&to="+day);
   await expect(accountReport(req,db,u,"daily",allowed)).rejects.toThrow("Cost provenance inventory unavailable");
   const count=()=>db.prepare("SELECT count(*) AS n FROM tokentracker_leaderboard_snapshots").first<number>("n");
@@ -946,4 +1037,24 @@ it("folds source flags across days within a pricing tier before assigning the mo
   const res=await accountReport(new Request("https://x/?from=2026-11-01&to=2026-11-02"),db,u,"model-breakdown",allowed);
   const obj=await res.json() as any;
   expect(obj.sources[0].models[0]).toMatchObject({cost_source:"allocated",has_allocated_cost:true,totals:{total_cost_usd:"0.240000"}});
+});
+
+it("keeps the same tie winner when only one device has moved to the archive", async () => {
+  const day = "2026-03-15", stamp = day + "T01:00:00.000000Z";
+  const rows = () => accountUsage(db, user, null, day, day, "hour", reportClock("UTC", null));
+  try {
+    for (const [id, n] of [[d1, 3], [d2, 7]] as const) {
+      await db.prepare(`INSERT INTO tokentracker_hourly
+        (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,conversations,created_at,updated_at)
+        VALUES(?,?,'codex','tie-check',?,10,?,?,?,?)`).bind(user,id,stamp,n,n,t,t).run();
+    }
+    const before = await rows();
+    expect(before).toHaveLength(1);
+    await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE model='tie-check' AND device_id=?")
+      .bind(d1).run();
+    expect(await rows()).toEqual(before);
+  } finally {
+    await db.prepare("INSERT INTO hourly_restore SELECT * FROM hourly_restore WHERE model='tie-check'").run();
+    await db.prepare("DELETE FROM tokentracker_hourly WHERE model='tie-check'").run();
+  }
 });

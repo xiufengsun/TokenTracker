@@ -236,6 +236,12 @@ class DashboardViewModel: ObservableObject {
             return try await request.value
         }
 
+        // The selected day and the rolling cards can reuse the trend's account snapshot.
+        let dailyRequest = Task { try await APIClient.shared.fetchDaily(from: rollingFrom, to: rollingTo) }
+        summaryRequests["\(rollingTo)|\(rollingTo)"] = Task {
+            try await APIClient.shared.fetchTodayWithTrend(day: rollingTo, daily: dailyRequest)
+        }
+
         await withTaskGroup(of: Void.self) { group in
             // Today summary (always today for summary cards)
             group.addTask { @MainActor in
@@ -321,7 +327,7 @@ class DashboardViewModel: ObservableObject {
             group.addTask { @MainActor in
                 do {
                     // Always fetch 30-day daily for week/month chart
-                    let result = try await APIClient.shared.fetchDaily(from: rollingFrom, to: rollingTo)
+                    let result = try await dailyRequest.value
                     if self.shouldPublish(
                         result.source,
                         for: .daily,

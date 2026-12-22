@@ -84,12 +84,26 @@ actor APIClient {
         )
     }
 
-	func fetchDaily(from: String, to: String) async throws -> AccountFetchResult<DailyUsageResponse> {
-		try await fetchWithSource("/functions/tokentracker-usage-daily", queryItems: withAccountQueryItems([
-			URLQueryItem(name: "from", value: from),
-			URLQueryItem(name: "to", value: to)
-		]))
-	}
+    func fetchDaily(from: String, to: String) async throws -> AccountFetchResult<DailyUsageResponse> {
+        try await fetchWithSource("/functions/tokentracker-usage-daily", queryItems: withAccountQueryItems([
+            URLQueryItem(name: "from", value: from),
+            URLQueryItem(name: "to", value: to),
+            URLQueryItem(name: "include_summary", value: "last_day")
+        ]))
+    }
+
+    func fetchTodayWithTrend(
+        day: String, daily: Task<AccountFetchResult<DailyUsageResponse>, Error>
+    ) async throws -> UsageSummaryFetchResult {
+        guard let trend = try? await daily.value, trend.source.isAccount,
+              trend.value.to == day, let summary = trend.value.summary,
+              summary.from == day, summary.to == day,
+              summary.rolling.last7d.to == day, summary.rolling.last30d.to == day else {
+            return try await fetchSummaryWithSource(from: day, to: day)
+        }
+        latestAccountSummaryReadCompletedAt = max(latestAccountSummaryReadCompletedAt ?? .distantPast, trend.completedAt)
+        return UsageSummaryFetchResult(summary: summary, accountSource: trend.source, completedAt: trend.completedAt)
+    }
 
 	func fetchHeatmap(weeks: Int = 52) async throws -> AccountFetchResult<HeatmapResponse> {
 		try await fetchWithSource("/functions/tokentracker-usage-heatmap", queryItems: withAccountQueryItems([

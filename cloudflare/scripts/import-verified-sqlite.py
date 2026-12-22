@@ -3,7 +3,7 @@
 Use the D1 import API to move bounded SQL files and independently verify data through SELECT.
 Set CLOUDFLARE_API_TOKEN to a D1-edit credential. Pass the intended account, database UUID,
 name and local input image. Verification does not write private row data to disk.
-Re-run the same invocation after interruption, keeping the source file fixed.
+Use --estimate-only before a transfer. Supply the remaining row write budget on each run.
 """
 
 import argparse
@@ -36,6 +36,9 @@ MARKER = "tt_migration_import_parts"
 SYSTEM = "name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'"
 MAX_SQL = 95_000  # D1 limits each SQL statement to 100 KB.
 ROW_LIMIT = 500  # Bound SQL value count and statement latency.
+# Reserve catalog writes (not an exact D1 billing metric) and a checkpoint per file.
+DDL_RESERVE = 4
+BOOTSTRAP_WRITES = DDL_RESERVE + 1
 
 
 def ident(name):
@@ -191,29 +194,43 @@ def row_statements(db, table):
     size = len(prefix)
     values = []
     count = 0
+    without_rowid = db.execute(
+        "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,)
+    ).fetchone()[0]
+    # In WITHOUT ROWID tables the primary key is the table itself. Reserve every
+    # secondary index, including all partial indexes and implicit UNIQUE indexes.
+    per_row = 1 + sum(
+        not (without_rowid and index[3] == "pk")
+        for index in db.execute("PRAGMA index_list(" + ident(table) + ")")
+    )
+    if "AUTOINCREMENT" in db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)
+    ).fetchone()[0].upper():
+        per_row += 1
     for row in source_rows(db, table, names, pk):
         value = "(" + ",".join(map(literal, row)) + ")"
         width = len(value.encode()) + 1
         if len(prefix) + width > MAX_SQL:
             if values:
-                yield (prefix + ",".join(values) + ";").encode() + b"\n"
+                yield (prefix + ",".join(values) + ";").encode() + b"\n", len(values) * per_row
                 values = []
                 size = len(prefix)
-            block = b"".join(
-                (sql + "\n").encode() for sql in oversized_statements(table, names, row)
-            )
-            yield block
+            statements = list(oversized_statements(table, names, row))
+            # CREATE, scratch inserts, final row, DROP.
+            scratch = len(statements) - 3
+            block = b"".join((sql + "\n").encode() for sql in statements)
+            yield block, per_row + scratch + 2 * DDL_RESERVE
             count += 1
             continue
         if values and (size + width > MAX_SQL or len(values) >= ROW_LIMIT):
-            yield (prefix + ",".join(values) + ";").encode() + b"\n"
+            yield (prefix + ",".join(values) + ";").encode() + b"\n", len(values) * per_row
             values = []
             size = len(prefix)
         values.append(value)
         size += width
         count += 1
     if values:
-        yield (prefix + ",".join(values) + ";").encode() + b"\n"
+        yield (prefix + ",".join(values) + ";").encode() + b"\n", len(values) * per_row
     if count != db.execute("SELECT count(*) FROM " + ident(table)).fetchone()[0]:
         raise ValueError(f"Unresolved self-reference in {table}")
 
@@ -230,18 +247,33 @@ def chunks(db, objects, cap):
     tables = ordered_tables(db, objects)
     ddl = [objects[t][1] + ";" for t in tables]
     ddl.extend(value + ";" for kind, value in objects.values() if kind == "index")
-    yield "schema", "\n".join(ddl).encode() + b"\n"
+    yield "schema", "\n".join(ddl).encode() + b"\n", len(ddl) * DDL_RESERVE + 1
     for table in tables:
         data = bytearray()
-        for part in row_statements(db, table):
+        writes = 1
+        for part, cost in row_statements(db, table):
             if data and len(data) + len(part) > cap:
-                yield table, bytes(data)
+                yield table, bytes(data), writes
                 data.clear()
+                writes = 1
             data.extend(part)
+            writes += cost
         if data:
-            yield table, bytes(data)
+            yield table, bytes(data), writes
     # No derived-data or reset trigger may run while historical records are inserted.
-    yield "finish", final_ddl(objects)
+    yield "finish", final_ddl(objects), (len(objects) - len(ddl)) * DDL_RESERVE + 1
+
+
+def write_plan(db, objects, cap, last_part, stop_after):
+    estimated = BOOTSTRAP_WRITES if last_part < 0 else 0
+    files = int(last_part < 0)
+    for part, (_, _, writes) in enumerate(chunks(db, objects, cap), 1):
+        if part > last_part:
+            estimated += writes
+            files += 1
+        if part == stop_after:
+            break
+    return {"estimated_written_rows": estimated, "files": files}
 
 
 class TransferError(Exception):
@@ -254,6 +286,26 @@ class TransientTransferError(TransferError):
 
 class ImportBusy(TransientTransferError):
     pass
+
+
+class WriteBudget:
+    """Conservative per-run allowance, including unacknowledged attempts."""
+
+    def __init__(self, rows):
+        self.remaining = rows
+
+    def upload(self, remote, body, estimate):
+        if estimate > self.remaining:
+            raise TransferError("D1 write budget exhausted before the next upload")
+        self.remaining -= estimate
+        before = remote.meter["written_rows"]
+        try:
+            remote.upload(body)
+        finally:
+            actual = remote.meter["written_rows"] - before
+            self.remaining -= max(0, actual - estimate)
+        if self.remaining < 0:
+            raise TransferError("D1 write budget exceeded by the last upload; reconcile usage")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -536,12 +588,7 @@ def verify_pages(src, remote, objects, page_rows, pool, threads):
         q = ident(table)
         key = ",".join(map(ident, pk))
         pk_offsets = [names.index(col) for col in pk]
-        total_remote = int(
-            remote.query(f"SELECT CAST(count(*) AS TEXT) AS n FROM {q}")[0]["n"]
-        )
-        total_src = src.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
-        if total_remote != total_src:
-            raise TransferError(f"Remote row count differs in {table}")
+        total_src = 0
         local_digest, remote_digest = hashlib.sha256(), hashlib.sha256()
         fields = ",".join(map(wire_column, names))
         cursor = src.execute(
@@ -552,10 +599,12 @@ def verify_pages(src, remote, objects, page_rows, pool, threads):
             return "(" + ",".join(literal(row[i]) for i in pk_offsets) + ")"
 
         # Bound the response for large private JSON documents independently from row count.
-        def read_page(batch):
-            where = (
-                f"({key}) >= {key_sql(batch[0])} AND ({key}) <= {key_sql(batch[-1])}"
-            )
+        def read_page(batch, previous):
+            # Include the gap after the preceding page so extra rows there
+            # also fail the comparison.
+            where = f"({key}) <= {key_sql(batch[-1])}"
+            if previous is not None:
+                where += f" AND ({key}) > {previous}"
             rows = remote.query(
                 f"SELECT json_array({fields}) AS r FROM {q} WHERE {where} ORDER BY {key} LIMIT {len(batch) + 1}"
             )
@@ -598,15 +647,21 @@ def verify_pages(src, remote, objects, page_rows, pool, threads):
                 yield batch
 
         queue = deque()
+        previous = None
         while fetched := cursor.fetchmany(page_rows):
             for batch in bounded_pages(fetched):
-                queue.append((batch, pool.submit(read_page, batch)))
+                queue.append((batch, pool.submit(read_page, batch, previous)))
+                previous = key_sql(batch[-1])
+                total_src += len(batch)
                 if len(queue) >= threads:
                     prior, future = queue.popleft()
                     verify_page(prior, future.result())
         while queue:
             prior, future = queue.popleft()
             verify_page(prior, future.result())
+        tail = f" WHERE ({key}) > {previous}" if previous is not None else ""
+        if remote.query(f"SELECT 1 AS extra FROM {q}{tail} LIMIT 1"):
+            raise TransferError(f"Unexpected trailing rows in {table}")
         total += total_src
         print(
             json.dumps(
@@ -692,8 +747,21 @@ def transfer(args):
         raise ValueError("Use 1 to 10000 rows per verification page")
     if args.chunk_mib < 1 or args.chunk_mib > 128:
         raise ValueError("Use a chunk cap between 1 and 128 MiB")
-    if not re.fullmatch("[0-9a-f]{32}", args.account):
-        raise ValueError("Invalid account ID")
+    if args.stop_after is not None and args.stop_after < 1:
+        raise ValueError("Use a positive stop-after checkpoint")
+    cap = args.chunk_mib * 1024 * 1024
+    if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
+        raise ValueError("Use a closed, checkpointed SQLite snapshot")
+    if args.estimate_only:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            plan = write_plan(db, schema(db), cap, -1, args.stop_after)
+            print(json.dumps(dict(plan, source_bytes=path.stat().st_size)))
+        return
+    if not args.verify_only and (args.write_budget is None or args.write_budget < 1):
+        raise ValueError("Set a positive --write-budget in rows after checking account usage")
+    if not re.fullmatch("[0-9a-f]{32}", args.account or "") or not args.database or not args.expect_name:
+        raise ValueError("Provide account, database and expected target name")
     if not 1 <= args.readers <= 8:
         raise ValueError("Use 1–8 concurrent readers")
     remote = Remote(
@@ -727,8 +795,6 @@ def transfer(args):
         objects = schema(db)
         for table in ordered_tables(db, objects):
             columns(db, table)
-        if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
-            raise ValueError("Use a closed, checkpointed SQLite snapshot")
         stat = path.stat()
         with path.open("rb") as f:
             source_hash = hashlib.file_digest(f, "sha256").hexdigest()
@@ -763,48 +829,61 @@ def transfer(args):
             f"SELECT name FROM sqlite_schema WHERE {SYSTEM} AND sql IS NOT NULL"
         )
         initialized = MARKER in {r["name"] for r in names}
-        if not initialized:
-            if names or args.verify_only:
-                raise ValueError(
-                    "New imports require an empty destination; use the original target to resume"
-                )
-            # The metadata and bootstrap row are created together in D1's atomic import.
-            create = f"CREATE TABLE {MARKER}(part INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, snapshot TEXT NOT NULL) STRICT;"
-            remote.upload(
-                (
-                    create
-                    + f"\nINSERT INTO {MARKER} VALUES(0,'v{VERSION}-{args.chunk_mib}','{source_hash}');\n"
-                ).encode()
-            )
-        parts = {
-            r["part"]: r
-            for r in remote.query(
-                f"SELECT part,sha256,snapshot FROM {MARKER} ORDER BY part"
-            )
-        }
-        if (
-            not parts
-            or list(parts) != list(range(len(parts)))
-            or parts[0]["sha256"] != f"v{VERSION}-{args.chunk_mib}"
-            or any(r["snapshot"] != source_hash for r in parts.values())
-        ):
+        if not initialized and (names or args.verify_only):
             raise ValueError(
-                "Destination does not contain a contiguous transfer for this source and chunk size"
+                "New imports require an empty destination; use the original target to resume"
             )
+
+        def checkpoints():
+            parts = {
+                r["part"]: r
+                for r in remote.query(
+                    f"SELECT part,sha256,snapshot FROM {MARKER} ORDER BY part"
+                )
+            }
+            if (
+                not parts
+                or list(parts) != list(range(len(parts)))
+                or parts[0]["sha256"] != f"v{VERSION}-{args.chunk_mib}"
+                or any(r["snapshot"] != source_hash for r in parts.values())
+            ):
+                raise ValueError(
+                    "Destination does not contain a contiguous transfer for this source and chunk size"
+                )
+            return parts
+
+        parts = checkpoints() if initialized else {}
         # A completed transfer can go straight through the independent verify pass. Even
         # if a checkpoint were invalid, missing or modified rows cannot pass typed readback.
         sealed = (
-            max(parts) > 1
+            max(parts, default=-1) > 1
             and parts[max(parts)]["sha256"]
             == hashlib.sha256(final_ddl(objects)).hexdigest()
         )
         if args.verify_only and not sealed:
             raise ValueError("Import incomplete")
         if not sealed:
+            last = max(parts, default=-1)
+            if args.stop_after and last >= args.stop_after:
+                return
+            plan = write_plan(db, objects, cap, last, args.stop_after)
+            unchanged()
+            print(json.dumps(dict(plan, source_bytes=stat.st_size, write_budget=args.write_budget)), flush=True)
+            if plan["estimated_written_rows"] > args.write_budget:
+                raise ValueError("Estimated imports exceed write budget; no data uploaded")
+            budget = WriteBudget(args.write_budget)
+            if not initialized:
+                create = f"CREATE TABLE {MARKER}(part INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, snapshot TEXT NOT NULL) STRICT;"
+                bootstrap = (
+                    create
+                    + f"\nINSERT INTO {MARKER} VALUES(0,'v{VERSION}-{args.chunk_mib}','{source_hash}');\n"
+                ).encode()
+                budget.upload(remote, bootstrap, BOOTSTRAP_WRITES)
+                parts = checkpoints()
+                if len(parts) != 1:
+                    raise TransferError("Unexpected checkpoints after initialization")
             completed = 0
-            for part, (label, body) in enumerate(
-                chunks(db, objects, args.chunk_mib * 1024 * 1024), 1
-            ):
+            for part, (label, body, estimate) in enumerate(chunks(db, objects, cap), 1):
                 hexdigest = hashlib.sha256(body).hexdigest()
                 if part in parts:
                     if parts[part]["sha256"] != hexdigest:
@@ -815,7 +894,7 @@ def transfer(args):
                     marker = f"INSERT INTO {MARKER} VALUES({part},'{hexdigest}','{source_hash}');\n".encode()
                     for attempt in range(12):
                         try:
-                            remote.upload(body + marker)
+                            budget.upload(remote, body + marker, estimate)
                             break
                         except TransientTransferError:
                             # A lost acknowledgement may leave a committed batch.
@@ -845,6 +924,7 @@ def transfer(args):
                         json.dumps(
                             {
                                 "committed_part": part,
+                                "write_budget_remaining": budget.remaining,
                                 "stage": label,
                                 "bytes": len(body),
                                 "meter_this_run": dict(remote.meter),
@@ -855,7 +935,7 @@ def transfer(args):
                     if args.stop_after == part:
                         return
                 completed = part
-            if max(parts) > completed:
+            if last > completed:
                 raise ValueError("Unexpected checkpoints past end of input")
         unchanged()
         import_meter = dict(remote.meter)
@@ -878,14 +958,14 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
-    proof = parser.add_mutually_exclusive_group(required=True)
+    proof = parser.add_mutually_exclusive_group()
     proof.add_argument(
         "--receipt", type=Path, help="Completed source restore/rehearsal receipt"
     )
     proof.add_argument("--fixture", action="store_true", help="Synthetic QA input only")
-    parser.add_argument("--account", required=True)
-    parser.add_argument("--database", type=uuid.UUID, required=True)
-    parser.add_argument("--expect-name", required=True)
+    parser.add_argument("--account")
+    parser.add_argument("--database", type=uuid.UUID)
+    parser.add_argument("--expect-name")
     parser.add_argument("--page-rows", type=int, default=10000)
     parser.add_argument("--readers", type=int, default=4)
     parser.add_argument(
@@ -894,7 +974,10 @@ if __name__ == "__main__":
         help="Explicit private OAuth profile from cf auth login --no-use-keyring",
     )
     parser.add_argument("--chunk-mib", type=int, default=12)
-    parser.add_argument("--verify-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-only", action="store_true")
+    mode.add_argument("--estimate-only", action="store_true", help="Plan the sealed source locally, without Cloudflare access")
+    parser.add_argument("--write-budget", type=int, help="D1 rows available for this invocation, net of other usage")
     parser.add_argument(
         "--stop-after",
         type=int,

@@ -149,7 +149,7 @@ export function deviceTotalsStatement(
   return db
     .prepare(
       `SELECT h.device_id,sum(h.total_tokens) AS tokens
-    FROM tokentracker_hourly h JOIN tokentracker_devices d ON d.user_id=h.user_id AND d.id=h.device_id
+    FROM (${ownerHours("h.device_id,h.user_id,h.source,h.hour_start,h.total_tokens")}) h JOIN tokentracker_devices d ON d.user_id=h.user_id AND d.id=h.device_id
     WHERE h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3 AND d.revoked_at IS NULL
       AND h.source NOT IN ('cursor','trae-cn')
       ${allowedDevices ? "AND h.device_id IN (SELECT value FROM json_each(?))" : ""}
@@ -172,11 +172,11 @@ const reportDevices = `active AS (SELECT id FROM tokentracker_devices WHERE user
 // Multiple Cursor uploaders still compete across device boundaries.
 const deviceProbeLimit = 16;
 const hourlyDevices = `hourly_bounds AS MATERIALIZED (
-  SELECT (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 ORDER BY device_id LIMIT 1) AS first_id,
-         (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 ORDER BY device_id DESC LIMIT 1) AS last_id
+  SELECT (SELECT device_id FROM hourly_sources WHERE user_id=?1 ORDER BY device_id LIMIT 1) AS first_id,
+         (SELECT device_id FROM hourly_sources WHERE user_id=?1 ORDER BY device_id DESC LIMIT 1) AS last_id
 ), history_ids(id) AS (
   SELECT first_id FROM hourly_bounds WHERE first_id<>last_id
-  UNION ALL SELECT (SELECT device_id FROM tokentracker_hourly WHERE user_id=?1 AND device_id>prev.id ORDER BY device_id LIMIT 1)
+  UNION ALL SELECT (SELECT device_id FROM hourly_sources WHERE user_id=?1 AND device_id>prev.id ORDER BY device_id LIMIT 1)
     FROM history_ids prev WHERE prev.id<(SELECT last_id FROM hourly_bounds) LIMIT ${deviceProbeLimit + 1}
 ), hourly_devices AS MATERIALIZED (
   SELECT CASE
@@ -184,29 +184,39 @@ const hourlyDevices = `hourly_bounds AS MATERIALIZED (
     WHEN ?5=0 AND EXISTS (SELECT 1 FROM selected s LEFT JOIN tokentracker_device_machine m ON m.device_id=s.id
       GROUP BY coalesce(m.machine_cluster_id,s.id) HAVING count(*)>1) THEN 1
     WHEN EXISTS (SELECT 1 FROM history_ids LIMIT 1 OFFSET ${deviceProbeLimit}) THEN 1
-    WHEN EXISTS (SELECT 1 FROM history_ids d WHERE EXISTS (SELECT 1 FROM tokentracker_hourly h
+    WHEN EXISTS (SELECT 1 FROM history_ids d WHERE EXISTS (SELECT 1 FROM hourly_sources h
       WHERE h.user_id=?1 AND h.device_id=d.id AND h.source='cursor') LIMIT 1 OFFSET 1) THEN 1
     ELSE 0 END AS needs_ranking FROM hourly_bounds
 )`;
 const clusterKey = reportClusterKey;
 const sessionScope = `FROM tokentracker_account_session_states WHERE user_id=?1 AND source='trae-cn'
   AND bucket_start>=?2 AND bucket_start<?3`;
-const reportHourRange = "h.user_id=?1 AND h.hour_start>=?2 AND h.hour_start<?3";
-const uniqueHoursFor = (
-  filter: string,
-) => `FROM hourly_devices d CROSS JOIN tokentracker_hourly h
-  WHERE d.needs_ranking=0 AND ${reportHourRange}
-    AND (${filter})`;
-const overlappingHoursFor = (
-  filter: string,
-) => `FROM hourly_devices d CROSS JOIN tokentracker_hourly h
-  LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id
-  WHERE d.needs_ranking=1 AND ${reportHourRange}
-    AND (${filter})`;
 const reportSources =
   "h.source='cursor' OR (?5=0 AND h.source<>'trae-cn' AND h.device_id IN selected)";
-const uniqueHours = uniqueHoursFor(reportSources);
-const overlappingHours = overlappingHoursFor(reportSources);
+
+// Apply the device guard and projection inside each arm. A join to a UNION view
+// would otherwise decode and materialize all counters even on the skipped arm.
+function ownerHours(columns: string, rank?: boolean, filter = reportSources) {
+  const scope = rank === undefined ? "" : "hourly_devices d CROSS JOIN ";
+  const join = rank
+    ? "LEFT JOIN tokentracker_device_machine dm ON dm.device_id=h.device_id"
+    : "";
+  const guard = rank === undefined
+    ? ""
+    : `AND d.needs_ranking=${rank ? 1 : 0} AND (${filter})`;
+  const select = (table: string, range: string) =>
+    `SELECT ${columns} FROM ${scope}${table} h ${join} WHERE h.user_id=?1 AND ${range} ${guard}`;
+  return `${select("tokentracker_hourly", "h.hour_start>=?2 AND h.hour_start<?3")}
+    UNION ALL ${select("hourly_points", archiveRange("?2", "?3"))}`;
+}
+
+// Clock keys sort like their exact UTC strings. Seek the first and last key
+// once per query so a one-day read never walks an owner's entire archive.
+export function archiveRange(from: string, to: string) {
+  return `h.hour_us>=(SELECT t FROM hourly_clock WHERE stamp>=${from} ORDER BY stamp LIMIT 1)
+    AND h.hour_us<=(SELECT t FROM hourly_clock WHERE stamp<${to} ORDER BY stamp DESC LIMIT 1)`;
+}
+const hourTotals = "h.hour_start,h.source,h.model,h.total_tokens";
 const pricingTier = `CASE WHEN (instr(lower(model),'deepseek-v4-flash')>0 OR instr(lower(model),'deepseek-v4-pro')>0)
   AND substr(hour_start,12,2) NOT IN ('01','02','03','06','07','08','09') THEN 'off_peak' ELSE 'peak' END`;
 function rollingQuery(
@@ -224,9 +234,10 @@ function rollingQuery(
   if (!window) return null;
   const sql = `WITH RECURSIVE ${reportDevices}, ${hourlyDevices}, observed AS (
     SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS total_tokens,
-      json_group_array(h.conversations ORDER BY h.total_tokens DESC,h.updated_at DESC)->>0 AS conversations
-    ${overlappingHours} GROUP BY ${clusterKey},h.hour_start,h.source,h.model
-    UNION ALL SELECT h.hour_start,h.source,h.model,h.total_tokens,h.conversations ${uniqueHours}
+      json_group_array(h.conversations ORDER BY h.total_tokens DESC,h.updated_at DESC,h.device_id)->>0 AS conversations
+    FROM (${ownerHours(`${hourTotals},h.conversations,h.updated_at,h.device_id,${clusterKey} AS cluster`, true)}) h
+    GROUP BY h.cluster,h.hour_start,h.source,h.model
+    UNION ALL ${ownerHours(hourTotals + ",h.conversations", false)}
     UNION ALL SELECT bucket_start,source,model,total_tokens,1 ${sessionScope}
   ) ${projection(`date(hour_start,printf('%d minutes',${window.offset.expression}))`)}`;
   return db
@@ -306,9 +317,10 @@ export async function heatmapUsage(
   const window = usageWindow(from, to, clock);
   if (!window) return [];
   const sql = `WITH RECURSIVE ${reportDevices}, ${hourlyDevices}, observed AS (
-    SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS tokens ${overlappingHours}
-    GROUP BY ${clusterKey},h.hour_start,h.source,h.model
-    UNION ALL SELECT h.hour_start,h.source,h.model,h.total_tokens ${uniqueHours}
+    SELECT h.hour_start,h.source,h.model,max(h.total_tokens) AS tokens
+    FROM (${ownerHours(`${hourTotals},${clusterKey} AS cluster`, true)}) h
+    GROUP BY h.cluster,h.hour_start,h.source,h.model
+    UNION ALL ${ownerHours(hourTotals, false)}
     UNION ALL SELECT bucket_start,source,model,total_tokens ${sessionScope}
   ), local AS (
     SELECT date(hour_start,printf('%d minutes',${window.offset.expression})) AS bucket,source,model,tokens
@@ -370,22 +382,27 @@ export function accountUsageStatement(
         : reportDevices
     }, ${hourlyDevices},
     base AS NOT MATERIALIZED (
-      SELECT h.user_id,h.device_id,h.hour_start,h.source,h.model,h.updated_at,
-        ${quantities.map((c) => "h." + c).join(",")}${withEvidence ? ",h.total_cost_usd,h.cost_coverage" : ""},
-        ${clusterKey} AS cluster
-      ${overlappingHoursFor(sourceFilter)}
+      ${ownerHours(
+        `h.user_id,h.device_id,h.hour_start,h.source,h.model,h.updated_at,${quantities.map((c) => "h." + c)}
+        ${withEvidence ? ",h.total_cost_usd,h.cost_coverage" : ""},${clusterKey} AS cluster`,
+        true,
+        sourceFilter,
+      )}
     ), ${
       withEvidence
         ? rankedCostRows()
         : `ranked AS (
-      SELECT *,row_number() OVER(PARTITION BY user_id,cluster,hour_start,source,model ORDER BY total_tokens DESC,updated_at DESC) AS place FROM base
+      SELECT *,row_number() OVER(PARTITION BY user_id,cluster,hour_start,source,model ORDER BY total_tokens DESC,updated_at DESC,device_id) AS place FROM base
     ), picked AS (SELECT * FROM ranked WHERE place=1)`
     },
     observed AS (
       SELECT hour_start,source,model,${fields}${withEvidence ? ",total_cost_usd,cost_coverage,cost_conflict" : ""} FROM picked
       UNION ALL
-      SELECT h.hour_start,h.source,h.model,${fields}${withEvidence ? ",h.total_cost_usd,h.cost_coverage,0" : ""}
-      ${uniqueHoursFor(sourceFilter)}
+      ${ownerHours(
+        `h.hour_start,h.source,h.model,${fields}${withEvidence ? ",h.total_cost_usd,h.cost_coverage,0" : ""}`,
+        false,
+        sourceFilter,
+      )}
       ${
         allowedDevices
           ? ""

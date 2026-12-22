@@ -76,24 +76,24 @@ function addTotals(totals: ReturnType<typeof emptyTotals>, row: UsageRow) {
   }
   totals.billable_total_tokens += row.total_tokens;
 }
-function bucketData(rows: UsageRow[], cost: boolean) {
-  type Totals = ReturnType<typeof emptyTotals> & {
-    models: Record<string, number>;
-    total_cost_usd?: number;
-  };
-  const buckets = new Map<string, Totals>();
-  for (const row of rows) {
-    let b = buckets.get(row.bucket);
-    if (!b) {
-      b = { ...emptyTotals(), models: Object.create(null) };
-      if (cost) b.total_cost_usd = 0;
-      buckets.set(row.bucket, b);
-    }
-    addTotals(b, row);
-    if (cost) b.total_cost_usd = (b.total_cost_usd ?? 0) + computeRowCost(row);
-    const model = row.model || "unknown";
-    b.models[model] = (b.models[model] || 0) + row.total_tokens;
+type BucketTotals = ReturnType<typeof emptyTotals> & {
+  models: Record<string, number>;
+  total_cost_usd?: number;
+};
+function addBucket(buckets: Map<string, BucketTotals>, row: UsageRow, price?: number) {
+  let b = buckets.get(row.bucket);
+  if (!b) {
+    b = { ...emptyTotals(), models: Object.create(null) };
+    buckets.set(row.bucket, b);
   }
+  addTotals(b, row);
+  if (price !== undefined) b.total_cost_usd = (b.total_cost_usd ?? 0) + price;
+  const model = row.model || "unknown";
+  b.models[model] = (b.models[model] || 0) + row.total_tokens;
+}
+function bucketData(rows: UsageRow[], cost: boolean) {
+  const buckets = new Map<string, BucketTotals>();
+  for (const row of rows) addBucket(buckets, row, cost ? computeRowCost(row) : undefined);
   return buckets;
 }
 
@@ -187,6 +187,8 @@ type RollingTotals = Record<
   | "magnitude",
   number
 >;
+// The trend and today's card share a read, but not the selected date range.
+type DailySummary = "1" | "last_day" | null;
 function summary(
   rows: UsageRow[],
   rolling: RollingRow[],
@@ -194,14 +196,19 @@ function summary(
   to: string,
   today: string,
   additional: RollingTotals[],
+  includeDaily: DailySummary,
 ) {
   let cost = 0;
   const totals = emptyTotals();
+  const daily = includeDaily ? new Map<string, BucketTotals>() : null;
   const days = new Set<string>();
   for (const row of rows) {
-    days.add(row.bucket);
+    const price = computeRowCost(row);
+    if (daily) addBucket(daily, row, price);
+    else days.add(row.bucket);
+    if (includeDaily === "last_day" && row.bucket !== to) continue;
     addTotals(totals, row);
-    cost += computeRowCost(row);
+    cost += price;
   }
   const roll = (n: number) => {
     const start = shiftDay(today, 1 - n);
@@ -238,13 +245,15 @@ function summary(
         : {}),
     };
   };
-  return {
-    from,
+  const result = {
+    from: includeDaily === "last_day" ? to : from,
     to,
-    days: days.size,
+    days: includeDaily === "last_day" ? Number(daily?.has(to)) : daily?.size ?? days.size,
     totals: { ...totals, total_cost_usd: cost.toFixed(6) },
     rolling: { last_7d: roll(7), last_30d: roll(30) },
   };
+  if (!daily) return result;
+  return { from, to, data: [...daily].map(([day, values]) => ({ day, ...values })), summary: result };
 }
 
 function heatmap(
@@ -423,6 +432,7 @@ async function summaryReport(
   today: string,
   clock: Clock,
   allowed?: string[],
+  includeDaily: DailySummary = null,
 ) {
   const first = shiftDay(today, -29);
   const selected = accountUsageStatement(
@@ -457,7 +467,7 @@ async function summaryReport(
           ),
     ]);
     const rows2 = decodeUsage(main2);
-    return summary(rows2, coversMonth ? rows2 : extra, from, to, today, []);
+    return summary(rows2, coversMonth ? rows2 : extra, from, to, today, [], includeDaily);
   }
   const gaps: [string, string][] = [];
   const overlap = from <= to && to >= first && from <= today;
@@ -503,10 +513,11 @@ async function summaryReport(
         to,
         today,
         [],
+        includeDaily,
       );
     }
   }
-  return summary(rows, rolling, from, to, today, additional);
+  return summary(rows, rolling, from, to, today, additional, includeDaily);
 }
 function validDay(day: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
@@ -667,9 +678,11 @@ export async function accountReport(
       hourly,
     });
   }
-  if (kind === "summary")
+  const mode = kind === "daily" ? p.get("include_summary") : null;
+  const combined = mode === "1" || mode === "last_day" ? mode : null;
+  if (kind === "summary" || combined)
     return reportJson(
-      await summaryReport(db, user, id, from, to, today, clock, allowed),
+      await summaryReport(db, user, id, from, to, today, clock, allowed, combined),
     );
   if (kind === "heatmap" && !allowed)
     return reportJson(

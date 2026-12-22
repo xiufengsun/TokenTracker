@@ -6,6 +6,7 @@ const f=JSON.parse(readFileSync(process.argv[2],"utf8")),sqlite=new DatabaseSync
 for(const file of ["0002_hourly","0010_devices","0075_device_usage_separation"]) sqlite.exec(readFileSync(new URL("../../migrations/"+file+".sql",import.meta.url),"utf8"));
 // The source comparison covers legacy rows with NULL evidence.
 sqlite.exec(readFileSync(new URL("../../migrations/0043_usage_cost_coverage.sql",import.meta.url),"utf8").split(";")[0]);
+sqlite.exec(readFileSync(new URL("../../migrations/0085_hourly_storage.sql",import.meta.url),"utf8"));
 const insert=(table,cols,rows)=> {
   if(!rows?.length)return;
   const st=sqlite.prepare("INSERT INTO "+table+"("+cols+") VALUES("+rows[0].map(()=>"?").join(",")+")");

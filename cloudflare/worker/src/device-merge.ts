@@ -26,9 +26,17 @@ export async function mergeLegacyUsage(
     "input_tokens cached_input_tokens cache_creation_input_tokens output_tokens reasoning_output_tokens total_tokens billable_total_tokens conversations created_at updated_at total_cost_usd cost_coverage".split(
       " ",
     );
+  // Restore only overlapping destination keys before comparing the totals.
+  tx.write(
+    `INSERT INTO hourly_restore SELECT user_id,?,source,model,hour_start
+      FROM hourly_usage WHERE user_id=? AND device_id=?`,
+    canonical.id,
+    uid,
+    legacy.id,
+  );
   tx.write(
     `INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,${usage})
-    SELECT user_id,?,source,model,hour_start,${usage} FROM tokentracker_hourly WHERE user_id=? AND device_id=?
+    SELECT user_id,?,source,model,hour_start,${usage} FROM hourly_usage WHERE user_id=? AND device_id=?
     ON CONFLICT(user_id,device_id,source,model,hour_start) DO UPDATE SET ${usage.map((c) => c + "=excluded." + c)}
     WHERE excluded.total_tokens > tokentracker_hourly.total_tokens OR
       (excluded.total_tokens=tokentracker_hourly.total_tokens AND excluded.updated_at>tokentracker_hourly.updated_at)`,
@@ -38,6 +46,11 @@ export async function mergeLegacyUsage(
   );
   tx.write(
     "DELETE FROM tokentracker_hourly WHERE user_id=? AND device_id=?",
+    uid,
+    legacy.id,
+  );
+  tx.write(
+    "DELETE FROM hourly_slots WHERE series IN (SELECT id FROM hourly_series WHERE user_id=? AND device_id=?)",
     uid,
     legacy.id,
   );

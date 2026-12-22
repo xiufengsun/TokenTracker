@@ -92,6 +92,12 @@ async function applyUsageChanges(db: D1Database, events: UsageEvent[]) {
         AND r.revision>=CAST(json_extract(event.value,'$.revision') AS INTEGER)
     )`;
     const eventKey = schema.key.map((_, i) => `json_extract(event.value,'$.key[${i}]')`);
+    if (relation === "tokentracker_hourly") {
+      commands.push(db.prepare(
+        `INSERT INTO hourly_restore SELECT ${eventKey.join(",")} FROM json_each(?) event
+         WHERE ${eligible}`,
+      ).bind(json, relation));
+    }
     // D1 can have independent aliases and resets. Hold the source tombstone
     // until the slot can be removed without cascading into those records.
     const protectMachine = relation === machineTable ? `
