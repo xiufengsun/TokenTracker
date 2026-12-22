@@ -14,6 +14,7 @@ import {
 } from "./report-public";
 import type { PublicEnv } from "./report-public";
 import type { UsageRow } from "./report-usage";
+import { reportOwnerGroups } from "./report-ranges";
 
 const tokenFields = [
   "total_tokens",
@@ -750,40 +751,30 @@ async function publishRanking(
       .bind(period, started, token)
       .run();
     if (!acquired.meta.changes) return { upserted: 0, skipped: true };
-    let lower = "";
-    for (let part = 0; ; part++) {
-      const edge = await db
-        .prepare(
-          `SELECT
-        (SELECT user_id FROM ${reportTable} INDEXED BY report_rollup_user WHERE user_id>? ORDER BY user_id LIMIT 1 OFFSET 8191) AS boundary,
-        (SELECT max(user_id) FROM ${reportTable}) AS last_owner`,
-        )
-        .bind(lower)
-        .first<{ boundary: string | null; last_owner: string | null }>();
-      const upper = edge?.boundary ?? edge?.last_owner;
-      if (upper == null || (part > 0 && upper === lower)) break;
+    let part = 0, wait = 0;
+    for await (const group of reportOwnerGroups(db)) {
       await updateReportRates(db, from, through, {
-        lower,
-        upper,
+        lower: group[0][0],
+        upper: group[group.length - 1][1],
         first: part === 0,
       });
-      const range = `AND r.user_id ${part === 0 ? ">=" : ">"} ?6 AND r.user_id<=?7`;
-      const staged = await db
-        .prepare(
-          `INSERT INTO report_total_parts(part,build,payload)
+      for (const [lower, upper] of group) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        const range = `AND r.user_id ${part === 0 ? ">=" : ">"} ?6 AND r.user_id<=?7`;
+        const staged = await db
+          .prepare(
+            `INSERT INTO report_total_parts(part,build,payload)
         SELECT ?9,?8,(SELECT json_group_array(json_array(user_id,${values.join(",")})) FROM (${aggregate(range)}))
         WHERE (SELECT started_at FROM report_refresh_claim WHERE kind='total-build')=?8
         ON CONFLICT(part) DO UPDATE SET build=excluded.build,payload=excluded.payload`,
-        )
-        .bind(period, from, to, started, blockedJson, lower, upper, token, part)
-        .run();
-      if (!staged.meta.changes)
-        return { upserted: 0, skipped: true, caught_up: false };
-      if (upper === edge?.last_owner) break;
-      lower = upper;
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.max(200, Math.ceil(staged.meta.duration * 5))),
-      );
+          )
+          .bind(period, from, to, started, blockedJson, lower, upper, token, part)
+          .run();
+        if (!staged.meta.changes)
+          return { upserted: 0, skipped: true, caught_up: false };
+        wait = Math.max(200, Math.ceil(staged.meta.duration * 5));
+        part++;
+      }
     }
   } else {
     await updateReportRates(db, from, through);

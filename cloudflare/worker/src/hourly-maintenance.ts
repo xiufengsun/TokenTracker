@@ -131,6 +131,12 @@ export async function maintenanceHealth(db: D1Database) {
       FROM hourly_maintenance_daily ORDER BY day DESC LIMIT 7`),
     db.prepare(`SELECT
       (SELECT generated_at FROM community_snapshot WHERE id='total') AS community_at,
+      (SELECT started_at FROM report_refresh_claim WHERE kind='badges') AS badges_started_at,
+      (SELECT started_at FROM report_refresh_claim WHERE kind='badges-completed') AS badges_completed_at,
+      (SELECT kind FROM report_refresh_claim WHERE kind GLOB 'badges-failure-*'
+       ORDER BY started_at DESC LIMIT 1) AS badge_failure_kind,
+      (SELECT max(started_at) FROM report_refresh_claim WHERE kind GLOB 'badges-failure-*') AS badge_failure_at,
+      coalesce((SELECT part+1 FROM report_total_parts ORDER BY part DESC LIMIT 1),0) AS range_high_water,
       (SELECT count(*) FROM (SELECT 1 FROM report_dirty_days LIMIT 257)) AS pending_capped,
       (SELECT min(started_at) FROM report_refresh_claim WHERE kind IN
        ('community-requested','moderation-requested','badges-requested','total-requested')) AS requested_at`),

@@ -109,6 +109,17 @@ def assess_maintenance(data, now):
             warnings.append("The daily history cap is full with eligible rows outstanding")
     if not reports["community_at"] or age(now, reports["community_at"]) > timedelta(hours=2):
         issues.append("Community publication is stale")
+    completed, started = reports["badges_completed_at"], reports["badges_started_at"]
+    if not completed or age(now, completed) > timedelta(hours=7):
+        issues.append("No successful badge refresh in the last seven hours")
+    elif started and parse_time(started) > parse_time(completed) and age(now, started) > timedelta(minutes=35):
+        issues.append("Badge refresh did not complete after the recovery interval")
+    if reports.get("badge_failure_at") and age(now, reports["badge_failure_at"]) < timedelta(hours=6):
+        warnings.append("A badge refresh failed recently. Check the private maintenance status")
+    # Staged parts are reused. This is a conservative high-water mark,
+    # independent of older community cache boundaries and partial attempts.
+    if numeric(reports["range_high_water"]) >= 360:
+        warnings.append("Rehearse larger badge and lifetime workloads against the D1 invocation limit")
     if reports["requested_at"] and age(now, reports["requested_at"]) > timedelta(hours=1):
         issues.append("A deferred report has waited more than an hour")
     if numeric(reports["pending_capped"]) >= 257:

@@ -101,12 +101,26 @@ async function maintainReports(env: JobEnv, allowPacking: boolean): Promise<unkn
   ) {
     return refreshCommunity(db);
   }
+  // A terminated invocation may never reach a catch handler. The claim
+  // predates every badge write and only the owning run records completion.
+  // Recover a stranded claim after 30 minutes, even without a queued request.
+  // If the six-hour trigger did not run at all, allow the same grace period.
   const pending = await db
     .prepare(
-      `SELECT kind FROM report_refresh_claim
-    WHERE kind IN ('moderation-requested','badges-requested')
+      `SELECT CASE WHEN c.kind='badges' THEN 'badges-requested' ELSE c.kind END AS kind
+    FROM report_refresh_claim c
+    WHERE c.kind IN ('moderation-requested','badges-requested','badges')
       AND NOT EXISTS (SELECT 1 FROM report_dirty_days)
-    ORDER BY started_at LIMIT 1`,
+      AND (c.kind='moderation-requested' OR (
+        NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-legacy-authority') AND (
+          (c.kind='badges-requested' AND NOT EXISTS (
+            SELECT 1 FROM report_refresh_claim WHERE kind='badges'
+              AND julianday(started_at)>julianday('now','-5 minutes')))
+          OR (c.kind='badges' AND julianday(c.started_at)<=julianday('now','-30 minutes')
+            AND NOT EXISTS (SELECT 1 FROM report_refresh_claim WHERE kind='badges-completed'
+              AND started_at>=c.started_at AND julianday(started_at)>julianday('now','-390 minutes')))
+        )))
+    ORDER BY c.started_at LIMIT 1`,
     )
     .first<string>("kind");
   if (pending)
@@ -129,10 +143,10 @@ export async function scheduledReports(
       cron === "32 */6 * * *" ? "badges-requested" : "moderation-requested";
     const now = new Date().toISOString();
     try {
-      const result =
-        cron === "32 */6 * * *"
-          ? await refreshAchievements(env.DB)
-          : await detectAnomalies(env.DB);
+      // A busy badge claim can return zero. Only the guarded completion
+      // transaction inside refreshAchievements may acknowledge its request.
+      if (cron === "32 */6 * * *") return await refreshAchievements(env.DB);
+      const result = await detectAnomalies(env.DB);
       await env.DB.prepare(
         "DELETE FROM report_refresh_claim WHERE kind=? AND started_at<=?",
       )

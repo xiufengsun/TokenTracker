@@ -244,6 +244,32 @@ owner can release that specific lease. Leave newer leases and queued
 requests intact. Check the next two-minute recovery tick and all public
 snapshot timestamps after any publication failure.
 
+### Badge and lifetime capacity
+
+Budget D1 calls per invocation as well as database time and billed rows.
+Each group discovers four consecutive owner boundaries on the existing
+rollup index. It batches model discovery and rate lookups while leaving
+the expensive rankings and badge measures in individual owner ranges.
+The last owner of a range always stays together.
+
+The `badges` claim is recorded before awarding anything. If its matching
+`badges-completed` record is missing after 30 minutes, idle maintenance
+can recover it even if an exception prevented queuing a request. Check the
+request, authority flag and completion timestamp before intervening.
+The same fallback covers a missing six-hour trigger after an extra 30 minutes.
+An interrupted run can leave a failure timestamp and fixed category in
+the private maintenance status. If D1 rejected the diagnostic write too,
+compare the claim against the last completion time.
+Retries compare existing awards and seed serials from persisted maxima.
+Never clear previously issued serials or force a completion marker.
+
+After a live-mode build, run `node test/built-worker-smoke.mjs --full-ranges`
+with the same `TT_RELEASE_COMMIT` for a 293-range in-memory rehearsal.
+It enforces a conservative 1,000-call budget and interrupts an award run
+after partial progress. The normal smoke test uses five ranges. At 360
+staged ranges the health check warns to repeat the larger rehearsal
+with the new workload. See the [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
+
 After the first packed row, keep a dual-reader Worker live. Roll forward a
 tested fix if needed. An old reader would hide packed rows. To reverse a small
 page, pass its exact keys into `hourly_restore` inside a batch and verify both

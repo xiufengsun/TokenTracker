@@ -38,7 +38,9 @@ def maintenance():
                  "oldest_eligible_at": "2026-12-19T01:00:00.000000Z"},
         "daily": [{"day": "2026-12-22", "checked_at": now.isoformat(),
                    "packed": 384, "batches": 4, "full_batches": 4, "ticks": 1}],
-        "reports": {"community_at": now.isoformat(), "requested_at": None, "pending_capped": 0},
+        "reports": {"community_at": now.isoformat(), "requested_at": None, "pending_capped": 0,
+                    "badges_started_at": now.isoformat(), "badges_completed_at": now.isoformat(),
+                    "range_high_water": 312},
     }
 
 
@@ -149,3 +151,14 @@ class WatchChecks(unittest.TestCase):
         data = maintenance()
         data["observed_at"] = (now - timedelta(hours=1)).isoformat()
         self.assertRaises(ValueError, watch.assess_maintenance, data, now)
+
+    def test_badges_must_finish_even_without_an_explicit_request(self):
+        data = maintenance()
+        data["reports"]["badges_completed_at"] = (now - timedelta(hours=6)).isoformat()
+        self.assertEqual(watch.assess_maintenance(data, now), ([], []))
+        data["reports"]["badges_started_at"] = (now - timedelta(minutes=36)).isoformat()
+        self.assertIn("recovery interval", watch.assess_maintenance(data, now)[0][0])
+        data["reports"]["badges_completed_at"] = (now - timedelta(hours=8)).isoformat()
+        self.assertIn("seven hours", watch.assess_maintenance(data, now)[0][0])
+        data["reports"]["range_high_water"] = 360
+        self.assertIn("invocation limit", watch.assess_maintenance(data, now)[1][0])

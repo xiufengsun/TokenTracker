@@ -5,13 +5,15 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync as read } from "node:fs";
 import assert from "node:assert/strict";
 import app from "../.cloudflare/output/v1/workers/default/bundle/index.js";
-const db = new DatabaseSync(":memory:");
+import { verifyReportBatches } from "./report-batches.mjs";
 const directory = new URL("../../migrations/", import.meta.url);
-for (const file of readdirSync(directory)
-  .filter((f) => f.endsWith(".sql"))
-  .sort()) {
-  db.exec(read(new URL(file, directory), "utf8"));
+function freshDatabase() {
+  const fixture = new DatabaseSync(":memory:");
+  for (const file of readdirSync(directory).filter((f) => f.endsWith(".sql")).sort())
+    fixture.exec(read(new URL(file, directory), "utf8"));
+  return fixture;
 }
+let db = freshDatabase();
 assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
 class Query {
   constructor(sql) {
@@ -233,6 +235,9 @@ assert.equal(hot(), 2);
 assert.deepEqual(history(), blockedPage);
 assert.equal(db.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE model='legacy-time'").get().n, 160);
 assert.equal(db.prepare("SELECT count(*) n FROM report_dirty_days").get().n, 0);
+db.close();
+db = freshDatabase();
+await verifyReportBatches(db, env, app, process.argv.includes("--full-ranges") ? 293 : 5);
 db.close();
 await import("./community-maintenance.mjs");
 console.log("Release smoke tests passed");
