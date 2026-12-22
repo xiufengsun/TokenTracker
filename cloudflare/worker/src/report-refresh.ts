@@ -795,6 +795,14 @@ export async function refreshRanking(
                 cas,
             )
             .bind(period, from, to, started, token),
+          // A late upload can introduce a missing day during staging. The
+          // publication guard then rejects this build. Release only our own
+          // marker so repair can run next tick, leaving the request pending.
+          db
+            .prepare(
+              "DELETE FROM report_refresh_claim WHERE kind='total-build' AND started_at=?",
+            )
+            .bind(token),
         ]
       : []),
   ]);

@@ -900,6 +900,41 @@ it("does not invalidate a running total build on the next maintenance tick", asy
   }
 });
 
+it("releases only the rejected lifetime build after a new missing day appears", async () => {
+  const claims = (kind: string) => db.prepare(
+    "SELECT started_at FROM report_refresh_claim WHERE kind=?",
+  ).bind(kind).first("started_at");
+  const snapshot = async () => (await db.prepare(
+    "SELECT user_id,total_tokens,generated_at FROM tokentracker_leaderboard_snapshots WHERE period='total' ORDER BY user_id",
+  ).all()).results;
+  await refreshRanking(publicEnv, "total", true);
+  const before = await snapshot();
+  expect(before.length).toBeGreaterThan(0);
+  for (const superseded of [false, true]) {
+    await db.prepare("DELETE FROM report_total_parts").run();
+    await db.prepare(`CREATE TRIGGER new_day_during_build AFTER INSERT ON report_total_parts BEGIN
+      INSERT OR IGNORE INTO report_dirty_days VALUES ('2001-02-03');
+      ${superseded ? "UPDATE report_refresh_claim SET started_at='newer-owner' WHERE kind='total-build';" : ""}
+    END`).run();
+    try {
+      expect(await refreshRanking(publicEnv, "total", true)).toMatchObject({
+        skipped: true, caught_up: false, upserted: 0,
+      });
+      expect(await claims("total-build")).toBe(superseded ? "newer-owner" : null);
+      expect(await claims("total-requested")).toBeTruthy();
+      expect(await db.prepare("SELECT 1 FROM report_dirty_days WHERE day='2001-02-03'").first()).toBeTruthy();
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await db.prepare("DROP TRIGGER new_day_during_build").run();
+      await db.prepare("DELETE FROM report_refresh_claim WHERE kind='total-build' AND started_at='newer-owner'").run();
+      await db.prepare("DELETE FROM report_dirty_days WHERE day='2001-02-03'").run();
+    }
+  }
+  await refreshRanking(publicEnv, "total", true);
+  expect(await claims("total-build")).toBeNull();
+  expect(await claims("total-requested")).toBeNull();
+});
+
 it("publishes the current UTC week even with more than 32 unresolved historical days", async () => {
   const day = new Date().toISOString().slice(0, 10);
   const date = day + "T00:00:00.000000Z";
