@@ -39,6 +39,12 @@ final class StatusBarController: NSObject {
     private let desktopPetController: DesktopPetWindowController
     private let dynamicIslandController: DynamicIslandController
     private var animator: MenuBarAnimator?
+    private let iconLayer = MenuBarIconLayer()
+    /// Transparent icon slot drawn under the animated layer.
+    private var blankIcon: NSImage?
+    /// The image last handed to the button; `button.image` can be a copy of it.
+    private var buttonImageSource: NSImage?
+    private var appearanceObservation: NSKeyValueObservation?
     private let queueActivityMonitor = QueueActivityMonitor()
     private let accountUploadMonitor = QueueActivityMonitor(
         queueURL: FileManager.default.homeDirectoryForCurrentUser
@@ -250,9 +256,7 @@ final class StatusBarController: NSObject {
             hideRequested: hideRequested,
             islandEnabled: islandEnabled
         )
-        animator?.updatesButton = statusItem.isVisible
-        // Frames skipped the button while hidden; catch it up so a paused
-        // animation (sleeping, reduced motion) doesn't show a stale icon.
+        // Updates were skipped while hidden; catch the button up.
         if animator != nil, statusItem.isVisible, !wasVisible {
             updateStatsDisplay()
         }
@@ -294,23 +298,15 @@ final class StatusBarController: NSObject {
         button.target = self
         updateMenuBarIconVisibility()
 
-        animator = MenuBarAnimator(button: button, deferInitialRender: true)
-        animator?.updatesButton = statusItem.isVisible
-        animator?.onImageUpdated = { [weak self] image in
-            guard let self else { return false }
-            // Hidden status item (island-only setup): the composite is never
-            // seen, so skip rebuilding it every frame. `updateMenuBarIconVisibility`
-            // re-composites when the item comes back.
-            let handled = !self.isUpdatingDisplay
-                && self.statusItem.isVisible
-                && self.showStats
-                && !self.buildMenuBarDisplayValues().isEmpty
-            if handled {
-                self.updateStatsDisplay()
-            }
-            NotificationCenter.default.post(name: .menuBarIconFrameUpdated, object: image)
-            return handled
+        animator = MenuBarAnimator(deferInitialRender: true)
+        animator?.needsFrames = {
+            UserDefaults.standard.bool(forKey: DynamicIslandController.enabledDefaultsKey)
         }
+        animator?.onIconChanged = { [weak self] in self?.updateStatsDisplay() }
+        animator?.onFrame = { frame in
+            NotificationCenter.default.post(name: .menuBarIconFrameUpdated, object: frame)
+        }
+        observeButtonGeometry(button)
         animator?.applyCurrentState()
 
         // Real-time activity: queue.jsonl appends make the runner icon sprint.
@@ -468,7 +464,8 @@ final class StatusBarController: NSObject {
                 statsTextCache = (signature, appearanceName, rendered.image, rendered.width)
                 textLayer = rendered
             }
-            let icon = animator?.currentImage ?? button.image
+            let loop = animator?.loop
+            let icon = loop.map { blankImage(size: $0.frames[0].size) } ?? animator?.currentImage ?? button.image
             let iconID = icon.map(ObjectIdentifier.init)
             let iconStyle = animator?.iconStyle
             let compositeImage: NSImage
@@ -498,10 +495,10 @@ final class StatusBarController: NSObject {
             if plan.shouldClearTitle { button.title = "" }
             if plan.shouldClearAttributedTitle { button.attributedTitle = emptyAttributedTitle }
             if plan.shouldSetImageOnly { button.imagePosition = .imageOnly }
-            if button.image !== compositeImage { button.image = compositeImage }
             if plan.shouldSetLength {
                 statusItem.length = compositeImage.size.width
             }
+            showIcon(compositeImage, loop: loop, on: button)
         } else {
             let plan = MenuBarStatusItemMutationPlan.evaluate(
                 currentTitleIsEmpty: button.title.isEmpty,
@@ -517,9 +514,40 @@ final class StatusBarController: NSObject {
                 statusItem.length = NSStatusItem.squareLength
             }
             compositeImageCache = nil
-            if let currentImage = animator?.currentImage, button.image !== currentImage {
-                button.image = currentImage
+            let loop = animator?.loop
+            if let image = loop.map({ blankImage(size: $0.frames[0].size) }) ?? animator?.currentImage {
+                showIcon(image, loop: loop, on: button)
             }
+        }
+    }
+
+    /// A layer change is followed by a fresh image so every display shows it.
+    private func showIcon(_ image: NSImage, loop: MenuBarIconLoop?, on button: NSStatusBarButton) {
+        let layerChanged = iconLayer.update(loop: loop, imageWidth: image.size.width, in: button)
+        guard layerChanged || buttonImageSource !== image else { return }
+        buttonImageSource = image
+        button.image = layerChanged ? image.copy() as? NSImage : image
+    }
+
+    private func blankImage(size: NSSize) -> NSImage {
+        if let blankIcon, blankIcon.size == size { return blankIcon }
+        let image = NSImage(size: size, flipped: false) { _ in true }
+        blankIcon = image
+        return image
+    }
+
+    /// The icon layer is placed and tinted by hand, so follow the button's size and appearance.
+    private func observeButtonGeometry(_ button: NSStatusBarButton) {
+        button.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: button,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatsDisplay() }
+        }
+        appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.updateStatsDisplay() }
         }
     }
 

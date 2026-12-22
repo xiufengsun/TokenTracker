@@ -27,13 +27,11 @@ final class MenuBarAnimator {
 
     // MARK: - Properties
 
-    private weak var button: NSStatusBarButton?
-    private var animationTimer: Timer?
-    private var blinkTimer: Timer?
-    private var blinkRestoreWorkItem: DispatchWorkItem?
+    private var frameTimer: Timer?
     private var sprintTimer: Timer?
-    private var frameIndex = 0
-    private var loopFrames: [NSImage] = []
+    /// The running animation, nil while the icon is a still image. The menu bar plays
+    /// it on Core Animation (`MenuBarIconLayer`), without a timer on our side.
+    private(set) var loop: MenuBarIconLoop?
     private(set) var currentState: State = .idle
     private var renderedImage: NSImage
 
@@ -56,18 +54,24 @@ final class MenuBarAnimator {
     private let catCanvasSize = NSSize(width: 28, height: 18)
 
     // Pre-rendered frames
-    /// The current icon image (for external use, e.g. stats rendering)
+    /// The still icon, or the first frame of `loop` (for stats rendering and the island).
     var currentImage: NSImage { renderedImage }
-    var onImageUpdated: ((NSImage) -> Bool)?
-    /// False while the status item is hidden (island-only setup). Frames still
-    /// reach `onImageUpdated` for the island; only the invisible button's
-    /// `image` set (a status-bar layout pass per tick) is skipped.
-    var updatesButton = true
+    /// `currentImage` or `loop` changed.
+    var onIconChanged: (() -> Void)?
+    /// Each frame as it becomes due, for surfaces that cannot play a `loop`.
+    var onFrame: ((NSImage) -> Void)?
+    /// Frames are only timed while this is true, so the app stays asleep otherwise.
+    var needsFrames: () -> Bool = { false }
 
     private lazy var idleFrame = buildFrame(eyesClosed: false, yShift: 0)
     private lazy var blinkFrame = buildFrame(eyesClosed: true, yShift: 0)
     private lazy var syncFrames = buildSyncFrames()
     private lazy var disconnectedFrame = buildDisconnectedFrame()
+    private lazy var blinkLoop = MenuBarIconLoop.blink(
+        open: idleFrame,
+        closed: blinkFrame,
+        gaps: (0..<4).map { _ in TimeInterval.random(in: 3...6) }
+    )
     private lazy var catFrames = buildCatFrames()
     private lazy var catSleepFrames = buildCatSleepFrames()
     private lazy var catDisconnectedFrame = buildCatDisconnectedFrame()
@@ -85,8 +89,7 @@ final class MenuBarAnimator {
 
     // MARK: - Init
 
-    init(button: NSStatusBarButton, deferInitialRender: Bool = false) {
-        self.button = button
+    init(deferInitialRender: Bool = false) {
         let icon = NSImage(named: "MenuBarIcon") ?? NSImage()
         icon.isTemplate = true
         self.fallbackIcon = icon
@@ -120,14 +123,12 @@ final class MenuBarAnimator {
     }
 
     func applyCurrentState() {
-        frameIndex = 0
         stopAnimation()
-        cancelBlink()
 
         switch iconStyle {
         case .static, .none:
             // Keep a click target when no metrics are available.
-            setButtonImage(fallbackIcon)
+            showStill(fallbackIcon)
         case .clawd:
             applyClawd()
         case .cat:
@@ -143,19 +144,18 @@ final class MenuBarAnimator {
 
     private func applyClawd() {
         if reduceMotion {
-            setButtonImage(idleFrame)
+            showStill(idleFrame)
             return
         }
 
         switch currentState {
         case .idle, .sleeping:
             // Clawd has no sleeping pose; idle blink covers both.
-            setButtonImage(idleFrame)
-            scheduleNextBlink()
+            if let blinkLoop { play(blinkLoop) }
         case .syncing:
             startAnimation(frames: syncFrames, interval: 0.15)
         case .disconnected:
-            setButtonImage(disconnectedFrame)
+            showStill(disconnectedFrame)
         }
     }
 
@@ -169,16 +169,16 @@ final class MenuBarAnimator {
 
         switch currentState {
         case .disconnected:
-            setButtonImage(catDisconnectedFrame)
+            showStill(catDisconnectedFrame)
         case .sleeping where !isSprinting:
             if reduceMotion || catSleepFrames.count < 2 {
-                setButtonImage(catSleepFrames.first ?? catFrames[0])
+                showStill(catSleepFrames.first ?? catFrames[0])
             } else {
                 startAnimation(frames: catSleepFrames, interval: catInterval)
             }
         default:
             if reduceMotion {
-                setButtonImage(catFrames[0])
+                showStill(catFrames[0])
             } else {
                 startAnimation(frames: catFrames, interval: catInterval)
             }
@@ -206,13 +206,13 @@ final class MenuBarAnimator {
         }
 
         if reduceMotion {
-            setButtonImage(frames.idle[0])
+            showStill(frames.idle[0])
             return
         }
 
         switch currentState {
         case .disconnected:
-            setButtonImage(frames.disconnected)
+            showStill(frames.disconnected)
         case .sleeping where !isSprinting:
             startAnimation(frames: frames.sleeping, interval: petInterval)
         case .syncing:
@@ -241,7 +241,7 @@ final class MenuBarAnimator {
         }
 
         if reduceMotion {
-            setButtonImage(frames.idle[0])
+            showStill(frames.idle[0])
             return
         }
 
@@ -273,59 +273,50 @@ final class MenuBarAnimator {
         }
     }
 
-    // MARK: - Animation Loop
+    // MARK: - Playback
+
+    private func showStill(_ image: NSImage) {
+        stopAnimation()
+        publish(image)
+    }
 
     private func startAnimation(frames: [NSImage], interval: TimeInterval) {
-        loopFrames = frames
-        tick()
-        animationTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        guard let loop = MenuBarIconLoop(frames: frames, interval: interval) else {
+            if let frame = frames.first { showStill(frame) }
+            return
         }
+        play(loop)
+    }
+
+    private func play(_ newLoop: MenuBarIconLoop) {
+        loop = newLoop
+        publish(newLoop.frames[0])
+        if needsFrames() { scheduleFrame(after: 0) }
+    }
+
+    private func publish(_ image: NSImage) {
+        renderedImage = image
+        onIconChanged?()
+        onFrame?(image)
     }
 
     private func stopAnimation() {
-        animationTimer?.invalidate()
-        animationTimer = nil
-        loopFrames = []
+        frameTimer?.invalidate()
+        frameTimer = nil
+        loop = nil
     }
 
-    private func tick() {
-        guard !loopFrames.isEmpty else { return }
-        setButtonImage(loopFrames[frameIndex % loopFrames.count])
-        frameIndex += 1
-    }
-
-    // MARK: - Idle Blink
-
-    private func scheduleNextBlink() {
-        cancelBlink()
-        let delay = TimeInterval.random(in: 3...6)
-        blinkTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.playBlink() }
+    private func scheduleFrame(after index: Int) {
+        guard let loop else { return }
+        let next = (index + 1) % loop.frames.count
+        frameTimer = Timer.scheduledTimer(withTimeInterval: loop.durations[index], repeats: false) { [weak self] _ in
+            // No actor hop: a restart between the fire and the frame would leave two chains running.
+            MainActor.assumeIsolated {
+                guard let self, let current = self.loop else { return }
+                self.onFrame?(current.frames[next])
+                self.scheduleFrame(after: next)
+            }
         }
-    }
-
-    private func cancelBlink() {
-        blinkTimer?.invalidate()
-        blinkTimer = nil
-        blinkRestoreWorkItem?.cancel()
-        blinkRestoreWorkItem = nil
-    }
-
-    private func playBlink() {
-        guard currentState == .idle || currentState == .sleeping,
-              !reduceMotion, iconStyle == .clawd else { return }
-        setButtonImage(blinkFrame)
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.blinkRestoreWorkItem = nil
-            guard self.currentState == .idle || self.currentState == .sleeping,
-                  !self.reduceMotion, self.iconStyle == .clawd else { return }
-            self.setButtonImage(self.idleFrame)
-            self.scheduleNextBlink()
-        }
-        blinkRestoreWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: workItem)
     }
 
     // MARK: - Sync Frames
@@ -525,17 +516,6 @@ final class MenuBarAnimator {
     }
 
     // MARK: - Helpers
-
-    private func setButtonImage(_ image: NSImage) {
-        renderedImage = image
-        let handled = onImageUpdated?(image) ?? false
-        if MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
-            updatesButton: updatesButton,
-            handledByObserver: handled
-        ) {
-            button?.image = image
-        }
-    }
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
