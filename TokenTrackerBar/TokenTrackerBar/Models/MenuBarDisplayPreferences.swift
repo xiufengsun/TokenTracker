@@ -423,7 +423,7 @@ enum MenuBarSurfacePolicy {
 }
 
 /// Decides which NSStatusBarButton / NSStatusItem setters actually need to run
-/// so unchanged ticks (especially clawd blink frames) do not churn AppKit
+/// so unchanged updates do not churn AppKit
 /// layout and WindowServer scene constraints on macOS 26.
 struct MenuBarStatusItemMutationPlan: Equatable {
     let shouldClearTitle: Bool
@@ -451,12 +451,5 @@ struct MenuBarStatusItemMutationPlan: Equatable {
             shouldSetImageOnly: !currentImagePositionIsImageOnly,
             shouldSetLength: shouldSetLength
         )
-    }
-
-    static func shouldAnimatorWriteButtonImage(
-        updatesButton: Bool,
-        handledByObserver: Bool
-    ) -> Bool {
-        updatesButton && !handledByObserver
     }
 }

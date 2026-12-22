@@ -180,6 +180,7 @@ targets:
       - path: TokenTrackerBar/Models/DynamicIslandCompactPolicy.swift
       - path: TokenTrackerBar/Models/PopoverPlacementPolicy.swift
       - path: TokenTrackerBar/Models/MenuBarIconStyle.swift
+      - path: TokenTrackerBar/Models/MenuBarIconLoop.swift
       - path: TokenTrackerBar/Models/UsageLimits.swift
       - path: TokenTrackerBar/Models/LimitPace.swift
       - path: TokenTrackerBar/Models/WeeklyLimitResetDetector.swift

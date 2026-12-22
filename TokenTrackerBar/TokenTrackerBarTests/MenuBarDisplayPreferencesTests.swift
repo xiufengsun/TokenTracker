@@ -280,26 +280,6 @@ final class MenuBarDisplayPreferencesTests: XCTestCase {
         XCTAssertFalse(frozen.shouldSetLength)
     }
 
-    func testAnimatorSkipsButtonWriteWhenObserverHandlesComposite() {
-        XCTAssertFalse(
-            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
-                updatesButton: true,
-                handledByObserver: true
-            )
-        )
-        XCTAssertTrue(
-            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
-                updatesButton: true,
-                handledByObserver: false
-            )
-        )
-        XCTAssertFalse(
-            MenuBarStatusItemMutationPlan.shouldAnimatorWriteButtonImage(
-                updatesButton: false,
-                handledByObserver: false
-            )
-        )
-    }
 
     private func decodeResponse(overrides: [String: Any] = [:]) throws -> UsageLimitsResponse {
         var payload: [String: Any] = [
