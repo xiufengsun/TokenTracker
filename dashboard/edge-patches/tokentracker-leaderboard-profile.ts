@@ -238,6 +238,17 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
   "gpt-6.1-terra-healthcare": { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
   "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
+  // Kimi K3.2 Flash, verified 2026-12-22: https://www.kimi.com/en/resources/kimi-k3-2-flash-pricing
+  "kimi-k3.2-flash": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+  "kimi-k3-2-flash": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+  "k3.2-flash": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+  "k3-2-flash": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+  // OpenAI Cyber models, verified 2026-12-22: https://developers.openai.com/api/docs/pricing (Cyber models)
+  "gpt-6.2-cyber": { input: 40, output: 200, cache_read: 2, cache_write: 50 },
+  "gpt-6-2-cyber": { input: 40, output: 200, cache_read: 2, cache_write: 50 },
+  "gpt-6-cyber": { input: 20, output: 100, cache_read: 2, cache_write: 25 },
+  "gpt-5.6-cyber": { input: 12.5, output: 75, cache_read: 1.25, cache_write: 15.625 },
+  "gpt-5-6-cyber": { input: 12.5, output: 75, cache_read: 1.25, cache_write: 15.625 },
   "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "gpt-6.3-astra-law": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
@@ -553,6 +564,44 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
+  // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
+  // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
+  // kimi-k3.2-flash bills at the kimi-k3 rate, kimi/k3.2-flash at kimi-k2.5,
+  // and gpt-5.6-cyber at the generic gpt-5.6 rate. Channel prefixes do not
+  // change the rate; reasoning-effort decorations keep it. -fast / -priority,
+  // -latest / -preview, dated snapshots, other suffixes, Batch/Flex, -free,
+  // Cline free/pass gateways and local routes stay at zero.
+  {
+    const rawNewId = model.toLowerCase().trim();
+    const foldedNewId = rawNewId.replace(/[^a-z0-9.]+/g, "-");
+    const kimiFlashSku = foldedNewId.match(
+      /(?:^|[^a-z0-9])(?:kimi-)?k3[.-]2-flash(?![0-9])(-.*)?$/,
+    );
+    const cyberSku = kimiFlashSku
+      ? null
+      : foldedNewId.match(/(?:^|[^a-z0-9])(gpt-6[.-]2-cyber|gpt-6-cyber|gpt-5[.-]6-cyber)(?![0-9])(-.*)?$/);
+    if (kimiFlashSku || cyberSku) {
+      const key = kimiFlashSku
+        ? "kimi-k3.2-flash"
+        : cyberSku![1].startsWith("gpt-6.2") || cyberSku![1].startsWith("gpt-6-2")
+          ? "gpt-6.2-cyber"
+          : cyberSku![1] === "gpt-6-cyber"
+            ? "gpt-6-cyber"
+            : "gpt-5.6-cyber";
+      const suffix = ((kimiFlashSku ? kimiFlashSku[1] : cyberSku![2]) || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawNewId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawNewId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawNewId) ||
+        rawNewId.endsWith("-free") ||
+        rawNewId.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return MODEL_PRICING[key];
+    }
+  }
   // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
   // Mirrors the local matcher's raw-id rule: channel prefixes do not change
   // the rate; thinking / effort decorations, Bedrock -vN:0 revisions, Vertex

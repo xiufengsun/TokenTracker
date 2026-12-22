@@ -406,6 +406,41 @@
       "priority_multiplier": 2,
       "note": "Official specialist Healthcare model configuration Standard USD/MTok, verified 2026-12-13 17:00 Asia/Singapore at https://developers.openai.com/api/docs/pricing#healthcare-model-configurations (OpenAI changelog Dec 11, 2026). Short 0.1/0.01/0.125/0.5 input/cache-read/30m-write/output; long 0.2/0.02/0.25/0.75. 12h write 0.25 short / 0.5 long is not distinguishable in current rows. Official Fast table is exactly 2x Standard (0.2/0.02/1 short; 0.4/0.04/1.5 long), priority_multiplier 2. No Ultrafast price is published for this specialist ID. Official promotional Standard pricing is available at least through December 31, 2026; the catalog stores the current official Standard rates. The local row tier logic applies the long-context premium to this Healthcare configuration (base gpt-6-luna behaviour unchanged). Cloud aggregates remain Standard short-context estimates."
     },
+    "gpt-6.2-cyber": {
+      "input": 40,
+      "output": 200,
+      "cache_read": 2,
+      "cache_write": 50,
+      "note": "OpenAI gpt-6.2-cyber, official Standard USD per 1M tokens from https://developers.openai.com/api/docs/pricing (Cyber models) and https://developers.openai.com/api/docs/models/gpt-6.2-cyber, verified 2026-12-22: short 40/2/50/200 input/cache-read/30m-write/output. Above 272K input tokens: 80/4/100/300 (long).  The Cyber models are not listed in the Fast or Ultrafast tables, so no priority multiplier. 12h cache writes are not distinguishable in current rows. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-6-2-cyber": {
+      "input": 40,
+      "output": 200,
+      "cache_read": 2,
+      "cache_write": 50,
+      "note": "OpenAI gpt-6.2-cyber, official Standard USD per 1M tokens from https://developers.openai.com/api/docs/pricing (Cyber models) and https://developers.openai.com/api/docs/models/gpt-6.2-cyber, verified 2026-12-22: short 40/2/50/200 input/cache-read/30m-write/output. Above 272K input tokens: 80/4/100/300 (long).  The Cyber models are not listed in the Fast or Ultrafast tables, so no priority multiplier. 12h cache writes are not distinguishable in current rows. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-6-cyber": {
+      "input": 20,
+      "output": 100,
+      "cache_read": 2,
+      "cache_write": 25,
+      "note": "OpenAI gpt-6-cyber, official Standard USD per 1M tokens from https://developers.openai.com/api/docs/pricing (Cyber models) and https://developers.openai.com/api/docs/models/gpt-6-cyber, verified 2026-12-22: short 20/2/25/100 input/cache-read/30m-write/output. Above 272K input tokens: 40/4/50/150 (long).  The Cyber models are not listed in the Fast or Ultrafast tables, so no priority multiplier. 12h cache writes are not distinguishable in current rows. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-5.6-cyber": {
+      "input": 12.5,
+      "output": 75,
+      "cache_read": 1.25,
+      "cache_write": 15.625,
+      "note": "OpenAI gpt-5.6-cyber, official Standard USD per 1M tokens from https://developers.openai.com/api/docs/pricing (Cyber models) and https://developers.openai.com/api/docs/models/gpt-5.6-cyber, verified 2026-12-22: short 12.5/1.25/15.625/75 input/cache-read/30m-write/output. The pricing table lists no long-context tier and the model page caps input at 272,000 tokens, so no long-context premium is applied.  The Cyber models are not listed in the Fast or Ultrafast tables, so no priority multiplier. 12h cache writes are not distinguishable in current rows. Cloud aggregates remain Standard short-context estimates."
+    },
+    "gpt-5-6-cyber": {
+      "input": 12.5,
+      "output": 75,
+      "cache_read": 1.25,
+      "cache_write": 15.625,
+      "note": "OpenAI gpt-5.6-cyber, official Standard USD per 1M tokens from https://developers.openai.com/api/docs/pricing (Cyber models) and https://developers.openai.com/api/docs/models/gpt-5.6-cyber, verified 2026-12-22: short 12.5/1.25/15.625/75 input/cache-read/30m-write/output. The pricing table lists no long-context tier and the model page caps input at 272,000 tokens, so no long-context premium is applied.  The Cyber models are not listed in the Fast or Ultrafast tables, so no priority multiplier. 12h cache writes are not distinguishable in current rows. Cloud aggregates remain Standard short-context estimates."
+    },
     "gpt-6.3-astra": {
       "input": 8,
       "output": 40,
@@ -945,6 +980,34 @@
       "input": 0.95,
       "output": 4,
       "cache_read": 0.19
+    },
+    "kimi-k3.2-flash": {
+      "input": 0.3,
+      "output": 1.2,
+      "cache_read": 0.006,
+      "cache_write": 0.3,
+      "note": "Kimi K3.2 Flash (Kimi Code id k3.2-flash, API id kimi-k3.2-flash). Official scheduled pay-as-you-go USD per 1M tokens from https://www.kimi.com/en/resources/kimi-k3-2-flash-pricing, verified 2026-12-22: $0.30 input, $1.20 output, $0.006 cached input, $0.30 cache write (default 5m TTL); the 1h write ($0.60) cannot fit this single field. Flat 1M context; no context-length tiers. Must not bill at the kimi-k3 $3/$15 rate or the kimi-k2.5 fallback."
+    },
+    "kimi-k3-2-flash": {
+      "input": 0.3,
+      "output": 1.2,
+      "cache_read": 0.006,
+      "cache_write": 0.3,
+      "note": "Kimi K3.2 Flash (Kimi Code id k3.2-flash, API id kimi-k3.2-flash). Official scheduled pay-as-you-go USD per 1M tokens from https://www.kimi.com/en/resources/kimi-k3-2-flash-pricing, verified 2026-12-22: $0.30 input, $1.20 output, $0.006 cached input, $0.30 cache write (default 5m TTL); the 1h write ($0.60) cannot fit this single field. Flat 1M context; no context-length tiers. Must not bill at the kimi-k3 $3/$15 rate or the kimi-k2.5 fallback."
+    },
+    "k3.2-flash": {
+      "input": 0.3,
+      "output": 1.2,
+      "cache_read": 0.006,
+      "cache_write": 0.3,
+      "note": "Kimi K3.2 Flash (Kimi Code id k3.2-flash, API id kimi-k3.2-flash). Official scheduled pay-as-you-go USD per 1M tokens from https://www.kimi.com/en/resources/kimi-k3-2-flash-pricing, verified 2026-12-22: $0.30 input, $1.20 output, $0.006 cached input, $0.30 cache write (default 5m TTL); the 1h write ($0.60) cannot fit this single field. Flat 1M context; no context-length tiers. Must not bill at the kimi-k3 $3/$15 rate or the kimi-k2.5 fallback."
+    },
+    "k3-2-flash": {
+      "input": 0.3,
+      "output": 1.2,
+      "cache_read": 0.006,
+      "cache_write": 0.3,
+      "note": "Kimi K3.2 Flash (Kimi Code id k3.2-flash, API id kimi-k3.2-flash). Official scheduled pay-as-you-go USD per 1M tokens from https://www.kimi.com/en/resources/kimi-k3-2-flash-pricing, verified 2026-12-22: $0.30 input, $1.20 output, $0.006 cached input, $0.30 cache write (default 5m TTL); the 1h write ($0.60) cannot fit this single field. Flat 1M context; no context-length tiers. Must not bill at the kimi-k3 $3/$15 rate or the kimi-k2.5 fallback."
     },
     "kimi-k3.1-pro": {
       "input": 2,

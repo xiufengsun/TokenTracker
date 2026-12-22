@@ -69,6 +69,44 @@ function getModelPricing(model: string, source = "") {
   const exact = PUBLIC_MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
+  // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
+  // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
+  // kimi-k3.2-flash bills at the kimi-k3 rate, kimi/k3.2-flash at kimi-k2.5,
+  // and gpt-5.6-cyber at the generic gpt-5.6 rate. Channel prefixes do not
+  // change the rate; reasoning-effort decorations keep it. -fast / -priority,
+  // -latest / -preview, dated snapshots, other suffixes, Batch/Flex, -free,
+  // Cline free/pass gateways and local routes stay at zero.
+  {
+    const rawNewId = model.toLowerCase().trim();
+    const foldedNewId = rawNewId.replace(/[^a-z0-9.]+/g, "-");
+    const kimiFlashSku = foldedNewId.match(
+      /(?:^|[^a-z0-9])(?:kimi-)?k3[.-]2-flash(?![0-9])(-.*)?$/,
+    );
+    const cyberSku = kimiFlashSku
+      ? null
+      : foldedNewId.match(/(?:^|[^a-z0-9])(gpt-6[.-]2-cyber|gpt-6-cyber|gpt-5[.-]6-cyber)(?![0-9])(-.*)?$/);
+    if (kimiFlashSku || cyberSku) {
+      const key = kimiFlashSku
+        ? "kimi-k3.2-flash"
+        : cyberSku![1].startsWith("gpt-6.2") || cyberSku![1].startsWith("gpt-6-2")
+          ? "gpt-6.2-cyber"
+          : cyberSku![1] === "gpt-6-cyber"
+            ? "gpt-6-cyber"
+            : "gpt-5.6-cyber";
+      const suffix = ((kimiFlashSku ? kimiFlashSku[1] : cyberSku![2]) || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawNewId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawNewId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawNewId) ||
+        rawNewId.endsWith("-free") ||
+        rawNewId.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return PUBLIC_MODEL_PRICING[key];
+    }
+  }
   // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
   // Same raw-id rule as report-pricing.ts. Without it opus-5-5-fast bills at
   // the Opus 5.5 standard rate and fable-5-1 at the Fable 5 cache-hit rate.
