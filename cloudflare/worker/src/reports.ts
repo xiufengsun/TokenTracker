@@ -17,7 +17,7 @@ import { telemetry } from "./report-telemetry";
 import { likes, visibility } from "./report-social";
 import { wrappedShare } from "./report-wrapped-share";
 import { wrappedEvent } from "./report-wrapped-event";
-import { wrappedEntry, type WrappedEntryEnv } from "./report-wrapped-entry";
+import { wrappedEntry } from "./report-wrapped-entry";
 
 declare const __TT_RELEASE_COMMIT__: string;
 
@@ -40,7 +40,7 @@ const publicKinds = new Set([
   "embed-svg",
   "profile-likes",
 ]);
-type ReportEnv = Pick<Env, "DB"> & WrappedEntryEnv & {
+type ReportEnv = Pick<Env, "DB"> & {
   LEADERBOARD_BLOCKED_USER_IDS?: string;
   LEADERBOARD_REFRESH_SECRET?: string;
   TOKENTRACKER_BILLING_ENVIRONMENT?: string;
@@ -57,7 +57,7 @@ export async function dispatchReports(
   if (!match) return null;
   const name = match[1];
   if (name === "wrapped-event") return wrappedEvent(req, env.DB);
-  if (name === "wrapped-entry") return wrappedEntry(req, env);
+  if (name === "wrapped-entry") return wrappedEntry(req);
   const kind = name.startsWith("account-") ? name.slice(8) : "";
   if (
     !accountKinds.has(kind) &&

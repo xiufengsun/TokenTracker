@@ -143,11 +143,6 @@ export default defineConfig(({ mode, isPreview }) => {
           : {}),
         LEADERBOARD_REFRESH_SECRET: bindings.secret(),
         LEADERBOARD_BLOCKED_USER_IDS: bindings.secret(),
-        // Set TT_WRAPPED_ENTRY_ENABLED=0 and redeploy to take the annual recap entry down.
-        WRAPPED_ENTRY_ENABLED: bindings.text(
-          process.env.TT_WRAPPED_ENTRY_ENABLED || "1",
-        ),
-        WRAPPED_ENTRY_YEAR: bindings.text(process.env.TT_WRAPPED_ENTRY_YEAR || ""),
         TOKENTRACKER_BILLING_ENVIRONMENT: bindings.text(
           production ? "live" : "sandbox",
         ),

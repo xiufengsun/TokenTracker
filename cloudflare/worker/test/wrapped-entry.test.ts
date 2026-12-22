@@ -1,24 +1,17 @@
 import { expect, it } from "vitest";
+import { wrappedCampaign, wrappedEntry } from "../src/report-wrapped-entry";
 import { dispatchReports } from "../src/reports";
 
 const url = "https://qa.test/functions/tokentracker-wrapped-entry";
 
 it("publishes the campaign switch without a session", async () => {
-  const open = await dispatchReports(new Request(url), {
-    DB: null as never,
-    WRAPPED_ENTRY_ENABLED: "1",
-    WRAPPED_ENTRY_YEAR: "2026",
-  });
+  const open = await dispatchReports(new Request(url), { DB: null as never });
   expect(open?.status).toBe(200);
   expect(open?.headers.get("Cache-Control")).toBe("no-store");
-  expect(await open?.json()).toEqual({ enabled: true, year: 2026 });
+  expect(await open?.json()).toEqual(wrappedCampaign);
 
-  const closed = await dispatchReports(new Request(url), {
-    DB: null as never,
-    WRAPPED_ENTRY_ENABLED: "0",
-    WRAPPED_ENTRY_YEAR: "2026",
-  });
-  expect(await closed?.json()).toEqual({ enabled: false, year: 2026 });
+  const closed = wrappedEntry(new Request(url), { enabled: false, year: 2026 });
+  expect(await closed.json()).toEqual({ enabled: false, year: 2026 });
 });
 
 it("rejects writes and answers the browser preflight", async () => {

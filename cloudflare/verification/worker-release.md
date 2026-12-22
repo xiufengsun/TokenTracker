@@ -23,6 +23,10 @@ before the next release.
    then verifies build identity and freshness on all three periods.
    A deployment outside this path requires manual reconciliation of its exact
    module with Git before the gate can pass again.
+   The annual recap entry is a source flag in `worker/src/report-wrapped-entry.ts`.
+   Set `wrappedCampaign.enabled` to `false` and use this code-only release to
+   take the entry down. Do not add Worker bindings for that switch: this release
+   inherits live bindings and rejects new or changed ones.
 4. Verify the response header `X-TT-Worker-Commit`, user consent, badge and tool
    visibility, authenticated reports, and the timestamps returned by the public
    API. Check the next scheduled invocation, dirty-day counts and D1 errors.

@@ -5,29 +5,17 @@ const headers = {
   "Cache-Control": "no-store",
 };
 
-export type WrappedEntryEnv = {
-  WRAPPED_ENTRY_ENABLED?: string;
-  WRAPPED_ENTRY_YEAR?: string;
-};
-
-function enabled(value: string | undefined) {
-  if (value == null || value.trim() === "") return true;
-  return !["0", "false", "off"].includes(value.trim().toLowerCase());
-}
-
-function year(value: string | undefined, now = new Date()) {
-  const parsed = Number(value);
-  if (Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100) return parsed;
-  return now.getUTCFullYear();
-}
+// The live release inherits bindings and rejects new or changed ones.
+// Flip this flag and ship a code-only Worker release to take the entry down.
+export const wrappedCampaign = { enabled: true, year: 2026 };
 
 /** Public campaign switch. Clients hide the annual recap entry unless enabled is true. */
-export function wrappedEntry(req: Request, env: WrappedEntryEnv, now = new Date()) {
+export function wrappedEntry(req: Request, campaign = wrappedCampaign) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "GET")
     return Response.json({ error: "Method not allowed" }, { status: 405, headers });
   return Response.json(
-    { enabled: enabled(env.WRAPPED_ENTRY_ENABLED), year: year(env.WRAPPED_ENTRY_YEAR, now) },
+    { enabled: campaign.enabled, year: campaign.year },
     { headers },
   );
 }
