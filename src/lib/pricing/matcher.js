@@ -568,6 +568,69 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
       }
     }
   }
+  // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash: $0.30/$1.20,
+  // cache hit $0.006, 5m cache write $0.30) and the OpenAI Cyber models
+  // (gpt-6.2-cyber $40/$200, gpt-6-cyber $20/$100, gpt-5.6-cyber $12.50/$75),
+  // official rates verified 2026-12-22. Keyed on the raw id and placed before
+  // the curated exact lookup. Without it kimi-k3.2-flash falls to the curated
+  // `kimi-k3` fuzzy needle ($3/$15), kimi/k3.2-flash to the `kimi` needle
+  // (kimi-k2.5), and gpt-5.6-cyber to the generic gpt-5.6 rate (GPT-5.6 Sol).
+  // Channel prefixes (moonshot/, kimi/, kimi-code/, openai/, flattened hyphen
+  // prefixes) do not change the rate. Only reasoning-effort decorations keep
+  // the rate; -fast / -priority, floating -latest / -preview ids, dated
+  // snapshots and other suffixes stay unpriced. Cline free/pass gateways and
+  // -free routes resolve to zero; Batch/Flex and local routes stay unpriced.
+  {
+    const rawNewId = String(model).toLowerCase().trim();
+    const foldedNewId = rawNewId.replace(/[^a-z0-9.]+/g, "-");
+    const kimiFlashSku = foldedNewId.match(
+      /(?:^|[^a-z0-9])(?:kimi-)?k3[.-]2-flash(?![0-9])(-.*)?$/,
+    );
+    const cyberSku = kimiFlashSku
+      ? null
+      : foldedNewId.match(/(?:^|[^a-z0-9])(gpt-6[.-]2-cyber|gpt-6-cyber|gpt-5[.-]6-cyber)(?![0-9])(-.*)?$/);
+    if (kimiFlashSku || cyberSku) {
+      const key = kimiFlashSku
+        ? "kimi-k3.2-flash"
+        : cyberSku[1].startsWith("gpt-6.2") || cyberSku[1].startsWith("gpt-6-2")
+          ? "gpt-6.2-cyber"
+          : cyberSku[1] === "gpt-6-cyber"
+            ? "gpt-6-cyber"
+            : "gpt-5.6-cyber";
+      const suffix = ((kimiFlashSku ? kimiFlashSku[1] : cyberSku[2]) || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const clineRoute =
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawNewId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawNewId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower);
+      const freeRoute = clineRoute ||
+        rawNewId.endsWith("-free") ||
+        rawNewId.endsWith(":free") ||
+        lower.trim().endsWith("-free") ||
+        lower.trim().endsWith(":free");
+      const blockedRoute =
+        lookupModel === "__tokentracker_unpriced_unsloth_model__" ||
+        /^(?:local|unpriced)\//.test(rawNewId) ||
+        clineRoute ||
+        rawHasDelivery ||
+        /(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(rawNewId) ||
+        /(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(lower) ||
+        rawNewId.endsWith("-free") ||
+        rawNewId.endsWith(":free");
+      if (!blockedRoute && allowed.test(suffix) && curated.exact?.[key]) {
+        return { hit: true, source: `curated:${key}`, value: curated.exact[key] };
+      }
+      if (freeRoute) {
+        const gateway = clineRoute && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: clineRoute ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
   if (curated.exact && curated.exact[lookupModel]) {

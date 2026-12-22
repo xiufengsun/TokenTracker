@@ -350,7 +350,12 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     /(?:^|[^a-z0-9])gpt-6[.-]1-terra-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model) ||
     // GPT-6 Luna Healthcare long-context tier. Base gpt-6-luna is pre-existing
     // and unchanged (no long-context premium applied).
-    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model);
+    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model) ||
+    // OpenAI Cyber long-context tier (>272K input: 2x input/cache, 1.5x output)
+    // for gpt-6.2-cyber and gpt-6-cyber, same alias set as the lookup matcher.
+    // gpt-5.6-cyber has no published long-context tier (max input 272K).
+    (/(?:^|[^a-z0-9])(?:gpt-6[.-]2-cyber|gpt-6-cyber)(?![0-9])(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(model) &&
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model));
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns
