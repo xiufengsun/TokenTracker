@@ -56,6 +56,8 @@ function loadSeedSync() {
 
 const seedRaw = loadSeedSync();
 
+const MAX_POSITIVE_CACHE_ENTRIES = 4096;
+
 const state = {
   loaded: false,
   generation: 0,
@@ -65,8 +67,10 @@ const state = {
   litellmPerMillionMap: buildLitellmPerMillionMap(seedRaw), // USD/MTok
   source: Object.keys(seedRaw).length ? "seed-snapshot:sync" : null,
   // negativeCache prevents re-walking the LiteLLM map for models we've already
-  // determined are unknown. Cleared on every reload.
+  // determined are unknown; positiveCache avoids repeating normalizers, regexes,
+  // and 2.5k-key scans for known models on every queue row. Both clear on reload.
   negativeCache: new Set(),
+  positiveCache: new Map(),
   refreshPromise: null,
   refreshOptions: null,
   lastRefreshAttempt: 0,
@@ -94,6 +98,7 @@ async function ensurePricingLoaded(opts = {}) {
       state.loaded = true;
       state.revision += 1;
       state.negativeCache.clear();
+      state.positiveCache.clear();
       return state;
     } finally {
       state.loadingPromise = null;
@@ -126,6 +131,7 @@ function refreshPricing(opts = {}) {
       state.refreshFailed = false;
       state.revision += 1;
       state.negativeCache.clear();
+      state.positiveCache.clear();
       return true;
     } catch (_) { if (generation === state.generation) state.refreshFailed = true; return false; }
     finally { if (generation === state.generation) state.refreshPromise = null; }
@@ -155,48 +161,74 @@ function resetPricingForTests() {
   state.source = Object.keys(seedRaw).length ? "seed-snapshot:sync" : null;
   state.revision += 1;
   state.negativeCache.clear();
+  state.positiveCache.clear();
 }
 
 function getPricingRevision() {
   return state.revision;
 }
 
+function resolveLookupSource(opts) {
+  if (typeof opts === "string") return opts.toLowerCase();
+  if (opts && typeof opts.source === "string") return opts.source.toLowerCase();
+  return null;
+}
+
+function cachePositiveLookup(cacheKey, result) {
+  const promotionEndsAtMs = result.value?.ultrafast_promotion_ends_at
+    ? Date.parse(result.value.ultrafast_promotion_ends_at)
+    : NaN;
+  const entry = {
+    hit: true,
+    source: result.source,
+    value: result.value,
+    promotionEndsAtMs,
+  };
+  if (state.positiveCache.has(cacheKey)) {
+    state.positiveCache.delete(cacheKey);
+  } else if (state.positiveCache.size >= MAX_POSITIVE_CACHE_ENTRIES) {
+    state.positiveCache.delete(state.positiveCache.keys().next().value);
+  }
+  state.positiveCache.set(cacheKey, entry);
+  return entry;
+}
+
 function getModelPricing(model, opts = {}) {
   if (!model) return ZERO_PRICING;
-  let lookupSource = null;
-  if (typeof opts === "string") {
-    lookupSource = opts.toLowerCase();
-  } else if (typeof opts.source === "string") {
-    lookupSource = opts.source.toLowerCase();
-  }
+  const lookupSource = resolveLookupSource(opts);
   const cacheKey = lookupSource ? `${lookupSource}\0${model}` : model;
   if (state.negativeCache.has(cacheKey)) {
     if (state.refreshOptions) void refreshPricing();
     return ZERO_PRICING;
   }
 
-  const result = lookupPricing(model, {
-    curated: curatedOverrides,
-    litellm: state.litellmPerMillionMap,
-    source: lookupSource,
-  });
-  if (result.hit) {
-    const value = result.value;
-    // Price the recorded bucket, not today's date, across the GPT-6.2 launch
-    // promotion. Undated model displays use the currently effective multiplier.
-    const at = typeof opts === "object" ? opts.at : undefined;
-    const parsed = at == null ? NaN : Date.parse(at);
-    const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
-    if (value.ultrafast_promotion_ends_at &&
-        timestamp >= Date.parse(value.ultrafast_promotion_ends_at)) {
-      return { ...value, ultrafast_multiplier: value.ultrafast_regular_multiplier };
+  let cached = state.positiveCache.get(cacheKey);
+  if (!cached) {
+    const result = lookupPricing(model, {
+      curated: curatedOverrides,
+      litellm: state.litellmPerMillionMap,
+      source: lookupSource,
+    });
+    if (!result.hit) {
+      state.negativeCache.add(cacheKey);
+      if (state.refreshOptions) void refreshPricing();
+      return ZERO_PRICING;
     }
-    return value;
+    cached = cachePositiveLookup(cacheKey, result);
   }
 
-  state.negativeCache.add(cacheKey);
-  if (state.refreshOptions) void refreshPricing();
-  return ZERO_PRICING;
+  const value = cached.value;
+  // Price the recorded bucket, not today's date, across the GPT-6.2 launch
+  // promotion. Undated model displays use the currently effective multiplier.
+  if (Number.isFinite(cached.promotionEndsAtMs)) {
+    const at = typeof opts === "object" && opts !== null ? opts.at : undefined;
+    const parsed = at == null ? NaN : Date.parse(at);
+    const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
+    if (timestamp >= cached.promotionEndsAtMs) {
+      return { ...value, ultrafast_multiplier: value.ultrafast_regular_multiplier };
+    }
+  }
+  return { ...value };
 }
 
 // Callers hit this once per queue row, and a miss walks the whole LiteLLM map,
@@ -233,11 +265,18 @@ function computeModelPricingInfo(model, opts, sourceKey) {
   if (LOCAL_INFERENCE_SOURCES.has(sourceKey) || PI_SUBSCRIPTION_SOURCES.has(sourceKey)) {
     return { status: "free", source: LOCAL_INFERENCE_SOURCES.has(sourceKey) ? "local_inference" : "subscription", ...ZERO_PRICING };
   }
-  const result = lookupPricing(model, {
-    curated: curatedOverrides,
-    litellm: state.litellmPerMillionMap,
-    source: sourceKey,
-  });
+  const positiveKey = model ? (sourceKey ? `${sourceKey}\0${model}` : model) : "";
+  let result = positiveKey ? state.positiveCache.get(positiveKey) : null;
+  if (!result) {
+    result = lookupPricing(model, {
+      curated: curatedOverrides,
+      litellm: state.litellmPerMillionMap,
+      source: sourceKey,
+    });
+    if (result.hit && positiveKey) {
+      cachePositiveLookup(positiveKey, result);
+    }
+  }
   const rates = getModelPricing(model, opts);
   return {
     status: !result.hit ? "unpriced" : [rates.input, rates.output, rates.cache_read, rates.cache_write]
