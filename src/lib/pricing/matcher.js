@@ -510,6 +510,63 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
       }
       return { hit: false, source: "miss", value: null };
     }
+    // Claude Opus 5.6 (standard $4/$20, fast mode $8/$40) and Claude Sonnet
+    // 5.6 ($2/$10), official rates verified 2026-12-22. Without this, opus-5-6
+    // ids fall to the curated `claude-opus-5` fuzzy needle ($5/$25). Same
+    // decoration and route rules as the Opus 5.5 fast / Fable 5.1 block above.
+    // Sonnet 5.6 has no published fast SKU, so a `fast` marker leaves it
+    // unpriced. The minor must end or be followed by a non-digit so
+    // claude-opus-5-60 keeps its existing fallback.
+    {
+      const opus56Sku = foldedClaudeId.match(
+        /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]6(?![0-9])|5[.-]6-opus)(-.*)?$/,
+      );
+      const sonnet56Sku = opus56Sku
+        ? null
+        : foldedClaudeId.match(
+            /(?:^|[^a-z0-9])(?:claude-)?(?:sonnet-5[.-]6(?![0-9])|5[.-]6-sonnet)(-.*)?$/,
+          );
+      const sku56 = opus56Sku || sonnet56Sku;
+      if (sku56) {
+        const suffix56 = (sku56[1] || "").replace(/-+$/, "");
+        const fast56 = /(?:^|-)fast(?:-|$)/.test(suffix56);
+        const key56 = opus56Sku
+          ? fast56
+            ? "claude-opus-5-6-fast"
+            : "claude-opus-5-6"
+          : "claude-sonnet-5-6";
+        const decoration56 = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+        const allowed56 = new RegExp(
+          `^(?:-(?:${decoration56}|${opus56Sku && fast56 ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+        );
+        const claudeRouteCline56 =
+          /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+          /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(rawClaudeId) ||
+          /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower);
+        const freeClaudeRoute56 =
+          claudeRouteCline56 || rawClaudeId.endsWith("-free") || rawClaudeId.endsWith(":free");
+        const blockedClaudeRoute56 =
+          lookupModel === "__tokentracker_unpriced_unsloth_model__" ||
+          /^(?:local|unpriced)\//.test(rawClaudeId) ||
+          claudeRouteCline56 ||
+          rawHasDelivery ||
+          /(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(rawClaudeId) ||
+          rawClaudeId.endsWith("-free") ||
+          rawClaudeId.endsWith(":free");
+        if (!blockedClaudeRoute56 && allowed56.test(suffix56) && curated.exact?.[key56]) {
+          return { hit: true, source: `curated:${key56}`, value: curated.exact[key56] };
+        }
+        if (freeClaudeRoute56) {
+          const gateway56 = claudeRouteCline56 && curated.exact?.["cline-gateway-models"];
+          return {
+            hit: true,
+            source: claudeRouteCline56 ? "curated:cline-gateway" : "curated:free-suffix",
+            value: gateway56 || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+          };
+        }
+        return { hit: false, source: "miss", value: null };
+      }
+    }
   }
   // 1. CURATED exact (before family regex aliases so a distinct dated exact
   // entry cannot be overridden by the shared-SKU regex).
@@ -838,7 +895,7 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     if (lower.includes("cline-free/") || lower.includes("cline-pass/")) {
       return { hit: true, source: "curated:cline-gateway", value: curated.exact["cline-gateway-models"] };
     }
-    const known = /^(astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
+    const known = /^(astra-law|astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
     const value = known && curated.exact?.[`gpt-6.3-${known[1]}`];
     return value ? { hit: true, source: "curated:gpt-6.3", value }
       : { hit: false, source: "miss", value: null };

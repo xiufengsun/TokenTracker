@@ -25143,19 +25143,22 @@ function parseAntigravityModelSelection(content) {
   );
   if (!match) return null;
   // Keep a parenthetical "(fast)" label, including combined labels such as
-  // "(fast, thinking)", for Opus 5.5 so the fast SKU survives. The label is
+  // "(fast, thinking)", for Opus 5.5 / Opus 5.6 so the fast SKU survives, and
+  // for Fable 5.1 / Sonnet 5.6 so a fast marker stays unpriced. The label is
   // captured from the destination, never from the "from" model.
   const fastLabel =
     typeof match[2] === "string" &&
     /\bfast\b/i.test(match[2]) &&
-    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]));
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]) ||
+    /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(match[1]) || /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(match[1]));
   // Batch/Flex delivery labels and floating latest/preview labels are not
   // priced SKUs for these models; keep the marker so pricing leaves them
   // unpriced instead of billing the standard or fast rate.
   const deliveryLabel =
     typeof match[2] === "string" &&
     /\b(?:batch|flex|latest|preview)\b/i.test(match[2]) &&
-    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]))
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]) ||
+    /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(match[1]) || /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(match[1]))
       ? match[2].match(/\b(?:batch|flex|latest|preview)\b/i)[0].toLowerCase()
       : null;
   let selected = fastLabel ? `${match[1]} fast` : match[1];
@@ -25172,9 +25175,17 @@ function normalizeAntigravityTranscriptModel(modelName) {
   // Fable 5.1 has no published fast SKU: keep a `fast` marker so the id stays
   // unpriced rather than being billed as standard Fable 5.1.
   const fable51Fast = /fable[\s._-]*5[.-]1/i.test(modelName) && /\bfast\b/i.test(modelName);
-  const keepFast = opus55Fast || fable51Fast;
+  // Claude Opus 5.6 fast mode is a separately priced SKU
+  // (claude-opus-5-6-fast, $8/$40): keep its `fast` marker.
+  const opus56Fast = /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(modelName) && /\bfast\b/i.test(modelName);
+  // Sonnet 5.6 has no published fast SKU: keep a `fast` marker so the id stays
+  // unpriced rather than being billed as standard Sonnet 5.6.
+  const sonnet56Fast = /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(modelName) && /\bfast\b/i.test(modelName);
+  const keepFast = opus55Fast || fable51Fast || opus56Fast || sonnet56Fast;
   const keepDelivery =
-    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(modelName) || /fable[\s._-]*5[.-]1/i.test(modelName)) &&
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(modelName) || /fable[\s._-]*5[.-]1/i.test(modelName) ||
+      /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(modelName) ||
+      /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(modelName)) &&
     /\b(?:batch|flex|latest|preview)\b/i.test(modelName);
   let slug = modelName
     .trim()

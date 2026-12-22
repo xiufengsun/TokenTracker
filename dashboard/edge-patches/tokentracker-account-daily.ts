@@ -196,6 +196,22 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // multipliers stack on fast prices, so 0.05x -> $0.40 and 5-minute
   // 1.25x -> $10. Exact dotted and provider-qualified keys: edge has no
   // Claude normalizer.
+  // Opus 5.6 ($4/$20; fast mode $8/$40) and Sonnet 5.6 ($2/$10), official ids
+  // claude-opus-5-6 / claude-sonnet-5-6, verified 2026-12-22. Fast cache dollars
+  // follow the caching multipliers on fast prices (0.05x -> $0.40, 1.25x -> $10).
+  // Exact dotted and provider-qualified keys: edge has no Claude normalizer.
+  "claude-opus-5-6": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+  "claude-opus-5.6": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+  "anthropic/claude-opus-5-6": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+  "anthropic/claude-opus-5.6": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+  "claude-opus-5-6-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "claude-opus-5.6-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "anthropic/claude-opus-5-6-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "anthropic/claude-opus-5.6-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "claude-sonnet-5-6": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+  "claude-sonnet-5.6": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+  "anthropic/claude-sonnet-5-6": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+  "anthropic/claude-sonnet-5.6": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
   "claude-opus-5-5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "claude-opus-5.5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "anthropic/claude-opus-5-5-fast": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
@@ -265,6 +281,7 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "gpt-6.1-terra-healthcare": { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
   "gpt-6-luna-healthcare": { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
   "gpt-6.3-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+  "gpt-6.3-astra-law": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   "gpt-6.3-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
   // Official GPT-6.2 Standard short-context USD/MTok, verified 2026-11-18:
   // https://developers.openai.com/api/docs/pricing (cloud has no request tier/retention).
@@ -620,6 +637,46 @@ function getModelPricing(model: string, source = "") {
       if (blockedClaudeRoute || !allowed.test(suffix)) return ZERO_PRICING;
       return MODEL_PRICING[fastSku ? "claude-opus-5-5-fast" : "claude-fable-5-1"];
     }
+    // Claude Opus 5.6 (standard $4/$20, fast mode $8/$40) and Claude Sonnet
+    // 5.6 ($2/$10), official rates verified 2026-12-22. Without this, opus-5-6
+    // ids fall to the broad `opus-5` fallback ($5/$25). Same decoration and
+    // route rules as the Opus 5.5 fast / Fable 5.1 block above. Sonnet 5.6 has
+    // no published fast SKU, so a `fast` marker leaves it at zero. The minor
+    // must end or be followed by a non-digit so claude-opus-5-60 keeps its
+    // existing fallback.
+    {
+      const opus56Sku = foldedClaudeId.match(
+        /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]6(?![0-9])|5[.-]6-opus)(-.*)?$/,
+      );
+      const sonnet56Sku = opus56Sku
+        ? null
+        : foldedClaudeId.match(
+            /(?:^|[^a-z0-9])(?:claude-)?(?:sonnet-5[.-]6(?![0-9])|5[.-]6-sonnet)(-.*)?$/,
+          );
+      const sku56 = opus56Sku || sonnet56Sku;
+      if (sku56) {
+        const suffix56 = (sku56[1] || "").replace(/-+$/, "");
+        const fast56 = /(?:^|-)fast(?:-|$)/.test(suffix56);
+        const key56 = opus56Sku
+          ? fast56
+            ? "claude-opus-5-6-fast"
+            : "claude-opus-5-6"
+          : "claude-sonnet-5-6";
+        const decoration56 = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+        const allowed56 = new RegExp(
+          `^(?:-(?:${decoration56}|${opus56Sku && fast56 ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+        );
+        const blockedClaudeRoute56 =
+          /^(?:local|unpriced)\//.test(rawClaudeId) ||
+          /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+          /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+          /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawClaudeId) ||
+          rawClaudeId.endsWith("-free") ||
+          rawClaudeId.endsWith(":free");
+        if (blockedClaudeRoute56 || !allowed56.test(suffix56)) return ZERO_PRICING;
+        return MODEL_PRICING[key56];
+      }
+    }
   }
   // Unknown delivery SKUs must not inherit a standard synchronous rate.
   // An explicitly curated exact Batch/Flex key above remains authoritative.
@@ -645,7 +702,7 @@ function getModelPricing(model: string, source = "") {
   // Do not guess prices for unannounced GPT-6.3 SKUs or dated snapshots.
   const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
   if (gpt63) {
-    const known = /^(astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
+    const known = /^(astra-law|astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(gpt63[1] || "");
     return known ? MODEL_PRICING[`gpt-6.3-${known[1]}`] : ZERO_PRICING;
   }
   // Do not guess prices for unannounced GPT-6.2 SKUs or dated snapshots.
