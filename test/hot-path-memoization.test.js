@@ -241,3 +241,33 @@ test("computeLocalAchievements memoizes repeated hour_start timezone lookups wit
     Intl.DateTimeFormat.prototype.formatToParts = originalFormatToParts;
   }
 });
+
+test("timezone memo keeps a multi-month history warm across passes", () => {
+  const originalFormatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+  let formatCalls = 0;
+  Intl.DateTimeFormat.prototype.formatToParts = function patchedFormatToParts(...args) {
+    formatCalls += 1;
+    return originalFormatToParts.apply(this, args);
+  };
+
+  try {
+    // A year of half-hour buckets is ~17.5k keys. Every aggregation scans them in
+    // order, so a cache smaller than the history evicts each key before reuse.
+    const start = Date.parse("2025-01-01T00:00:00Z");
+    const rows = Array.from({ length: 17_520 }, (_, i) => ({
+      source: "claude",
+      model: "model-a",
+      hour_start: new Date(start + i * 30 * 60_000).toISOString(),
+      total_tokens: 1,
+    }));
+    const context = { timeZoneContext: { timeZone: "Asia/Kolkata", offsetMinutes: 330 } };
+
+    computeLocalAchievements(rows, [], context);
+    assert.ok(formatCalls > 0);
+    const callsAfterFirst = formatCalls;
+    computeLocalAchievements(rows, [], context);
+    assert.equal(formatCalls, callsAfterFirst);
+  } finally {
+    Intl.DateTimeFormat.prototype.formatToParts = originalFormatToParts;
+  }
+});

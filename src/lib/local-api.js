@@ -263,7 +263,8 @@ const SPEED_TIER_SUBSET_TOKEN_FIELDS = [
   "reasoning_output_tokens",
 ];
 const MAX_TIME_ZONE_CACHE_ENTRIES = 16;
-const MAX_ZONED_TIMESTAMP_CACHE_ENTRIES = 4096;
+// Half-hour buckets: 65536 keys cover 3.7 years, so one full scan stays warm.
+const MAX_ZONED_TIMESTAMP_CACHE_ENTRIES = 65536;
 const AGGREGATION_BATCH_ROWS = 256;
 
 // The native dashboard fans one refresh out across several local endpoints.

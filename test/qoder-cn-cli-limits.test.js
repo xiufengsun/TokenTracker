@@ -9116,6 +9116,12 @@ test("a delayed disk credential read does not block a configured PAT request (#1
   const diskGate = new Promise((resolve) => { releaseDisk = resolve; });
   t.after(releaseDisk);
   let diskReadStarted = false;
+  // The presence check precedes the read; keep it off the thread pool so a slow
+  // runner cannot hit the provider deadline before the gated read begins.
+  const access = fsp.access;
+  t.mock.method(fsp, "access", async function (file, ...args) {
+    if (file !== credentialFile) return access.call(this, file, ...args);
+  });
   t.mock.method(fsp, "readFile", async function (file, ...args) {
     if (file !== credentialFile) return readFile.call(this, file, ...args);
     diskReadStarted = true;
