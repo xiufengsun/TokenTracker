@@ -36,6 +36,14 @@ ALLOWANCES = {
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
 # The verified v81 module serving 03d21ad3 before migrations 0085/0086.
 PRE_HOURLY_STORAGE = "9654fd649c72a16065710206ccf261262e4a376b83bbbd43680fcb96158120f9"
+# v85 had no Git annotation. An offline build of v83 plus the two Worker
+# pricing sources from PR #1326 reproduced all 631,590 bytes. The public
+# leaderboard still reported the base revision. See worker-release.md.
+V85_BASE = "96a2e532c9efd5cfbc687bb1dbaf7f1d32dfdde4"
+V85_PRICING = "10c02c72653a9ead1ec6a32c9e09ec1edd3f6ab7"
+V85_DIGEST = "e4346aaae614643729f2621647845a04a9cb0d298f3fd5faf46d882e17cf16bb"
+V85_MESSAGE = ("PR #1326 Claude Opus 5.6/5.6 Fast/Sonnet 5.6/Opus 5.5 Fast/Fable 5.1 + "
+               "GPT-6.3 Astra Law pricing overlay on v83 96a2e532 (smart placement preserved)")
 FEATURES = {
     "incremental rollups": ["report_day_stage", "report_changed_accounts", "report_total_parts", "total-build"],
     "aggregates": ["community_aggregate_cache", "community_platform_counts", "community_refresh_guard"],
@@ -312,15 +320,36 @@ def check_schedules(bindings):
     return len(timers)
 
 
-def check_live(expected, code, config=None):
-    check_head(expected)
-    live, previous = version(expected)
+def pricing_overlay(live):
+    return live.get("number") == 85 and live.get("annotations", {}).get("workers/message") == V85_MESSAGE
+
+
+def check_provenance(live, previous, candidate):
     digest = hashlib.sha256(previous).hexdigest()
-    if digest != BASELINE:
+    if pricing_overlay(live):
+        require(digest == V85_DIGEST and V85_BASE.encode() in previous,
+                "Untracked production change. The reviewed pricing overlay differs.")
+        git("merge-base", "--is-ancestor", V85_BASE, V85_PRICING)
+        git("merge-base", "--is-ancestor", V85_PRICING, "HEAD")
+        require(not git("diff", "--name-only", V85_PRICING, "HEAD", "--",
+                        "worker/src/report-pricing.ts", "worker/src/report-public-pricing.ts"),
+                "Recheck changes to the reconciled pricing sources.")
+        require(all(key in candidate for key in (b"claude-opus-5-5-fast", b"claude-fable-5-1",
+                b"claude-opus-5-6-fast", b"claude-sonnet-5-6", b"gpt-6.3-astra-law")),
+                "Missing reconciled pricing in the candidate.")
+        print("Verified the exact v85 pricing overlay and Git ancestry.")
+    elif digest != BASELINE:
         tag = live["annotations"].get("workers/message", "")
         match = re.fullmatch(r"git:([0-9a-f]{40}) sha256:([0-9a-f]{64})", tag)
         require(match and match[2] == digest, "Untracked production change. Reconcile it with Git before release.")
         git("merge-base", "--is-ancestor", match[1], "HEAD")
+    return digest
+
+
+def check_live(expected, code, config=None):
+    check_head(expected)
+    live, previous = version(expected)
+    digest = check_provenance(live, previous, code)
     bindings = {b["name"]: b for b in live["bindings"]}
     db = bindings["DB"]["id"]
     require(db == os.environ["TT_PRODUCTION_D1_ID"], "D1 binding mismatch.")
@@ -426,7 +455,7 @@ def deploy(sha, live, code, placement=None):
     check_head(vid)
     print("Confirmed 100% traffic on", vid, "placement", target, flush=True)
     old = re.fullmatch(r"git:([a-f0-9]{40}) sha256:[a-f0-9]{64}", live.get("annotations", {}).get("workers/message", ""))
-    probe(sha, old[1] if old else None)
+    probe(sha, V85_BASE if pricing_overlay(live) else old[1] if old else None)
     check_head(vid)
 
 

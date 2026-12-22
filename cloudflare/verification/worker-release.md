@@ -31,6 +31,28 @@ before the next release.
    four extra reads. A missing or unknown build marker fails immediately.
    Check actual traffic before taking any further action.
 
+### Reconciled predecessor v85
+
+On 2026-12-22 an out-of-band pricing change reached production while
+0088 was pending. Its leaderboard header still identified v83. The release
+gate stopped before the schema change. The module diff contained seven
+changes confined to the rate table and the two model resolvers.
+
+An offline build reproduced the complete module byte for byte. It used
+`96a2e532c9efd5cfbc687bb1dbaf7f1d32dfdde4` as the source and build revision,
+with only `cloudflare/worker/src/report-pricing.ts` and
+`cloudflare/worker/src/report-public-pricing.ts` from
+`10c02c72653a9ead1ec6a32c9e09ec1edd3f6ab7` (PR #1326).
+After installing the locked dependencies, the live-mode build with Node
+22.23.5 produced 631,590 bytes. Its SHA-256 was
+`e4346aaae614643729f2621647845a04a9cb0d298f3fd5faf46d882e17cf16bb`.
+Bindings, placement, compatibility and timers matched the previous version.
+
+This record is limited to that running version, message and module. Require
+both source commits in the lineage, unchanged pricing files and the new rates
+in the candidate. Use the ordinary release command from a clean current main.
+All uploads still require normal Git provenance, schema and traffic checks.
+
 ## Trial and reverse Smart Placement
 
 Keep placement separate from code and schema changes. First verify the ordinary

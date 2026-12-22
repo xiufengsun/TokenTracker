@@ -49,6 +49,36 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Production changed"):
                 release.check_head("reviewed")
 
+    def test_v85_reconciliation_requires_exact_module_and_unchanged_pricing_sources(self):
+        live = {"number": 85, "annotations": {"workers/message": release.V85_MESSAGE}}
+        prior = b"fixture " + release.V85_BASE.encode()
+        code = (release.OUTPUT / "bundle/index.js").read_bytes()
+        digest = release.hashlib.sha256(prior).hexdigest()
+        with patch.object(release, "V85_DIGEST", digest), patch.object(release, "git", return_value="") as git:
+            self.assertEqual(release.check_provenance(live, prior, code), digest)
+            self.assertEqual(git.call_count, 3)
+            self.assertEqual(git.call_args_list[0].args, ("merge-base", "--is-ancestor", release.V85_BASE, release.V85_PRICING))
+            self.assertEqual(git.call_args_list[1].args, ("merge-base", "--is-ancestor", release.V85_PRICING, "HEAD"))
+            for metadata, module in ((live, prior + b" "), ({**live, "number": 86}, prior),
+                                     ({**live, "annotations": {"workers/message": "other"}}, prior)):
+                with self.assertRaisesRegex(SystemExit, "Untracked"):
+                    release.check_provenance(metadata, module, code)
+            with self.assertRaisesRegex(SystemExit, "Missing reconciled pricing"):
+                release.check_provenance(live, prior, code.replace(b"gpt-6.3-astra-law", b"absent"))
+            git.return_value = "worker/src/report-pricing.ts"
+            with self.assertRaisesRegex(SystemExit, "Recheck changes"):
+                release.check_provenance(live, prior, code)
+
+    def test_other_versions_still_require_a_matching_git_digest_and_ancestor(self):
+        digest = release.hashlib.sha256(b"candidate").hexdigest()
+        tag = f"git:{release.V85_PRICING} sha256:{digest}"
+        live = {"number": 86, "annotations": {"workers/message": tag}}
+        with patch.object(release, "git") as git:
+            self.assertEqual(release.check_provenance(live, b"candidate", b"next"), digest)
+            git.assert_called_once_with("merge-base", "--is-ancestor", release.V85_PRICING, "HEAD")
+            with self.assertRaisesRegex(SystemExit, "Untracked"):
+                release.check_provenance(live, b"candidate modified", b"next")
+
     def test_missing_database_objects_block_release(self):
         with patch.object(release, "request", return_value=[{"results": []}] * 5):
             with self.assertRaisesRegex(SystemExit, "tt_account_deletion_requests"):
