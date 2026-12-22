@@ -25139,18 +25139,64 @@ async function readAntigravityDefaultModel(filePath, defaultModelCache = null) {
 function parseAntigravityModelSelection(content) {
   if (typeof content !== "string" || !content) return null;
   const match = content.match(
-    /changed setting `Model Selection` from .*? to ([^`\n]+?)(?:\s*\([^)]*\))?\.(?:\s+|$)/i,
+    /changed setting `Model Selection` from .*? to ([^`\n]+?)(?:\s*\(([^)]*)\))?\.(?:\s+|$)/i,
   );
   if (!match) return null;
-  return normalizeAntigravityTranscriptModel(match[1]);
+  // Keep a parenthetical "(fast)" label, including combined labels such as
+  // "(fast, thinking)", for Opus 5.5 / Opus 5.6 so the fast SKU survives, and
+  // for Fable 5.1 / Sonnet 5.6 so a fast marker stays unpriced. The label is
+  // captured from the destination, never from the "from" model.
+  const fastLabel =
+    typeof match[2] === "string" &&
+    /\bfast\b/i.test(match[2]) &&
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]) ||
+    /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(match[1]) || /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(match[1]));
+  // Batch/Flex delivery labels and floating latest/preview labels are not
+  // priced SKUs for these models; keep the marker so pricing leaves them
+  // unpriced instead of billing the standard or fast rate.
+  const deliveryLabel =
+    typeof match[2] === "string" &&
+    /\b(?:batch|flex|latest|preview)\b/i.test(match[2]) &&
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(match[1]) || /fable[\s._-]*5[.-]1/i.test(match[1]) ||
+    /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(match[1]) || /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(match[1]))
+      ? match[2].match(/\b(?:batch|flex|latest|preview)\b/i)[0].toLowerCase()
+      : null;
+  let selected = fastLabel ? `${match[1]} fast` : match[1];
+  if (deliveryLabel) selected = `${selected} ${deliveryLabel}`;
+  return normalizeAntigravityTranscriptModel(selected);
 }
 
 function normalizeAntigravityTranscriptModel(modelName) {
   if (!modelName || typeof modelName !== "string") return null;
+  // Claude Opus 5.5 fast mode is a separately priced SKU
+  // (claude-opus-5-5-fast, $8/$40). Keep its `fast` marker, including a
+  // parenthetical "(fast)" label, instead of folding it into Opus 5.5 standard.
+  const opus55Fast = /opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(modelName) && /\bfast\b/i.test(modelName);
+  // Fable 5.1 has no published fast SKU: keep a `fast` marker so the id stays
+  // unpriced rather than being billed as standard Fable 5.1.
+  const fable51Fast = /fable[\s._-]*5[.-]1/i.test(modelName) && /\bfast\b/i.test(modelName);
+  // Claude Opus 5.6 fast mode is a separately priced SKU
+  // (claude-opus-5-6-fast, $8/$40): keep its `fast` marker.
+  const opus56Fast = /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(modelName) && /\bfast\b/i.test(modelName);
+  // Sonnet 5.6 has no published fast SKU: keep a `fast` marker so the id stays
+  // unpriced rather than being billed as standard Sonnet 5.6.
+  const sonnet56Fast = /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(modelName) && /\bfast\b/i.test(modelName);
+  const keepFast = opus55Fast || fable51Fast || opus56Fast || sonnet56Fast;
+  const keepDelivery =
+    (/opus[\s._-]*5[.-]5|5[.-]5[\s._-]*opus/i.test(modelName) || /fable[\s._-]*5[.-]1/i.test(modelName) ||
+      /opus[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*opus/i.test(modelName) ||
+      /sonnet[\s._-]*5[.-]6(?![0-9])|5[.-]6[\s._-]*sonnet/i.test(modelName)) &&
+    /\b(?:batch|flex|latest|preview)\b/i.test(modelName);
   let slug = modelName
     .trim()
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\b(thinking|xhigh|high|medium|low|fast)\b/gi, " ")
+    .replace(/\(([^)]*)\)/g, (_, inner) => {
+      let kept = keepFast && /\bfast\b/i.test(inner) ? " fast " : " ";
+      if (keepDelivery && /\b(?:batch|flex|latest|preview)\b/i.test(inner)) {
+        kept += " " + inner.match(/\b(?:batch|flex|latest|preview)\b/i)[0] + " ";
+      }
+      return kept;
+    })
+    .replace(keepFast ? /\b(thinking|xhigh|high|medium|low)\b/gi : /\b(thinking|xhigh|high|medium|low|fast)\b/gi, " ")
     .toLowerCase()
     .replace(/[^a-z0-9.]+/g, "-")
     .replace(/^-+|-+$/g, "")
