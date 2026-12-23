@@ -13628,6 +13628,119 @@ test("Antigravity backfills native-only steps once and keeps their history when 
   assert.equal((await sync()).bucketsQueued, 0);
 });
 
+// A fork or /btw side question starts as a copy of its parent: every parent
+// step (mostly cleared, status 5) plus the parent's generation metadata. Only
+// the origin cascade may bill those generations.
+test("Antigravity never bills a fork for the generations it inherited from its parent", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-fork-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, lastStepIndex: 0, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 2, uncachedInput: 2000, cachedInput: 18000, outputTokens: 60 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 4, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 6, uncachedInput: 40, cachedInput: 60, outputTokens: 7 }),
+    ],
+  });
+  const step = ({ input, cached, output, generationIndex, origin }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ])),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      // proto3 omits a zero generation index, as the first copied step does.
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step({ input: 1000, cached: 9000, output: 50, generationIndex: 0, origin: parent })}'),
+      (3, 15, 3, X'${step({ input: 2000, cached: 18000, output: 60, generationIndex: 1, origin: parent })}'),
+      (5, 15, 3, X'${step({ input: 30, cached: 70, output: 5, generationIndex: 2, origin: child })}'),
+      (7, 15, 5, X'${step({ input: 40, cached: 60, output: 7, generationIndex: 3, origin: child })}');`,
+  ]);
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  const own = 30 + 70 + 5 + 40 + 60 + 7;
+
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+  assert.equal((await sync()).bucketsQueued, 0);
+
+  // A transcript that also exports the copied turns must not revive them.
+  const line = (stepIndex) => JSON.stringify({
+    type: "PLANNER_RESPONSE", step_index: stepIndex, created_at: "2026-04-05T13:00:00Z", model, content: "reply",
+  });
+  await fs.writeFile(transcriptPath, [1, 3, 5].map(line).join("\n") + "\n");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+
+  // A cursor written before the fix carries the parent's history in its ledger.
+  const [file] = Object.keys(cursors.files);
+  const inherited = { input_tokens: 3000, cached_input_tokens: 27000, output_tokens: 110, total_tokens: 30110,
+    billable_total_tokens: 30110, conversation_count: 2 };
+  const [ledger] = Object.values(cursors.files[file].contributions);
+  for (const [field, value] of Object.entries(inherited)) {
+    ledger.totals[field] += value;
+    cursors.hourly.buckets[key].totals[field] += value;
+  }
+  // The inflated totals are what that sync last queued.
+  cursors.hourly.buckets[key].queuedKey = "pre-fix";
+  cursors.files[file].extractorRevision = 3;
+  assert.equal((await sync()).bucketsQueued, 1);
+  assert.equal(cursors.files[file].extractorRevision, ANTIGRAVITY_EXTRACTOR_REVISION);
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.cached_input_tokens, 130);
+  const queued = (await fs.readFile(queuePath, "utf8")).trim().split("\n").map((row) => JSON.parse(row)).at(-1);
+  assert.equal(queued.total_tokens, own);
+  assert.equal((await sync()).bucketsQueued, 0);
+});
+
+test("Antigravity keeps an unlinked generation that one of the session's own steps references", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-unlinked-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so only step references place them.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = (origin, generationIndex) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step(parent, 0)}'), (3, 15, 5, X'${step(parent, 1)}'), (5, 15, 5, X'${step(child, 0)}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  // A copied step that omits its index defaults to 0, the index the session's
+  // own step names; generation 1 is referenced by a copied step alone.
+  assert.equal(database.generations.size, 1);
+  assert.equal([...database.generations.values()][0].uncachedInput, 30);
+});
+
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {
   const proto = buildAntigravityTestProto({
     model: "gemini-3.8-flash",

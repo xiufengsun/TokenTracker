@@ -25449,7 +25449,9 @@ const ANTIGRAVITY_CURSOR_VERSION = 2;
 // Bump when extractAntigravityGenInfo starts reading records it used to
 // discard. Kept apart from the cursor version: a cursor-version mismatch routes
 // to the legacy migration, which treats the cursor as having no per-file ledger.
-const ANTIGRAVITY_EXTRACTOR_REVISION = 3;
+// Revision 4: generations a fork or /btw side question inherited from its
+// parent are no longer billed to the child (they belong to the origin cascade).
+const ANTIGRAVITY_EXTRACTOR_REVISION = 4;
 const ANTIGRAVITY_MAX_CONTRIBUTIONS = 4096;
 
 function antigravityPlannerSteps(buffer) {
@@ -26331,17 +26333,21 @@ function antigravityReportedTotals(input, output, cached, written, reasoning) {
   return totals.total_tokens > 0 ? totals : null;
 }
 
-function extractAntigravityStepInfo(buffer, sessionId) {
+// `lineageOnly` answers "whose step is this?" for steps that are never billed
+// from their own counters: `{ borrowed: true }` for a step copied from another
+// cascade, `{ borrowed: false }` for one this session produced, null if unknown.
+function extractAntigravityStepInfo(buffer, sessionId, { lineageOnly = false } = {}) {
   try {
     const fields = findAntigravityProtoFields(buffer);
     const get = (fields, num) => fields.find((field) => field.num === num)?.val;
     const reference = get(fields, 20);
     const generation = reference ? findAntigravityProtoFields(reference) : [];
     const origin = get(generation, 4)?.toString();
-    if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin) &&
-        origin.toLowerCase() !== sessionId.toLowerCase()) {
+    const hasOrigin = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin);
+    if (hasOrigin && origin.toLowerCase() !== sessionId.toLowerCase()) {
       return { borrowed: true, generationIndex: get(generation, 3) ?? 0 };
     }
+    if (lineageOnly) return hasOrigin ? { borrowed: false, generationIndex: get(generation, 3) ?? 0 } : null;
     const usage = findAntigravityProtoFields(get(fields, 9));
     const created = findAntigravityProtoFields(get(fields, 1));
     const millis = Number(get(created, 1) || 0) * 1000 + Number(get(created, 2) || 0) / 1e6;
@@ -26382,10 +26388,12 @@ function readAntigravityConversationDb(dbPath) {
   }
   try {
     if (!fssync.existsSync(effectiveDbPath)) return null;
+    // A long-lived cascade and every fork of it carry tens of megabytes of
+    // metadata; a read that overflows the buffer would freeze the old totals.
     const read = (sql) => readSqliteJsonRows(effectiveDbPath, sql, {
       readOnly: true,
       throwOnReadFailure: true,
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: 256 * 1024 * 1024,
       timeout: 15_000,
     });
     const schema = read(
@@ -26394,23 +26402,40 @@ function readAntigravityConversationDb(dbPath) {
     );
     const queries = [];
     if (schema.some(({ name }) => name === "gen_metadata")) {
-      queries.push("SELECT 0 AS kind, idx, hex(data) AS hex FROM gen_metadata");
+      queries.push("SELECT 0 AS kind, idx, 3 AS status, hex(data) AS hex FROM gen_metadata");
     }
     if (schema.filter(({ name }) => name !== "gen_metadata").length === 4) {
-      queries.push("SELECT 1 AS kind, idx, hex(metadata) AS hex FROM steps WHERE step_type=15 AND status=3");
+      // Only completed (status 3) steps are billed from their own counters, but
+      // lineage is needed for every planner step: a fork or /btw side question
+      // copies its parent's whole history, most of it as cleared (status 5)
+      // steps, together with the parent's generation metadata.
+      queries.push("SELECT 1 AS kind, idx, status, hex(metadata) AS hex FROM steps WHERE step_type=15");
     }
     const generationsByStep = new Map();
     const generationsByIndex = new Map();
     const nativeSteps = new Map();
     const generations = new Map();
     const linkedGenerations = [];
+    const stepBorrowed = new Map();
+    const inheritedSteps = new Set();
+    const inheritedGenerationIndexes = new Set();
+    const ownedGenerationIndexes = new Set();
     const sessionId = path.basename(dbPath, ".db");
     for (const r of queries.length ? read(queries.join(" UNION ALL ") + " ORDER BY kind,idx") : []) {
       if (!r.hex) continue;
       const buf = Buffer.from(r.hex, "hex");
       if (r.kind === 1) {
-        const step = extractAntigravityStepInfo(buf, sessionId);
-        if (step) {
+        const completed = Number(r.status) === 3;
+        const step = extractAntigravityStepInfo(buf, sessionId, { lineageOnly: !completed });
+        if (step?.borrowed) {
+          inheritedSteps.add(r.idx);
+          inheritedGenerationIndexes.add(step.generationIndex);
+        }
+        if (step) stepBorrowed.set(r.idx, step.borrowed === true);
+        if (step && step.borrowed !== true && step.generationIndex != null) {
+          ownedGenerationIndexes.add(step.generationIndex);
+        }
+        if (step && completed) {
           const generation = generationsByIndex.get(step.generationIndex);
           nativeSteps.set(r.idx, { ...step, model: generation?.model, generationIdentity: generation?.generationIdentity });
         }
@@ -26420,8 +26445,21 @@ function readAntigravityConversationDb(dbPath) {
       if (!info) continue;
       info.generationIdentity = antigravityGenerationIdentity(info, r.idx);
       generationsByIndex.set(r.idx, info);
+    }
+    // Step rows sort after generation rows, so ownership is settled here. The
+    // planner step a generation produced decides it; the step's own generation
+    // reference covers generations that carry no step link, and there one of
+    // this session's own steps outranks a copied step: a copied step that omits
+    // its generation index would otherwise claim the session's generation 0.
+    for (const [idx, info] of generationsByIndex) {
+      const producedBy = info.lastStepIndex == null ? undefined : stepBorrowed.get(info.lastStepIndex + 1);
+      if (producedBy ?? (inheritedGenerationIndexes.has(idx) && !ownedGenerationIndexes.has(idx))) {
+        info.inherited = true;
+      }
       if (!(info.hasUsageMetadata || info.contextTokens > 0)) continue;
-      if (info.hasUsageMetadata && !generations.has(info.generationIdentity)) {
+      // Inherited generations were billed by the cascade that ran them. Keeping
+      // them out of this map keeps every billing pass away from them.
+      if (info.hasUsageMetadata && !info.inherited && !generations.has(info.generationIdentity)) {
         generations.set(info.generationIdentity, info);
       }
       if (info.lastStepIndex != null) linkedGenerations.push(info);
@@ -26430,7 +26468,7 @@ function readAntigravityConversationDb(dbPath) {
     for (const info of linkedGenerations) {
       generationsByStep.set(info.lastStepIndex + 1, generations.get(info.generationIdentity) || info);
     }
-    return { generationsByStep, nativeSteps, generations };
+    return { generationsByStep, nativeSteps, generations, inheritedSteps };
   } catch (_) {
     return null;
   } finally {
@@ -26582,8 +26620,16 @@ async function parseAntigravityFile({
 
     const isPlanner = parsed.type === "PLANNER_RESPONSE";
     const nativeStep = isPlanner ? nativeSteps?.get(parsed.step_index) : null;
-    if (nativeStep?.borrowed) {
-      seenGenerations.add(stepMap?.get(parsed.step_index)?.generationIdentity);
+    const dbTurn =
+      isPlanner && stepMap && Number.isFinite(parsed.step_index)
+        ? stepMap.get(parsed.step_index)
+        : null;
+    // A turn copied from the parent cascade is that cascade's usage, whether it
+    // arrived as a completed step, a cleared step or bare generation metadata.
+    const inherited = isPlanner &&
+      Boolean(nativeStep?.borrowed || dbTurn?.inherited || database?.inheritedSteps.has(parsed.step_index));
+    if (inherited) {
+      seenGenerations.add(dbTurn?.generationIdentity);
       lastCompletedLine = i + 1;
       continue;
     }
@@ -26616,10 +26662,6 @@ async function parseAntigravityFile({
       lastCompletedLine = i + 1;
       continue;
     }
-    const dbTurn =
-      isPlanner && stepMap && Number.isFinite(parsed.step_index)
-        ? stepMap.get(parsed.step_index)
-        : null;
     if (dbTurn?.hasUsageMetadata) {
       const identity = dbTurn.generationIdentity;
       if (seenGenerations.has(identity)) {
