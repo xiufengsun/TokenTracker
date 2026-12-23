@@ -391,6 +391,7 @@ const PET_LIMIT_PROVIDER_NAMES = {
 const PET_LIMIT_PROVIDER_COPY_NAME_KEYS = {
   agentPlan: "limits.provider.ark_agent_plan",
   commandCode: "limits.provider.command_code",
+  openkodo: "limits.provider.openkodo",
   devin: "limits.provider.devin",
   workbuddy: "limits.provider.workbuddy",
   workbuddyAi: "limits.provider.workbuddy_ai",
@@ -527,6 +528,14 @@ function collectPetLimitRows(limits) {
   addGeneric("commandCode", limits.commandCode, [
     [copy("limits.label.command_code_5h"), limits.commandCode?.primary_window],
     [copy("limits.label.command_code_weekly"), limits.commandCode?.secondary_window],
+  ]);
+  // OpenKodo's rolling 5h/weekly caps only know when their oldest unit ages
+  // out, so they use expiry wording ("expires in …") to match the Limits page;
+  // the monthly plan pool is a real billing period and keeps reset wording.
+  addWindow("openkodo", copy("limits.label.openkodo_5h"), limits.openkodo, limits.openkodo?.primary_window, (w) => w?.used_percent, (w) => w?.reset_at, { timeKind: "expiry" });
+  addWindow("openkodo", copy("limits.label.openkodo_weekly"), limits.openkodo, limits.openkodo?.secondary_window, (w) => w?.used_percent, (w) => w?.reset_at, { timeKind: "expiry" });
+  addGeneric("openkodo", limits.openkodo, [
+    [copy("limits.label.openkodo_monthly"), limits.openkodo?.tertiary_window],
   ]);
   addGeneric("codingPlan", limits.codingPlan, [["5h", limits.codingPlan?.primary_window], ["Week", limits.codingPlan?.secondary_window], ["Month", limits.codingPlan?.tertiary_window]]);
   addGeneric("agentPlan", limits.agentPlan, [
@@ -670,14 +679,24 @@ export function formatPetLimitSummary(locale, reading, displayMode = "used") {
   const display = getPetLimitDisplay(loc, reading, displayMode);
   if (!display) return "";
   const reset = display.resetText;
-  const resetSuffix = {
-    en: (value) => ` · in ${value}`,
-    "zh-CN": (value) => ` · ${value}后重置`,
-    "zh-TW": (value) => ` · ${value}後重置`,
-    ja: (value) => ` · ${value}でリセット`,
-    ko: (value) => ` · ${value} 후 초기화`,
-    fr: (value) => ` · dans ${value}`,
-  }[loc] || ((value) => ` · in ${value}`);
+  const expiry = reading.timeKind === "expiry";
+  const resetSuffix = expiry
+    ? ({
+      en: (value) => ` · expires in ${value}`,
+      "zh-CN": (value) => ` · ${value}后到期`,
+      "zh-TW": (value) => ` · ${value}後到期`,
+      ja: (value) => ` · ${value} に期限切れ`,
+      ko: (value) => ` · ${value} 만료`,
+      fr: (value) => ` · expire dans ${value}`,
+    }[loc] || ((value) => ` · expires in ${value}`))
+    : ({
+      en: (value) => ` · in ${value}`,
+      "zh-CN": (value) => ` · ${value}后重置`,
+      "zh-TW": (value) => ` · ${value}後重置`,
+      ja: (value) => ` · ${value}でリセット`,
+      ko: (value) => ` · ${value} 후 초기화`,
+      fr: (value) => ` · dans ${value}`,
+    }[loc] || ((value) => ` · in ${value}`));
   let text = `${reading.provider} ${reading.window} · ${display.label}`;
   if (reset) text += resetSuffix(reset);
   return text;

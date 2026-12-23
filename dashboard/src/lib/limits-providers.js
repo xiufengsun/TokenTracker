@@ -14,6 +14,7 @@ export const LIMIT_PROVIDER_IDS = [
   "zcode",
   "opencodeGo",
   "commandCode",
+  "openkodo",
   "qoder",
   "qoderCn",
   "codingPlan",
@@ -45,6 +46,9 @@ export const LIMIT_PROVIDER_ICON_KEYS = {
   // CommandCode has no standalone square brand mark; it reuses the docs
   // double-chevron glyph via the CommandCodeIcon mono component below.
   commandCode: "COMMAND-CODE",
+  // OpenKodo has no published square brand mark yet; the mono glyph keeps the
+  // row readable without inventing a logo the vendor never shipped.
+  openkodo: "OPENKODO",
   qoder: "QODER",
   // The CN edition ships its own green-crescent brand mark, distinct from the
   // international black double-crescent — resolved to the QODER-CN icon asset.
@@ -98,6 +102,8 @@ export function limitProviderName(id) {
       return copy("limits.provider.opencode_go");
     case "commandCode":
       return copy("limits.provider.command_code");
+    case "openkodo":
+      return copy("limits.provider.openkodo");
     case "qoder":
       return copy("limits.provider.qoder");
     case "qoderCn":

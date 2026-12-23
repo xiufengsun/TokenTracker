@@ -14,6 +14,7 @@ struct UsageLimitsResponse: Codable, Equatable {
     let zcode: ZcodeLimits?
     let opencodeGo: OpencodeGoLimits?
     let commandCode: CommandCodeLimits?
+    let openkodo: OpenKodoLimits?
     let qoder: QoderLimits?
     let qoderCn: QoderLimits?
     let codingPlan: CodingPlanLimits?
@@ -31,6 +32,7 @@ struct UsageLimitsResponse: Codable, Equatable {
         case claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, doubao
         case opencodeGo = "opencodeGo"
         case commandCode = "commandCode"
+        case openkodo
         case deepseek, muse, customCredits
     }
 }
@@ -388,8 +390,11 @@ struct GenericLimitWindow: Codable, Equatable {
     let usedCredits: Double?
     let remainingCredits: Double?
     let derivedLimit: Bool?
+    /// Denomination of the credit fields: `"usd"` for dollar-denominated
+    /// windows (OpenKodo reports real spend), absent for provider credits.
+    let unit: String?
 
-    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil) {
+    init(usedPercent: Double, resetAt: String? = nil, limitWindowSeconds: Double? = nil, limitCredits: Double? = nil, usedCredits: Double? = nil, remainingCredits: Double? = nil, derivedLimit: Bool? = nil, unit: String? = nil) {
         self.usedPercent = usedPercent
         self.resetAt = resetAt
         self.limitWindowSeconds = limitWindowSeconds
@@ -397,12 +402,15 @@ struct GenericLimitWindow: Codable, Equatable {
         self.usedCredits = usedCredits
         self.remainingCredits = remainingCredits
         self.derivedLimit = derivedLimit
+        self.unit = unit
     }
 
     var creditsDetail: String? {
         guard let total = limitCredits, let used = usedCredits, let remaining = remainingCredits,
               total.isFinite, used.isFinite, remaining.isFinite, total > 0, used >= 0, remaining >= 0 else { return nil }
-        let detail = Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
+        let detail = unit == "usd"
+            ? Strings.limitUsdDetail(used: used, total: total, remaining: remaining)
+            : Strings.limitCreditsDetail(used: used, total: total, remaining: remaining)
         return derivedLimit == true ? "\(detail) · \(Strings.dailyCreditBudgetExplanation)" : detail
     }
 
@@ -414,6 +422,7 @@ struct GenericLimitWindow: Codable, Equatable {
         case usedCredits = "used_credits"
         case remainingCredits = "remaining_credits"
         case derivedLimit = "derived_limit"
+        case unit
     }
 }
 
@@ -693,6 +702,33 @@ struct CommandCodeLimits: Codable, Equatable {
         case subscriptionStatus = "subscription_status"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
+        case cachedAt = "cached_at"
+        case authActionRequired = "auth_action_required"
+    }
+}
+
+/// OpenKodo (openkodo.dev): rolling 5h + 7d caps and a plan-month pool read by
+/// the local server from the official OpenKodo API using the CLI's login. The
+/// rolling windows only know when their oldest unit ages out — no period start
+/// — so the view labels those two rows with expiry wording and draws no pace
+/// mark; the monthly pool keeps reset wording.
+struct OpenKodoLimits: Codable, Equatable {
+    let configured: Bool
+    let error: String?
+    let planLabel: String?
+    let primaryWindow: GenericLimitWindow?
+    let secondaryWindow: GenericLimitWindow?
+    let tertiaryWindow: GenericLimitWindow?
+    let cachedAt: String?
+    let stale: Bool?
+    let authActionRequired: String?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, error, stale
+        case planLabel = "plan_label"
+        case primaryWindow = "primary_window"
+        case secondaryWindow = "secondary_window"
+        case tertiaryWindow = "tertiary_window"
         case cachedAt = "cached_at"
         case authActionRequired = "auth_action_required"
     }
@@ -1009,6 +1045,7 @@ extension UsageLimitsResponse {
             (zcode?.configured ?? false, zcode?.error),
             (opencodeGo?.configured ?? false, opencodeGo?.error),
             (commandCode?.configured ?? false, commandCode?.error),
+            (openkodo?.configured ?? false, openkodo?.error),
             (qoder?.configured ?? false, qoder?.error),
             (qoderCn?.configured ?? false, qoderCn?.error),
             (codingPlan?.configured ?? false, codingPlan?.error),
@@ -1061,6 +1098,7 @@ extension UsageLimitsResponse {
             zcode: zcode,
             opencodeGo: opencodeGo,
             commandCode: commandCode,
+            openkodo: openkodo,
             qoder: qoder,
             qoderCn: qoderCn,
             codingPlan: codingPlan,

@@ -108,6 +108,10 @@ struct WeeklyLimitResetDetector {
             snapshot.lastResetAt = snapshot.lastResetAt.filter { !$0.key.hasPrefix("codex.") }
             snapshot.lastEventAt = snapshot.lastEventAt.filter { !$0.key.hasPrefix("codex.") }
         }
+        // Rolling credit windows (OpenKodo 5h/Weekly) only know when their oldest
+        // charge ages out, so a falling percent with a forward-moving deadline is
+        // not a period rollover. Keep tracking their baseline, but never celebrate.
+        let rollingExpiryKeys: Set<String> = ["openkodo.primary", "openkodo.secondary"]
         var updated = snapshot
         var events: [LimitResetEvent] = []
 
@@ -122,6 +126,10 @@ struct WeeklyLimitResetDetector {
             let prevReset = snapshot.lastResetAt[key]
             updated.lastPercent[key] = reading.usedPercent
             updated.lastResetAt[key] = curReset
+
+            // Rolling-expiry windows stay in `limitWindowReadings()` so the app wakes
+            // at their deadline, but a drop there is not a reset.
+            if rollingExpiryKeys.contains(key) { continue }
 
             // Need a full prior baseline (percent + reset time). First observation only
             // records a baseline — never celebrates.
@@ -282,6 +290,13 @@ extension UsageLimitsResponse {
             addGeneric("commandCode", commandCode.configured, commandCode.error, [
                 ("primary", "5h", commandCode.primaryWindow),
                 ("secondary", "Weekly", commandCode.secondaryWindow),
+            ])
+        }
+        if let openkodo {
+            addGeneric("openkodo", openkodo.configured, openkodo.error, [
+                ("primary", "5h", openkodo.primaryWindow),
+                ("secondary", "Weekly", openkodo.secondaryWindow),
+                ("tertiary", "Monthly", openkodo.tertiaryWindow),
             ])
         }
         if let qoder {

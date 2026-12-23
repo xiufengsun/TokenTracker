@@ -950,7 +950,7 @@ export async function updateCursorConnection(
  * sent to the loopback server and is never logged or echoed back.
  */
 export async function saveProviderApiKey(
-  provider: "opencode-go" | "command-code" | "deepseek",
+  provider: "opencode-go" | "command-code" | "deepseek" | "openkodo",
   apiKey: string,
 ): Promise<{ ok: boolean; configured: boolean; source: string }> {
   const authHeaders = await getLocalApiAuthHeaders();
