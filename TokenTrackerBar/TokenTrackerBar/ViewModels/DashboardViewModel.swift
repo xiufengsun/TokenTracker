@@ -1198,45 +1198,106 @@ class DashboardViewModel: ObservableObject {
         topModels = buildTopModels()
     }
 
+    /// Strips reasoning-effort decorations (e.g. `-high`, `-xhigh`) from model
+    /// IDs so different thinking depths fold into one model entry while keeping
+    /// `-fast` SKUs and distinct base models (`qwen3-max`, `kimi-k2-thinking`,
+    /// `mistral-medium`, `gpt-5.1-codex-max`) intact. Mirrors `stripModelEffortSuffix`
+    /// in `dashboard/src/lib/model-breakdown.ts`.
+    static func canonicalModelDisplayName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return name }
+
+        let unambiguous = try? NSRegularExpression(pattern: #"-(?:minimal|low|high|xhigh|extra-high)(?=(?:-fast)?$)"#, options: .caseInsensitive)
+        let medium = try? NSRegularExpression(pattern: #"-medium(?=(?:-fast)?$)"#, options: .caseInsensitive)
+        let keepMedium = try? NSRegularExpression(pattern: #"(?:^|/)(?:mistral|magistral)-medium(?:-fast)?$"#, options: .caseInsensitive)
+        let maxFamily = try? NSRegularExpression(pattern: #"(?:^|/)(?:claude-|gpt-6|grok-|muse-wonder-|gemini-)"#, options: .caseInsensitive)
+        let maxSuffix = try? NSRegularExpression(pattern: #"-max(?=(?:-fast)?$)"#, options: .caseInsensitive)
+        let thinkingFamily = try? NSRegularExpression(pattern: #"(?:^|/)(?:claude-|gpt-|grok-|gemini-)"#, options: .caseInsensitive)
+        let thinkingSuffix = try? NSRegularExpression(pattern: #"-thinking(?=(?:-fast)?$)"#, options: .caseInsensitive)
+
+        func matches(_ regex: NSRegularExpression?, _ s: String) -> Bool {
+            guard let regex else { return false }
+            let range = NSRange(s.startIndex..., in: s)
+            return regex.firstMatch(in: s, options: [], range: range) != nil
+        }
+
+        func replacing(_ regex: NSRegularExpression?, in s: String) -> String {
+            guard let regex else { return s }
+            let range = NSRange(s.startIndex..., in: s)
+            return regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
+        }
+
+        for _ in 0..<3 {
+            let next: String
+            if matches(unambiguous, name) {
+                next = replacing(unambiguous, in: name)
+            } else if matches(medium, name), !matches(keepMedium, name) {
+                next = replacing(medium, in: name)
+            } else if matches(maxSuffix, name), matches(maxFamily, name) {
+                next = replacing(maxSuffix, in: name)
+            } else if matches(thinkingSuffix, name), matches(thinkingFamily, name) {
+                next = replacing(thinkingSuffix, in: name)
+            } else {
+                break
+            }
+            if next.isEmpty || next == name { break }
+            name = next
+        }
+        return name
+    }
+
     private func buildFleetData() -> [FleetEntry] {
         guard let sources = modelBreakdown?.sources else { return [] }
 
-        let normalized: [(source: String, totalTokens: Int, totalCost: Double, models: [ModelEntry])] = sources.compactMap { entry in
+        var bySource: [String: (totalTokens: Int, totalCost: Double, models: [String: (name: String, usage: Int)])] = [:]
+        for entry in sources {
             let tokens = entry.totals.billableTotalTokens > 0
                 ? entry.totals.billableTotalTokens
                 : entry.totals.totalTokens
-            guard tokens > 0 else { return nil }
+            guard tokens > 0 else { continue }
             let cost = Double(entry.totals.totalCostUsd ?? "0") ?? 0
-            return (source: entry.source, totalTokens: tokens, totalCost: cost, models: entry.models)
+            let canonicalSource = entry.source.lowercased() == "cursor" ? "grok" : (entry.source.lowercased() == "deepseek" ? "dsh" : entry.source)
+            var agg = bySource[canonicalSource] ?? (totalTokens: 0, totalCost: 0, models: [:])
+            agg.totalTokens += tokens
+            agg.totalCost += cost
+            for model in entry.models {
+                let modelTokens = model.totals.billableTotalTokens > 0
+                    ? model.totals.billableTotalTokens
+                    : model.totals.totalTokens
+                guard modelTokens > 0 else { continue }
+                let rawName = model.model.isEmpty ? model.modelId : model.model
+                let cleanName = Self.canonicalModelDisplayName(rawName)
+                let key = cleanName.lowercased()
+                guard !key.isEmpty else { continue }
+                let existing = agg.models[key]
+                agg.models[key] = (name: existing?.name ?? cleanName, usage: (existing?.usage ?? 0) + modelTokens)
+            }
+            bySource[canonicalSource] = agg
         }
 
-        guard !normalized.isEmpty else { return [] }
+        guard !bySource.isEmpty else { return [] }
 
-        let grandTotal = normalized.reduce(0) { $0 + $1.totalTokens }
+        let grandTotal = bySource.values.reduce(0) { $0 + $1.totalTokens }
 
-        return normalized
-            .sorted { $0.totalTokens > $1.totalTokens }
+        return bySource
+            .sorted { $0.value.totalTokens > $1.value.totalTokens }
             .filter { entry in
-                let pct = grandTotal > 0 ? Double(entry.totalTokens) / Double(grandTotal) * 100 : 0
+                let pct = grandTotal > 0 ? Double(entry.value.totalTokens) / Double(grandTotal) * 100 : 0
                 return pct >= 0.1
             }
-            .map { entry in
-                let label = entry.source.isEmpty ? "—" : entry.source.uppercased()
+            .map { sourceKey, entry in
+                let label = sourceKey.isEmpty ? "—" : sourceKey.uppercased()
                 let percentRaw = grandTotal > 0 ? Double(entry.totalTokens) / Double(grandTotal) * 100 : 0
                 let totalPercent = String(format: "%.1f", percentRaw)
 
-                let models: [FleetModel] = entry.models.compactMap { model in
-                    let modelTokens = model.totals.billableTotalTokens > 0
-                        ? model.totals.billableTotalTokens
-                        : model.totals.totalTokens
-                    guard modelTokens > 0 else { return nil }
-                    let share = entry.totalTokens > 0
-                        ? (Double(modelTokens) / Double(entry.totalTokens) * 1000).rounded() / 10
-                        : 0
-                    let name = model.model.isEmpty ? "—" : model.model
-                    let id = model.modelId.isEmpty ? name.lowercased() : model.modelId
-                    return FleetModel(id: id, name: name, share: share, usage: modelTokens)
-                }
+                let models: [FleetModel] = entry.models
+                    .sorted { $0.value.usage > $1.value.usage }
+                    .map { key, model in
+                        let share = entry.totalTokens > 0
+                            ? (Double(model.usage) / Double(entry.totalTokens) * 1000).rounded() / 10
+                            : 0
+                        return FleetModel(id: key, name: model.name, share: share, usage: model.usage)
+                    }
 
                 return FleetEntry(
                     label: label,
@@ -1263,7 +1324,8 @@ class DashboardViewModel: ObservableObject {
                 guard tokens > 0 else { continue }
                 totalTokensAll += tokens
 
-                let name = model.model.isEmpty ? "—" : model.model
+                let rawName = model.model.isEmpty ? "—" : model.model
+                let name = Self.canonicalModelDisplayName(rawName)
                 let key = name.lowercased().trimmingCharacters(in: .whitespaces)
                 guard !key.isEmpty else { continue }
 
@@ -1272,7 +1334,7 @@ class DashboardViewModel: ObservableObject {
                 if tokens >= currentWeight {
                     nameWeight[key] = tokens
                     nameByKey[key] = name
-                    sourceByKey[key] = source.source
+                    sourceByKey[key] = source.source.lowercased() == "cursor" ? "grok" : source.source
                 }
             }
         }

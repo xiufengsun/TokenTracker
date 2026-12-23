@@ -805,4 +805,87 @@ describe("ContextBreakdownPanel", () => {
     });
   });
 
+  it("renders token composition instead of Unattributed for pure Grok 2.x usage", async () => {
+    getUsageCategoryBreakdown.mockResolvedValueOnce({
+      source: "grok",
+      scope: "supported",
+      breakdown_status: "ok",
+      totals: {
+        input_tokens: 1200,
+        cached_input_tokens: 8000,
+        cache_creation_input_tokens: 300,
+        output_tokens: 400,
+        reasoning_output_tokens: 100,
+        total_tokens: 10000,
+      },
+      session_count: 2,
+      message_count: 5,
+      message_breakdown: {
+        categories: [
+          { key: "conversation_history", name: "Conversation history", totals: { total_tokens: 8300 } },
+          { key: "user_input", name: "User input", totals: { total_tokens: 1200 } },
+          { key: "assistant_response", name: "Assistant response", totals: { total_tokens: 400 } },
+          { key: "reasoning", name: "Reasoning", totals: { total_tokens: 100 } },
+        ],
+      },
+      tool_calls_breakdown: {
+        total_calls: null,
+        unattributed_tokens: 9900,
+        tools: [],
+        categories: [],
+        tools_total: 0,
+      },
+    });
+
+    render(<ContextBreakdownPanel from="2026-12-22" to="2026-12-22" source="grok" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(copy("dashboard.context_breakdown.message_details.conversation_history"))).toBeInTheDocument();
+    });
+    expect(screen.getByText(copy("dashboard.context_breakdown.message_details.user_input"))).toBeInTheDocument();
+    expect(screen.getByText(copy("dashboard.context_breakdown.message_details.assistant_response"))).toBeInTheDocument();
+    expect(screen.getByText(copy("dashboard.context_breakdown.category.reasoning"))).toBeInTheDocument();
+    expect(screen.queryByText(copy("dashboard.context_breakdown.category.unattributed"))).not.toBeInTheDocument();
+    expect(screen.getByText("83.0%")).toBeInTheDocument();
+    expect(screen.getByText("12.0%")).toBeInTheDocument();
+    expect(screen.getByText("4.0%")).toBeInTheDocument();
+    expect(screen.getByText("1.0%")).toBeInTheDocument();
+    expect(screen.getByText(copy("dashboard.context_breakdown.tool_details.grok_v2_composition"))).toBeInTheDocument();
+  });
+
+  it("keeps legacy 1.x tool calls alongside Unattributed in mixed Grok 1.x + 2.x ranges", async () => {
+    getUsageCategoryBreakdown.mockResolvedValueOnce({
+      source: "grok",
+      scope: "supported",
+      breakdown_status: "ok",
+      totals: {
+        input_tokens: 200,
+        cached_input_tokens: 700,
+        cache_creation_input_tokens: 0,
+        output_tokens: 50,
+        reasoning_output_tokens: 50,
+        total_tokens: 1000,
+      },
+      session_count: 2,
+      message_count: 4,
+      tool_calls_breakdown: {
+        total_calls: 2,
+        unattributed_tokens: 600,
+        tools: [],
+        categories: [
+          { name: "Execution", calls: 2, totals: { total_tokens: 350 }, tools: [] },
+        ],
+        tools_total: 350,
+      },
+    });
+
+    render(<ContextBreakdownPanel from="2026-12-01" to="2026-12-22" source="grok" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(copy("dashboard.context_breakdown.category.unattributed"))).toBeInTheDocument();
+    });
+    expect(screen.getByText(copy("dashboard.context_breakdown.category.tool_calls"))).toBeInTheDocument();
+    expect(screen.getByText(copy("dashboard.context_breakdown.tool_details.unavailable_grok"))).toBeInTheDocument();
+  });
+
 });

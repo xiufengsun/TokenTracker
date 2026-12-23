@@ -2,9 +2,45 @@ import { toFiniteNumber } from "./format";
 
 type AnyRecord = Record<string, any>;
 
+// Reasoning-effort suffixes decorated onto model IDs by Cursor / Grok Build
+// (e.g. `grok-4.7-high`, `gpt-6.3-astra-xhigh`, `claude-opus-5-6-high-fast`).
+// Effort depth is a per-request setting, not a distinct model or billing SKU,
+// whereas `-fast` IS a separate speed tier SKU and must be preserved.
+// Real base models ending in `-medium`, `-max`, or `-thinking` (e.g.
+// `mistral-medium`, `qwen3-max`, `gpt-5.1-codex-max`, `kimi-k2-thinking`)
+// are explicitly protected.
+const UNAMBIGUOUS_EFFORT_SUFFIX_RE = /-(?:minimal|low|high|xhigh|extra-high)(?=(?:-fast)?$)/i;
+const MEDIUM_EFFORT_SUFFIX_RE = /-medium(?=(?:-fast)?$)/i;
+const KEEP_MEDIUM_BASE_RE = /(?:^|\/)(?:mistral|magistral)-medium(?:-fast)?$/i;
+const MAX_EFFORT_FAMILY_RE = /(?:^|\/)(?:claude-|gpt-6|grok-|muse-wonder-|gemini-)/i;
+const MAX_EFFORT_SUFFIX_RE = /-max(?=(?:-fast)?$)/i;
+const THINKING_EFFORT_FAMILY_RE = /(?:^|\/)(?:claude-|gpt-|grok-|gemini-)/i;
+const THINKING_EFFORT_SUFFIX_RE = /-thinking(?=(?:-fast)?$)/i;
+
+export function stripModelEffortSuffix(raw: any): string {
+  if (typeof raw !== "string") return "";
+  let name = raw.trim();
+  if (!name) return "";
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next = name;
+    if (UNAMBIGUOUS_EFFORT_SUFFIX_RE.test(next)) {
+      next = next.replace(UNAMBIGUOUS_EFFORT_SUFFIX_RE, "");
+    } else if (MEDIUM_EFFORT_SUFFIX_RE.test(next) && !KEEP_MEDIUM_BASE_RE.test(next)) {
+      next = next.replace(MEDIUM_EFFORT_SUFFIX_RE, "");
+    } else if (MAX_EFFORT_SUFFIX_RE.test(next) && MAX_EFFORT_FAMILY_RE.test(next)) {
+      next = next.replace(MAX_EFFORT_SUFFIX_RE, "");
+    } else if (THINKING_EFFORT_SUFFIX_RE.test(next) && THINKING_EFFORT_FAMILY_RE.test(next)) {
+      next = next.replace(THINKING_EFFORT_SUFFIX_RE, "");
+    }
+    if (next === name || !next) break;
+    name = next;
+  }
+  return name;
+}
+
 function normalizeModelId(value: any) {
   if (typeof value !== "string") return null;
-  const trimmed = value.trim();
+  const trimmed = stripModelEffortSuffix(value);
   if (!trimmed) return null;
   return trimmed.toLowerCase();
 }
@@ -16,7 +52,7 @@ function resolveModelId(model: any) {
 }
 
 function resolveModelName(model: any, fallback: any) {
-  if (model?.model) return String(model.model);
+  if (model?.model) return stripModelEffortSuffix(String(model.model)) || String(model.model);
   return fallback;
 }
 
@@ -24,7 +60,7 @@ function buildBareModelNameIndex(models: any[]) {
   const bareNames = new Map();
   const weights = new Map();
   for (const model of models) {
-    const name = typeof model?.name === "string" ? model.name.trim() : "";
+    const name = typeof model?.name === "string" ? stripModelEffortSuffix(model.name) : "";
     const key = normalizeModelId(name);
     if (!key || key.includes("/")) continue;
     const weight = Math.max(0, toFiniteNumber(model?.weight) ?? 0);
@@ -37,7 +73,8 @@ function buildBareModelNameIndex(models: any[]) {
 }
 
 function resolveAggregateModelIdentity(name: string, bareNames: Map<string, string>) {
-  const normalized = normalizeModelId(name);
+  const cleaned = stripModelEffortSuffix(name);
+  const normalized = normalizeModelId(cleaned);
   if (!normalized) return null;
   const slash = normalized.lastIndexOf("/");
   if (slash > 0) {
@@ -46,7 +83,7 @@ function resolveAggregateModelIdentity(name: string, bareNames: Map<string, stri
       return { key: suffix, name: bareNames.get(suffix) };
     }
   }
-  return { key: normalized, name };
+  return { key: normalized, name: cleaned };
 }
 
 export function resolveDisplayTokens(totals: any, fallback = 0) {
@@ -57,19 +94,21 @@ export function resolveDisplayTokens(totals: any, fallback = 0) {
   return billableTokens ?? totalTokens ?? fallback;
 }
 
-// Deprecated source names folded into their canonical spelling at display
-// time. "deepseek" was the first dsh-integration source name; it was renamed
-// to "dsh", but a cloud upload from before the rename still carries the old
-// name. Folding it back keeps one "DeepSeek Harness" provider instead of two
-// ("DEEPSEEK" + "DeepSeek Harness"). This only changes presentation; the
-// underlying cloud rows are not rewritten.
+// Source names folded into one display provider. "deepseek" was the first
+// dsh-integration source name; it was renamed to "dsh", but a cloud upload
+// from before the rename still carries the old name. "cursor" is the account
+// ledger for the same Grok product as local "grok" sessions, including Grok
+// Bot. Folding them keeps one "Grok" provider. This only changes
+// presentation; the underlying rows are not rewritten.
 const SOURCE_ALIASES: Record<string, string> = {
   deepseek: "dsh",
+  cursor: "grok",
 };
 
 function canonicalSource(source: any): string {
   const raw = typeof source === "string" ? source : "";
-  return SOURCE_ALIASES[raw] || raw;
+  const key = raw.trim().toLowerCase();
+  return SOURCE_ALIASES[key] || raw;
 }
 
 const TOKEN_TOTAL_KEYS = [
@@ -293,21 +332,29 @@ function mergeSourcesByAlias(sources: any[]) {
     }
     addTotalsInto(merged.totals, entry?.totals);
     for (const model of Array.isArray(entry?.models) ? entry.models : []) {
-      const id = model?.model_id || model?.model || "";
+      const rawName = model?.model ? String(model.model) : String(model?.model_id || "");
+      const displayName = stripModelEffortSuffix(rawName) || rawName;
+      const id = normalizeModelId(model?.model_id || rawName);
       if (!id) continue;
       let modelRow = merged.models.get(id);
       // Speed tiers live on the API totals, which addTotalsInto rebuilds from
       // TOKEN_TOTAL_KEYS only — extract them here so they survive the merge
       // (issue 886).
       const modelTiers = extractSpeedTiers(model?.totals);
+      const modelTokens = resolveDisplayTokens(model?.totals);
+      const modelUnpriced =
+        modelTokens > 0 && isUnpricedModel({ pricing: model?.pricing, costSource: model?.cost_source });
       if (!modelRow) {
-        modelRow = { ...model, model: model?.model || id, model_id: id, totals: emptyTotals() };
+        modelRow = { ...model, model: displayName || id, model_id: id, totals: emptyTotals() };
         modelRow.tiers = modelTiers;
+        if (modelUnpriced) modelRow.unpriced = true;
         merged.models.set(id, modelRow);
       } else {
         modelRow.tiers = mergeSpeedTiers(modelRow.tiers ?? null, modelTiers);
         if (modelRow.cost_source !== model?.cost_source && (modelRow.cost_source || model?.cost_source)) modelRow.cost_source = "mixed";
         if (model?.has_allocated_cost) modelRow.has_allocated_cost = true;
+        if (!modelRow.pricing && model?.pricing) modelRow.pricing = model.pricing;
+        if (modelUnpriced) modelRow.unpriced = true;
       }
       addTotalsInto(modelRow.totals, model?.totals);
     }
@@ -406,6 +453,7 @@ export function buildFleetData(modelBreakdown: any, { copyFn }: AnyRecord = {}) 
             tiers: model?.tiers ?? null,
             pricing: model?.pricing || null,
             costSource: model?.cost_source || null,
+            ...(model?.unpriced ? { unpriced: true } : {}),
             ...(model?.has_allocated_cost ? { hasAllocatedCost: true } : {}),
           };
         })

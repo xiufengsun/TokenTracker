@@ -115,13 +115,14 @@ function getProviderColor(label, index) {
   return PROVIDER_COLORS[normalized] || `hsl(${150 + index * 40}, 60%, 45%)`;
 }
 
+function providerSource(provider) {
+  return String(provider?.source || provider?.label || "").trim().toLowerCase();
+}
+
 function resolveContextBreakdownSource(provider) {
-  const source = String(provider?.source || "").trim().toLowerCase();
-  const label = String(provider?.label || "").trim().toLowerCase();
-  if (source === "claude" || label === "claude") return "claude";
-  if (source === "codex" || label === "codex") return "codex";
-  if (source === "grok" || label === "grok" || label.includes("grok")) return "grok";
-  return null;
+  // Both Grok Build labels contain "Grok"; only the CLI has local context.
+  const source = providerSource(provider);
+  return ["claude", "codex", "grok"].includes(source) ? source : null;
 }
 
 function contextBreakdownHeading(source) {
@@ -789,8 +790,8 @@ export function UsageOverview({
                     }`}
                   >
                     <div className="flex items-center gap-1.5 mb-1 min-w-0">
-                      <ProviderIcon provider={provider.label} size={15} color={color} className="text-oai-gray-700 dark:text-oai-gray-300 shrink-0" />
-                      <span className="text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
+                      <ProviderIcon provider={provider.source || provider.label} size={15} color={color} className="text-oai-gray-700 dark:text-oai-gray-300 shrink-0" />
+                      <span className={`text-sm font-medium text-oai-black dark:text-oai-white ${["cursor", "grok"].includes(providerSource(provider)) ? "break-words" : "truncate"}`} title={displayLabel}>{displayLabel}</span>
                     </div>
                     <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
                       {percentLabel}%
@@ -827,7 +828,7 @@ export function UsageOverview({
                 id={`provider-details-${activeProvider}`}
                 role="region"
                 aria-label={copy("usage.overview.model_details_aria", {
-                  provider: activeProvider,
+                  provider: formatProviderDisplayName(activeProvider),
                 })}
                 className="mt-2"
               >
@@ -1180,7 +1181,7 @@ function ProviderExpandedSection({ provider, color, providerHeading, contextSour
                             so we don't render a redundant double heading. The panel's
                             loading spinner sits inline at the right of the heading. */}
                         <div className="flex items-center gap-1.5 mb-3">
-                          <ProviderIcon provider={provider.label} size={14} color={color} className="shrink-0" />
+                          <ProviderIcon provider={provider.source || provider.label} size={14} color={color} className="shrink-0" />
                           <span className="text-sm font-medium text-oai-black dark:text-oai-white">{providerHeading}</span>
                           {contextSource && breakdownLoading && (
                             <Loader2

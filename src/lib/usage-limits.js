@@ -27,7 +27,7 @@ const {
   fetchCursorSandUsageStatus,
 } = require("./cursor-config");
 const { normalizeCursorSubject } = require("./cursor-login");
-const { fetchGrokLimits } = require("./grok-limits");
+const { fetchGrokLimits, resetGrokExchangeCache } = require("./grok-limits");
 const {
   createLimitsCache,
   parseTimeMs,
@@ -1935,33 +1935,211 @@ function normalizeCursorUsageSummary(body) {
   };
 }
 
-/**
- * Cursor's Sand RPC reports Grok Bot usage. grok.com shows that as a weekly
- * Grok Bot limit of its own, separate from the SuperGrok pool and with its own
- * reset, so the Sand bar normally stays. It is hidden only when it is
- * indistinguishable from the Grok pool, so the same numbers are not drawn
- * twice: either Grok billing lists a GrokBot product share, or Grok Build 2.0
- * is authenticated as the same Cursor account, and the two windows reset at
- * the same instant and sit within a point of each other.
- */
-function cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount = false } = {}) {
-  const sand = cursor?.quaternary_window;
+// Both ends must agree: unrelated quotas can reset at the same instant.
+// Cursor's duration is rounded to seconds; Sand can omit milliseconds.
+function matchesGrokPool(window, grok) {
   const pool = grok?.primary_window;
-  if (!sand || !pool || cursor?.error || grok?.error) return false;
-  const products = Array.isArray(grok.products) ? grok.products : [];
-  if (!sameAccount && !products.some((entry) => entry?.product === "GrokBot" && entry.window)) {
-    return false;
+  const start = Date.parse(grok?.billing_period_start || "");
+  const end = Date.parse(pool?.reset_at || "");
+  const reset = Date.parse(window?.reset_at || "");
+  const duration = window?.limit_window_seconds;
+  if (!Number.isFinite(duration) || duration <= 0 || !(end > start)) return false;
+  if (!Number.isFinite(reset) || Math.abs(reset - end) > 1000) return false;
+  if (Math.abs(reset - duration * 1000 - start) > 1500) return false;
+  // Matching empty or saturated bars is not evidence of shared usage.
+  const pct = window.used_percent;
+  const total = pool.used_percent;
+  if (!Number.isFinite(pct) || !Number.isFinite(total) || pct <= 0 || pct >= 100
+    || total <= 0 || total >= 100) return false;
+  // One endpoint may round to a single decimal (54.78 → 54.8).
+  return pct === total || Math.round(total * 10) / 10 === pct || Math.round(pct * 10) / 10 === total;
+}
+
+function grokHasProduct(grok, product) {
+  return Array.isArray(grok?.products) && grok.products.some(
+    (entry) => entry?.product === product && entry.window?.used_percent > 0,
+  );
+}
+
+// Sand is normally a standalone Grok Bot quota. A product share alone does
+// not link two accounts, and a matching account alone does not link two caps.
+function cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount = false } = {}) {
+  return sameAccount && !cursor?.error && !grok?.error && !cursor?.stale && !grok?.stale
+    && grokHasProduct(grok, "GrokBot") && matchesGrokPool(cursor?.quaternary_window, grok);
+}
+
+// Compare only the live fetches, before the cache strips account markers.
+// Neither an xAI-only JWT nor a stale snapshot establishes a Cursor login.
+function sharedCursorWindows(cursor, grok) {
+  if (!cursor.cursor_pool || !grok.cursor_pool) return [];
+  const grokId = normalizeCursorSubject(grok.cache_identity) || grok.cache_identity;
+  if (!grokId || cursor.cache_identity !== grokId) return [];
+  const shared = [];
+  const lanes = [
+    ["secondary_window", "grok_models_window"],
+    ["tertiary_window", "other_models_window"],
+  ];
+  const overlap = lanes.filter(([key, model]) => cursor[key] && grok[model]);
+  // Never match an inferred average or a team/on-demand fallback to a plan.
+  // Explicit merger, Cursor attribution, or matching model usage corroborates
+  // the headline. A conflicting model reading keeps the two plans separate.
+  if (
+    cursor.cursor_pool.total === cursor.primary_window?.used_percent
+    && grok.cursor_pool.total === grok.primary_window?.used_percent
+    && matchesGrokPool(cursor.primary_window, grok)
+    && grok.cursor_pool.merged !== false
+    && overlap.every(([key, model]) => cursor[key].used_percent === grok[model].used_percent)
+    && (grok.cursor_pool.merged === true || cursor.cursor_pool.merged === true || grokHasProduct(grok, "Cursor")
+      || overlap.some(([key]) => cursor[key].used_percent > 0 && cursor[key].used_percent < 100))
+  ) {
+    shared.push("primary_window");
+    for (const [key] of lanes) {
+      if (cursor[key]) shared.push(key);
+    }
   }
-  const sandReset = Date.parse(sand.reset_at || "");
-  const poolReset = Date.parse(pool.reset_at || "");
-  // Same instant. Two seconds covers one side dropping milliseconds.
-  // A different billing window is days apart, so it still stays visible.
-  if (!Number.isFinite(sandReset) || !Number.isFinite(poolReset)) return false;
-  if (Math.abs(sandReset - poolReset) > 2000) return false;
-  const sandPct = Number(sand.used_percent);
-  const poolPct = Number(pool.used_percent);
-  if (!Number.isFinite(sandPct) || !Number.isFinite(poolPct)) return false;
-  return Math.abs(sandPct - poolPct) <= 1;
+  if (cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount: true })) {
+    shared.push("quaternary_window");
+  }
+  return shared;
+}
+
+function hasAnyGrokWindow(slot) {
+  return Boolean(
+    slot?.primary_window ||
+    slot?.secondary_window ||
+    slot?.grok_models_window ||
+    slot?.other_models_window ||
+    slot?.grok_bot_window,
+  );
+}
+
+function hasAnyCursorWindow(slot) {
+  return Boolean(
+    slot?.primary_window ||
+    slot?.secondary_window ||
+    slot?.tertiary_window ||
+    slot?.quaternary_window,
+  );
+}
+
+function inferGrokPeriodTypeFromWindow(window) {
+  const secs = Number(window?.limit_window_seconds);
+  if (!Number.isFinite(secs) || secs <= 0) return "monthly";
+  if (secs <= 36 * 3600) return "daily";
+  if (secs <= 10 * 86400) return "weekly";
+  return "monthly";
+}
+
+// Cursor has fully transitioned into Grok. Fold any fallback Cursor limits
+// response into the single canonical `grok` provider shape so UIs never render
+// a second parallel card.
+function foldCursorIntoGrok(cursorSlot) {
+  const labeled = withPlanLabel(cursorSlot, cursorSlot?.membership_type, "Cursor");
+  const primary = labeled.primary_window || null;
+  const fallbackWindow = primary || labeled.secondary_window || labeled.tertiary_window || labeled.quaternary_window;
+  return {
+    configured: true,
+    error: null,
+    ...(labeled.plan_label ? { plan_label: labeled.plan_label } : {}),
+    ...(labeled.connection_source ? { connection_source: labeled.connection_source } : {}),
+    ...(labeled.cached ? { cached: true } : {}),
+    ...(labeled.cached_at ? { cached_at: labeled.cached_at } : {}),
+    ...(typeof labeled.stale === "boolean" ? { stale: labeled.stale } : {}),
+    ...(labeled.provenance ? { provenance: labeled.provenance } : {}),
+    period_type: inferGrokPeriodTypeFromWindow(fallbackWindow),
+    primary_window: primary,
+    grok_models_window: labeled.secondary_window || null,
+    other_models_window: labeled.tertiary_window || null,
+    grok_bot_window: labeled.quaternary_window || null,
+    secondary_window: null,
+    products: [],
+  };
+}
+
+function unifyGrokAndCursorLimits({ grok, cursor, grokWithCache, cursorWithCache }) {
+  const grokReady = grokWithCache?.configured === true && grokWithCache?.error == null && hasAnyGrokWindow(grokWithCache);
+  const cursorReady = cursorWithCache?.configured === true && cursorWithCache?.error == null && hasAnyCursorWindow(cursorWithCache);
+  const grokAccountId = normalizeCursorSubject(grok?.cache_identity) || grok?.cache_identity || null;
+  const cursorAccountId = normalizeCursorSubject(cursor?.cache_identity) || cursor?.cache_identity || null;
+  const sameAccount = Boolean(grokAccountId && cursorAccountId && grokAccountId === cursorAccountId);
+  const accountsDiffer = Boolean(grokAccountId && cursorAccountId && grokAccountId !== cursorAccountId);
+  const browserConn = cursorWithCache?.connection_source === "browser" ? { connection_source: "browser" } : {};
+  const grokMerged = grokWithCache?.plan_merged === true;
+  const grokResetMs = Date.parse(grokWithCache?.primary_window?.reset_at || "");
+  const cursorResetMs = Date.parse(cursorWithCache?.primary_window?.reset_at || "");
+  const grokStartMs = Date.parse(grokWithCache?.billing_period_start || "");
+  const cursorWindowSeconds = Number(cursorWithCache?.primary_window?.limit_window_seconds);
+  const cursorHasDuration = Number.isFinite(cursorWindowSeconds) && cursorWindowSeconds > 0;
+  // Compare both period boundaries: on the last week of a calendar month, a
+  // merged weekly Grok pool (e.g. Jan 25–Feb 1) and Cursor's legacy monthly
+  // 0% stub (Jan 1–Feb 1) share the exact same reset_at timestamp.
+  const cursorPeriodBoundaryMatchesGrok =
+    Number.isFinite(grokStartMs) && cursorHasDuration
+      ? Math.abs((cursorResetMs - cursorWindowSeconds * 1000) - grokStartMs) <= 60_000
+      : (Boolean(grokWithCache?.period_type) && cursorHasDuration
+        ? inferGrokPeriodTypeFromWindow(cursorWithCache.primary_window) === grokWithCache.period_type
+        : false);
+  const cursorMatchesGrokPeriod =
+    Number.isFinite(grokResetMs)
+    && Number.isFinite(cursorResetMs)
+    && Math.abs(cursorResetMs - grokResetMs) <= 60_000
+    && cursorPeriodBoundaryMatchesGrok;
+  // Never let Cursor's legacy calendar-month 0% stub overwrite a stale unified
+  // weekly Grok cache, or graft mismatched monthly model windows onto it.
+  const canUpgradeStaleGrok =
+    grokWithCache?.stale === true
+    && cursorReady
+    && !cursorWithCache?.stale
+    && !accountsDiffer
+    && (!grokMerged || cursorMatchesGrokPeriod);
+
+  let grokLimits;
+  if (grokReady && !canUpgradeStaleGrok) {
+    const hasProducts = Array.isArray(grokWithCache.products) && grokWithCache.products.length > 0;
+    const canSupplement = cursorReady && !accountsDiffer;
+    const canSupplementModels = canSupplement && !hasProducts && !grokMerged && cursorMatchesGrokPeriod;
+    // Sand is normally a standalone Grok Bot quota: suppress it only when the
+    // account identity matches and Sand actually mirrors the Grok pool (and
+    // when product shares are present, GrokBot must be among them).
+    const sandDuplicatesGrok = Boolean(
+      sameAccount
+      && matchesGrokPool(cursorWithCache.quaternary_window, grokWithCache)
+      && (!hasProducts || grokHasProduct(grokWithCache, "GrokBot")),
+    );
+    const keepIndependentBot = Boolean(
+      canSupplement
+      && cursorWithCache.quaternary_window
+      && !sandDuplicatesGrok,
+    );
+    grokLimits = {
+      ...grokWithCache,
+      ...browserConn,
+      grok_models_window: hasProducts
+        ? null
+        : (grokWithCache.grok_models_window || (canSupplementModels ? cursorWithCache.secondary_window : null) || null),
+      other_models_window: hasProducts
+        ? null
+        : (grokWithCache.other_models_window || (canSupplementModels ? cursorWithCache.tertiary_window : null) || null),
+      grok_bot_window: keepIndependentBot ? cursorWithCache.quaternary_window : null,
+    };
+  } else if (cursorReady) {
+    grokLimits = foldCursorIntoGrok(cursorWithCache);
+  } else if (grokWithCache?.configured && grokWithCache?.error) {
+    grokLimits = { ...grokWithCache, ...browserConn };
+  } else if (cursorWithCache?.configured && cursorWithCache?.error) {
+    grokLimits = { ...cursorWithCache };
+  } else {
+    grokLimits = { configured: false };
+  }
+
+  if (grokLimits && "plan_merged" in grokLimits) {
+    const { plan_merged: _planMerged, ...grokPayload } = grokLimits;
+    grokLimits = grokPayload;
+  }
+
+  // Keep the wire key present for legacy decoders, but empty: Grok is the
+  // sole unified provider surface.
+  return { grokLimits, cursorLimits: { configured: false } };
 }
 
 function normalizeCursorSandUsageStatus(body, { eligible = true } = {}) {
@@ -2004,6 +2182,12 @@ async function fetchCursorLimits({ home, env, trackerDir, fetchImpl = fetch } = 
     const grokBotWindow = normalizeCursorSandUsageStatus(sandUsageResult, {
       eligible: sandAccessResult?.granted === true,
     });
+    const individualPlan = body?.individualUsage?.plan;
+    const teamPool = body?.limitType === "team" || ["team", "enterprise"].includes(body?.membershipType);
+    // A stale cli-config.json can supply a different user id than the live
+    // bearer used by Sand. Neither an opaque nor a mismatched login can link pools.
+    const subject = decodeJwtPayload(auth.accessToken)?.sub;
+    const sameLogin = (normalizeCursorSubject(subject) || subject) === auth.userId;
     return {
       configured: true,
       error: null,
@@ -2012,6 +2196,9 @@ async function fetchCursorLimits({ home, env, trackerDir, fetchImpl = fetch } = 
       quaternary_window: grokBotWindow,
       // Internal cache-partition key (stripped before the payload is served).
       cache_identity: auth.userId,
+      cursor_pool: !sameLogin || teamPool || body?.isMerged === false || individualPlan?.enabled === false
+        ? null
+        : { total: clampPercent(individualPlan?.totalPercentUsed), merged: body?.isMerged },
     };
   } catch (error) {
     return {
@@ -3916,6 +4103,9 @@ const grokLimitsCache = createLimitsCache({
     credit_usage_percent: "raw",
     on_demand_cap: "raw",
     on_demand_used: "raw",
+    on_demand_unit: "string",
+    prepaid_balance: "raw",
+    plan_merged: "boolTrue",
     billing_period_start: "string",
     // Per-product shares of the pool, not independent windows — each is
     // gated by the same reset stamp as the pool window it attributes.
@@ -3926,9 +4116,9 @@ const grokLimitsCache = createLimitsCache({
         : []),
     },
   },
-  // Windows carry `reset_at` as an ISO string — the billing-period end shared
-  // by the pool, on-demand, and per-product windows.
-  windowKeys: ["primary_window", "secondary_window"],
+  // Model limits follow the included period; on-demand may reset separately.
+  windowKeys: ["primary_window", "secondary_window", "grok_models_window", "other_models_window"],
+  sparseWindowKeys: ["grok_models_window", "other_models_window"],
   identityField: "identity",
   identityRequired: true,
 });
@@ -4756,7 +4946,7 @@ async function fetchUsageLimitsUncached({
           (reason) => ({ status: "rejected", reason }),
         )
       : Promise.resolve(null),
-    hiddenSet.has("cursor") ? hiddenSentinel : withProviderTimeout(fetchCursorLimits({ home, env, trackerDir, fetchImpl: providerFetch }), "Cursor", providerTimeoutMs)
+    hiddenSet.has("grok") || hiddenSet.has("cursor") ? hiddenSentinel : withProviderTimeout(fetchCursorLimits({ home, env, trackerDir, fetchImpl: providerFetch }), "Cursor", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("kimi") ? hiddenSentinel : withProviderTimeout(fetchKimiLimits({ home, env, fetchImpl: providerFetch }), "Kimi", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
@@ -4774,6 +4964,7 @@ async function fetchUsageLimitsUncached({
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({
       home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs,
+      useExchangeCache: fetchImpl === fetch,
       onIdentity: (identity) => { grokIdentity = identity; },
     }), "Grok Build", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error", cache_identity: grokIdentity })),
@@ -5306,9 +5497,9 @@ async function fetchUsageLimitsUncached({
   // "fetch failed" (mirrors Codex / Claude / OpenCode Go). A session-expiry error
   // (401/403 — "re-login in Cursor") is actionable and must not be hidden behind
   // stale cache, so it passes through untouched.
-  let cursorIdentity = cursor.cache_identity;
   const cursorWithCache = await withLimitsCacheFallback(cursor, {
     cache: cursorLimitsCache,
+    markers: ["cache_identity", "auth_error", "cursor_pool"],
     nowMs,
     home,
     env,
@@ -5319,10 +5510,9 @@ async function fetchUsageLimitsUncached({
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
       : resolveCursorCacheIdentity({ home, env, trackerDir }),
-    resolveReadIdentity: () => {
-      if (typeof cursorIdentity !== "string") cursorIdentity = resolveCursorCacheIdentity({ home, env, trackerDir });
-      return cursorIdentity;
-    },
+    resolveReadIdentity: () => typeof cursor.cache_identity === "string"
+      ? cursor.cache_identity
+      : resolveCursorCacheIdentity({ home, env, trackerDir }),
     passthrough: (slot) => slot.auth_error === true,
   });
 
@@ -5334,6 +5524,7 @@ async function fetchUsageLimitsUncached({
   // through untouched.
   const grokWithCache = await withLimitsCacheFallback(grok, {
     cache: grokLimitsCache,
+    markers: ["cache_identity", "auth_error", "cursor_pool"],
     nowMs,
     home,
     env,
@@ -5349,27 +5540,14 @@ async function fetchUsageLimitsUncached({
     passthrough: (slot) => slot.auth_error === true,
   });
 
-  // Only touch Cursor/Grok credential stores for Sand dedup when both
-  // providers are visible and actually produced error-free windows that could
-  // duplicate each other (#956 hiddenProviders contract).
-  const canDedupCursorSand =
-    !hiddenSet.has("cursor")
-    && !hiddenSet.has("grok")
-    && Boolean(cursorWithCache?.quaternary_window)
-    && Boolean(grokWithCache?.primary_window)
-    && !cursorWithCache?.error
-    && !grokWithCache?.error;
-  let sameCursorAccount = false;
-  if (canDedupCursorSand) {
-    const cursorDedupId = normalizeCursorSubject(cursorIdentity) || cursorIdentity;
-    const grokDedupId = normalizeCursorSubject(grok.cache_identity) || grok.cache_identity;
-    sameCursorAccount = Boolean(cursorDedupId && grokDedupId && cursorDedupId === grokDedupId);
-  }
-  const cursorLimits = canDedupCursorSand && cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache, {
-    sameAccount: sameCursorAccount,
-  })
-    ? { ...cursorWithCache, quaternary_window: null }
-    : cursorWithCache;
+  // Unify into the single canonical `grok` provider while keeping both disk
+  // caches complete on disk for resilient per-endpoint fallback.
+  const { grokLimits, cursorLimits } = unifyGrokAndCursorLimits({
+    grok,
+    cursor,
+    grokWithCache,
+    cursorWithCache,
+  });
 
   // Copilot: same fallback contract as Cursor for the api.github.com route — a
   // transient timeout/5xx serves stale bars instead of a flashing "fetch failed",
@@ -5515,7 +5693,7 @@ async function fetchUsageLimitsUncached({
     fetched_at: new Date(nowMs).toISOString(),
     claude: claude.limits_status === "not_applicable" ? claude : withPlanLabel(claude, claudePlanType, "Claude"),
     codex: withPlanLabel(codex, codex.plan_type, "Codex"),
-    cursor: withPlanLabel(cursorLimits, cursorLimits.membership_type, "Cursor"),
+    cursor: cursorLimits,
     // Kimi's subType (TYPE_PURCHASE/TYPE_EVENT) is the credit *source*, not a plan
     // tier, and membership.level is an opaque enum (LEVEL_INTERMEDIATE) with no
     // authoritative human-readable plan mapping. Both rendered as garbage like
@@ -5531,7 +5709,7 @@ async function fetchUsageLimitsUncached({
     // outright, so surface the label as-is like CommandCode below. Error and
     // unconfigured branches never carry plan_label, so the panel still falls
     // back to the bare brand name.
-    grok: grokWithCache,
+    grok: grokLimits,
     zcode: withPlanLabel(zcode, zcode.plan_label, "ZCode"),
     opencodeGo: withPlanLabel(opencodeGo, opencodeGo?.plan_label, "OpenCode Go"),
     // CommandCode tiers are acronym brands (GOAT/Pro/Max) — the fetcher already
@@ -5626,6 +5804,7 @@ function pruneSelectionPartitions(nowMs) {
 }
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
+  resetGrokExchangeCache();
   if (invalidateInFlight) {
     usageLimitsCacheGeneration += 1;
     lastQoderIntlAccountKey = "";

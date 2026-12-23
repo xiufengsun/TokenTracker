@@ -31,6 +31,7 @@ const SOURCE_IDENTICAL_KEY_ALLOWLIST = [
   /^settings[.]menubar[.]iconStyle[.](?:clawd|bot)$/,
   /^settings[.]menubar[.]updates[.]footerCore$/,
   /^limits[.]provider[.]/,
+  /^provider[.]display[.](?:cursor|grok)$/, // Product name stays "Grok".
   /^limits[.]zcode[.]region[.](?:zai|bigmodel)$/, // Region brand names.
   /^settings[.]instance[.]field[.]anonKeyPlaceholder$/, // JWT-shaped format hint, identical across locales.
   /^limits[.]zcode[.]other_region[.]title$/, // Formatting-only label.

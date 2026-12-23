@@ -90,10 +90,14 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
   const isGrok = session.source === "grok";
   const isAntigravity = session.source === "antigravity";
   const signalIsRecorded = (key, grokOnly) => {
+    if (!Number.isFinite(session[key])) return false;
     if (isAntigravity) return key === "model_calls" ? !usageUnavailable : key === "turns" && session.turns > 0;
-    return typeof session[key] === "number" && (!grokOnly || isGrok);
+    return !grokOnly || isGrok;
   };
-  const contextAvailable = isGrok && Number(session.context_window_tokens) > 0;
+  const notRecorded = copy("sessions.detail.not_recorded");
+  const formatSignal = (value) => Number.isFinite(value) ? formatCompactNumber(value) : notRecorded;
+  const contextAvailable = isGrok && session.context_window_tokens > 0
+    && Number.isFinite(session.context_tokens_used) && Number.isFinite(session.context_usage_percent);
 
   useEffect(() => {
     const previousFocus = document.activeElement;
@@ -208,7 +212,7 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
           <section className="mt-6">
             <h3 className="text-sm font-medium text-oai-black dark:text-white">{copy("sessions.detail.tokens")}</h3>
             <dl className="mt-2 grid grid-cols-1 gap-x-8 gap-y-1.5 sm:grid-cols-2">
-              {TOKEN_ROWS.map(({ key, label }) => <Stat key={key} label={label()}>{usageUnavailable ? copy("sessions.detail.not_recorded") : session[key] == null ? "—" : formatCompactNumber(session[key])}</Stat>)}
+              {TOKEN_ROWS.map(({ key, label }) => <Stat key={key} label={label()}>{usageUnavailable ? notRecorded : formatSignal(session[key])}</Stat>)}
             </dl>
           </section>
 
@@ -258,11 +262,22 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
             <summary className="flex min-h-11 cursor-pointer items-center rounded text-sm font-medium text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-white">{copy("sessions.detail.signals")}</summary>
             <dl className="grid grid-cols-1 gap-x-8 gap-y-1.5 pb-4 sm:grid-cols-2">
               {SIGNAL_ROWS.map(({ key, label, grokOnly }) => (
-                <Stat key={key} label={label()}>{signalIsRecorded(key, grokOnly) ? formatCompactNumber(session[key]) : copy("sessions.detail.not_recorded")}</Stat>
+                <Stat key={key} label={label()}>{signalIsRecorded(key, grokOnly) ? formatCompactNumber(session[key]) : notRecorded}</Stat>
               ))}
             </dl>
-            {isGrok && session.usage_precision ? <p className="pb-3 text-xs leading-5 text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.grok.runtime_breakdown", { calls: formatCompactNumber(session.model_calls), seconds: (Number(session.api_duration_ms || 0) / 1000).toFixed(1), tools: formatCompactNumber(session.tool_calls), errors: formatCompactNumber(session.error_count) })}</p> : null}
-            {contextAvailable ? <p className="pb-3 text-xs leading-5 text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.grok.context_breakdown", { used: formatCompactNumber(session.context_tokens_used), window: formatCompactNumber(session.context_window_tokens), percent: Number(session.context_usage_percent || 0).toFixed(0) })}</p> : null}
+            {isGrok && session.usage_precision ? (
+              <p className="pb-3 text-xs leading-5 text-oai-gray-500 dark:text-oai-gray-400">
+                {copy("sessions.grok.runtime_breakdown", {
+                  calls: formatSignal(session.model_calls),
+                  duration: Number.isFinite(session.api_duration_ms)
+                    ? copy("sessions.grok.api_duration", { seconds: (session.api_duration_ms / 1000).toFixed(1) })
+                    : notRecorded,
+                  tools: formatSignal(session.tool_calls),
+                  errors: formatSignal(session.error_count),
+                })}
+              </p>
+            ) : null}
+            {contextAvailable ? <p className="pb-3 text-xs leading-5 text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.grok.context_breakdown", { used: formatCompactNumber(session.context_tokens_used), window: formatCompactNumber(session.context_window_tokens), percent: session.context_usage_percent.toFixed(0) })}</p> : null}
           </details>
 
           <details className="border-t border-oai-gray-200 dark:border-oai-gray-800">

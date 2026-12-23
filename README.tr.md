@@ -78,7 +78,7 @@ Bu proje BrowserStack ile test edilmektedir.
 
 ## ⚡ Hızlı Başlangıç
 
-> **Gereksinimler**: Node.js **20+** (CLI macOS / Linux / Windows üzerinde çalışır; yerel masaüstü uygulaması macOS (menü çubuğu), Windows (sistem tepsisi) ve Linux (AppImage, tepsi) için sunulur. Cursor token okuması mevcut olduğunda sistemdeki `sqlite3` CLI aracını kullanır ve desteklenen Node sürümlerinde `node:sqlite` modülüne geri döner).
+> **Gereksinimler**: Node.js **20+** (CLI macOS / Linux / Windows üzerinde çalışır; yerel masaüstü uygulaması macOS (menü çubuğu), Windows (sistem tepsisi) ve Linux (AppImage, tepsi) için sunulur. Grok Build hesap token okuması mevcut olduğunda sistemdeki `sqlite3` CLI aracını kullanır ve desteklenen Node sürümlerinde `node:sqlite` modülüne geri döner).
 
 ```bash
 npx tokentracker-cli
@@ -151,7 +151,7 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 
 ## ✨ Özellikler
 
-- 🔌 **Kutudan çıktığı anda 48 yapay zekâ aracı** — Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
+- 🔌 **Kutudan çıktığı anda 48 yapay zekâ aracı** — Claude Code, Codex CLI, AStudio, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
 - 🏠 **Yerel öncelikli** — Makinenizde çalışır. Hesap veya API anahtarı gerektirmeden günlükleri yerel olarak ayrıştırır.
 - 🚀 **Sıfır yapılandırma** — İlk çalıştırmada kancalar otomatik kurulur. Sıfırdan panoya 30 saniyede ulaşın.
 - 📊 **Şık pano** — Kullanım eğilimleri, modele göre maliyet dağılımları, GitHub tarzı etkinlik ısı haritası, proje ilişkilendirmesi
@@ -159,7 +159,7 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 - 🐾 **Masaüstü evcil hayvanı** — Gerçek kodlama etkinliğiyle çalışan bir piksel arkadaş: siz çalışırken çalışır, serileri kutlar ve siz dinlendiğinizde uyur
 - 🎨 **4 masaüstü bileşeni** — Kullanım / Etkinlik Isı Haritası / En Çok Kullanılan Modeller / Kullanım Limitleri bileşenlerini masaüstünüze sabitleyin
 - 🏆 **15 başarı yolu** — Günlük kullanımı, serileri, araçları, modelleri ve dönüm noktalarını paylaşmaya değer toplanabilir rozetlere dönüştürün
-- 📈 **Gerçek zamanlı kullanım limitleri** — Yerel bir sağlayıcı uygulaması geçici olarak kapalıyken son iyi önbellekleme ile Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin kota pencereleri
+- 📈 **Gerçek zamanlı kullanım limitleri** — Yerel bir sağlayıcı uygulaması geçici olarak kapalıyken son iyi önbellekleme ile Claude / Codex / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin kota pencereleri
 - **Özel kredi ağ geçitleri** — Model bazlı kullanım API'sini destekleyen bir ağ geçidi bağlamak için yerel panoda **Settings → Usage & Limits → Custom credit service** bölümünü açın. Pano ve macOS Dynamic Island günlük, haftalık ve aylık kredi kullanımını gösterir. 31 güne kadar faturalanan veya tahmini kredileri görmek için pano kartını genişletin.
 - 🟢 **Servis Durumu sayfası** — 8 resmi sağlayıcı durum sayfasından canlı çalışma ve kesinti durumu
 - 💰 **Maliyet motoru** — [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) üzerinden fiyatlandırılan 2.200+ model (günlük otomatik yenilenir) + niş araçlar için özenle seçilmiş geçersiz kılmalar (Kiro, Cursor Composer, Kimi, CodeBuddy hy3); 24 saatlik disk önbelleği ve paketlenmiş çevrimdışı anlık görüntü sayesinde internet bağlantısı olmadan bile doğru USD hesabı. Yayımlanmış satıcı fiyatlandırması olmayan modeller (ör. Tencent hy3-preview) token bazında takip edilir ancak satıcı bir tarife yayımlayana kadar $0 maliyet gösterir.
@@ -243,7 +243,7 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 | **Claude Code** | ✅ Otomatik | `settings.json` içinde SessionEnd kancası |
 | **Codex CLI** | ✅ Otomatik | `config.toml` içinde TOML notify kancası |
 | **AStudio** | ✅ Otomatik | `config.toml` içinde TOML notify kancası |
-| **Cursor** | ✅ Otomatik | API + SQLite kimlik doğrulama token'ı |
+| **Grok Build (Hesap)** | ✅ Otomatik | API + `~/.grok/auth.json` (masaüstü SQLite yedeği) |
 | **Kiro** | ✅ Otomatik | SQLite + JSONL hibrit |
 | **Gemini CLI** | ✅ Otomatik | SessionEnd kancası |
 | **OpenCode** | ✅ Otomatik | Eklenti sistemi + SQLite |
@@ -258,7 +258,7 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 | **CodeBuddy** (Tencent) | ✅ Otomatik | `~/.codebuddy/settings.json` içinde SessionEnd kancası (Claude-Code çatalı) |
 | **WorkBuddy** (Tencent) | ✅ Otomatik | `~/.workbuddy/settings.json` içinde SessionEnd kancası (Claude-Code çatalı) + pasif `projects/**/*.jsonl` taraması |
 | **WorkBuddy AI** | ✅ Otomatik | Uluslararası derleme: `~/.workbuddy-ai` altında kancalar ve pasif kullanım; `WORKBUDDY_AI_HOME` ile geçersiz kılınabilir |
-| **Grok Build** (xAI) | ✅ Otomatik | SessionEnd kancası + pasif `updates.jsonl` / `signals.json` taraması (`~/.grok/sessions/**/`) |
+| **Grok Build CLI** | ✅ Otomatik | Stop / SessionEnd kancası + pasif `updates.jsonl` / `signals.json` taraması (`~/.grok/sessions/**/`, 2.x: `~/.grok/agent-host/sessions/*/usage.json`) |
 | **Kilo CLI** (kilo.ai) | ✅ Otomatik | Pasif SQLite okuyucu (`~/.local/share/kilo/kilo.db`, OpenCode-çatalı şeması) |
 | **Kilo Code** (VS Code eklentisi) | ✅ Otomatik | Pasif `ui_messages.json` okuyucu (Cursor/Code/CodeBuddy/Windsurf globalStorage) |
 | **Antigravity** | ✅ Otomatik | Pasif transkript okuyucu (`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`, ayrıca `~/.t3/userdata/providers/antigravity/*/antigravity-acp/` konumundaki T3 Code profilleri); bkz. [resmî CLI ile kota bilgilerini görüntüleme](docs/antigravity-limits.md) |
@@ -297,8 +297,8 @@ Yerel pacman kurulumu için bir Arch `PKGBUILD` dosyası `TokenTrackerLinux/pack
 > - **oh-my-pi** — pasif oturum taraması her zaman faturalandırma/token doğruluğu kaynağıdır (`~/.omp/agent/sessions/**/*.jsonl`). OMP algılandığında, `tokentracker init` turların neredeyse gerçek zamanlı eşitlemeyi tetikleyebilmesi için `~/.omp/agent/extensions/tokentracker-notify.ts` konumuna yönetilen bir bildirim eklentisi de yazar. Bu dosya yalnızca TokenTracker'ın yönetilen işaretçisini taşıdığında sahiplenilir: aynı adda kullanıcı tarafından yazılmış bir eklenti asla üzerine yazılmaz veya silinmez. `tokentracker uninstall` eklentiyi yalnızca hâlâ yönetiliyorken kaldırır.
 > - **OmO** — yalnızca pasif oturum taraması (`~/.omo/agent/sessions/**/*.jsonl`, iç içe alt ajan transkriptleri dahil). Hiçbir eklenti veya kanca kurulmaz. Öncelik sırasına göre yol geçersiz kılmaları: `TOKENTRACKER_OMO_AGENT_DIR`, ardından `TOKENTRACKER_OMO_HOME` / `OMO_HOME` (`/agent` eklenir). `PI_CONFIG_DIR` ve `PI_CODING_AGENT_DIR` dikkate alınmaz: bunlar pi/omp'ye aittir.
 > - **Cline** — yalnızca pasif oturum taraması (`~/.cline/data/sessions/<id>/*.messages.json`, Cline CLI v3 / masaüstü uygulaması; VS Code eklentisinin globalStorage'ı ayrı, daha eski bir kurulumdur ve okunmaz). Kanca kurulmaz. Tur başına `metrics`, `inputTokens` değerinin zaten önbellek okuma+yazmayı içerdiği kullanım deltalarıdır; bu nedenle yalnızca önbelleğe alınmamış kalan kısım faturalandırılır. Öncelik sırasına göre yol geçersiz kılmaları: `TOKENTRACKER_CLINE_SESSIONS_DIR`, `TOKENTRACKER_CLINE_DATA_DIR`, `TOKENTRACKER_CLINE_HOME`, ardından Cline'ın kendi `CLINE_SESSION_DATA_DIR`, `CLINE_DATA_DIR`, `CLINE_DIR` değişkenleri.
-> - **Pasif okuyucular** (Cursor, Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **OmO**, **pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) — bu araçların içine hiçbir şey kurulmaz. Yalnızca zaten ürettikleri dosyaları (SQLite DB, JSONL, OTEL dışa aktarımı, oturum günlükleri) okuruz. Copilot App / CLI kullanımı `~/.copilot/session-store.db` üzerinden istek başına okunur; `data.db` tek seferlik eski benimseme temel çizgisini sağlar ve depo kanonik hale geldikten sonra yalnızca gözlem modunda kalır; Chat eklentisi ve eski CLI ise OTEL kullanmaya devam eder. TokenTracker, çakışan isteklerin bir kez sayılması için kaynakları koordine eder. Benimsemeden önce gelen karma App/CLI kullanımı, tahmin edilen bir istek modeline atanmak yerine `github-copilot-legacy` toplamı olarak tutulur.
-> - **Grok Build tahmini** — mevcut yerel telemetri kümülatif `updates.jsonl` `totalTokens` değerini sunar ancak kararlı bir istem/çıktı/önbellek ayrımı sunmaz; `signals.json`, `contextTokensUsed` anlık görüntüleriyle bir yedek olarak kalır. TokenTracker, çağrı başına kullanım ayrıntıları sağlanana kadar Grok maliyetini tahmin eder.
+> - **Pasif okuyucular** (Kiro, Hermes, Kimi Code, Copilot, **OmO**, **pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **Qoder**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **DeepAI Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) — bu araçların içine hiçbir şey kurulmaz. Yalnızca zaten ürettikleri dosyaları (SQLite DB, JSONL, OTEL dışa aktarımı, oturum günlükleri) okuruz. Copilot App / CLI kullanımı `~/.copilot/session-store.db` üzerinden istek başına okunur; `data.db` tek seferlik eski benimseme temel çizgisini sağlar ve depo kanonik hale geldikten sonra yalnızca gözlem modunda kalır; Chat eklentisi ve eski CLI ise OTEL kullanmaya devam eder. TokenTracker, çakışan isteklerin bir kez sayılması için kaynakları koordine eder. Benimsemeden önce gelen karma App/CLI kullanımı, tahmin edilen bir istek modeline atanmak yerine `github-copilot-legacy` toplamı olarak tutulur.
+> - **Grok Build** — `cursor` hesap dışa aktarımını ve fatura kalemlerini (masaüstü ve bulut dahil), `grok` yerel CLI kullanımını izler. Kodlama faturalandırması devralmadan önce yalnızca doğrulanmış tek çağrılar bir kez sayılır (ortak kimlik yoksa kayıtlar çakışabilir); devraldıktan sonra yerel `grok` ana defter olur ve `cursor` kodlama satırları yalnızca yerel `grok` kaydı olmayan yarım saatlik dilimleri tamamlar (Grok Bot kendi hesap yolunda kalır). CLI 2.x tur ve model başına önbellek ve akıl yürütme dahil token sayılarını `session.sqlite` dosyasını açmadan okur. Tam maliyet yoksa model fiyatı kullanılır. Yalnızca tur verisi olmayan eski 1.x günlüklerinde token sayısı bağlamdan tahmin edilir.
 > - **Grok ürün payları** — Grok limit kartı paylaşılan haftalık veya aylık havuzu tek bir çubuk olarak gösterir. Başlık, diğer tüm sağlayıcılarda olduğu gibi Kullanılan / Kalan (Used / Remaining) görüntüleme ayarını izler. Her ürünün payını (Grok Build, Chat, Voice, Imagine ve faturalandırma API'sinin bildirdiği diğer tüm ürünler) görmek için kartı genişletin (macOS menü çubuğunda üzerine tıklayın). Bu yüzdeler ayrı kotalar değil, kullanılan miktarın bölümleridir; bu nedenle Kalan modunda toplamları başlığa eşit olmaz. Yığılmış çubuğun kendisi Kullanılan modunda gösterilir.
 >
 > Her entegrasyonun durumunu doğrulamak için istediğiniz zaman `tokentracker status` çalıştırın. Bir şey `skipped` gösteriyorsa, `detail` sütunu nedenini açıklar (ör. araç CLI'ı `PATH` üzerinde değil, yapılandırma okunamıyor).
@@ -331,7 +331,7 @@ Aracınız eksik mi? [Bir konu açın](https://github.com/xiufengsun/TokenTracke
 
 ```mermaid
 flowchart LR
-    A["Yapay zekâ kodlama araçları<br/>Claude Code · Codex · AStudio · Cursor · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
+    A["Yapay zekâ kodlama araçları<br/>Claude Code · Codex · AStudio · Gemini · Kiro<br/>OpenCode · OpenClaw · Every Code · Hermes · Copilot<br/>Kimi Code · CodeBuddy · WorkBuddy · Grok Build · Kilo CLI · Kilo Code<br/>Antigravity · oh-my-pi · OmO · pi · free-pi · Dots · Craft · Roo · Zed · Goose · Droid · Mimo · DuMate · ZCode · Qoder · AnythingLLM · Claude Science · DeepSeek Harness · TRAE · TRAE Work CN · LM Studio · Unsloth Studio · Devin CLI · Cline · MiniMax Code · Command Code · DeepAI Code"]
     A -->|kancalar tetikler| B[Token Tracker]
     B -->|günlükleri ayrıştır<br/>30 dakikalık UTC dilimleri| C[(Yerel SQLite)]
     C --> D[Web Panosu]
@@ -341,7 +341,7 @@ flowchart LR
 ```
 
 1. Yapay zekâ CLI araçları normal kullanım sırasında günlükler oluşturur
-2. Hafif kancalar değişiklikleri algılar ve eşitlemeyi tetikler (Cursor kancalar yerine API kullanır)
+2. Hafif kancalar değişiklikleri algılar ve eşitlemeyi tetikler (Grok Build hesap eşitlemesi kancalar yerine API kullanır)
 3. Token sayıları yerel olarak ayrıştırılır — istemler, yanıtlar ve kod asla kaydedilmez veya yüklenmez
 4. 30 dakikalık UTC dilimlerinde toplanır
 5. Pano, menü çubuğu uygulaması ve bileşenlerin tümü aynı yerel anlık görüntüden okur
@@ -399,7 +399,7 @@ Yerel panoda **Settings → App → Local data** bölümünü açın. Bir bilgis
 
 Önizleme toplamları ve cihaz katkıları panonun geçerli görüntüleme metriğini izler; özgün sayaçlar anlık görüntüde kalır. Bu cihaz seçiliyken bağlam dağılımı kullanılabilir. Çevrimdışı kaynaklar mevcut olduğunda kapsam bildirimiyle birlikte proje, oturum ve sonuç analizleri bu bilgisayara özel kalır.
 
-Daha yeni bir tam anlık görüntü, o bilgisayarın önceki anlık görüntüsünün yerini alır; aynı dosyayı yeniden içe aktarmak kullanım eklemez. Dışa aktarımlar yalnızca bu bilgisayarın token sayıları, araçlar, modeller, zaman dilimleri ve cihaz etiketi dahil saklanan cihaz düzeyindeki geçmişini içerir. İçe aktarılan kaynakları, kimlik bilgilerini, istemleri, proje/oturum verilerini ve hesap düzeyindeki Cursor/TRAE CN kullanımını hariç tutarlar. İçe aktarılan anlık görüntüler yerel kalır ve asla bulut yükleme kuyruğuna girmez. Dosyaları yalnızca bağımsız geçmişlere sahip bilgisayarlar arasında aktarın: kopyalanan oturumlar toplanan kullanımdan tekilleştirilemez. Eski `tokentracker-sync` yapay kuyrukları ayrı geçiş gerektirir. Dosyalar en fazla 32 içe aktarılan bilgisayarla 5 MiB ile sınırlıdır.
+Daha yeni bir tam anlık görüntü, o bilgisayarın önceki anlık görüntüsünün yerini alır; aynı dosyayı yeniden içe aktarmak kullanım eklemez. Dışa aktarımlar yalnızca bu bilgisayarın token sayıları, araçlar, modeller, zaman dilimleri ve cihaz etiketi dahil saklanan cihaz düzeyindeki geçmişini içerir. İçe aktarılan kaynakları, kimlik bilgilerini, istemleri, proje/oturum verilerini ve hesap düzeyindeki Grok Build/TRAE CN kullanımını hariç tutarlar. İçe aktarılan anlık görüntüler yerel kalır ve asla bulut yükleme kuyruğuna girmez. Dosyaları yalnızca bağımsız geçmişlere sahip bilgisayarlar arasında aktarın: kopyalanan oturumlar toplanan kullanımdan tekilleştirilemez. Eski `tokentracker-sync` yapay kuyrukları ayrı geçiş gerektirir. Dosyalar en fazla 32 içe aktarılan bilgisayarla 5 MiB ile sınırlıdır.
 
 ### 🐧 Windows Subsystem for Linux (WSL) Otomatik Keşfi
 
@@ -587,10 +587,10 @@ Bundan sonra uygulama normal şekilde açılır.
 
 <br/>
 
-Bu, **Cursor** ve **Kiro** entegrasyonları için gereklidir. Kimlik doğrulama token'larını / kullanım verilerini kendi `~/Library/Application Support/` klasörlerinde saklarlar ve macOS bunları Uygulama Yönetimi izniyle korur.
+Bu, **Kiro** ve **Grok Build'in masaüstü kimlik bilgisi yedeği** için gereklidir (Grok Build CLI doğrudan `~/.grok/auth.json` ve `~/.grok/` konumundan okur, bu izni gerektirmez). Kiro ve masaüstü uygulaması kimlik doğrulama token'larını / kullanım verilerini kendi `~/Library/Application Support/` klasörlerinde saklar ve macOS bunları Uygulama Yönetimi izniyle korur.
 
-- ✅ Cursor veya Kiro kullanıyorsanız **İzin Ver**'e tıklayın
-- ❌ Kullanmıyorsanız **İzin Verme**'ye tıklayın — bu sağlayıcılar sessizce atlanır, diğer her şey çalışmaya devam eder
+- ✅ Kiro veya Grok Build için masaüstü kimlik bilgisi yedeğini kullanıyorsanız **İzin Ver**'e tıklayın
+- ❌ Kullanmıyorsanız **İzin Verme**'ye tıklayın — Kiro ve masaüstü yedeği sessizce atlanır; Grok Build CLI (`~/.grok/`) ve diğer her şey çalışmaya devam eder
 
 İzin bir kez verildiğinde hatırlanır. Ad-hoc imzalı derlemelerin her yükseltmeden sonra yeniden izin istediğini unutmayın çünkü her derlemenin yeni bir imzalama kimliği vardır.
 

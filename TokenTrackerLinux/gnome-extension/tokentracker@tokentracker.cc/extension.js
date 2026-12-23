@@ -69,7 +69,7 @@ const PERIODS = [
 ];
 
 const PROVIDER_NAMES = {
-    claude: 'Claude', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini',
+    claude: 'Claude', codex: 'Codex', cursor: 'Grok', gemini: 'Gemini',
     kimi: 'Kimi', kiro: 'Kiro', antigravity: 'Antigravity', copilot: 'Copilot',
     grok: 'Grok', zcode: 'ZCode', opencodeGo: 'OpenCode Go',
     commandCode: 'Command Code', devin: 'Devin', qoder: 'Qoder',

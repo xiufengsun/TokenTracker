@@ -28,7 +28,7 @@ fn provider_status_pages_leave_the_window() {
     for external in [
         "https://status.anthropic.com/",
         "https://status.openai.com/",
-        "https://status.cursor.com/",
+        "https://status.x.ai/",
         "https://www.githubstatus.com/",
         "https://github.com/xiufengsun/TokenTracker",
     ] {

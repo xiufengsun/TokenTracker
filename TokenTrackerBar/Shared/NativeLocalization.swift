@@ -96,3 +96,54 @@ public enum NativeLocalization {
         sharedDefaults?.set(normalizePreference(local), forKey: preferenceKey)
     }
 }
+
+/// The two historical IDs identify different usage sources. The `grok`
+/// quota, unlike its local token history, covers the whole product pool.
+enum GrokBuild {
+    static let card = "Grok"
+    static let account = "Grok Build"
+    static let pool = "Grok Build"
+
+    static func usageSourceName(_ id: String) -> String? {
+        switch id.lowercased() {
+        case "cursor", "grok": return "Grok"
+        default: return nil
+        }
+    }
+
+    /// The host and widget localize the snapshot's English suffix at display time.
+    enum Window: String {
+        case plan = "Plan"
+        case grokModels = "Grok models"
+        case otherModels = "Other models"
+        case bot = "Grok Bot"
+        case weekly = "Weekly"
+        case daily = "Daily"
+        case month = "Month"
+        case onDemand = "Additional usage"
+
+        func label(locale: String = NativeLocalization.currentResolvedLocale) -> String {
+            func t(_ zhCN: String, _ zhTW: String, _ ja: String, _ ko: String, _ fr: String) -> String {
+                switch locale {
+                case NativeLocalization.chineseLocale: return zhCN
+                case NativeLocalization.traditionalChineseLocale: return zhTW
+                case NativeLocalization.japaneseLocale: return ja
+                case NativeLocalization.koreanLocale: return ko
+                case NativeLocalization.frenchLocale: return fr
+                default: return rawValue
+                }
+            }
+
+            switch self {
+            case .plan: return t("套餐", "套餐", "プラン", "플랜", "Forfait")
+            case .grokModels: return t("Grok 模型", "Grok 模型", "Grok モデル", "Grok 모델", "Modèles Grok")
+            case .otherModels: return t("其他模型", "其他模型", "その他のモデル", "기타 모델", "Autres modèles")
+            case .bot: return rawValue
+            case .weekly: return t("周", "週", "週間", "주간", "Hebdomadaire")
+            case .daily: return t("日", "日", "日", "일", "Quotidien")
+            case .month: return t("月度", "月度", "月間", "월간", "Mois")
+            case .onDemand: return t("额外用量", "額外用量", "追加利用", "추가 사용량", "Utilisation supplémentaire")
+            }
+        }
+    }
+}

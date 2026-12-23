@@ -18,6 +18,7 @@
 
 import { copy } from "./copy";
 import { formatChineseNumber } from "./format";
+import { PROVIDER_LIMIT_SPECS } from "../ui/dashboard/components/usage-limits-provider-specs.js";
 
 const QUIPS = {
   "en": {
@@ -373,11 +374,9 @@ export function formatCompactTokens(n, { unitSystem } = {}) {
 const PET_LIMIT_PROVIDER_NAMES = {
   claude: "Claude",
   codex: "Codex",
-  cursor: "Cursor",
   gemini: "Gemini",
   kimi: "Kimi",
   kiro: "Kiro",
-  grok: "Grok",
   copilot: "GitHub Copilot",
   antigravity: "Antigravity",
   zcode: "ZCode",
@@ -389,6 +388,8 @@ const PET_LIMIT_PROVIDER_NAMES = {
 // Ark Agent Plan and Command Code resolve through the copy registry (reviews
 // 563 / 594) so the pet row always matches the Limits page naming.
 const PET_LIMIT_PROVIDER_COPY_NAME_KEYS = {
+  cursor: "limits.provider.cursor",
+  grok: "limits.provider.grok",
   agentPlan: "limits.provider.ark_agent_plan",
   commandCode: "limits.provider.command_code",
   devin: "limits.provider.devin",
@@ -449,7 +450,7 @@ const GROK_PRODUCT_LABEL_KEYS = {
   GrokChat: "limits.label.grok_chat",
   GrokImagine: "limits.label.grok_imagine",
   GrokVoice: "limits.label.grok_voice",
-  Cursor: "limits.label.grok_cursor",
+  Cursor: "limits.label.grok_build",
 };
 
 /** Limits-page label for a Grok product share. Known ids use copy(); a new id uses the server label. */
@@ -502,11 +503,13 @@ function collectPetLimitRows(limits) {
   addWindow("codex", "Spark 5h", codex, codex?.spark_primary_window, (w) => w?.used_percent);
   addWindow("codex", "Spark 7d", codex, codex?.spark_secondary_window, (w) => w?.used_percent);
 
-  addGeneric("cursor", limits.cursor, [["Plan", limits.cursor?.primary_window], ["Auto", limits.cursor?.secondary_window], ["API", limits.cursor?.tertiary_window]]);
+  if (limits.grok?.configured) {
+    const windows = PROVIDER_LIMIT_SPECS.grok.windows(limits.grok);
+    addGeneric("grok", limits.grok, windows.map(({ labelKey, window }) => [copy(labelKey), window]));
+  }
   addGeneric("gemini", limits.gemini, [["Pro", limits.gemini?.primary_window], ["Flash", limits.gemini?.secondary_window], ["Lite", limits.gemini?.tertiary_window]]);
   addGeneric("kimi", limits.kimi, [["Weekly", limits.kimi?.primary_window], ["5h", limits.kimi?.secondary_window], ["Total", limits.kimi?.tertiary_window]]);
   addGeneric("kiro", limits.kiro, [["Month", limits.kiro?.primary_window], ["Bonus", limits.kiro?.secondary_window]]);
-  addGeneric("grok", limits.grok, [["Month", limits.grok?.primary_window], ["On-demand", limits.grok?.secondary_window]]);
   if (limits.grok?.configured === true && limits.grok?.error == null && Array.isArray(limits.grok.products)) {
     for (const entry of limits.grok.products) {
       const label = grokProductPetLabel(entry);
@@ -756,9 +759,14 @@ export function buildQuipPool(locale, ctx = {}) {
       out.push(fillVars(stats.runnerUp, { name: topModels[1].name, percent: topModels[1].percent }));
     }
     if (topModels.length >= 3) out.push(fillVars(stats.modelCount, { n: topModels.length }));
-    const sources = [...new Set(topModels.map((m) => m.source).filter(Boolean))];
-    if (sources.length >= 2) {
-      out.push(fillVars(stats.multiToolSetup, { names: sources.map(cap).sort().join(" + ") }));
+    const sourceNames = [...new Set(
+      topModels
+        .map((m) => m.source)
+        .filter(Boolean)
+        .map((s) => (["cursor", "grok"].includes(String(s).toLowerCase()) ? "Grok" : cap(s))),
+    )].sort();
+    if (sourceNames.length >= 2) {
+      out.push(fillVars(stats.multiToolSetup, { names: sourceNames.join(" + ") }));
     }
   }
 

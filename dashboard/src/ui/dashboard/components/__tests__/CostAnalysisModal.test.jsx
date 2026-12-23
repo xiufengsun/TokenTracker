@@ -87,6 +87,22 @@ it("keeps request-only (zero-token) providers out of the dollar ranking", () => 
     label: "GROK", usd: 2, usage: 900,
     models: [{ name: "grok-code", usage: 900, cost: 2 }],
   }]} />);
-  expect(screen.getByText("GROK")).toBeTruthy();
+  expect(screen.getByText("Grok")).toBeTruthy();
   expect(screen.queryByText("QODER")).toBeNull();
+});
+
+it("preserves merged unpriced coverage even when the retained pricing metadata is priced", () => {
+  render(<CostAnalysisModal isOpen onClose={() => {}} fleetData={[{
+    label: "GROK", usd: 2, usage: 600,
+    models: [{
+      id: "grok-4.7",
+      name: "grok-4.7",
+      usage: 600,
+      cost: 2,
+      pricing: { status: "priced" },
+      unpriced: true,
+    }],
+  }]} />);
+  expect(screen.getByText("Known cost subtotal")).toBeInTheDocument();
+  expect(screen.getByText("≥$2.00")).toBeInTheDocument();
 });

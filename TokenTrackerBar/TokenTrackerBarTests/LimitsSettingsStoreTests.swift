@@ -62,7 +62,7 @@ final class LimitsSettingsStoreTests: XCTestCase {
             to: 2
         )
 
-        XCTAssertEqual(Array(reordered.prefix(3)), ["codex", "claude", "cursor"])
+        XCTAssertEqual(Array(reordered.prefix(3)), ["codex", "claude", "grok"])
     }
 
     func testReorderMovingUpUsesOriginalDestinationOffset() {
@@ -74,7 +74,7 @@ final class LimitsSettingsStoreTests: XCTestCase {
             to: 1
         )
 
-        XCTAssertEqual(Array(reordered.prefix(3)), ["claude", "cursor", "codex"])
+        XCTAssertEqual(Array(reordered.prefix(3)), ["claude", "grok", "codex"])
     }
 
     func testBridgeSnapshotDoesNotPublishPreferenceChange() {
@@ -259,6 +259,21 @@ final class LimitsSettingsStoreTests: XCTestCase {
 
         store.setProviderVisibilityFromMenu("devin", isVisible: false)
         XCTAssertFalse(store.isVisible("devin"))
+    }
+
+    func testLegacyCursorOrderAndVisibilityMigrateIntoGrok() {
+        let (store, _) = makeStore()
+
+        XCTAssertTrue(store.applyBridgeSnapshot([
+            "providerOrder": ["cursor", "claude", "codex"],
+            "providerVisibility": ["cursor": false, "claude": true],
+            "updatedAt": NSNumber(value: 100),
+        ]))
+
+        XCTAssertEqual(Array(store.providerOrder.prefix(3)), ["grok", "claude", "codex"])
+        XCTAssertFalse(store.providerOrder.contains("cursor"))
+        XCTAssertFalse(store.isVisible("grok"))
+        XCTAssertTrue(store.isVisible("claude"))
     }
 
     private func makeStore(

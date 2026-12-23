@@ -1,6 +1,8 @@
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { resolveGrokAgentHostRoot } = require("./grok-agent-host");
 
 const DEFAULT_BILLING_BASE_URL = "https://cli-chat-proxy.grok.com";
 const DEFAULT_CURSOR_RPC_BASE_URL = "https://api2.cursor.sh";
@@ -13,6 +15,54 @@ const DEFAULT_OIDC_ISSUER = "https://auth.x.ai";
 const DEFAULT_TOKEN_ENDPOINT = "https://auth.x.ai/oauth2/token";
 // Refresh slightly before wall-clock expiry so Limits doesn't race a just-expired JWT.
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
+// Default lifetime when `/auth/grok-build-xai-token` omits `expiresInSeconds`.
+const DEFAULT_EXCHANGE_CACHE_TTL_MS = 5 * 60_000;
+const MAX_EXCHANGE_CACHE_ENTRIES = 8;
+// In-memory cache for minted xAI access tokens (never written to disk/auth.json).
+// `/auth/grok-build-xai-token` is strictly rate-limited (HTTP 429 on rapid polls)
+// even though minted tokens remain valid for hours (`expiresInSeconds: 21600`).
+const XAI_EXCHANGE_CACHE = new Map();
+
+function xaiExchangeCacheKey(rpcRoot, cursorAccessToken) {
+  return crypto
+    .createHash("sha256")
+    .update(`${rpcRoot}\0${cursorAccessToken}`)
+    .digest("hex");
+}
+
+function readCachedXaiExchangeToken(rpcRoot, cursorAccessToken, nowMs = Date.now()) {
+  const key = xaiExchangeCacheKey(rpcRoot, cursorAccessToken);
+  const entry = XAI_EXCHANGE_CACHE.get(key);
+  if (!entry) return null;
+  if (entry.expiresAtMs <= nowMs + ACCESS_TOKEN_EXPIRY_SKEW_MS) {
+    XAI_EXCHANGE_CACHE.delete(key);
+    return null;
+  }
+  return entry.accessToken;
+}
+
+function writeCachedXaiExchangeToken(rpcRoot, cursorAccessToken, accessToken, expiresInSeconds, nowMs = Date.now()) {
+  const ttlMs = Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+    ? expiresInSeconds * 1000
+    : DEFAULT_EXCHANGE_CACHE_TTL_MS;
+  const expiresAtMs = nowMs + ttlMs;
+  if (expiresAtMs <= nowMs + ACCESS_TOKEN_EXPIRY_SKEW_MS) return;
+  const key = xaiExchangeCacheKey(rpcRoot, cursorAccessToken);
+  XAI_EXCHANGE_CACHE.delete(key);
+  XAI_EXCHANGE_CACHE.set(key, { accessToken, expiresAtMs });
+  while (XAI_EXCHANGE_CACHE.size > MAX_EXCHANGE_CACHE_ENTRIES) {
+    const oldestKey = XAI_EXCHANGE_CACHE.keys().next().value;
+    XAI_EXCHANGE_CACHE.delete(oldestKey);
+  }
+}
+
+function deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken) {
+  XAI_EXCHANGE_CACHE.delete(xaiExchangeCacheKey(rpcRoot, cursorAccessToken));
+}
+
+function resetGrokExchangeCache() {
+  XAI_EXCHANGE_CACHE.clear();
+}
 
 function grokAuthError() {
   const error = new Error("Not logged in to Grok Build. Run `grok login` in Terminal to authenticate.");
@@ -214,7 +264,7 @@ function isGrokInstalled({ home, env } = {}) {
   const grokHome = resolveGrokHome({ home, env });
   const authPath = path.join(grokHome, "auth.json");
   if (fs.existsSync(authPath)) return true;
-  return fs.existsSync(path.join(grokHome, "sessions"));
+  return fs.existsSync(path.join(grokHome, "sessions")) || fs.existsSync(resolveGrokAgentHostRoot(grokHome));
 }
 
 function isCursorIssuer(issuer) {
@@ -693,6 +743,7 @@ const GROK_PLAN_TIERS = new Map([
   ["apikey", "API Key"],
   ["free", "Free"],
   // Grok Build 2.0 unified Cursor/xAI plan names from GetPlanInfo.planInfo.planName
+  ["plus", "Plus"],
   ["premium", "Premium"],
   ["super", "Super"],
   ["pro", "Pro"],
@@ -734,7 +785,7 @@ const GROK_PRODUCT_LABELS = new Map([
   ["GrokChat", "Chat"],
   ["GrokImagine", "Imagine"],
   ["GrokVoice", "Voice"],
-  ["Cursor", "Cursor"],
+  ["Cursor", "Grok Build"],
 ]);
 
 function normalizeGrokProductId(value) {
@@ -776,6 +827,16 @@ function normalizeGrokProductUsage(productUsage, resetAt) {
     if (!label) continue;
     seen.add(product);
     products.push({ product, label, window });
+  }
+  // Unified billing still records Grok Build usage on the Cursor product line.
+  // If both ids arrive, they are one share of the same pool.
+  const cursorIndex = products.findIndex((entry) => entry.product === "Cursor");
+  const buildIndex = products.findIndex((entry) => entry.product === "GrokBuild");
+  if (cursorIndex >= 0 && buildIndex >= 0) {
+    const combined = products[cursorIndex].window.used_percent + products[buildIndex].window.used_percent;
+    const window = buildWindow({ usedPercent: combined, resetAt });
+    products[buildIndex] = { product: "GrokBuild", label: "Grok Build", window };
+    products.splice(cursorIndex, 1);
   }
   return products;
 }
@@ -834,8 +895,28 @@ function normalizeGrokBillingResponse(body) {
     usedPercent = 0;
   }
 
-  const onDemandCap = grokValNumber(config.onDemandCap);
-  const onDemandUsed = grokValNumber(config.onDemandUsed);
+  let onDemandCap = grokValNumber(config.onDemandCap);
+  let onDemandUsed = grokValNumber(config.onDemandUsed);
+  let onDemandReset = resetAt;
+  let onDemandUnit = null;
+  // Unified billing reports paid additional usage separately from the weekly
+  // included pool (in USD cents). The legacy on-demand counters stay
+  // authoritative when the account still publishes them; only additionalUsageLimit
+  // and unified-billing accounts are known to be denominated in USD cents.
+  const additional = config.additionalUsageLimit && typeof config.additionalUsageLimit === "object"
+    ? config.additionalUsageLimit
+    : null;
+  const additionalLimit = grokValNumber(additional?.limit);
+  const additionalSpent = grokValNumber(additional?.spent);
+  if (!(Number.isFinite(onDemandCap) && onDemandCap > 0) && Number.isFinite(additionalLimit) && additionalLimit > 0) {
+    onDemandCap = additionalLimit;
+    onDemandUsed = Number.isFinite(additionalSpent) ? additionalSpent : 0;
+    onDemandReset = grokIsoReset(additional?.resetsAt) || resetAt;
+    onDemandUnit = "usd_cents";
+  } else if (config.isUnifiedBillingUser === true && Number.isFinite(onDemandCap) && onDemandCap > 0) {
+    onDemandUnit = "usd_cents";
+  }
+  const prepaidBalance = grokValNumber(config.prepaidBalance);
 
   const primaryWindow = buildWindow({ usedPercent, resetAt });
 
@@ -843,7 +924,7 @@ function normalizeGrokBillingResponse(body) {
   if (Number.isFinite(onDemandCap) && onDemandCap > 0 && Number.isFinite(onDemandUsed)) {
     secondaryWindow = buildWindow({
       usedPercent: (onDemandUsed / onDemandCap) * 100,
-      resetAt,
+      resetAt: onDemandReset,
     });
   }
 
@@ -862,12 +943,51 @@ function normalizeGrokBillingResponse(body) {
     credit_usage_percent: usedPercent == null ? null : clampPercent(usedPercent),
     on_demand_cap: onDemandCap,
     on_demand_used: onDemandUsed,
+    on_demand_unit: onDemandUnit,
+    prepaid_balance: prepaidBalance,
     billing_period_start: periodStart,
     primary_window: primaryWindow,
     secondary_window: secondaryWindow,
     // Shares of primary_window. Do not add these on top of credit_usage_percent.
     products: normalizeGrokProductUsage(config.productUsage, resetAt),
+    // Unified billing is the merged weekly pool. The subscription page name
+    // still comes from GetPlanInfo when that lookup succeeds.
+    ...(config.isUnifiedBillingUser === true ? { plan_merged: true } : {}),
   };
+}
+
+// GetPlanInfo is the subscription page's plan name (Plus / Premium / Super /
+// Ultra). xAI settings can still say SuperGrok after the account has moved.
+async function fetchGrokUnifiedPlan(accessToken, { fetchImpl = fetch, env, timeoutMs, signal: outerSignal } = {}) {
+  if (!accessToken || !(timeoutMs > 0) || outerSignal?.aborted) return null;
+  const root = resolveGrokCursorRpcBaseUrl(env).replace(/\/$/, "");
+  try {
+    const result = await runBeforeBillingDeadline(
+      (signal) => fetchGrokCursorDashboardRpc(
+        fetchImpl,
+        root,
+        "GetPlanInfo",
+        accessToken,
+        outerSignal ? AbortSignal.any([signal, outerSignal]) : signal,
+      ),
+      Date.now() + timeoutMs,
+    );
+    if (!result?.ok || !result.body || typeof result.body !== "object") return null;
+    const planName = result.body.planInfo?.planName ?? result.body.planName ?? null;
+    return {
+      plan_label: deriveGrokPlanLabel(planName),
+      plan_merged: result.body.isMerged === true,
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
+function applyUnifiedGrokPlan(limits, unified) {
+  if (!limits || !unified) return limits;
+  if (unified.plan_label) limits.plan_label = unified.plan_label;
+  if (unified.plan_merged) limits.plan_merged = true;
+  return limits;
 }
 
 /**
@@ -1252,15 +1372,28 @@ function normalizeGrokCursorUsageResponse({ currentUsage, planInfo = null, hardL
     periodType = inferGrokPeriodTypeFromDates(periodStart, resetAt);
   }
 
+  // DashboardService still names the two model limits Auto and API. On legacy
+  // two-pool accounts they are independent caps; on merged unified plans
+  // (`isMerged: true`), `apiPercentUsed` is omitted and `autoPercentUsed` merely
+  // mirrors `totalPercentUsed` for the same weekly pool, so drop the duplicate.
+  const isMerged = planInfo?.isMerged === true;
+  const modelWindow = (usedPercent) =>
+    typeof usedPercent === "number" || (typeof usedPercent === "string" && usedPercent.trim())
+      ? buildWindow({ usedPercent, resetAt })
+      : null;
+  const otherModelsWindow = modelWindow(planUsage?.apiPercentUsed);
+  const rawGrokModelsWindow = modelWindow(planUsage?.autoPercentUsed);
+  const grokModelsWindow =
+    isMerged && !otherModelsWindow ? null : rawGrokModelsWindow;
   let usedPercent = null;
   if (planUsage) {
     usedPercent = clampPercent(planUsage.totalPercentUsed);
     if (usedPercent === null) {
       const limit = Number(planUsage.limit);
-      const includedSpend =
-        planUsage.includedSpend === undefined || planUsage.includedSpend === null
-          ? 0
-          : Number(planUsage.includedSpend);
+      // A model-only payload gives no weighting from which to derive a
+      // total. Keep the proto3 zero default only on an otherwise empty plan.
+      const defaultSpend = grokModelsWindow || otherModelsWindow ? null : 0;
+      const includedSpend = planUsage.includedSpend == null ? defaultSpend : Number(planUsage.includedSpend);
       if (
         Number.isFinite(limit) &&
         limit > 0 &&
@@ -1318,14 +1451,17 @@ function normalizeGrokCursorUsageResponse({ currentUsage, planInfo = null, hardL
   }
 
   let secondaryWindow = null;
-  if (Number.isFinite(onDemandCap) && onDemandCap > 0) {
+  // On merged X-subscription plans, DashboardService often reports the cap
+  // (`individualLimit`) while omitting `individualUsed` because additional usage
+  // spend is tracked on xAI's `/v1/billing`. Do not fabricate a false 0% bar.
+  if (Number.isFinite(onDemandCap) && onDemandCap > 0 && (!isMerged || onDemandUsed !== null)) {
     secondaryWindow = buildWindow({
       usedPercent: ((onDemandUsed ?? 0) / onDemandCap) * 100,
-      resetAt: planCycleEnd || resetAt,
+      resetAt: planCycleEnd || cycleEnd || resetAt,
     });
   }
 
-  if (!primaryWindow && !secondaryWindow) {
+  if (!primaryWindow && !secondaryWindow && !grokModelsWindow && !otherModelsWindow) {
     throw new Error("Could not parse Grok billing: no quota windows in response");
   }
 
@@ -1337,9 +1473,12 @@ function normalizeGrokCursorUsageResponse({ currentUsage, planInfo = null, hardL
     credit_usage_percent: usedPercent == null ? null : clampPercent(usedPercent),
     on_demand_cap: onDemandCap,
     on_demand_used: onDemandUsed,
+    on_demand_unit: Number.isFinite(onDemandCap) && onDemandCap > 0 ? "usd_cents" : null,
     billing_period_start: periodStart,
     primary_window: primaryWindow,
     secondary_window: secondaryWindow,
+    grok_models_window: grokModelsWindow,
+    other_models_window: otherModelsWindow,
     products: [],
   };
 }
@@ -1454,7 +1593,7 @@ async function fetchGrokXaiLimits({
       }
     }
     const limits = normalizeGrokBillingResponse(body);
-    if (!limits.plan_label) {
+    if (!limits.plan_label && limits.plan_merged !== true) {
       const settingsBudgetMs = optionalLookupBudget(effectiveDeadlineMs);
       if (settingsBudgetMs > 0) {
         limits.plan_label = await fetchGrokPlanLabel(accessToken, {
@@ -1485,7 +1624,15 @@ async function fetchGrokXaiLimits({
   }
 }
 
-async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs, onIdentity } = {}) {
+async function fetchGrokLimits({
+  home,
+  env,
+  fetchImpl = fetch,
+  timeoutMs,
+  nowMs,
+  onIdentity,
+  useExchangeCache = fetchImpl === fetch,
+} = {}) {
   if (!isGrokInstalled({ home, env })) {
     return { configured: false };
   }
@@ -1518,28 +1665,99 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs,
     const remainingMs = () => deadlineMs - Date.now();
 
     try {
-      const exchangeBudgetMs = remainingMs();
-      if (exchangeBudgetMs <= 0) throw grokBillingTimeoutError();
-      const exchange = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
-        fetchImpl,
-        env,
-        timeoutMs: exchangeBudgetMs,
-      });
+      const rpcRoot = resolveGrokCursorRpcBaseUrl(env).replace(/\/$/, "");
+      let xaiAccessToken = useExchangeCache
+        ? readCachedXaiExchangeToken(rpcRoot, cursorAccessToken, effectiveNowMs)
+        : null;
+      let usedCachedExchange = Boolean(xaiAccessToken);
 
-      if (exchange.ok && exchange.accessToken) {
+      if (!xaiAccessToken) {
+        const exchangeBudgetMs = remainingMs();
+        if (exchangeBudgetMs <= 0) throw grokBillingTimeoutError();
+        const exchange = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
+          fetchImpl,
+          env,
+          timeoutMs: exchangeBudgetMs,
+        });
+        if (exchange.ok && exchange.accessToken) {
+          xaiAccessToken = exchange.accessToken;
+          if (useExchangeCache) {
+            writeCachedXaiExchangeToken(
+              rpcRoot,
+              cursorAccessToken,
+              exchange.accessToken,
+              exchange.expiresInSeconds,
+              effectiveNowMs,
+            );
+          }
+        }
+      }
+
+      if (xaiAccessToken) {
         const billingBudgetMs = remainingMs();
         if (billingBudgetMs <= 0) throw grokBillingTimeoutError();
         try {
-          const body = await fetchGrokBilling(exchange.accessToken, {
+          const planAbort = new AbortController();
+          const planPromise = fetchGrokUnifiedPlan(cursorAccessToken, {
             fetchImpl,
             env,
-            timeoutMs: billingBudgetMs,
+            timeoutMs: optionalLookupBudget(deadlineMs),
+            signal: planAbort.signal,
           });
+          let body;
+          try {
+            try {
+              body = await fetchGrokBilling(xaiAccessToken, {
+                fetchImpl,
+                env,
+                timeoutMs: billingBudgetMs,
+              });
+            } catch (firstErr) {
+              // If a cached minted xAI token was revoked early, evict and re-exchange once.
+              if (usedCachedExchange && firstErr?.code === "GROK_AUTH_REQUIRED") {
+                deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken);
+                usedCachedExchange = false;
+                const retryExchangeBudgetMs = remainingMs();
+                if (retryExchangeBudgetMs <= 0) throw grokBillingTimeoutError();
+                const fresh = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
+                  fetchImpl,
+                  env,
+                  timeoutMs: retryExchangeBudgetMs,
+                });
+                if (!fresh.ok || !fresh.accessToken) throw firstErr;
+                xaiAccessToken = fresh.accessToken;
+                writeCachedXaiExchangeToken(
+                  rpcRoot,
+                  cursorAccessToken,
+                  fresh.accessToken,
+                  fresh.expiresInSeconds,
+                  effectiveNowMs,
+                );
+                const retryBillingBudgetMs = remainingMs();
+                if (retryBillingBudgetMs <= 0) throw grokBillingTimeoutError();
+                body = await fetchGrokBilling(xaiAccessToken, {
+                  fetchImpl,
+                  env,
+                  timeoutMs: retryBillingBudgetMs,
+                });
+              } else {
+                throw firstErr;
+              }
+            }
+          } catch (billingErr) {
+            planAbort.abort();
+            throw billingErr;
+          }
           const limits = normalizeGrokBillingResponse(body);
-          if (!limits.plan_label) {
+          const unified = await planPromise;
+          applyUnifiedGrokPlan(limits, unified);
+          // Settings can still say SuperGrok after the subscription page has
+          // moved to Plus / Premium / Super / Ultra. Use that legacy name only
+          // when this account is not on unified billing.
+          if (!limits.plan_label && limits.plan_merged !== true) {
             const settingsBudgetMs = optionalLookupBudget(deadlineMs);
             if (settingsBudgetMs > 0) {
-              limits.plan_label = await fetchGrokPlanLabel(exchange.accessToken, {
+              limits.plan_label = await fetchGrokPlanLabel(xaiAccessToken, {
                 fetchImpl,
                 env,
                 timeoutMs: settingsBudgetMs,
@@ -1551,6 +1769,12 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs,
             error: null,
             ...limits,
             cache_identity: cacheIdentity,
+            // Live-only evidence for matching the two providers. An xAI
+            // login with a similar subject is not a Cursor session.
+            cursor_pool: {
+              total: clampPercent(body.config.creditUsagePercent),
+              merged: limits.plan_merged === true,
+            },
           };
         } catch (xaiError) {
           if (xaiError?.code === "GROK_BILLING_TIMEOUT") {
@@ -1570,11 +1794,19 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs,
         timeoutMs: fallbackBudgetMs,
       });
       const limits = normalizeGrokCursorUsageResponse(payload);
+      applyUnifiedGrokPlan(limits, {
+        plan_label: limits.plan_label,
+        plan_merged: payload.planInfo?.isMerged === true,
+      });
       return {
         configured: true,
         error: null,
         ...limits,
         cache_identity: cacheIdentity,
+        cursor_pool: {
+          total: clampPercent(payload.currentUsage.planUsage?.totalPercentUsed),
+          merged: payload.planInfo?.isMerged,
+        },
       };
     } catch (error) {
       // If Grok 2.0's Cursor session is rejected/expired and a legacy xAI OIDC
@@ -1636,6 +1868,7 @@ module.exports = {
   inferGrokPeriodTypeFromDates,
   sumProductUsagePercent,
   deriveGrokPlanLabel,
+  fetchGrokUnifiedPlan,
   normalizeGrokProductUsage,
   normalizeGrokBillingResponse,
   normalizeGrokCursorUsageResponse,
@@ -1643,4 +1876,5 @@ module.exports = {
   exchangeGrokCursorTokenForXai,
   fetchGrokCursorBilling,
   fetchGrokLimits,
+  resetGrokExchangeCache,
 };

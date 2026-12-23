@@ -28,7 +28,7 @@ enum WidgetStrings {
     }
 
     static var limitsName: String { t("Usage Limits", "使用限额", "使用限額", "使用上限", "사용 한도", "Limites d'utilisation") }
-    static var limitsDescription: String { t("Rate limits for Claude, Codex, Cursor, Gemini, and more.", "Claude、Codex、Cursor、Gemini 等工具的速率限额。", "Claude、Codex、Cursor、Gemini 等工具的速率限額。", "Claude、Codex、Cursor、Gemini などのレート上限。", "Claude, Codex, Cursor, Gemini 등의 사용 한도.", "Limites de débit pour Claude, Codex, Cursor, Gemini et plus.") }
+    static var limitsDescription: String { t("Rate limits for Claude, Codex, Grok Build, Gemini, and more.", "Claude、Codex、Grok Build、Gemini 等工具的速率限额。", "Claude、Codex、Grok Build、Gemini 等工具的速率限額。", "Claude、Codex、Grok Build、Gemini などのレート上限。", "Claude, Codex, Grok Build, Gemini 등의 사용 한도.", "Limites de débit pour Claude, Codex, Grok Build, Gemini et plus.") }
     static var noConfiguredProviders: String { t("No configured providers", "暂无已配置提供方", "暫無已配置提供方", "設定済みのプロバイダーがありません", "구성된 제공자가 없습니다", "Aucun fournisseur configuré") }
 
     static var topModelsName: String { t("Top Models", "热门模型", "熱門模型", "トップモデル", "인기 모델", "Modèles principaux") }
@@ -60,6 +60,12 @@ enum WidgetStrings {
     static func limitLabel(_ limit: LimitProvider) -> String {
         let label = limit.label
         let kind = limitKind(limit.label)
+        if limit.source == "cursor" || limit.source == "grok" {
+            let name = GrokBuild.card
+            // Older snapshots used the bare "Cursor" for the plan window.
+            let window = label == "Cursor" ? GrokBuild.Window.plan : GrokBuild.Window(rawValue: kind)
+            if let window { return "\(name) · \(window.label())" }
+        }
         let source = limit.source.capitalized
         switch loc {
         case NativeLocalization.chineseLocale:
@@ -73,7 +79,6 @@ enum WidgetStrings {
             case "5h": return "\(source) · 5小时"
             case "7d Opus": return "\(source) · 7天 Opus"
             case "7d", "weekly": return "\(source) · 7天"
-            case "Cursor": return "Cursor · 套餐"
             default: return label
             }
         case NativeLocalization.traditionalChineseLocale:
@@ -87,7 +92,6 @@ enum WidgetStrings {
             case "5h": return "\(source) · 5小時"
             case "7d Opus": return "\(source) · 7天 Opus"
             case "7d", "weekly": return "\(source) · 7天"
-            case "Cursor": return "Cursor · 套餐"
             default: return label
             }
         case NativeLocalization.japaneseLocale:
@@ -101,7 +105,6 @@ enum WidgetStrings {
             case "5h": return "\(source) · 5時間"
             case "7d Opus": return "\(source) · 7日 Opus"
             case "7d", "weekly": return "\(source) · 7日"
-            case "Cursor": return "Cursor · プラン"
             default: return label
             }
         case NativeLocalization.koreanLocale:
@@ -115,7 +118,6 @@ enum WidgetStrings {
             case "5h": return "\(source) · 5시간"
             case "7d Opus": return "\(source) · 7일 Opus"
             case "7d", "weekly": return "\(source) · 7일"
-            case "Cursor": return "Cursor · 플랜"
             default: return label
             }
         case NativeLocalization.frenchLocale:
@@ -129,7 +131,6 @@ enum WidgetStrings {
             case "5h": return "\(source) · 5 h"
             case "7d Opus": return "\(source) · 7 j Opus"
             case "7d", "weekly": return "\(source) · 7 j"
-            case "Cursor": return "Cursor · forfait"
             default: return label
             }
         default:

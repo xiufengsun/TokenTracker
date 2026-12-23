@@ -8,6 +8,7 @@ import {
   modelSpeedTierMultiplier,
   modelSpeedTierStandard,
   modelTokenSplitsTotal,
+  stripModelEffortSuffix,
 } from "./model-breakdown";
 
 describe("buildFleetData", () => {
@@ -39,6 +40,106 @@ describe("buildFleetData", () => {
     ]);
     expect(fleet[2].totalPercentValue).toBeGreaterThan(0);
     expect(fleet[2].totalPercentValue).toBeLessThan(0.01);
+  });
+
+  it("folds cursor account usage and reasoning-effort suffixes into the grok provider", () => {
+    const fleet = buildFleetData({
+      sources: [
+        {
+          source: "grok",
+          totals: { billable_total_tokens: 80, total_cost_usd: "2.00" },
+          models: [{ model_id: "grok-4.7", totals: { billable_total_tokens: 80, total_cost_usd: "2.00" } }],
+        },
+        {
+          source: "cursor",
+          totals: { billable_total_tokens: 20, total_cost_usd: "0.00" },
+          models: [
+            { model_id: "grok-4.7-high", totals: { billable_total_tokens: 12 } },
+            { model_id: "grok-bot-default", totals: { billable_total_tokens: 8 } },
+          ],
+        },
+      ],
+    });
+
+    expect(fleet.map(({ source }) => source)).toEqual(["grok"]);
+    expect(fleet[0].usage).toBe(100);
+    expect(fleet[0].models.map((model: any) => [model.id, model.usage])).toEqual([
+      ["grok-4.7", 92],
+      ["grok-bot-default", 8],
+    ]);
+  });
+
+  it("folds reasoning effort depths into one model while preserving -fast SKUs and distinct base models", () => {
+    expect(stripModelEffortSuffix("grok-4.7-high")).toBe("grok-4.7");
+    expect(stripModelEffortSuffix("grok-4.7-xhigh")).toBe("grok-4.7");
+    expect(stripModelEffortSuffix("grok-4.7-high-fast")).toBe("grok-4.7-fast");
+    expect(stripModelEffortSuffix("gpt-6.3-astra-xhigh")).toBe("gpt-6.3-astra");
+    expect(stripModelEffortSuffix("gpt-6.3-astra-max")).toBe("gpt-6.3-astra");
+    expect(stripModelEffortSuffix("gpt-6.3-astra-xhigh-fast")).toBe("gpt-6.3-astra-fast");
+    expect(stripModelEffortSuffix("claude-opus-5-6-thinking-high")).toBe("claude-opus-5-6");
+    expect(stripModelEffortSuffix("claude-opus-5-6-high-fast")).toBe("claude-opus-5-6-fast");
+    // Real distinct base models must never be stripped.
+    expect(stripModelEffortSuffix("qwen3-max")).toBe("qwen3-max");
+    expect(stripModelEffortSuffix("gpt-5.1-codex-max")).toBe("gpt-5.1-codex-max");
+    expect(stripModelEffortSuffix("kimi-k2-thinking")).toBe("kimi-k2-thinking");
+    expect(stripModelEffortSuffix("mistral/mistral-medium")).toBe("mistral/mistral-medium");
+    expect(stripModelEffortSuffix("mistral-medium-fast")).toBe("mistral-medium-fast");
+    expect(stripModelEffortSuffix("mistral/mistral-medium-high-fast")).toBe("mistral/mistral-medium-fast");
+    expect(stripModelEffortSuffix("grok-4.7-medium-fast")).toBe("grok-4.7-fast");
+    expect(stripModelEffortSuffix("MiniMax-M2.7-highspeed")).toBe("MiniMax-M2.7-highspeed");
+    expect(stripModelEffortSuffix("grok-bot-default")).toBe("grok-bot-default");
+
+    const fleet = buildFleetData({
+      sources: [
+        {
+          source: "grok",
+          totals: { billable_total_tokens: 300, total_cost_usd: "6.00" },
+          models: [
+            { model_id: "grok-4.7", totals: { billable_total_tokens: 100, total_cost_usd: "2.00" } },
+            { model_id: "grok-4.7-high", totals: { billable_total_tokens: 60, total_cost_usd: "1.20" } },
+            { model_id: "grok-4.7-xhigh", totals: { billable_total_tokens: 40, total_cost_usd: "0.80" } },
+            { model_id: "grok-4.7-high-fast", totals: { billable_total_tokens: 20, total_cost_usd: "0.80" } },
+            { model_id: "claude-opus-5-6-high", totals: { billable_total_tokens: 50, total_cost_usd: "0.70" } },
+            { model_id: "claude-opus-5-6-xhigh", totals: { billable_total_tokens: 30, total_cost_usd: "0.50" } },
+          ],
+        },
+        {
+          source: "claude",
+          totals: { billable_total_tokens: 100, total_cost_usd: "1.00" },
+          models: [
+            { model_id: "claude-opus-5-6", totals: { billable_total_tokens: 100, total_cost_usd: "1.00" } },
+          ],
+        },
+      ],
+    });
+    const grok = fleet.find((entry: any) => entry.source === "grok");
+    expect(grok).toBeDefined();
+    expect(grok!.models.map((m: any) => [m.name, m.usage, Number(m.cost.toFixed(2))])).toEqual([
+      ["grok-4.7", 200, 4],
+      ["grok-4.7-fast", 20, 0.8],
+      ["claude-opus-5-6", 80, 1.2],
+    ]);
+
+    const all = buildAllModels(fleet);
+    expect(all.map((m: any) => [m.name, m.usage, Number(m.cost.toFixed(2))])).toEqual([
+      ["grok-4.7", 200, 4],
+      ["claude-opus-5-6", 180, 2.2],
+      ["grok-4.7-fast", 20, 0.8],
+    ]);
+
+    const top = buildTopModels({
+      sources: [
+        {
+          source: "grok",
+          models: [
+            { model: "gpt-6.3-astra", totals: { billable_total_tokens: 100 } },
+            { model: "gpt-6.3-astra-xhigh", totals: { billable_total_tokens: 50 } },
+            { model: "gpt-6.3-astra-high", totals: { billable_total_tokens: 25 } },
+          ],
+        },
+      ],
+    });
+    expect(top.map((m: any) => [m.name, m.tokens])).toEqual([["gpt-6.3-astra", 175]]);
   });
 
   it("folds the deprecated deepseek source alias into dsh and merges models", () => {

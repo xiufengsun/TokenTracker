@@ -203,7 +203,7 @@ public struct WidgetSnapshot: Codable, Equatable {
                 LimitProvider(source: "claude", label: "Claude · 5h",  fraction: 0.42, resetsAt: nil),
                 LimitProvider(source: "claude", label: "Claude · 7d",  fraction: 0.71, resetsAt: nil),
                 LimitProvider(source: "codex",  label: "Codex · 5h",   fraction: 0.18, resetsAt: nil),
-                LimitProvider(source: "cursor", label: "Cursor",       fraction: 0.55, resetsAt: nil),
+                LimitProvider(source: "grok",   label: "Grok · Weekly", fraction: 0.55, resetsAt: nil),
                 LimitProvider(source: "gemini", label: "Gemini",       fraction: 0.32, resetsAt: nil)
             ]
         )

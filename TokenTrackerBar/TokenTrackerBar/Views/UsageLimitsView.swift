@@ -57,7 +57,6 @@ struct UsageLimitsView: View {
     private static let providerIconAssetNames: [String: String] = [
         "claude": "ClaudeLogo",
         "codex": "CodexLogo",
-        "cursor": "CursorLogo",
         "gemini": "GeminiLogo",
         "kimi": "KimiLogo",
         "kiro": "KiroLogo",
@@ -132,9 +131,9 @@ struct UsageLimitsView: View {
         let nowMs = Date().timeIntervalSince1970 * 1000.0
         var map: [String: SubscriptionRecord] = [:]
         for sub in subscriptions {
-            guard let provider = sub.provider, !provider.isEmpty else { continue }
+            guard let rawProvider = sub.provider, !rawProvider.isEmpty else { continue }
+            let provider = LimitsSettingsStore.canonicalProviderID(rawProvider)
             guard let endMs = SubscriptionCycle.parseDateMs(sub.nextBillingAt) else { continue }
-            guard sub.provider != nil else { continue }
             let existing = map[provider]
             if existing == nil {
                 map[provider] = sub
@@ -171,8 +170,6 @@ struct UsageLimitsView: View {
         case "codex" where limits.codex.configured && limits.codex.error == nil:
             let resetState = codexResetBankViewData(limits.codex.resetCredits)
             return toolSection(id: id, title: planTitle("Codex", limits.codex.planLabel), assetName: "CodexLogo", toolName: "Codex", specs: codexSpecs(limits.codex), resetRows: resetState.rows, resetStatus: resetState.statusText, updatedAtISO: limits.codex.cachedAt, isStale: limits.codex.stale ?? false)
-        case "cursor" where limits.cursor.configured && limits.cursor.error == nil:
-            return toolSection(id: id, title: planTitle("Cursor", limits.cursor.planLabel), assetName: "CursorLogo", toolName: "Cursor", specs: cursorSpecs(limits.cursor))
         case "gemini" where limits.gemini.configured && limits.gemini.error == nil:
             return toolSection(id: id, title: planTitle("Gemini", limits.gemini.planLabel), assetName: "GeminiLogo", toolName: "Gemini", specs: geminiSpecs(limits.gemini))
         case "kimi":
@@ -183,7 +180,7 @@ struct UsageLimitsView: View {
             return toolSection(id: id, title: planTitle("Kiro", limits.kiro.planLabel), assetName: "KiroLogo", toolName: "Kiro", specs: kiroSpecs(limits.kiro))
         case "grok":
             if let grok = limits.grok, grok.configured, grok.error == nil {
-                return toolSection(id: id, title: planTitle("Grok Build", grok.planLabel), assetName: "GrokLogo", toolName: "Grok Build", specs: grokSpecs(grok))
+                return toolSection(id: id, title: planTitle(GrokBuild.card, grok.planLabel), assetName: "GrokLogo", toolName: GrokBuild.card, specs: grokSpecs(grok.limitRows, pool: grok))
             }
         case "antigravity" where limits.antigravity.configured && limits.antigravity.error == nil:
             return toolSection(id: id, title: planTitle("Antigravity", limits.antigravity.planLabel), assetName: "AntigravityLogo", toolName: "Antigravity", specs: antigravitySpecs(limits.antigravity))
@@ -386,6 +383,16 @@ struct UsageLimitsView: View {
                     // provider is clicked open; otherwise the bar is the whole pool.
                     let showSegments = explainingProvider == id && !spec.segments.isEmpty
                     limitRow(label: spec.label, pct: spec.pct, reset: spec.resetText, toolName: toolName, windowSeconds: spec.windowSeconds, resetDate: spec.resetDate, segments: spec.segments, showSegments: showSegments, creditsDetail: spec.creditsDetail)
+                    if explainingProvider == id, let inlineDetail = spec.inlineDetail {
+                        let labelWidth = labelColumnWidth > 0 ? min(labelColumnWidth, Self.labelColumnMaxWidth) : 0
+                        Text(inlineDetail)
+                            .font(.system(.caption2, design: .default))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, labelWidth + Self.rowColumnSpacing)
+                    }
                     if showSegments {
                         segmentLegend(
                             spec.segments,
@@ -533,43 +540,6 @@ struct UsageLimitsView: View {
             }
     }
 
-    private func cursorSpecs(_ c: CursorLimits) -> [LimitWindowSpec] {
-        var s: [LimitWindowSpec] = []
-        if let w = c.primaryWindow {
-            s.append(makeSpec(
-                Strings.cursorPlanLabel,
-                w.usedPercent,
-                windowSeconds: w.limitWindowSeconds,
-                iso: w.resetAt
-            ))
-        }
-        if let w = c.secondaryWindow {
-            s.append(makeSpec(
-                Strings.cursorAutoLabel,
-                w.usedPercent,
-                windowSeconds: w.limitWindowSeconds,
-                iso: w.resetAt
-            ))
-        }
-        if let w = c.tertiaryWindow {
-            s.append(makeSpec(
-                "API",
-                w.usedPercent,
-                windowSeconds: w.limitWindowSeconds,
-                iso: w.resetAt
-            ))
-        }
-        if let w = c.quaternaryWindow {
-            s.append(makeSpec(
-                Strings.cursorGrokBotLabel,
-                w.usedPercent,
-                windowSeconds: w.limitWindowSeconds,
-                iso: w.resetAt
-            ))
-        }
-        return s
-    }
-
     private func geminiSpecs(_ g: GeminiLimits) -> [LimitWindowSpec] {
         var s: [LimitWindowSpec] = []
         if let w = g.primaryWindow { s.append(makeSpec("Pro", w.usedPercent, iso: w.resetAt)) }
@@ -593,22 +563,29 @@ struct UsageLimitsView: View {
         return s
     }
 
-    private func grokSpecs(_ g: GrokLimits) -> [LimitWindowSpec] {
-        var s: [LimitWindowSpec] = []
-        if let w = g.primaryWindow {
-            let windowSeconds: Double? = g.periodType == "weekly" ? 7 * 86400 : (g.periodType == "daily" ? 86400 : nil)
+    private func grokSpecs(_ rows: [GrokLimitRow], pool: GrokLimits? = nil) -> [LimitWindowSpec] {
+        rows.map { row in
+            let w = row.window
+            if row.key == "secondary" {
+                var spec = makeSpec(row.kind.label(), w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)
+                spec.creditsDetail = pool?.additionalUsageDetail
+                spec.inlineDetail = pool?.additionalUsageDetail
+                return spec
+            }
+            guard let pool, row.key == "primary" else {
+                return makeSpec(row.kind.label(), w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)
+            }
+            let windowSeconds: Double? = pool.periodType == "weekly" ? 7 * 86400 : (pool.periodType == "daily" ? 86400 : nil)
             // Products are shares of this pool, not quotas of their own, so they
             // ride on its bar as slices instead of getting rows.
-            let segments: [LimitSegment] = (g.products ?? []).compactMap { entry in
+            let segments: [LimitSegment] = (pool.products ?? []).compactMap { entry in
                 guard let window = entry.window, window.usedPercent > 0,
                       let product = entry.product, !product.isEmpty else { return nil }
                 let label = Strings.grokProductLabel(product: product, fallback: entry.label)
                 return label.isEmpty ? nil : LimitSegment(id: product, label: label, pct: window.usedPercent)
             }
-            s.append(makeSpec(Strings.grokPrimaryLabel(periodType: g.periodType), w.usedPercent, windowSeconds: windowSeconds, iso: w.resetAt, segments: segments, productPool: true))
+            return makeSpec(Strings.grokPrimaryLabel(periodType: pool.periodType), w.usedPercent, windowSeconds: w.limitWindowSeconds ?? windowSeconds, iso: w.resetAt, segments: segments, productPool: true)
         }
-        if let w = g.secondaryWindow { s.append(makeSpec(Strings.grokOndemandLabel, w.usedPercent, iso: w.resetAt)) }
-        return s
     }
 
     /// Rows for ZCode: fixed coding-plan windows, labelled start-plan buckets, or the legacy GLM labels.
@@ -1300,10 +1277,9 @@ struct UsageLimitsView: View {
     @ViewBuilder
     private func brandIcon(_ name: String) -> some View {
         switch name {
-        case "CursorLogo", "KimiLogo", "KiroLogo", "GrokLogo", "CopilotLogo", "ZcodeLogo", "OpenCodeLogo", "CommandCodeLogo", "QoderLogo", "QoderCnLogo", "VolcanoArkLogo", "DevinLogo", "CodeBuddyLogo", "DeepseekLogo", "MuseLogo", "DoubaoLogo":
+        case "KimiLogo", "KiroLogo", "GrokLogo", "CopilotLogo", "ZcodeLogo", "OpenCodeLogo", "CommandCodeLogo", "QoderLogo", "QoderCnLogo", "VolcanoArkLogo", "DevinLogo", "CodeBuddyLogo", "DeepseekLogo", "MuseLogo", "DoubaoLogo":
             let filename: String = {
                 switch name {
-                case "CursorLogo": return "cursor.svg"
                 case "KimiLogo": return "kimi.svg"
                 case "KiroLogo": return "kiro.svg"
                 case "GrokLogo": return "grok.svg"
@@ -1559,6 +1535,7 @@ private struct LimitWindowSpec: Identifiable {
     /// used/remaining; the stack is drawn only while the mode is used.
     var productPool: Bool = false
     var creditsDetail: String? = nil
+    var inlineDetail: String? = nil
 }
 
 /// One slice of a pooled window, e.g. a Grok product's points of the weekly cap.

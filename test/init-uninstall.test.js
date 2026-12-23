@@ -29,7 +29,11 @@ const {
   DEFAULT_PLUGIN_NAME,
   PLUGIN_MARKER,
 } = require("../src/lib/opencode-config");
-const { GROK_HOOK_FILENAME } = require("../src/lib/grok-hook");
+const {
+  GROK_HOOK_FILENAME,
+  buildGrokSessionEndHookJson,
+  probeGrokHookState,
+} = require("../src/lib/grok-hook");
 
 async function waitForFile(filePath, { timeoutMs = 1500, intervalMs = 50 } = {}) {
   const start = Date.now();
@@ -1862,6 +1866,52 @@ test("uninstall skips notify restore when no backup and notify not installed", a
     else process.env.OPENCODE_CONFIG_DIR = prevOpencodeConfigDir;
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("init and runtime repair upgrade Grok's SessionEnd-only hook in a 2.x home", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-grok-upgrade-"));
+  const restoreHome = withHome(home);
+  const prevGrokHome = process.env.TOKENTRACKER_GROK_HOME;
+  t.after(async () => {
+    restoreHome();
+    if (prevGrokHome === undefined) delete process.env.TOKENTRACKER_GROK_HOME;
+    else process.env.TOKENTRACKER_GROK_HOME = prevGrokHome;
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  t.mock.method(require("../src/lib/mlx-hook"), "findMlxSitePackages", () => []);
+  const grokHome = path.join(home, ".grok");
+  process.env.TOKENTRACKER_GROK_HOME = grokHome;
+  const trackerDir = path.join(home, ".tokentracker", "tracker");
+  const binDir = path.join(home, ".tokentracker", "bin");
+  const { hookPath, handlerPath } = await probeGrokHookState({ home, trackerDir });
+  await fs.mkdir(path.join(grokHome, "agent-host", "sessions"), { recursive: true });
+  await fs.mkdir(path.dirname(hookPath), { recursive: true });
+  await fs.mkdir(binDir, { recursive: true });
+  const old = buildGrokSessionEndHookJson({ notifyGrokHandlerPath: handlerPath });
+  delete old.hooks.Stop;
+  await fs.writeFile(hookPath, JSON.stringify(old));
+  await fs.writeFile(handlerPath, "// old handler");
+
+  let report = "";
+  t.mock.method(process.stdout, "write", (chunk) => { report += chunk; return true; });
+  const args = ["--yes", "--no-auth", "--no-open", "--base-url", "https://example.invalid", "--anon-key", publicAnon];
+  await cmdInit([...args, "--dry-run"]);
+  assert.match(report, /Will install Stop and SessionEnd hooks/);
+  assert.equal(await fs.readFile(hookPath, "utf8"), JSON.stringify(old));
+  assert.equal(await fs.readFile(handlerPath, "utf8"), "// old handler");
+
+  await cmdInit(args);
+  assert.equal((await probeGrokHookState({ home, trackerDir })).configured, true);
+  assert.match(await fs.readFile(handlerPath, "utf8"), /--source=grok/);
+  assert.deepEqual(JSON.parse(await fs.readFile(hookPath, "utf8")).hooks.Stop, old.hooks.SessionEnd);
+
+  await fs.writeFile(hookPath, JSON.stringify(old));
+  await fs.writeFile(handlerPath, "// old handler");
+  const repaired = await repairRuntimeIntegrations({ home, trackerDir, binDir });
+  assert.equal(repaired.integrations.grok.changed, true);
+  assert.equal(repaired.integrations.grok.configured, true);
+  const repeated = await repairRuntimeIntegrations({ home, trackerDir, binDir });
+  assert.equal(repeated.integrations.grok.changed, false);
 });
 
 test("uninstall removes Grok Build hook and handler", async () => {

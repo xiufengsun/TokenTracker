@@ -26,9 +26,14 @@ function resolveCursorPaths({ home, platform = process.platform, env = process.e
       pathForPlatform.join(h, ".config");
     appDir = pathForPlatform.join(xdg, "Cursor");
   }
+  // Grok Build Desktop still uses the Cursor profile. Prefer that profile
+  // while present; a renamed install may have its own profile instead.
+  const renamed = pathForPlatform.join(pathForPlatform.dirname(appDir), "Grok Build");
+  const stateDb = (dir) => pathForPlatform.join(dir, "User", "globalStorage", "state.vscdb");
+  if (!fs.existsSync(stateDb(appDir)) && fs.existsSync(stateDb(renamed))) appDir = renamed;
   return {
     appDir,
-    stateDbPath: pathForPlatform.join(appDir, "User", "globalStorage", "state.vscdb"),
+    stateDbPath: stateDb(appDir),
     cliConfigPath: pathForPlatform.join(h, ".cursor", "cli-config.json"),
   };
 }
@@ -37,10 +42,13 @@ function isCursorInstalled({ home, platform, env, trackerDir } = {}) {
   if (readCursorConnection({ home, trackerDir }).status !== "disconnected") return true;
   const { appDir } = resolveCursorPaths({ home, platform, env });
   try {
-    return fs.statSync(appDir).isDirectory();
+    if (fs.statSync(appDir).isDirectory()) return true;
   } catch {
-    return false;
+    // Fall through: a Grok Build login can outlive the Cursor profile.
   }
+  // Initial compatibility: Cursor the product now signs in through Grok Build,
+  // and a readable Grok Cursor session is enough to collect account usage.
+  return Boolean(readGrokCursorSessionAuth({ home, env }));
 }
 
 // ── Auth token extraction ──
@@ -90,31 +98,67 @@ function extractCursorSessionToken({ home, platform, env, deps, trackerDir } = {
  * RPCs, while callers that only need the web cookie should continue using
  * extractCursorSessionToken so the token is not propagated unnecessarily.
  */
+function cursorAuthFromJwt(jwt, cliConfigPath) {
+  // Encrypted Cursor Safe Storage values must not be treated as JWTs and must
+  // never trigger OS keychain decryption (see #1029 revert / #1043).
+  if (!jwt || jwt.length < 10 || String(jwt).startsWith("cursor-safe-storage:")) return null;
+  let userId = cliConfigPath ? extractUserIdFromCliConfig(cliConfigPath) : null;
+  if (!userId) userId = extractUserIdFromJwt(jwt);
+  if (!userId) return null;
+  return {
+    cookie: `WorkosCursorSessionToken=${userId}%3A%3A${jwt}`,
+    userId,
+    accessToken: jwt,
+  };
+}
+
+function resolveGrokHomeForCursorAuth({ home, env = process.env } = {}) {
+  const resolvedEnv = env || process.env;
+  if (typeof resolvedEnv.TOKENTRACKER_GROK_HOME === "string" && resolvedEnv.TOKENTRACKER_GROK_HOME.trim()) {
+    return path.resolve(resolvedEnv.TOKENTRACKER_GROK_HOME.trim());
+  }
+  if (typeof resolvedEnv.GROK_HOME === "string" && resolvedEnv.GROK_HOME.trim()) {
+    return path.resolve(resolvedEnv.GROK_HOME.trim());
+  }
+  return path.join(home || os.homedir(), ".grok");
+}
+
+// Grok Build stores the Cursor web session in auth.json after the products
+// merged. Read only the session JWT; never copy email, refresh tokens, or
+// other account-holder fields.
+function readGrokCursorSessionAuth({ home, env } = {}) {
+  const authPath = path.join(resolveGrokHomeForCursorAuth({ home, env }), "auth.json");
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const entry = parsed["cursor::session"];
+  const key = entry && typeof entry === "object" && typeof entry.key === "string" ? entry.key.trim() : "";
+  const auth = cursorAuthFromJwt(key, null);
+  return auth ? { ...auth, source: "grok" } : null;
+}
+
 function extractCursorAuth({ home, platform, env, deps, trackerDir } = {}) {
   const connection = readCursorConnection({ home, trackerDir });
   if (connection.status !== "disconnected") return connection.auth || null;
   const { stateDbPath, cliConfigPath } = resolveCursorPaths({ home, platform, env });
 
-  // 1. Extract JWT from SQLite
-  if (!fs.existsSync(stateDbPath)) {
-    cursorDebugLog(`Cursor state DB not found at ${stateDbPath}`, deps?.env);
-    return null;
+  // Compatibility period: Grok Build is the current login. A readable Cursor
+  // desktop token remains a supplement when Grok Build has no session.
+  // Encrypted Safe Storage values are never decrypted.
+  const grokAuth = readGrokCursorSessionAuth({ home, env: deps?.env || env });
+  if (grokAuth) return grokAuth;
+  if (fs.existsSync(stateDbPath)) {
+    const jwt = readCursorAccessTokenFromStateDb(stateDbPath, deps);
+    const auth = cursorAuthFromJwt(jwt, cliConfigPath);
+    if (auth) return auth;
+  } else {
+    cursorDebugLog(`Cursor state DB not found at ${stateDbPath}`, deps?.env || env);
   }
-  const jwt = readCursorAccessTokenFromStateDb(stateDbPath, deps);
-  // Encrypted Cursor Safe Storage values must not be treated as JWTs and must
-  // never trigger OS keychain decryption (see #1029 revert / #1043).
-  if (!jwt || jwt.length < 10 || jwt.startsWith('cursor-safe-storage:')) return null;
-
-  // 2. Extract userId — try cli-config.json first, fall back to JWT decode
-  let userId = extractUserIdFromCliConfig(cliConfigPath);
-  if (!userId) {
-    userId = extractUserIdFromJwt(jwt);
-  }
-  if (!userId) return null;
-
-  // 3. Build cookie
-  const cookie = `WorkosCursorSessionToken=${userId}%3A%3A${jwt}`;
-  return { cookie, userId, accessToken: jwt };
+  return null;
 }
 
 function extractUserIdFromCliConfig(configPath) {
@@ -408,16 +452,27 @@ function cursorBillingCount(value) {
   return n;
 }
 
+const CURSOR_CODING_BILLING_PRODUCTS = new Set(["cursor", "grok-build"]);
+
+function billingModelForItem(item) {
+  const reported = typeof item.displayExtras?.model === "string" ? item.displayExtras.model.trim() : "";
+  if (item.product === "grok-bot") {
+    return isCursorGrokBot(reported) ? reported.toLowerCase() : "grok-bot-unknown";
+  }
+  if (reported) return reported;
+  return item.product === "grok-build" ? "grok-build" : "cursor-unknown";
+}
+
 /**
  * Convert one billing item into the record shape parseCursorApiIncremental
- * takes, or null when it is not Grok Bot usage or carries no token figures.
+ * takes, or null when it is not one of the requested products or carries no
+ * token figures. Account-holder fields on the item are never copied.
  */
-function normalizeCursorBillingItem(item) {
-  if (!item || typeof item !== "object" || item.product !== "grok-bot") return null;
+function normalizeCursorBillingItemForProducts(item, products) {
+  if (!item || typeof item !== "object" || !products.has(item.product)) return null;
   const timestamp = Date.parse(item.eventTime);
   if (!Number.isFinite(timestamp)) throw new Error("Invalid Cursor billing item time");
-  const reportedModel = item.displayExtras?.model;
-  const model = isCursorGrokBot(reportedModel) ? reportedModel.toLowerCase() : "grok-bot-unknown";
+  const model = billingModelForItem(item);
   const counts = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
   const usage = item.usage && typeof item.usage === "object" ? item.usage : {};
   let meters = 0;
@@ -430,7 +485,7 @@ function normalizeCursorBillingItem(item) {
   const hasTotal = item.totalTokens !== undefined && item.totalTokens !== null;
   // An item with neither a known meter nor a total says nothing about tokens.
   // It must not stand in as a zero-token request: billing items replace the
-  // Grok Bot buckets of the range they were read for.
+  // buckets of the range they were read for.
   if (meters === 0 && !hasTotal) return null;
   // The ledger replaces prior usage. Never turn an unknown meter into
   // uncached input, or replace totals using a partial or inconsistent page.
@@ -452,16 +507,25 @@ function normalizeCursorBillingItem(item) {
   };
 }
 
+function normalizeCursorBillingItem(item) {
+  return normalizeCursorBillingItemForProducts(item, new Set(["grok-bot"]));
+}
+
+function normalizeCursorCodingBillingItem(item) {
+  return normalizeCursorBillingItemForProducts(item, CURSOR_CODING_BILLING_PRODUCTS);
+}
+
 /**
- * Fetch Grok Bot usage from Cursor's billing items for [sinceMs, untilMs).
+ * Fetch one billing product for [sinceMs, untilMs).
  *
  * The range is read in windows Cursor accepts (≤31 days), page by page. 429
  * and 5xx answers are retried a bounded number of times; any other failure,
  * or an answer that does not look like a billing page, rejects the whole
  * fetch so a partial range is never taken for a complete one.
  */
-async function fetchCursorGrokBotBillingItems({
-  cookie, sinceMs, untilMs, fetchImpl = fetch, timeoutMs = 30000,
+async function fetchCursorBillingProduct({
+  cookie, sinceMs, untilMs, product, normalizeItem, ownsProduct,
+  fetchImpl = fetch, timeoutMs = 30000,
   retryDelaysMs = CURSOR_BILLING_RETRY_DELAYS_MS,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
@@ -474,7 +538,7 @@ async function fetchCursorGrokBotBillingItems({
     const url = new URL(CURSOR_BILLING_ITEMS_URL);
     url.searchParams.set("scope", "user");
     // Server-side filter; items are still checked one by one below.
-    url.searchParams.set("product", "grok-bot");
+    url.searchParams.set("product", product);
     url.searchParams.set("startTime", new Date(startMs).toISOString());
     url.searchParams.set("endTime", new Date(endMs).toISOString());
     url.searchParams.set("pageSize", String(CURSOR_BILLING_PAGE_SIZE));
@@ -566,9 +630,9 @@ async function fetchCursorGrokBotBillingItems({
       if (page >= CURSOR_BILLING_MAX_PAGES_PER_WINDOW) throw new Error("Too many Cursor billing item pages");
       const body = await requestPage(windowStart, windowEnd, pageCursor);
       for (const item of body.data) {
-        const record = normalizeCursorBillingItem(item);
+        const record = normalizeItem(item);
         if (!record) {
-          if (!item?.product || (item.product === "grok-bot" && item.hasTokenMeters !== false)) {
+          if (!item?.product || (ownsProduct(item.product) && item.hasTokenMeters !== false)) {
             throw new Error("Incomplete Cursor billing item");
           }
           continue;
@@ -588,6 +652,39 @@ async function fetchCursorGrokBotBillingItems({
       if (cursorsSeen.has(pageCursor)) throw new Error("Cursor billing items pagination did not advance");
       cursorsSeen.add(pageCursor);
     }
+  }
+  return records;
+}
+
+/**
+ * Fetch Grok Bot usage from Cursor's billing items for [sinceMs, untilMs).
+ */
+async function fetchCursorGrokBotBillingItems(options) {
+  return fetchCursorBillingProduct({
+    ...options,
+    product: "grok-bot",
+    normalizeItem: normalizeCursorBillingItem,
+    ownsProduct: product => product === "grok-bot",
+  });
+}
+
+/**
+ * Fetch the merged coding product from Cursor's billing items.
+ *
+ * Grok Build local usage is the primary ledger. Cursor billing supplements
+ * history and sessions the local Grok files no longer hold. The ledger used
+ * both `cursor` and `grok-build`. Grok Bot stays on its own product filter,
+ * and chat usage is not part of the Cursor coding ledger.
+ */
+async function fetchCursorCodingBillingItems(options) {
+  const records = [];
+  for (const product of CURSOR_CODING_BILLING_PRODUCTS) {
+    records.push(...await fetchCursorBillingProduct({
+      ...options,
+      product,
+      normalizeItem: normalizeCursorCodingBillingItem,
+      ownsProduct: value => CURSOR_CODING_BILLING_PRODUCTS.has(value),
+    }));
   }
   return records;
 }
@@ -794,8 +891,8 @@ function fetchUrlRaw({ urlStr, cookie, timeoutMs = 30000, fetchImpl = fetch }) {
  * future Cursor updates.
  *
  * Known required columns: Date, Model, Input (w/ Cache Write),
- * Input (w/o Cache Write), Cache Read, Output Tokens, Total Tokens, Cost.
- * Optional: Kind, Max Mode.
+ * Input (w/o Cache Write), Cache Read, Output Tokens, Total Tokens.
+ * Optional: Kind, Max Mode, Cost, attribution IDs.
  *
  * An export with rows but without a required column names the missing
  * columns: reading it as empty would leave Cursor looking like
@@ -836,6 +933,11 @@ function parseCursorCsv(csvText) {
   const costIdx = columnIndex.get("Cost");
   const kindIdx = columnIndex.get("Kind");
   const maxModeIdx = columnIndex.get("Max Mode");
+  const turnIdx = columnIndex.get("Turn ID");
+  const sessionIdx = columnIndex.get("Session ID");
+  const cloudIdx = columnIndex.get("Cloud Agent ID");
+  const automationIdx = columnIndex.get("Automation ID");
+  const sourceIdx = columnIndex.get("Source");
 
   // Cursor has added columns before (Cloud Agent ID, Automation ID). A column
   // renamed or dropped would otherwise make every export read as empty, and
@@ -843,7 +945,7 @@ function parseCursorCsv(csvText) {
   const missing = Object.entries({
     "Date": dateIdx, "Model": modelIdx, "Input (w/ Cache Write)": inputWithIdx,
     "Input (w/o Cache Write)": inputWithoutIdx, "Cache Read": cacheReadIdx,
-    "Output Tokens": outputIdx, "Total Tokens": totalIdx, "Cost": costIdx,
+    "Output Tokens": outputIdx, "Total Tokens": totalIdx,
   }).filter(([, idx]) => idx === undefined).map(([column]) => column);
   if (missing.length > 0) {
     throw new Error(
@@ -852,7 +954,7 @@ function parseCursorCsv(csvText) {
   }
 
   const minFields = Math.max(
-    dateIdx, modelIdx, inputWithIdx, inputWithoutIdx, cacheReadIdx, outputIdx, totalIdx, costIdx,
+    dateIdx, modelIdx, inputWithIdx, inputWithoutIdx, cacheReadIdx, outputIdx, totalIdx,
   ) + 1;
 
   const records = [];
@@ -876,9 +978,14 @@ function parseCursorCsv(csvText) {
       cacheReadTokens: toNum(fields[cacheReadIdx]),
       outputTokens: toNum(fields[outputIdx]),
       totalTokens: toNum(fields[totalIdx]),
-      cost: /^\$?\d+(?:\.\d+)?$/.test(stripQuotes(fields[costIdx]).trim())
+      cost: costIdx !== undefined && /^\$?\d+(?:\.\d+)?$/.test(stripQuotes(fields[costIdx]).trim())
         ? Number(stripQuotes(fields[costIdx]).trim().replace(/^\$/, "")) : null,
     };
+    // Optional evidence only. Ordinary exports do not identify the client.
+    if (turnIdx !== undefined) record.turnId = stripQuotes(fields[turnIdx]);
+    if (sessionIdx !== undefined) record.sessionId = stripQuotes(fields[sessionIdx]);
+    if (sourceIdx !== undefined) record.client = stripQuotes(fields[sourceIdx]);
+    if (stripQuotes(fields[cloudIdx]) || stripQuotes(fields[automationIdx])) record.remote = true;
 
     // Token presence is judged on the component columns (not the Total
     // column) so a cache-read-only row survives even when Cursor's Total
@@ -999,10 +1106,13 @@ module.exports = {
   readCursorAccessTokenFromStateDb,
   extractCursorAuth,
   extractCursorSessionToken,
+  readGrokCursorSessionAuth,
   fetchCursorUsageCsv,
   fetchCursorGrokBotUsage,
   fetchCursorGrokBotBillingItems,
+  fetchCursorCodingBillingItems,
   normalizeCursorBillingItem,
+  normalizeCursorCodingBillingItem,
   isCursorGrokBot,
   fetchCursorUsageSummary,
   decodeCursorSandAccessStatus,

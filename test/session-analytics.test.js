@@ -12,6 +12,7 @@ const {
   scanGrokSession,
   summarizeSessions,
   listSessionsForBrowser,
+  peekCachedSessionAnalytics,
   resumeCommandFor,
   sessionsToCsv,
 } = require("../src/lib/session-analytics");
@@ -60,6 +61,166 @@ function grokUpdate(sessionId, sessionUpdate, updateFields = {}, opts = {}) {
     },
   };
 }
+
+function grokHostFixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-host-browser-"));
+  const previousHome = process.env.TOKENTRACKER_GROK_HOME;
+  const grok = path.join(home, ".grok");
+  process.env.TOKENTRACKER_GROK_HOME = grok;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.TOKENTRACKER_GROK_HOME;
+    else process.env.TOKENTRACKER_GROK_HOME = previousHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  function write(id, createdAt, turns) {
+    const dir = path.join(grok, "agent-host", "sessions", id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({
+      createdAtMs: Date.parse(createdAt), title: "LOCAL-ONLY-TITLE", workspacePaths: ["/local-only/project"],
+    }));
+    fs.writeFileSync(path.join(dir, "usage.json"), JSON.stringify({
+      session: { primaryModelId: "grok-4.7", totalTokens: 999999 },
+      turns,
+    }));
+    return dir;
+  }
+  return { home, write };
+}
+
+test("2.x browser scopes model usage and costs by local date and preserves unavailable metrics", async (t) => {
+  const { home, write } = grokHostFixture(t);
+  const endedAt = "2026-12-21T16:02:00Z";
+  const dir = write("usage-only", "2026-12-21T15:00:00Z", [
+    { turnId: "prev", endedAt: "2026-12-21T15:59:59Z", inputTokens: 100, costUsd: 0.1 },
+    { turnId: "turn-private", endedAt, inputTokens: 0 },
+    {
+      turnId: "usage:turn-private", endedAt, turnNumber: 3, costUsd: 0.75,
+      modelUsage: {
+        "grok-4.7": { inputTokens: 90, cachedReadTokens: 40, cacheCreationTokens: 10, outputTokens: 20, reasoningTokens: 7, modelCalls: 2, apiDurationMs: 125 },
+        "grok-4.6": { inputTokens: 40, outputTokens: 10, reasoningTokens: 3, modelCalls: 1, apiDurationMs: 0 },
+      },
+    },
+    { turnId: "other", endedAt, turnNumber: 3, inputTokens: 10, costUsdTicks: 0, modelCalls: 0, apiDurationMs: 0 },
+  ]);
+  fs.writeFileSync(path.join(dir, "grok-session-tally"), JSON.stringify({ toolCalls: 4, compactions: 0 }));
+  fs.writeFileSync(path.join(dir, "session.sqlite"), "fixture placeholder");
+  const opened = [];
+  for (const method of ["openSync", "readFileSync"]) {
+    const original = fs[method];
+    t.mock.method(fs, method, function (file, ...args) {
+      if (typeof file === "string" && file.startsWith(dir)) opened.push(path.basename(file));
+      return original.call(fs, file, ...args);
+    });
+  }
+  const rows = await buildSessionAnalytics({ home, force: true });
+  assert.deepEqual([...new Set(opened)].sort(), ["grok-session-tally", "meta.json", "usage.json"]);
+  const session = rows.find((row) => row.source === "grok");
+  assert.equal(session.total_tokens, 270);
+  assert.equal(session.turns, 3);
+  assert.equal(session.active_ms, null);
+  assert.equal(session.tool_calls, 4);
+  assert.equal(session.compaction_count, 0);
+  assert.equal(session.model_calls, null);
+  assert.equal(session.api_duration_ms, null);
+  assert.equal(session.project_key, "project");
+  const cached = await buildSessionAnalytics({ home });
+  const browser = listSessionsForBrowser(cached).sessions.find((row) => row.source === "grok");
+  assert.equal(browser.title, "LOCAL-ONLY-TITLE");
+  assert.equal(browser.project_ref, "/local-only/project");
+  assert.equal(browser.resume_command, "grok --resume usage-only");
+  assert.equal(browser.tool_calls, 4);
+  assert.equal(browser.compaction_count, 0);
+  for (const field of ["edit_turns", "retry_turns", "subagent_calls", "duration_ms", "error_count",
+    "tool_failures", "context_tokens_used", "context_window_tokens", "context_usage_percent",
+    "model_calls", "api_duration_ms", "productive", "first_pass"]) {
+    assert.equal(session[field], null, field);
+    assert.equal(browser[field], null, field);
+  }
+  assert.equal(browser.model_usage.every((row) => row.edit_turns === null), true);
+  const details = listSessionsForBrowser(cached, { from: "2026-12-22", to: "2026-12-22", timeZone: "Asia/Shanghai" });
+  const scoped = details.sessions.find((row) => row.source === "grok");
+  assert.equal(scoped.total_tokens, 170);
+  assert.equal(scoped.input_tokens, 90);
+  assert.equal(scoped.cached_input_tokens, 40);
+  assert.equal(scoped.cache_creation_input_tokens, 10);
+  assert.equal(scoped.output_tokens, 20);
+  assert.equal(scoped.reasoning_output_tokens, 10);
+  assert.equal(scoped.cost_source, "provider_reported");
+  assert.equal(scoped.cost_usd, 0.75);
+  assert.deepEqual(scoped.model_usage.map((row) => [row.model, row.total_tokens]), [["grok-4.7", 120], ["grok-4.6", 50]]);
+  assert.equal(scoped.turns, 2);
+  assert.equal(scoped.usage_events, 3);
+  assert.equal(scoped.model_calls, 3);
+  assert.equal(scoped.api_duration_ms, 125);
+  assert.equal(scoped.tool_calls, null);
+  assert.equal(scoped.compaction_count, null);
+  const first = listSessionsForBrowser(cached, { to: "2026-12-21", offsetMinutes: 480 }).sessions[0];
+  assert.equal(first.total_tokens, 100);
+  assert.equal(first.model, "grok-4.7");
+  assert.equal(first.cost_usd, 0.1);
+  const summary = summarizeSessions([session]);
+  assert.doesNotMatch(JSON.stringify(summary) + sessionsToCsv(summary.sessions), /LOCAL-ONLY-TITLE|local-only\/project|usage-only|turn-private/);
+  assert.doesNotMatch(fs.readFileSync(path.join(home, ".tokentracker", "tracker", "session.queue.jsonl"), "utf8"), /turn-private/);
+});
+
+test("2.x sidecar invalidates the whole ownership group on a new original, usage, meta or tally", async (t) => {
+  const { home, write } = grokHostFixture(t);
+  const shared = { turnId: "shared", endedAt: "2026-12-22T06:00:00Z", inputTokens: 100 };
+  const own = { turnId: "own", endedAt: "2026-12-22T07:00:00Z", inputTokens: 30 };
+  const fork = write("a-fork", "2026-12-22T05:00:00Z", [shared, own]);
+  const build = async () => {
+    const rows = await buildSessionAnalytics({ home, recheck: true });
+    return Object.fromEntries(listSessionsForBrowser(rows).sessions
+      .filter((row) => row.source === "grok").map((row) => [row.session_id, row]));
+  };
+  const initial = await build();
+  assert.equal(initial["a-fork"].total_tokens, 130);
+  assert.equal(initial["a-fork"].tool_calls, null);
+  const parent = write("z-parent", "2026-12-22T04:00:00Z", [shared]);
+  const both = await build();
+  assert.equal(both["a-fork"].total_tokens, 30);
+  assert.equal(both["z-parent"].total_tokens, 100);
+  fs.writeFileSync(path.join(fork, "grok-session-tally"), '{"toolCalls":0,"compactions":3}');
+  const tallied = await build();
+  assert.equal(tallied["a-fork"].tool_calls, 0);
+  assert.equal(tallied["a-fork"].compaction_count, 3);
+  assert.equal(tallied["a-fork"].total_tokens, 30);
+  fs.writeFileSync(path.join(fork, "usage.json"), JSON.stringify({ turns: [shared, { ...own, inputTokens: 42 }] }));
+  assert.equal((await build())["a-fork"].total_tokens, 42);
+  fs.writeFileSync(path.join(parent, "meta.json"), JSON.stringify({ createdAtMs: Date.parse("2026-12-22T06:01:00Z") }));
+  const reassigned = await build();
+  assert.equal(reassigned["a-fork"].total_tokens, 142);
+  assert.equal(reassigned["z-parent"], undefined);
+  const metaPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl.meta.json");
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  delete meta.grok_session_version;
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+  assert.equal(peekCachedSessionAnalytics({ home }), null);
+  await buildSessionAnalytics({ home });
+  assert.ok(peekCachedSessionAnalytics({ home }));
+});
+
+test("browser migration skips only carried-over usage and retains one resumable Grok row", async (t) => {
+  const { home, write } = grokHostFixture(t);
+  const sessionId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const agentTimestampMs = Date.parse("2026-12-22T06:00:00Z");
+  writeGrokSessionFixture(home, { sessionId, updates: [
+    grokUpdate(sessionId, "turn_completed", { usage: { turnId: "legacy", inputTokens: 100 } }, { agentTimestampMs }),
+  ] });
+  await buildSessionAnalytics({ home, force: true });
+  write(sessionId, "2026-12-22T05:00:00Z", [
+    { turnId: "legacy", endedAt: "2026-12-22T06:00:01Z", inputTokens: 100 },
+    { turnId: "new", endedAt: "2026-12-22T06:00:05Z", inputTokens: 22 },
+  ]);
+  const rows = await buildSessionAnalytics({ home, recheck: true });
+  const browser = listSessionsForBrowser(rows.filter((row) => row.source === "grok"));
+  assert.equal(browser.session_count, 1);
+  assert.equal(browser.sessions[0].total_tokens, 122);
+  assert.equal(browser.sessions[0].retry_turns, null);
+  assert.equal(browser.sessions[0].first_pass, null);
+  assert.equal(browser.sessions[0].duration_ms, null);
+  assert.equal(browser.sessions[0].resume_command, `grok --resume ${sessionId}`);
+});
 
 test("Claude session analytics retains metadata but never content", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-"));

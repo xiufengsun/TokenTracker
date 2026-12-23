@@ -292,6 +292,17 @@ function metricLabel(id, fallback) {
       return copy("menubar.metric.codex_spark_5h");
     case "codexSpark7d":
       return copy("menubar.metric.codex_spark_7d");
+    case "grokMonth":
+    case "cursorPlan":
+      return `${copy("limits.provider.grok")} · ${copy("limits.label.cursor_plan")}`;
+    case "grokModels":
+    case "cursorAuto":
+      return `${copy("limits.provider.grok")} · ${copy("limits.label.cursor_auto")}`;
+    case "grokOtherModels":
+    case "cursorAPI":
+      return `${copy("limits.provider.grok")} · ${copy("limits.label.cursor_api")}`;
+    case "grokOndemand":
+      return `${copy("limits.provider.grok")} · ${copy("limits.label.grok_ondemand")}`;
     case "antigravityClaude5h":
       return copy("menubar.metric.antigravity_claude_5h");
     case "antigravityClaudeWeekly":

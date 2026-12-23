@@ -116,13 +116,14 @@ describe("Cursor limits disk-cache fallback", () => {
       const live = await getUsageLimits(baseOptions(home, {
         fetchImpl: cursorFetchImpl({ summary: () => okResponse(usageSummaryBody()) }),
       }));
-      assert.equal(live.cursor.configured, true);
-      assert.equal(live.cursor.error, null);
-      assert.equal(live.cursor.stale, false);
-      assert.equal(live.cursor.primary_window.used_percent, 42);
-      assert.equal(live.cursor.plan_label, "Pro");
-      assert.equal(live.cursor.provenance.source, "provider-api");
-      assert.ok(!("cache_identity" in live.cursor), "internal identity marker must not reach the payload");
+      assert.deepEqual(live.cursor, { configured: false });
+      assert.equal(live.grok.configured, true);
+      assert.equal(live.grok.error, null);
+      assert.equal(live.grok.stale, false);
+      assert.equal(live.grok.primary_window.used_percent, 42);
+      assert.equal(live.grok.plan_label, "Pro");
+      assert.equal(live.grok.provenance.source, "provider-api");
+      assert.ok(!("cache_identity" in live.grok), "internal identity marker must not reach the payload");
 
       // Pin the on-disk schema: identity-stamped entry, windows only.
       const disk = JSON.parse(fs.readFileSync(cachePath(home), "utf8"));
@@ -138,14 +139,15 @@ describe("Cursor limits disk-cache fallback", () => {
       const stale = await getUsageLimits(baseOptions(home, {
         fetchImpl: cursorFetchImpl({ summary: () => errorResponse(503) }),
       }));
-      assert.equal(stale.cursor.configured, true);
-      assert.equal(stale.cursor.error, null, "stale cache must be served instead of a red error");
-      assert.equal(stale.cursor.stale, true);
-      assert.equal(stale.cursor.primary_window.used_percent, 42);
-      assert.equal(stale.cursor.cached_at, live.cursor.cached_at, "stale read must preserve the original cached_at");
-      assert.equal(stale.cursor.provenance.source, "disk-cache");
-      assert.equal(stale.cursor.plan_label, "Pro");
-      assert.ok(!("cache_identity" in stale.cursor));
+      assert.deepEqual(stale.cursor, { configured: false });
+      assert.equal(stale.grok.configured, true);
+      assert.equal(stale.grok.error, null, "stale cache must be served instead of a red error");
+      assert.equal(stale.grok.stale, true);
+      assert.equal(stale.grok.primary_window.used_percent, 42);
+      assert.equal(stale.grok.cached_at, live.grok.cached_at, "stale read must preserve the original cached_at");
+      assert.equal(stale.grok.provenance.source, "disk-cache");
+      assert.equal(stale.grok.plan_label, "Pro");
+      assert.ok(!("cache_identity" in stale.grok));
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });
@@ -164,10 +166,11 @@ describe("Cursor limits disk-cache fallback", () => {
         fetchImpl: cursorFetchImpl({ summary: () => errorResponse(401) }),
       }));
       // The cache file is on disk, but a 401 means re-login and must surface.
-      assert.equal(expired.cursor.error, "Cursor session expired — re-login in Cursor to refresh");
-      assert.notEqual(expired.cursor.stale, true);
-      assert.equal(expired.cursor.primary_window, undefined);
-      assert.ok(!("auth_error" in expired.cursor), "internal auth marker must not reach the payload");
+      assert.deepEqual(expired.cursor, { configured: false });
+      assert.equal(expired.grok.error, "Cursor session expired — re-login in Cursor to refresh");
+      assert.notEqual(expired.grok.stale, true);
+      assert.equal(expired.grok.primary_window, undefined);
+      assert.ok(!("auth_error" in expired.grok), "internal auth marker must not reach the payload");
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });
@@ -189,11 +192,12 @@ describe("Cursor limits disk-cache fallback", () => {
         providerTimeoutMs: 50,
         fetchImpl: cursorFetchImpl({ summary: () => new Promise(() => {}) }),
       }));
-      assert.equal(stale.cursor.configured, true);
-      assert.equal(stale.cursor.error, null);
-      assert.equal(stale.cursor.stale, true);
-      assert.equal(stale.cursor.primary_window.used_percent, 42);
-      assert.equal(stale.cursor.provenance.source, "disk-cache");
+      assert.deepEqual(stale.cursor, { configured: false });
+      assert.equal(stale.grok.configured, true);
+      assert.equal(stale.grok.error, null);
+      assert.equal(stale.grok.stale, true);
+      assert.equal(stale.grok.primary_window.used_percent, 42);
+      assert.equal(stale.grok.provenance.source, "disk-cache");
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });
@@ -212,8 +216,9 @@ describe("Cursor limits disk-cache fallback", () => {
       const switched = await getUsageLimits(baseOptions(home, {
         fetchImpl: cursorFetchImpl({ summary: () => errorResponse(500) }),
       }));
-      assert.equal(switched.cursor.error, "Cursor API returned 500");
-      assert.notEqual(switched.cursor.stale, true);
+      assert.deepEqual(switched.cursor, { configured: false });
+      assert.equal(switched.grok.error, "Cursor API returned 500");
+      assert.notEqual(switched.grok.stale, true);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });
@@ -236,8 +241,9 @@ describe("Cursor limits disk-cache fallback", () => {
       const result = await getUsageLimits(baseOptions(home, {
         fetchImpl: cursorFetchImpl({ summary: () => errorResponse(500) }),
       }));
-      assert.equal(result.cursor.error, "Cursor API returned 500", "a rolled-over window is stale data, not a fallback");
-      assert.notEqual(result.cursor.stale, true);
+      assert.deepEqual(result.cursor, { configured: false });
+      assert.equal(result.grok.error, "Cursor API returned 500", "a rolled-over window is stale data, not a fallback");
+      assert.notEqual(result.grok.stale, true);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });
@@ -260,8 +266,9 @@ describe("Cursor limits disk-cache fallback", () => {
       const result = await getUsageLimits(baseOptions(home, {
         fetchImpl: cursorFetchImpl({ summary: () => errorResponse(500) }),
       }));
-      assert.equal(result.cursor.error, "Cursor API returned 500");
-      assert.notEqual(result.cursor.stale, true);
+      assert.deepEqual(result.cursor, { configured: false });
+      assert.equal(result.grok.error, "Cursor API returned 500");
+      assert.notEqual(result.grok.stale, true);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(home, { recursive: true, force: true });

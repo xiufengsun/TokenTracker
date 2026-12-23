@@ -67,9 +67,6 @@ enum Strings {
     static var providerStatusOpenPage: String { t("Open status page", "打开状态页", "打開狀態頁", "ステータスページを開く", "상태 페이지 열기", "Ouvrir la page d'état") }
     static var sessionExpired: String { t("Session expired", "会话已过期", "會話已過期", "セッションが期限切れです", "세션이 만료되었습니다", "Session expirée") }
     static var allProvidersHidden: String { t("All providers hidden", "所有提供方均已隐藏", "所有提供方均已隱藏", "すべてのプロバイダーが非表示です", "모든 제공자가 숨겨졌습니다", "Tous les fournisseurs masqués") }
-    static var cursorPlanLabel: String { t("Plan", "套餐", "套餐", "プラン", "플랜", "Forfait") }
-    static var cursorAutoLabel: String { t("Auto", "自动", "自動", "自動", "자동", "Auto") }
-    static var cursorGrokBotLabel: String { t("Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot", "Grok Bot") }
     static var codexCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧", "Crédits") }
 
     static var customCreditsTitle: String { t("Custom credits", "自定义服务额度", "自訂服務額度", "カスタムサービスのクレジット", "사용자 지정 서비스 크레딧", "Crédits personnalisés") }
@@ -112,17 +109,14 @@ enum Strings {
     static var workbuddyAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
     static var qoderBonusLabel: String { t("Bonus", "奖励", "獎勵", "ボーナス", "보너스", "Bonus") }
     static var qoderAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
-    static var grokMonthLabel: String { t("Month", "月度", "月度", "月間", "월간", "Mois") }
-    static var grokWeekLabel: String { t("Weekly", "周", "週", "週間", "주간", "Hebdomadaire") }
-    static var grokDayLabel: String { t("Daily", "日", "日", "日", "일", "Quotidien") }
-    static var grokOndemandLabel: String { t("On-demand", "按需", "按需", "オンデマンド", "온디맨드", "À la demande") }
+    static var grokWeekLabel: String { GrokBuild.Window.weekly.label() }
 
     /// Primary Grok Build window label, driven by `period_type` from the billing API.
     static func grokPrimaryLabel(periodType: String?) -> String {
         switch periodType {
         case "weekly": return grokWeekLabel
-        case "daily": return grokDayLabel
-        default: return grokMonthLabel
+        case "daily": return GrokBuild.Window.daily.label()
+        default: return GrokBuild.Window.month.label()
         }
     }
 
@@ -130,12 +124,12 @@ enum Strings {
     /// anything else falls back to the server label.
     static func grokProductLabel(product: String, fallback: String?) -> String {
         switch product {
-        case "GrokBuild": return t("Grok Build", "Grok Build", "Grok Build", "Grok Build", "Grok Build", "Grok Build")
-        case "GrokBot": return cursorGrokBotLabel
+        case "GrokBuild": return GrokBuild.pool
+        case "GrokBot": return GrokBuild.Window.bot.rawValue
         case "GrokChat": return t("Chat", "聊天", "聊天", "チャット", "채팅", "Chat")
         case "GrokImagine": return t("Imagine", "Imagine", "Imagine", "Imagine", "Imagine", "Imagine")
         case "GrokVoice": return t("Voice", "语音", "語音", "ボイス", "음성", "Voix")
-        case "Cursor": return t("Cursor", "Cursor", "Cursor", "Cursor", "Cursor", "Cursor")
+        case "Cursor": return GrokBuild.pool
         default:
             let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? product : trimmed
@@ -152,6 +146,25 @@ enum Strings {
             "各製品の割合は、使用した分の内訳です。",
             "제품별 비율은 사용한 양의 몫입니다."
         , "Les parts par produit correspondent aux portions du montant utilisé.")
+    }
+
+    static func grokAdditionalUsageDetail(usedCents: Double, capCents: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: loc)
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        func usd(_ cents: Double) -> String {
+            formatter.string(from: NSNumber(value: cents / 100.0)) ?? String(format: "$%.2f", cents / 100.0)
+        }
+        let used = usd(usedCents)
+        let limit = usd(capCents)
+        let remaining = usd(max(0, capCents - usedCents))
+        return t("\(used) / \(limit) used · \(remaining) left",
+                 "已用 \(used) / \(limit) · 剩余 \(remaining)",
+                 "已用 \(used) / \(limit) · 剩餘 \(remaining)",
+                 "\(used) / \(limit) 使用済み · 残り \(remaining)",
+                 "\(used) / \(limit) 사용 · 남은 \(remaining)",
+                 "\(used) / \(limit) utilisés · \(remaining) restants")
     }
     static var limitResetNow: String { t("now", "现在", "現在", "今", "지금", "maintenant") }
     static func kimiParallelLabel(_ count: Int) -> String {
@@ -280,7 +293,8 @@ enum Strings {
     static var periodTotalLabel: String { t("Total", "总计", "總計", "合計", "합계", "Total") }
 
     static func topModelAccessibility(name: String, source: String, tokens: String, percent: String) -> String {
-        t(
+        let source = GrokBuild.usageSourceName(source) ?? source
+        return t(
             "\(name), \(source), \(tokens) tokens, \(percent) percent",
             "\(name)，\(source)，\(tokens) tokens，\(percent)",
             "\(name)，\(source)，\(tokens) tokens，\(percent)",
@@ -297,12 +311,13 @@ enum Strings {
           "Certains fichiers Qoder sont illisibles. Les totaux précédents sont conservés. Vérifiez les autorisations et resynchronisez.")
     }
     static var cursorExportFailed: String {
-        t("Cursor usage export failed. Plan limits and Grok Bot usage are updated separately.",
-          "Cursor 用量导出失败。套餐额度和 Grok Bot 用量是分别更新的。",
-          "Cursor 用量匯出失敗。方案額度與 Grok Bot 用量會分別更新。",
-          "Cursor の使用量をエクスポートできません。プラン上限と Grok Bot の使用量は別々に更新されます。",
-          "Cursor 사용량 내보내기에 실패했습니다. 요금제 한도와 Grok Bot 사용량은 별도로 업데이트됩니다.",
-          "Échec de l’export Cursor. Les limites du forfait et l’usage de Grok Bot sont actualisés séparément.")
+        let account = GrokBuild.account
+        return t("\(account) account usage export failed. Plan limits and Grok Bot usage are updated separately.",
+                 "\(account) 账号用量导出失败。套餐额度和 Grok Bot 用量会单独更新。",
+                 "\(account) 帳號用量匯出失敗。方案額度與 Grok Bot 用量會分別更新。",
+                 "\(account) のアカウント使用量をエクスポートできません。プラン上限と Grok Bot の使用量は別々に更新されます。",
+                 "\(account) 계정 사용량 내보내기에 실패했습니다. 요금제 한도와 Grok Bot 사용량은 별도로 업데이트됩니다.",
+                 "Échec de l’export de l’utilisation du compte \(account). Les limites du forfait et l’usage de Grok Bot sont actualisés séparément.")
     }
     static func cloudUploadPaused(_ time: String) -> String {
         t("Cloud upload paused. Retry after \(time).", "云端上传已暂停，\(time) 后可重试。",

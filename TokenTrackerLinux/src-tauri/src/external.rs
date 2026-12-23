@@ -76,7 +76,7 @@ mod tests {
         for external in [
             "https://status.anthropic.com/",
             "https://status.openai.com/",
-            "https://status.cursor.com/",
+            "https://status.x.ai/",
             "http://example.com/",
             // A loopback-looking host that is not loopback.
             "https://127.0.0.1.evil.com/",

@@ -19,10 +19,50 @@ function normalizeUsageScope(value) {
   return "all";
 }
 
-function filterRowsByUsageScope(rows, scope = "all") {
+function isCursorGrokBotModel(model) {
+  return typeof model === "string" && /^grok-bot-/i.test(model);
+}
+
+function grokCoveredHours(rows) {
+  const hours = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row?.source === "grok" && Number(row.total_tokens) > 0 && row.hour_start) {
+      hours.add(String(row.hour_start));
+    }
+  }
+  return hours;
+}
+
+// After the merge, Grok Build is the device ledger. Cursor coding rows only
+// supplement hours that ledger has not recorded. Grok Bot stays on its own
+// account path. This is hour coverage, not a request-level match.
+function cursorCodingSupplementedByGrok(row, codingBillingFrom, hours) {
+  if (!codingBillingFrom || !hours || row?.source !== "cursor") return false;
+  if (isCursorGrokBotModel(row.model)) return false;
+  const hour = String(row.hour_start || "");
+  return Boolean(hour) && hour >= codingBillingFrom && hours.has(hour);
+}
+
+function filterRowsByUsageScope(rows, scope = "all", options = {}) {
   const normalizedScope = normalizeUsageScope(scope);
-  if (normalizedScope === "all") return Array.isArray(rows) ? rows : [];
-  return (Array.isArray(rows) ? rows : []).filter((row) => !isAccountLevelSource(row?.source));
+  if (!Array.isArray(rows)) return [];
+  if (normalizedScope === "personal") return rows.filter((row) => !isAccountLevelSource(row?.source));
+  const codingBillingFrom = typeof options?.codingBillingFrom === "string" ? options.codingBillingFrom : null;
+  const hours = codingBillingFrom ? grokCoveredHours(rows) : null;
+  const scoped = codingBillingFrom
+    ? rows.filter(row => !cursorCodingSupplementedByGrok(row, codingBillingFrom, hours))
+    : rows;
+  if (!scoped.some(row => row?.source === "grok" && row.cursor_mirror)) return scoped;
+  const { withoutAccountMirror } = require("./grok-account-overlap");
+  const account = new Map();
+  for (const row of scoped) {
+    if (row?.source === "cursor") account.set(`${row.model}|${row.hour_start}`, row);
+  }
+  return scoped.map(row => {
+    if (row?.source !== "grok" || !row.cursor_mirror) return row;
+    const other = account.get(`${row.model}|${row.hour_start}`);
+    return other?.total_tokens >= row.cursor_mirror.total_tokens ? withoutAccountMirror(row) : row;
+  });
 }
 
 function listExcludedSources(rows, scope = "all") {
@@ -42,7 +82,10 @@ function listExcludedSources(rows, scope = "all") {
 module.exports = {
   getSourceScope,
   isAccountLevelSource,
+  isCursorGrokBotModel,
   normalizeUsageScope,
   filterRowsByUsageScope,
+  grokCoveredHours,
+  cursorCodingSupplementedByGrok,
   listExcludedSources,
 };

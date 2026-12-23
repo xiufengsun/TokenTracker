@@ -238,3 +238,62 @@ test("model breakdown merge inserts unseen models and keeps them sorted by token
   assert.deepEqual(claude.models.map((m) => [m.model, m.totals.total_tokens]), [["b", 25], ["a", 10]]);
   assert.deepEqual(claude.models[0].pricing, { status: "priced" });
 });
+
+test("reader projects coding-suppression flips onto queued Cursor rows and withholds unqueued conflicts", async () => {
+  const hour = "2026-11-18T14:00:00.000Z";
+  const codingBillingFrom = "2026-11-18T13:30:00.000Z";
+  const reader = createPendingUploadReader({ readCodingBillingFrom: async () => codingBillingFrom });
+
+  // 1. Cloud holds cursor=120; local Grok adds 120 and requeues cursor for zeroing -> net 0 delta (120 + 0 - 120).
+  const queuePath = writeQueue(
+    [row("grok-build", hour, 120, { source: "cursor" })],
+    [
+      row("grok-4.7", hour, 120, { source: "grok" }),
+      row("grok-build", hour, 120, { source: "cursor" }),
+    ],
+  );
+  const delta = await readDelta(reader, queuePath);
+  assert.deepEqual(
+    delta.after.map((r) => [r.source, r.model, r.total_tokens]).sort(),
+    [["cursor", "grok-build", 0], ["grok", "grok-4.7", 120]],
+  );
+  assert.deepEqual(
+    delta.before.map((r) => [r.source, r.model, r.total_tokens]),
+    [["cursor", "grok-build", 120]],
+  );
+
+  // 2. Inverse: cloud holds grok=120 + zeroed cursor; Grok retracts to 0 and requeues cursor=120.
+  const retractPath = writeQueue(
+    [
+      row("grok-build", hour, 120, { source: "cursor" }),
+      row("grok-4.7", hour, 120, { source: "grok" }),
+    ],
+    [
+      row("grok-4.7", hour, 0, { source: "grok", conversation_count: 0 }),
+      row("grok-build", hour, 120, { source: "cursor" }),
+    ],
+  );
+  const retractDelta = await readDelta(
+    createPendingUploadReader({ readCodingBillingFrom: async () => codingBillingFrom }),
+    retractPath,
+  );
+  assert.deepEqual(
+    retractDelta.after.map((r) => [r.source, r.model, r.total_tokens]).sort(),
+    [["cursor", "grok-build", 120], ["grok", "grok-4.7", 0]],
+  );
+  assert.deepEqual(
+    retractDelta.before.map((r) => [r.source, r.model, r.total_tokens]).sort(),
+    [["cursor", "grok-build", 0], ["grok", "grok-4.7", 120]],
+  );
+
+  // 3. Unqueued Cursor correction: withhold Grok overlay for that hour instead of double-counting.
+  const unqueuedPath = writeQueue(
+    [row("grok-build", hour, 120, { source: "cursor" })],
+    [row("grok-4.7", hour, 120, { source: "grok" })],
+  );
+  const withheldDelta = await readDelta(
+    createPendingUploadReader({ readCodingBillingFrom: async () => codingBillingFrom }),
+    unqueuedPath,
+  );
+  assert.equal(withheldDelta, null);
+});

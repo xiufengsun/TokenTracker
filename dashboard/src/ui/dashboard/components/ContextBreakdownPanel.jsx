@@ -32,7 +32,11 @@ const SOURCE_HUE = {
 const BUCKET_RAMP = {
   system_prompt: { l: 0.55, c: 0.05 },
   messages: { l: 0.65, c: 0.18 },
+  conversation_history: { l: 0.65, c: 0.16 },
+  user_input: { l: 0.58, c: 0.12 },
+  assistant_response: { l: 0.62, c: 0.09 },
   tool_calls: { l: 0.6, c: 0.14 },
+  unattributed: { l: 0.65, c: 0.05 },
   custom_agents: { l: 0.55, c: 0.1 },
   reasoning: { l: 0.7, c: 0.08 },
 };
@@ -138,7 +142,27 @@ function buildDisplayCategories(rawCategories, referenceTotalTokens = null) {
   return normalizeDisplayGroups(groups, referenceTotalTokens);
 }
 
-function buildCodexDisplayCategories(data, referenceTotalTokens = null) {
+function buildGrokCompositionCategories(data, referenceTotalTokens = null) {
+  const rows = normalizeMessageRows(data?.message_breakdown?.categories || []);
+  const byKey = new Map(rows.map((row) => [row.key, Number(row.totals?.total_tokens || 0)]));
+  const totals = data?.totals || {};
+  const history = byKey.get("conversation_history")
+    ?? (Number(totals.cached_input_tokens || 0) + Number(totals.cache_creation_input_tokens || 0));
+  const userInput = byKey.get("user_input") ?? Number(totals.input_tokens || 0);
+  const assistant = byKey.get("assistant_response") ?? Number(totals.output_tokens || 0);
+  const reasoning = byKey.get("reasoning") ?? Number(totals.reasoning_output_tokens || 0);
+
+  const groups = [
+    { key: "conversation_history", totals: { total_tokens: Math.max(0, history) } },
+    { key: "user_input", totals: { total_tokens: Math.max(0, userInput) } },
+    { key: "assistant_response", totals: { total_tokens: Math.max(0, assistant) } },
+    { key: "reasoning", totals: { total_tokens: Math.max(0, reasoning) } },
+  ].filter((g) => g.totals.total_tokens > 0);
+
+  return normalizeDisplayGroups(groups, referenceTotalTokens);
+}
+
+function buildCodexDisplayCategories(data, referenceTotalTokens = null, grokUnattributed = null) {
   const totals = data?.totals || {};
   const reasoning = Number(totals.reasoning_output_tokens || 0);
   const rawToolTokens = (data?.tool_calls_breakdown?.categories || []).reduce(
@@ -149,8 +173,13 @@ function buildCodexDisplayCategories(data, referenceTotalTokens = null) {
     0,
   );
   const total = Number(totals.total_tokens || 0);
-  const toolCalls = Math.min(Math.max(0, rawToolTokens), Math.max(0, total - reasoning));
-  const messages = Math.max(0, total - reasoning - toolCalls);
+  // Grok Build CLI 2.x records reasoning separately, but the rest cannot
+  // reliably be split into messages and tools. Reserve it before assigning
+  // legacy tool estimates, which can exceed the available non-reasoning sum.
+  const nonReasoning = Math.max(0, total - reasoning);
+  const unattributed = Math.min(grokUnattributed ?? 0, nonReasoning);
+  const toolCalls = Math.min(Math.max(0, rawToolTokens), nonReasoning - unattributed);
+  const messages = nonReasoning - unattributed - toolCalls;
 
   const groups = [
     {
@@ -166,6 +195,10 @@ function buildCodexDisplayCategories(data, referenceTotalTokens = null) {
       totals: { total_tokens: reasoning },
     },
   ];
+  if (grokUnattributed !== null) {
+    groups.push({ key: "unattributed", totals: { total_tokens: unattributed } });
+    return normalizeDisplayGroups(groups.filter((g) => g.totals.total_tokens > 0), referenceTotalTokens);
+  }
   return normalizeDisplayGroups(groups, referenceTotalTokens);
 }
 
@@ -205,6 +238,10 @@ function partitionMcpFromToolCalls(toolCallsSet) {
 }
 
 function categoryLabel(key) {
+  if (key === "unattributed") return copy("dashboard.context_breakdown.category.unattributed");
+  if (key === "conversation_history" || key === "user_input" || key === "assistant_response") {
+    return copy(`dashboard.context_breakdown.message_details.${key}`);
+  }
   return copy(`dashboard.context_breakdown.category.${key}`);
 }
 
@@ -791,17 +828,28 @@ export function ContextBreakdownPanel({ from, to, source = "claude", referenceTo
     );
   }
 
+  const toolDetails = data.tool_calls_breakdown || null;
+  const hasGrokUnattributed = source === "grok"
+    && (toolDetails?.unattributed_tokens > 0 || toolDetails?.total_calls === null);
+  const hasLegacyGrokTools = source === "grok"
+    && (toolDetails?.categories || []).some((cat) => cat?.name !== "Text Response" && Number(cat?.totals?.total_tokens || 0) > 0);
+  const isPureGrokComposition = hasGrokUnattributed && !hasLegacyGrokTools;
   const categories =
     source === "claude"
       ? buildDisplayCategories(data.categories || [], referenceTotalTokens)
-      : buildCodexDisplayCategories(data, referenceTotalTokens); // codex + grok
-  const toolDetails = data.tool_calls_breakdown || null;
+      : isPureGrokComposition
+        ? buildGrokCompositionCategories(data, referenceTotalTokens)
+        : buildCodexDisplayCategories(data, referenceTotalTokens, hasGrokUnattributed
+          ? toolDetails.unattributed_tokens ?? data.totals.total_tokens
+          : null);
   const skillsDetails = data.skills_breakdown || null;
   const messageDetails = data.message_breakdown || null;
   const configuredResources = data.configured_resources || null;
   const execDetails = data.exec_command_breakdown || null;
   const skillRows = normalizeSkillRows(skillsDetails?.skills || []);
-  const messageRows = normalizeMessageRows(messageDetails?.categories || []);
+  // The message drill-down is computed over all sessions, including 2.x,
+  // so it cannot describe just the attributable part of a mixed range.
+  const messageRows = hasGrokUnattributed ? [] : normalizeMessageRows(messageDetails?.categories || []);
   const codexQueueFallback = source === "codex" && (data?.breakdown_status === "queue_fallback" || data?.fallback === "queue_totals");
 
   // Hoist MCP categories out of the tool-calls drill-down into their own
@@ -1073,7 +1121,11 @@ export function ContextBreakdownPanel({ from, to, source = "claude", referenceTo
 
       {/* Footnote */}
       <p className="mt-2 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
-        {copy(sourceFootnoteCopyKey(source))}
+        {isPureGrokComposition
+          ? copy("dashboard.context_breakdown.tool_details.grok_v2_composition")
+          : hasGrokUnattributed
+            ? copy("dashboard.context_breakdown.tool_details.unavailable_grok")
+            : copy(sourceFootnoteCopyKey(source))}
       </p>
       {codexQueueFallback ? (
         <p className="mt-2 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">

@@ -105,6 +105,7 @@ export const PROVIDER_LIMIT_SPECS = {
     },
   },
   grok: {
+    extra: "grok_shared_pool",
     // Grok unified billing is weekly for SuperGrok / free-tier accounts and
     // monthly for legacy credit counters. period_type comes from the billing
     // API (USAGE_PERIOD_TYPE_WEEKLY / MONTHLY) via grok-limits.js.
@@ -122,16 +123,32 @@ export const PROVIDER_LIMIT_SPECS = {
             : "limits.label.grok_month";
       const windowSeconds =
         period === "weekly" ? 7 * 86400 : period === "daily" ? 86400 : undefined;
+      // Product shares mean the weekly pool is the included quota. Model rows
+      // belong to the older two-pool fallback, which has no product split.
+      const showModelLimits = !Array.isArray(data.products) || data.products.length === 0;
       return [
         {
           key: period === "weekly" ? "week" : period === "daily" ? "day" : "month",
           labelKey: primaryLabelKey,
           window: data.primary_window,
           windowSeconds,
+          windowSecondsField: "limit_window_seconds",
           productPool: true,
           segments: grokProductSegments(data),
         },
-        { key: "ondemand", labelKey: "limits.label.grok_ondemand", window: data.secondary_window },
+        ...(showModelLimits
+          ? [
+              { key: "grok-models", labelKey: "limits.label.cursor_auto", window: data.grok_models_window, windowSeconds, windowSecondsField: "limit_window_seconds" },
+              { key: "other-models", labelKey: "limits.label.cursor_api", window: data.other_models_window, windowSeconds, windowSecondsField: "limit_window_seconds" },
+            ]
+          : []),
+        { key: "grok-bot", labelKey: "limits.label.cursor_grok_bot", window: data.grok_bot_window, windowSecondsField: "limit_window_seconds" },
+        {
+          key: "ondemand",
+          labelKey: "limits.label.grok_ondemand",
+          window: data.secondary_window,
+          inlineDetail: grokAdditionalUsageDetail(data),
+        },
       ];
     },
   },
@@ -363,7 +380,7 @@ const GROK_PRODUCT_LABEL_KEYS = {
   GrokChat: "limits.label.grok_chat",
   GrokImagine: "limits.label.grok_imagine",
   GrokVoice: "limits.label.grok_voice",
-  Cursor: "limits.label.grok_cursor",
+  Cursor: "limits.label.grok_build",
 };
 
 /**
@@ -384,6 +401,33 @@ function grokProductSegments(data) {
     segments.push({ key: product, ...(labelKey ? { labelKey } : { label }), pct });
   }
   return segments.length > 0 ? segments : null;
+}
+
+function formatUsdCents(cents) {
+  const n = Number(cents);
+  if (!Number.isFinite(n)) return null;
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(n / 100);
+}
+
+/**
+ * Formatted USD spend/cap line for Grok's paid additional usage bar.
+ * Only renders when the backend explicitly tags the counters as USD cents, so
+ * legacy monthly credit counters are never mislabeled with a dollar sign.
+ */
+function grokAdditionalUsageDetail(data) {
+  if (data?.on_demand_unit !== "usd_cents") return null;
+  const cap = Number(data?.on_demand_cap);
+  const used = Number(data?.on_demand_used);
+  if (!Number.isFinite(cap) || !(cap > 0) || !Number.isFinite(used) || used < 0) return null;
+  const usedLabel = formatUsdCents(used);
+  const limitLabel = formatUsdCents(cap);
+  const remainingLabel = formatUsdCents(Math.max(0, cap - used));
+  if (!usedLabel || !limitLabel || !remainingLabel) return null;
+  return copy("limits.grok.additional_usage_detail", {
+    used: usedLabel,
+    limit: limitLabel,
+    remaining: remainingLabel,
+  });
 }
 
 /** Static copy() anchors for validate:copy — labels resolve at runtime via spec.labelKey. */

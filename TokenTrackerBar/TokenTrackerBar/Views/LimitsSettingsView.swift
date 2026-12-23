@@ -151,10 +151,9 @@ struct LimitsSettingsView: View {
         case "cursor", "kimi", "kiro", "grok", "copilot", "zcode", "opencodeGo", "commandCode", "qoder", "qoderCn", "codingPlan", "agentPlan", "devin", "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao":
             let filename: String = {
                 switch id {
-                case "cursor": return "cursor.svg"
+                case "cursor", "grok": return "grok.svg"
                 case "kimi": return "kimi.svg"
                 case "kiro": return "kiro.svg"
-                case "grok": return "grok.svg"
                 case "zcode": return "zcode.svg"
                 case "opencodeGo": return "opencode.svg"
                 case "commandCode": return "commandcode.svg"

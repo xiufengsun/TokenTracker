@@ -1235,7 +1235,12 @@ function localDataApiPlugin() {
   // outside dashboard's module graph). Only a Vite config reload / full restart
   // re-runs this eviction — e.g. the Sessions browser title (ai-title /
   // thread_name) and fragment merging will keep serving stale data until then.
-  for (const modulePath of ["../src/lib/local-api", "../src/lib/session-analytics"]) {
+  for (const modulePath of [
+    "../src/lib/local-api",
+    "../src/lib/session-analytics",
+    "../src/lib/usage-limits",
+    "../src/lib/grok-context-breakdown",
+  ]) {
     try {
       delete esmRequire.cache[esmRequire.resolve(modulePath)];
     } catch {
@@ -1295,7 +1300,19 @@ function localDataApiPlugin() {
         // source in dev too.
         const isRepoProviderStatusApi =
           url.pathname === "/api/deepseek-status" || url.pathname === "/api/opencode-status";
-        if (isRepoPetApi || isRepoProjectUsageApi || isRepoSessionAnalyticsApi || isRepoSkillsApi || isRepoProviderStatusApi) {
+        // Core usage & limits endpoints: serve directly from this checkout's
+        // local-api.js so Vite dev mode reflects live Grok 2.x context
+        // breakdown, coding-billing scope dedup, and unified Grok limits.
+        const isRepoUsageApi =
+          url.pathname === "/functions/tokentracker-usage-summary"
+          || url.pathname === "/functions/tokentracker-usage-daily"
+          || url.pathname === "/functions/tokentracker-usage-hourly"
+          || url.pathname === "/functions/tokentracker-usage-heatmap"
+          || url.pathname === "/functions/tokentracker-usage-model-breakdown"
+          || url.pathname === "/functions/tokentracker-usage-category-breakdown"
+          || url.pathname === "/functions/tokentracker-usage-limits"
+          || url.pathname === "/functions/tokentracker-cursor-login";
+        if (isRepoPetApi || isRepoProjectUsageApi || isRepoSessionAnalyticsApi || isRepoSkillsApi || isRepoProviderStatusApi || isRepoUsageApi) {
           Promise.resolve(handleRepoLocalApi(req, res, url))
             .then((handled) => { if (!handled) next(); })
             .catch(next);

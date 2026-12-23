@@ -63,12 +63,6 @@ extension UsageLimitsResponse {
             return guarded(codex.configured, codex.error, codex.sparkPrimaryWindow.map { Double($0.usedPercent) })
         case .codexSpark7d:
             return guarded(codex.configured, codex.error, codex.sparkSecondaryWindow.map { Double($0.usedPercent) })
-        case .cursorPlan:
-            return guarded(cursor.configured, cursor.error, cursor.primaryWindow?.usedPercent)
-        case .cursorAuto:
-            return guarded(cursor.configured, cursor.error, cursor.secondaryWindow?.usedPercent)
-        case .cursorAPI:
-            return guarded(cursor.configured, cursor.error, cursor.tertiaryWindow?.usedPercent)
         case .geminiPro:
             return guarded(gemini.configured, gemini.error, gemini.primaryWindow?.usedPercent)
         case .geminiFlash:
@@ -87,6 +81,10 @@ extension UsageLimitsResponse {
             return guarded(kiro.configured, kiro.error, kiro.secondaryWindow?.usedPercent)
         case .grokMonth:
             return guarded(grok?.configured, grok?.error, grok?.primaryWindow?.usedPercent)
+        case .grokModels:
+            return guarded(grok?.configured, grok?.error, grok?.grokModelsWindow?.usedPercent)
+        case .grokOtherModels:
+            return guarded(grok?.configured, grok?.error, grok?.otherModelsWindow?.usedPercent)
         case .grokOndemand:
             return guarded(grok?.configured, grok?.error, grok?.secondaryWindow?.usedPercent)
         case .copilotPremium:
@@ -417,6 +415,27 @@ struct GenericLimitWindow: Codable, Equatable {
     }
 }
 
+/// Keep window identity separate from its localized label. Missing windows
+/// have already been reconciled by the server; never infer them from peers.
+struct GrokLimitRow {
+    let key: String
+    let kind: GrokBuild.Window
+    let window: GenericLimitWindow
+
+    init?(_ key: String, _ kind: GrokBuild.Window, _ window: GenericLimitWindow?) {
+        guard let window else { return nil }
+        self.key = key
+        self.kind = kind
+        self.window = window
+    }
+
+    func widgetProvider(source: String, parseReset: (String?) -> Date?) -> LimitProvider {
+        let title = source == "cursor" || source == "grok" ? GrokBuild.card : GrokBuild.pool
+        return LimitProvider(source: source, label: "\(title) · \(kind.rawValue)",
+                             fraction: window.usedPercent / 100, resetsAt: parseReset(window.resetAt))
+    }
+}
+
 struct CursorLimits: Codable, Equatable {
     let configured: Bool
     let error: String?
@@ -515,8 +534,42 @@ struct GrokLimits: Codable, Equatable {
     let periodType: String?
     let primaryWindow: GenericLimitWindow?
     let secondaryWindow: GenericLimitWindow?
+    let grokModelsWindow: GenericLimitWindow?
+    let otherModelsWindow: GenericLimitWindow?
+    let grokBotWindow: GenericLimitWindow?
     /// Absent on payloads from older servers.
     let products: [GrokProductUsage]?
+    let onDemandCap: Double?
+    let onDemandUsed: Double?
+    let onDemandUnit: String?
+    let prepaidBalance: Double?
+
+    var additionalUsageDetail: String? {
+        guard onDemandUnit == "usd_cents",
+              let cap = onDemandCap, let used = onDemandUsed,
+              cap.isFinite, used.isFinite, cap > 0, used >= 0 else { return nil }
+        return Strings.grokAdditionalUsageDetail(usedCents: used, capCents: cap)
+    }
+
+    var limitRows: [GrokLimitRow] {
+        guard configured, error == nil else { return [] }
+        let period: GrokBuild.Window
+        switch periodType {
+        case "weekly": period = .weekly
+        case "daily": period = .daily
+        default: period = .month
+        }
+        // Product shares mean the included quota is the weekly pool. Model
+        // rows are the older two-pool fallback, which has no product split.
+        let showModelLimits = (products ?? []).isEmpty
+        return [
+            GrokLimitRow("primary", period, primaryWindow),
+            showModelLimits ? GrokLimitRow("grokModels", .grokModels, grokModelsWindow) : nil,
+            showModelLimits ? GrokLimitRow("otherModels", .otherModels, otherModelsWindow) : nil,
+            GrokLimitRow("grokBot", .bot, grokBotWindow),
+            GrokLimitRow("secondary", .onDemand, secondaryWindow),
+        ].compactMap { $0 }
+    }
 
     enum CodingKeys: String, CodingKey {
         case configured, error, products
@@ -524,6 +577,13 @@ struct GrokLimits: Codable, Equatable {
         case periodType = "period_type"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
+        case grokModelsWindow = "grok_models_window"
+        case otherModelsWindow = "other_models_window"
+        case grokBotWindow = "grok_bot_window"
+        case onDemandCap = "on_demand_cap"
+        case onDemandUsed = "on_demand_used"
+        case onDemandUnit = "on_demand_unit"
+        case prepaidBalance = "prepaid_balance"
     }
 }
 

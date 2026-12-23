@@ -13,9 +13,6 @@ enum MenuBarDisplayMetric: String, CaseIterable {
     case codexCredits
     case codexSpark5h
     case codexSpark7d
-    case cursorPlan
-    case cursorAuto
-    case cursorAPI
     case geminiPro
     case geminiFlash
     case geminiLite
@@ -25,6 +22,8 @@ enum MenuBarDisplayMetric: String, CaseIterable {
     case kiroMonth
     case kiroBonus
     case grokMonth
+    case grokModels
+    case grokOtherModels
     case grokOndemand
     case copilotPremium
     case copilotChat
@@ -58,9 +57,6 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .codexCredits: return "Cx Cred"
         case .codexSpark5h: return "Cx Spark 5h"
         case .codexSpark7d: return "Cx Spark 7d"
-        case .cursorPlan: return "Cu Plan"
-        case .cursorAuto: return "Cu Auto"
-        case .cursorAPI: return "Cu API"
         case .geminiPro: return "Gm Pro"
         case .geminiFlash: return "Gm Flash"
         case .geminiLite: return "Gm Lite"
@@ -72,6 +68,8 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         // Preference id stays `grokMonth` for storage stability; label is period-agnostic
         // because SuperGrok accounts use a weekly pool while legacy is monthly.
         case .grokMonth: return "Gk"
+        case .grokModels: return "Gk Models"
+        case .grokOtherModels: return "Gk Other"
         case .grokOndemand: return "Gk OD"
         case .copilotPremium: return "Co Prem"
         case .copilotChat: return "Co Chat"
@@ -107,9 +105,6 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .codexCredits: return "Codex Credit Limit"
         case .codexSpark5h: return "Codex Spark 5h Limit"
         case .codexSpark7d: return "Codex Spark 7d Limit"
-        case .cursorPlan: return "Cursor Plan Limit"
-        case .cursorAuto: return "Cursor Auto Limit"
-        case .cursorAPI: return "Cursor API Limit"
         case .geminiPro: return "Gemini Pro Limit"
         case .geminiFlash: return "Gemini Flash Limit"
         case .geminiLite: return "Gemini Lite Limit"
@@ -118,8 +113,10 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .kimiTotal: return "Kimi Total Limit"
         case .kiroMonth: return "Kiro Monthly Limit"
         case .kiroBonus: return "Kiro Bonus Limit"
-        case .grokMonth: return "Grok Build Limit"
-        case .grokOndemand: return "Grok Build On-demand Limit"
+        case .grokMonth: return "\(GrokBuild.card) Limit"
+        case .grokModels: return "\(GrokBuild.card) · Grok models"
+        case .grokOtherModels: return "\(GrokBuild.card) · Other models"
+        case .grokOndemand: return "\(GrokBuild.card) On-demand Limit"
         case .copilotPremium: return "Copilot Premium Limit"
         case .copilotChat: return "Copilot Chat Limit"
         case .antigravityClaudeWeekly: return "Antigravity Claude 7d Limit"
@@ -147,11 +144,10 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .todayCost, .totalCost:
             return "cost"
         case .claude5h, .claude7d, .codex5h, .codex7d, .codexCredits, .codexSpark5h, .codexSpark7d,
-             .cursorPlan, .cursorAuto, .cursorAPI,
              .geminiPro, .geminiFlash, .geminiLite,
              .kimiWeekly, .kimi5h, .kimiTotal,
              .kiroMonth, .kiroBonus,
-             .grokMonth, .grokOndemand,
+             .grokMonth, .grokModels, .grokOtherModels, .grokOndemand,
              .copilotPremium, .copilotChat,
              .antigravityClaudeWeekly, .antigravityClaude5h, .antigravityGeminiWeekly, .antigravityGemini5h,
              .zcodeGlm52, .zcodeGlm5Turbo,
@@ -172,11 +168,10 @@ enum MenuBarDisplayMetric: String, CaseIterable {
             return nil
         case .claude5h, .claude7d: return "claude"
         case .codex5h, .codex7d, .codexCredits, .codexSpark5h, .codexSpark7d: return "codex"
-        case .cursorPlan, .cursorAuto, .cursorAPI: return "cursor"
         case .geminiPro, .geminiFlash, .geminiLite: return "gemini"
         case .kimiWeekly, .kimi5h, .kimiTotal: return "kimi"
         case .kiroMonth, .kiroBonus: return "kiro"
-        case .grokMonth, .grokOndemand: return "grok"
+        case .grokMonth, .grokModels, .grokOtherModels, .grokOndemand: return "grok"
         case .copilotPremium, .copilotChat: return "copilot"
         case .antigravityClaudeWeekly, .antigravityClaude5h, .antigravityGeminiWeekly, .antigravityGemini5h: return "antigravity"
         case .zcodeGlm52, .zcodeGlm5Turbo: return "zcode"
@@ -204,7 +199,6 @@ private extension UsageLimitsResponse {
         switch key {
         case "claude": return claude.configured && claude.error == nil
         case "codex": return codex.configured && codex.error == nil
-        case "cursor": return cursor.configured && cursor.error == nil
         case "gemini": return gemini.configured && gemini.error == nil
         case "kimi": return (kimi?.configured == true) && (kimi?.error == nil)
         case "kiro": return kiro.configured && kiro.error == nil
@@ -231,9 +225,6 @@ private extension UsageLimitsResponse {
         case .codexCredits: return codex.creditWindow != nil
         case .codexSpark5h: return codex.sparkPrimaryWindow != nil
         case .codexSpark7d: return codex.sparkSecondaryWindow != nil
-        case .cursorPlan: return cursor.primaryWindow != nil
-        case .cursorAuto: return cursor.secondaryWindow != nil
-        case .cursorAPI: return cursor.tertiaryWindow != nil
         case .geminiPro: return gemini.primaryWindow != nil
         case .geminiFlash: return gemini.secondaryWindow != nil
         case .geminiLite: return gemini.tertiaryWindow != nil
@@ -243,6 +234,8 @@ private extension UsageLimitsResponse {
         case .kiroMonth: return kiro.primaryWindow != nil
         case .kiroBonus: return kiro.secondaryWindow != nil
         case .grokMonth: return grok?.primaryWindow != nil
+        case .grokModels: return grok?.grokModelsWindow != nil
+        case .grokOtherModels: return grok?.otherModelsWindow != nil
         case .grokOndemand: return grok?.secondaryWindow != nil
         case .copilotPremium: return copilot?.primaryWindow != nil
         case .copilotChat: return copilot?.secondaryWindow != nil
@@ -359,11 +352,10 @@ enum MenuBarDisplayPreferences {
                 selection.insert(.total)
             case .claude5h, .claude7d,
                  .codex5h, .codex7d, .codexCredits, .codexSpark5h, .codexSpark7d,
-                 .cursorPlan, .cursorAuto, .cursorAPI,
                  .geminiPro, .geminiFlash, .geminiLite,
                  .kimiWeekly, .kimi5h, .kimiTotal,
                  .kiroMonth, .kiroBonus,
-                 .grokMonth, .grokOndemand,
+                 .grokMonth, .grokModels, .grokOtherModels, .grokOndemand,
                  .copilotPremium, .copilotChat,
                  .antigravityClaudeWeekly, .antigravityClaude5h,
                  .antigravityGeminiWeekly, .antigravityGemini5h,
@@ -381,6 +373,12 @@ enum MenuBarDisplayPreferences {
         normalize(ids, allowedIDs: Set(MenuBarDisplayMetric.allCases.map(\.rawValue)))
     }
 
+    private static let legacyAliases: [String: String] = [
+        "cursorPlan": MenuBarDisplayMetric.grokMonth.rawValue,
+        "cursorAuto": MenuBarDisplayMetric.grokModels.rawValue,
+        "cursorAPI": MenuBarDisplayMetric.grokOtherModels.rawValue,
+    ]
+
     static func normalize(_ ids: [String], allowedIDs: Set<String>) -> [String] {
         var seen = Set<String>()
         var normalized = ids.compactMap { raw -> String? in
@@ -388,9 +386,10 @@ enum MenuBarDisplayPreferences {
             // slots (a user hiding everything), so it is exempt from the
             // allowed-set filter and from de-duplication.
             if raw == noneID { return raw }
-            guard allowedIDs.contains(raw), !seen.contains(raw) else { return nil }
-            seen.insert(raw)
-            return raw
+            let canonical = legacyAliases[raw] ?? raw
+            guard allowedIDs.contains(canonical), !seen.contains(canonical) else { return nil }
+            seen.insert(canonical)
+            return canonical
         }
         // Pad up to `maxVisibleItems` with defaults that haven't been picked yet.
         // Guards against legacy UserDefaults written by earlier dev builds

@@ -2,7 +2,7 @@
 
 Recent Cursor releases encrypt their locally stored access token. TokenTracker skips that encrypted value and does not decrypt it or read OS keychains or browser cookie databases.
 
-In the local dashboard, open Usage & Limits and choose **Connect** next to Cursor. Complete sign-in on Cursor's website and return to TokenTracker. A successful connection refreshes quota data; the next usage sync imports the CSV events available from Cursor.
+In the local dashboard, open Usage & Limits and choose **Connect** next to Grok. Complete sign-in on Cursor's website and return to TokenTracker. A successful connection refreshes quota data; the next usage sync imports the account usage available for Grok Build.
 
 The browser flow uses Cursor's client login endpoints (`/loginDeepControl` and `/auth/poll`) with a random PKCE verifier. These are internal client endpoints, not a documented third-party OAuth integration. The verifier stays in the local server's memory, expires after ten minutes, and is discarded when the flow ends. Cancellation or failed validation preserves any previous connection.
 

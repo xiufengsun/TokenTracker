@@ -3,10 +3,10 @@
 // Privacy: tokens + timestamps + tool names only. Never return prompt text,
 // assistant text, tool arguments, or file contents.
 //
-// Data source: ~/.grok/sessions/**/updates.jsonl
-// Authoritative billable totals come from turn_completed.usage. Tool/exec
-// attribution is heuristic: the turn's non-reasoning tokens are split evenly
-// across tools observed in that turn (same approach as Codex).
+// 1.x: ~/.grok/sessions/**/updates.jsonl (turn_completed.usage). Tool/exec
+// attribution is heuristic: split the turn across the tools observed in it.
+// 2.x: ~/.grok/agent-host/sessions/*/usage.json. These turns have no tool
+// attribution; include them in usage, never in tool or text-response rows.
 
 "use strict";
 
@@ -27,8 +27,15 @@ const {
   getExecutableName,
 } = require("./categorizer-utils");
 const { normalizeGrokUsage } = require("./grok-usage");
+const { extractGrokTurnUsageEvents } = require("./rollout");
+const {
+  GROK_AGENT_HOST_FORMAT,
+  readGrokAgentHostTokenEvents,
+  resolveGrokAgentHostSessions,
+  resolveLegacyCutoffMs,
+} = require("./grok-agent-host");
 
-const CACHE_SCHEMA_VERSION = "grok-context-v3";
+const CACHE_SCHEMA_VERSION = "grok-context-v4";
 const CACHE = new Map();
 // Result-level TTL. Per-file parse cache is the main win when flipping tabs.
 const CACHE_TTL_MS = 5 * 60_000;
@@ -131,9 +138,21 @@ function resolveGrokHome(env = process.env) {
 
 function discoverGrokSessionFiles(env = process.env) {
   const home = resolveGrokHome(env);
-  const sessionsRoot = path.join(home, "sessions");
-  if (!fs.existsSync(sessionsRoot)) return [];
+  const sessions = discoverLegacySessionFiles(path.join(home, "sessions"));
+  // Keep the resolver's creation order: an original claims its turns before
+  // any forks, even when the original's events fall outside the date filter.
+  for (const session of resolveGrokAgentHostSessions(home)) {
+    try {
+      const stat = fs.statSync(session.updatesPath);
+      if (stat.isFile()) {
+        sessions.push({ ...session, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+      }
+    } catch { /* removed during discovery */ }
+  }
+  return sessions;
+}
 
+function discoverLegacySessionFiles(sessionsRoot) {
   const out = [];
   let cwdDirs = [];
   try {
@@ -174,6 +193,7 @@ function discoverGrokSessionFiles(env = process.env) {
         sessionDir,
         updatesPath,
         mtimeMs: ust.mtimeMs,
+        ctimeMs: ust.ctimeMs,
         size: ust.size,
       });
     }
@@ -309,7 +329,8 @@ function fileParseCacheKey(updatesPath, { from, to, timeZoneContext } = {}, stat
     timeZoneContext?.timeZone || "",
     timeZoneContext?.offsetMinutes ?? "",
     Number(stat?.size || 0),
-    Math.floor(Number(stat?.mtimeMs || 0)),
+    stat?.mtimeMs,
+    stat?.ctimeMs,
   ].join("|");
 }
 
@@ -348,6 +369,8 @@ async function parseGrokUpdatesFile(updatesPath, { from, to, timeZoneContext } =
   const byExecOutput = new Map();
   const totals = emptyTotals();
   let turnCount = 0;
+  let lastEventTimestamp = null;
+  let legacyTurnId = null;
 
   // promptId -> { tools: string[], execs: details[], sawThought: bool }
   const turns = new Map();
@@ -512,19 +535,25 @@ async function parseGrokUpdatesFile(updatesPath, { from, to, timeZoneContext } =
       }
 
       if (sessionUpdate !== "turn_completed") continue;
-      if (ts && !isIsoInRange(ts, { from, to, timeZoneContext })) {
+      // A migrated session can still have both layouts on disk. The cutoff
+      // comes from the whole 1.x log, not just the visible slice of it.
+      const events = extractGrokTurnUsageEvents(record, ts, "grok-build", turnCount);
+      if (events.length === 0) {
+        turns.delete(promptId);
+        continue;
+      }
+      const timestamp = events[0].timestamp;
+      if (timestamp) {
+        lastEventTimestamp = timestamp;
+        legacyTurnId = update.usage?.turnId || null;
+      }
+      if (timestamp && !isIsoInRange(timestamp, { from, to, timeZoneContext })) {
         turns.delete(promptId);
         continue;
       }
 
-      const usage = readUsageTotals(update.usage);
-      if (!usage) {
-        turns.delete(promptId);
-        continue;
-      }
-
-      // Prefer per-model split when present (sum models into one turn total —
-      // already aggregated in usage.totalTokens).
+      const usage = emptyTotals();
+      for (const event of events) addInto(usage, event);
       const turnState = turns.get(promptId) || { tools: [], execs: [], sawThought: false, sawMessage: false };
       attributeTurn(usage, turnState);
       turns.delete(promptId);
@@ -537,6 +566,8 @@ async function parseGrokUpdatesFile(updatesPath, { from, to, timeZoneContext } =
   const parsedResult = {
     totals: roundTotals(totals),
     turnCount,
+    lastEventTimestamp,
+    legacyTurnId,
     toolBreakdown: { tool_rows: finalizeToolRows(byTool) },
     execCommandBreakdown: {
       by_type: finalizeExecRows(byExecKind),
@@ -609,7 +640,7 @@ function buildGrokInventorySignature(sessions) {
     .createHash("sha256")
     .update(
       (sessions || [])
-        .map((s) => `${s.updatesPath}:${s.size}:${Math.floor(s.mtimeMs)}`)
+        .map((s) => [s.updatesPath, s.size, s.mtimeMs, s.ctimeMs, s.createdAtMs, s.metaUnreadable].join(":"))
         .join("|"),
     )
     .digest("hex");
@@ -703,16 +734,54 @@ async function computeGrokContextBreakdownUncached({
   const byExecDuration = new Map();
   const byExecOutput = new Map();
   let messageCount = 0;
-  let sessionCount = 0;
+  const sessionIds = new Set();
+  const legacyCutoffs = new Map();
+  const turnOwners = new Map();
+  let unattributedTokens = 0;
+  let hasAgentHostUsage = false;
+  let readFailed = false;
 
   for (const sess of sessionList) {
+    if (sess.usageFormat === GROK_AGENT_HOST_FORMAT) {
+      // A per-file parse cache is not safe here: ownership depends on all
+      // older files in the inventory, not just this usage.json.
+      const result = readGrokAgentHostTokenEvents(sess, null, {
+        extractEvents: extractGrokTurnUsageEvents,
+        turnOwners,
+        ...legacyCutoffs.get(sess.nativeSessionId),
+      });
+      if (result.readFailed) {
+        readFailed = true;
+        continue;
+      }
+      const turns = new Set();
+      for (const event of result.turnEvents) {
+        if (!isIsoInRange(event.timestamp, { from, to, timeZoneContext })) continue;
+        turns.add(event.baseTurnId);
+        addInto(grand, event);
+        // Reasoning has its own category in the context chart.
+        unattributedTokens += Math.max(0, event.total_tokens - event.reasoning_output_tokens);
+      }
+      if (turns.size) {
+        hasAgentHostUsage = true;
+        sessionIds.add(sess.nativeSessionId);
+      }
+      messageCount += turns.size;
+      continue;
+    }
     const parsed = await parseGrokUpdatesFile(sess.updatesPath, {
       from,
       to,
       timeZoneContext,
     });
+    if (parsed?.lastEventTimestamp) {
+      legacyCutoffs.set(sess.sessionId, {
+        legacyCutoffMs: resolveLegacyCutoffMs(null, parsed),
+        legacyTurnId: parsed.legacyTurnId,
+      });
+    }
     if (!parsed?.totals?.total_tokens) continue;
-    sessionCount += 1;
+    sessionIds.add(sess.sessionId);
     messageCount += Number(parsed.turnCount || 0);
     addInto(grand, parsed.totals);
     mergeRows(byTool, parsed.toolBreakdown?.tool_rows);
@@ -835,7 +904,7 @@ async function computeGrokContextBreakdownUncached({
     scope: "supported",
     breakdown_status: "ok",
     totals: roundTotals(grand),
-    session_count: sessionCount,
+    session_count: sessionIds.size,
     message_count: messageCount,
     message_breakdown: {
       categories: messageBreakdown,
@@ -845,7 +914,10 @@ async function computeGrokContextBreakdownUncached({
       },
     },
     tool_calls_breakdown: {
-      total_calls: Math.round(toolRows.reduce((a, r) => a + Number(r.calls || 0), 0)),
+      total_calls: hasAgentHostUsage && !toolRows.length
+        ? null
+        : Math.round(toolRows.reduce((a, r) => a + Number(r.calls || 0), 0)),
+      unattributed_tokens: unattributedTokens,
       tools: toolRowsLimited,
       categories: categoryRows.slice(0, limitedTop),
       tools_total: toolRows.reduce((a, r) => a + Math.round(r.totals?.total_tokens || 0), 0),
@@ -855,7 +927,7 @@ async function computeGrokContextBreakdownUncached({
       },
     },
     skills_breakdown: {
-      total_calls: 0,
+      total_calls: hasAgentHostUsage ? null : 0,
       skills: [],
       privacy: {
         includes_inputs: false,
@@ -872,7 +944,7 @@ async function computeGrokContextBreakdownUncached({
     },
   };
 
-  CACHE.set(resultCacheKey, { at: Date.now(), value: result });
+  if (!readFailed) CACHE.set(resultCacheKey, { at: Date.now(), value: result });
   while (CACHE.size > 32) {
     const oldest = [...CACHE.entries()].sort((a, b) => a[1].at - b[1].at)[0];
     if (oldest) CACHE.delete(oldest[0]);

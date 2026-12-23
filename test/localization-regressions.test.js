@@ -85,7 +85,7 @@ test("native macOS strings are wired through the Swift localization helpers", ()
 
   const limitsSettingsStore = read("TokenTrackerBar/TokenTrackerBar/Models/LimitsSettingsStore.swift");
   assert.ok(limitsSettingsStore.includes('"grok"'));
-  assert.ok(limitsSettingsStore.includes('"Grok Build"'));
+  assert.ok(limitsSettingsStore.includes("GrokBuild.card"));
 
   assert.ok(topModelsView.includes("Strings.topModelAccessibility"));
 

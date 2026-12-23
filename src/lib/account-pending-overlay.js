@@ -22,8 +22,14 @@ const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { setImmediate: yieldToRequests } = require("node:timers/promises");
-const { isAccountLevelSource } = require("./source-metadata");
+const {
+  cursorCodingSupplementedByGrok,
+  grokCoveredHours,
+  isAccountLevelSource,
+  isCursorGrokBotModel,
+} = require("./source-metadata");
 const { hourlyUploadIdentity, needsHourlyRepairDiscovery } = require("./upload-queue");
+const { withoutAccountMirror } = require("./grok-account-overlap");
 
 const CHUNK_BYTES = 64 * 1024;
 // drainQueueToCloud spends at most 90 s per run; a marker older than this was
@@ -87,14 +93,17 @@ function readUploadStateSync(queuePath) {
 
 // Mirrors the identity and row shape readQueueBatch (sync.js) uploads, so the
 // "at upload time" side matches what the cloud actually stored.
-function parseUploadRow(line, normalizeRow) {
+function parseUploadRow(line, normalizeRow, codingBillingFrom = null) {
   let row;
   try { row = JSON.parse(line); } catch { return null; }
   if (!row || typeof row !== "object" || row.kind) return null;
   const hourly = hourlyUploadIdentity(row);
   if (!hourly?.hourStart) return null;
   const { key, source, model, hourStart } = hourly;
-  const normalized = { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) };
+  const normalized = withoutAccountMirror(
+    { ...normalizeRow({ ...row, source, model, hour_start: hourStart }) },
+    { codingBillingFrom },
+  );
   // The cloud schema has no backend dimension; upload strips it.
   delete normalized.backend_usage;
   // The account edges ignore a bare provider-reported total (Grok, Cline) and
@@ -114,7 +123,7 @@ function parseUploadRow(line, normalizeRow) {
 
 // Parses complete lines in [start, end). Returns the offset just past the last
 // complete line; a tail a writer is still producing is left for the next read.
-async function readLines(file, start, end, target, normalizeRow) {
+async function readLines(file, start, end, target, normalizeRow, codingBillingFrom = null) {
   const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let position = start;
   let consumed = start;
@@ -129,7 +138,7 @@ async function readLines(file, start, end, target, normalizeRow) {
     while ((newline = chunk.indexOf(0x0a, lineStart)) !== -1) {
       const line = chunk.toString("utf8", lineStart, newline);
       if (line.trim()) {
-        const entry = parseUploadRow(line, normalizeRow);
+        const entry = parseUploadRow(line, normalizeRow, codingBillingFrom);
         if (entry) {
           const previous = target.get(entry.key);
           if (previous) {
@@ -152,17 +161,35 @@ function sameRow(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+// Mirrors normalizeUploadBucket's zeroing of a Grok-covered Cursor coding row
+// so pending-upload overlays reflect both the added/retracted Grok row and the
+// paired Cursor suppression flip before the next upload completes.
+function zeroSuppressedCursorRow(row) {
+  const { cost_coverage: _droppedCoverage, ...rest } = row;
+  return {
+    ...rest,
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    output_tokens: 0,
+    reasoning_output_tokens: 0,
+    total_tokens: 0,
+    billable_total_tokens: 0,
+    conversation_count: 0,
+  };
+}
+
 // Keeps the latest uploaded entry per key (everything before the upload
 // offset) and the latest pending entry per key (everything after it).
 // Re-reading the prefix only happens when the offset or the file identity
 // changes, i.e. after an upload; growth parses only the appended bytes.
-function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
+function createPendingUploadReader({ normalizeRow = (row) => row, readCodingBillingFrom = null } = {}) {
   let cache = null;
   // Reads share one cache; an older read must not overwrite the pending rows
   // a newer one already parsed, so they run one at a time.
   let tail = Promise.resolve();
 
-  async function load(queuePath, offset) {
+  async function load(queuePath, offset, codingBillingFrom) {
     let file;
     try {
       file = await fs.open(queuePath, "r");
@@ -176,17 +203,17 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
       const size = stat.size;
       if (offset > size) { cache = null; return null; }
       const reusable = cache && cache.queuePath === queuePath && cache.identity === identity &&
-        cache.offset === offset && size >= cache.consumed;
+        cache.offset === offset && cache.codingBillingFrom === codingBillingFrom && size >= cache.consumed;
       if (!reusable) {
         const uploaded = new Map();
-        const prefixEnd = await readLines(file, 0, offset, uploaded, normalizeRow);
+        const prefixEnd = await readLines(file, 0, offset, uploaded, normalizeRow, codingBillingFrom);
         // The uploader only advances past complete lines, so a mid-line offset
         // means the queue was rewritten under it: skip until it settles.
         if (prefixEnd !== offset) { cache = null; return null; }
-        cache = { queuePath, identity, offset, consumed: offset, uploaded, pending: new Map(), version: 0 };
+        cache = { queuePath, identity, offset, codingBillingFrom, consumed: offset, uploaded, pending: new Map(), version: 0 };
       }
       if (size > cache.consumed) {
-        cache.consumed = await readLines(file, cache.consumed, size, cache.pending, normalizeRow);
+        cache.consumed = await readLines(file, cache.consumed, size, cache.pending, normalizeRow, codingBillingFrom);
         cache.version += 1;
       }
       return cache;
@@ -206,20 +233,79 @@ function createPendingUploadReader({ normalizeRow = (row) => row } = {}) {
     const { key, baselineKnown, uploading } = uploadState;
     const result = { key, baselineKnown, uploading, delta: null };
     if (!uploadState.baselineKnown || uploadState.uploading) return result;
-    const state = await load(queuePath, uploadState.offset);
+    const codingBillingFrom = typeof readCodingBillingFrom === "function"
+      ? await readCodingBillingFrom(queuePath).catch(() => null)
+      : null;
+    const state = await load(queuePath, uploadState.offset, codingBillingFrom);
     if (!state || state.pending.size === 0) return result;
     if (state.changed?.version !== state.version || state.changed.uploadKey !== key) {
       const after = [];
       const before = [];
       const discovered = uploadState.canonicalHourlyRepairs != null;
-      for (const [key, entry] of state.pending) {
-        if (entry.accountLevel) continue;
-        const previous = state.uploaded.get(key);
+      const isAmbiguousUnrepaired = (entry) => Boolean(
+        entry?.ambiguousSpellings && (!discovered || (uploadState.canonicalHourlyRepairs[entry.key] && uploadState.canonicalHourlyRepairs[entry.key] !== "done")),
+      );
+
+      // Track coding-suppression flips across uploaded vs current local Grok
+      // coverage so pending uploads reflect the exact same Cursor zeroing /
+      // restoration that normalizeUploadBucket applies on upload.
+      const uploadedGrokHours = codingBillingFrom
+        ? grokCoveredHours([...state.uploaded.values()].map((entry) => entry.row))
+        : null;
+      let currentGrokHours = null;
+      const suppressedCursorFlips = new Map();
+      const withheldGrokHours = new Set();
+      if (codingBillingFrom) {
+        const mergedGrokRows = [];
+        for (const [k, entry] of state.uploaded) {
+          if (entry.row.source !== "grok") continue;
+          mergedGrokRows.push((state.pending.get(k) || entry).row);
+        }
+        for (const [k, entry] of state.pending) {
+          if (entry.row.source !== "grok" || state.uploaded.has(k)) continue;
+          mergedGrokRows.push(entry.row);
+        }
+        currentGrokHours = grokCoveredHours(mergedGrokRows);
+
+        for (const [cursorKey, previous] of state.uploaded) {
+          const row = previous.row;
+          if (row.source !== "cursor" || isCursorGrokBotModel(row.model)) continue;
+          const hour = String(row.hour_start || "");
+          if (!hour || hour < codingBillingFrom) continue;
+          const wasSuppressed = cursorCodingSupplementedByGrok(row, codingBillingFrom, uploadedGrokHours);
+          const nowSuppressed = cursorCodingSupplementedByGrok(row, codingBillingFrom, currentGrokHours);
+          if (wasSuppressed === nowSuppressed) continue;
+          const pendingCursor = state.pending.get(cursorKey);
+          if (!pendingCursor || isAmbiguousUnrepaired(previous)) {
+            // The Cursor correction is not safely queued yet — withhold Grok
+            // overlay for this hour rather than double-counting or under-counting.
+            withheldGrokHours.add(hour);
+            continue;
+          }
+          const beforeRow = wasSuppressed ? zeroSuppressedCursorRow(previous.row) : previous.row;
+          const afterRow = nowSuppressed ? zeroSuppressedCursorRow(pendingCursor.row) : pendingCursor.row;
+          if (!sameRow(beforeRow, afterRow)) {
+            suppressedCursorFlips.set(cursorKey, { beforeRow, afterRow });
+          }
+        }
+      }
+
+      for (const [entryKey, entry] of state.pending) {
+        if (entry.accountLevel) {
+          const flip = suppressedCursorFlips.get(entryKey);
+          if (flip && !withheldGrokHours.has(String(entry.row.hour_start || ""))) {
+            after.push(flip.afterRow);
+            before.push(flip.beforeRow);
+          }
+          continue;
+        }
+        if (entry.row.source === "grok" && withheldGrokHours.has(String(entry.row.hour_start || ""))) continue;
+        const previous = state.uploaded.get(entryKey);
         // Conflicting pre-canonical spellings make the stored winner
         // unreadable from the last prefix row (the worker kept the max in
         // one request). Hold the delta until a later canonical snapshot has
         // been ingested and no pending row for that key remains.
-        if (previous?.ambiguousSpellings && (!discovered || (uploadState.canonicalHourlyRepairs[key] && uploadState.canonicalHourlyRepairs[key] !== "done"))) continue;
+        if (isAmbiguousUnrepaired(previous)) continue;
         if (previous && sameRow(previous.row, entry.row)) continue;
         after.push(entry.row);
         if (previous) before.push(previous.row);
