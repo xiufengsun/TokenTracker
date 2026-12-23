@@ -23,15 +23,25 @@ command output is retained in the sidecar or returned by the session API.
   and is marked partial. A database with no model calls can still appear in
   Sessions, with token/cost values shown as **Not recorded**.
 - Workspace metadata is read when present. The CLI's documented
-  `cache/last_conversations.json` can supply the working directory. Titles are
-  currently unavailable when no explicit supported title metadata exists.
-  A missing, partial or unreadable workspace cache leaves the path unavailable
-  without discarding valid native usage. `status` recognizes db-only CLI installs.
-- Event timestamps and start/end times do not prove active work, API latency or
-  generation speed; those performance estimates remain unavailable.
-- Database/WAL changes invalidate cached rows. A failed read retains the last
-  complete Antigravity batch and leaves a retry marker. WSL reads use a local
-  database-plus-WAL snapshot.
+  `cache/last_conversations.json` can supply the working directory; when no
+  workspace directory is present, sessions fall back to the variant name
+  (such as `antigravity`) rather than a transcript directory segment.
+- Local-only session titles and parent/subagent lineage are read from
+  `conversation_summaries.db` (metadata columns only, never `preview` or
+  `raw_summary`) and `annotations/*.pbtxt` (including `/btw` side-question
+  titles), preferring live `.pbtxt` titles when present. Titles, workspace
+  paths, and parent/subagent identifiers stay strictly local-only and are
+  stripped before any cloud upload or CSV export.
+- A missing, partial or unreadable workspace cache or summary database leaves
+  the optional metadata unavailable without discarding valid native usage.
+  `status` recognizes db-only CLI installs.
+- Active session duration (`duration_ms`) accumulates gaps up to 30 minutes
+  across observed step and event timestamps when timestamps are not estimated.
+  API latency and generation speed remain unavailable.
+- Database/WAL, annotation, and summary changes invalidate cached views; per-session
+  transcript parsing is reused when only title metadata changes. A failed
+  native usage read retains the last complete Antigravity batch and leaves a
+  retry marker. WSL reads use a local database-plus-WAL snapshot.
 
 ## Resume
 
@@ -51,7 +61,9 @@ No Google OAuth token, quota endpoint or running language-server RPC is needed.
 
 Regression coverage checks native field mapping, cache writes, Usage/Sessions
 parity, transcript/database deduplication, db-only CLI discovery, unavailable
-usage, command safety, privacy, repeated sync, extractor migration and
+usage, session title/subagent/side-question parsing and live rename
+invalidation, workspace-less project fallback, active duration accumulation,
+command safety, privacy, repeated sync, extractor migration and
 last-complete-snapshot recovery, long transcripts, optional workspace cache
-corruption and db-only install detection. UI coverage checks filtering, token details
-and copying the CLI command.
+and summary database resilience, and db-only install detection. UI coverage
+checks filtering, token details and copying the CLI command.
