@@ -238,7 +238,7 @@ function commonGlobalBinDirectories({ home = os.homedir(), platform = process.pl
     ];
   }
   return [
-    "/opt/homebrew/bin",
+    ...(platform === "darwin" ? ["/opt/homebrew/bin"] : []),
     "/usr/local/bin",
     path.join(home, ".local", "bin"),
     path.join(home, ".bun", "bin"),
@@ -255,16 +255,61 @@ function commonGlobalBinDirectories({ home = os.homedir(), platform = process.pl
   ];
 }
 
-// Probe `binary` inside the given directories with statSync — no spawn.
-// Exported so providers can treat a hit as install evidence without
-// paying for a `which` process.
-function statBinaryInDirs(binary, searchDirs, platform = process.platform) {
+// Verify that `candidate` is a regular file and, on POSIX target platforms,
+// carries execute permission so a stale non-executable file earlier in the
+// search order cannot shadow a working binary later on. Checks the `platform`
+// argument rather than `process.platform` so cross-platform tests stay faithful.
+function isExecutableFile(candidate, platform = process.platform) {
+  if (typeof candidate !== "string" || !candidate) return false;
+  try {
+    if (!fs.statSync(candidate).isFile()) return false;
+    if (platform !== "win32") {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    }
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
+// Probe `binary` inside the given directories with statSync (+ X_OK on POSIX) —
+// no spawn. On Windows, `allowCmdShim: false` restricts discovery to native
+// `.exe` binaries (e.g. `agy`, `kiro-cli`), while the default `true` allows
+// `.cmd` shims (e.g. npm-installed `arkcli`, `muse`). When `binary` already
+// carries a file extension on Windows, no extra suffix is appended.
+function statBinaryInDirs(binary, searchDirs, platformOrOptions = process.platform, extraOptions = {}) {
+  if (typeof binary !== "string" || !binary || !Array.isArray(searchDirs)) return null;
+  const opts = typeof platformOrOptions === "object" && platformOrOptions !== null
+    ? platformOrOptions
+    : { platform: platformOrOptions, ...extraOptions };
+  const {
+    platform = process.platform,
+    allowCmdShim = true,
+    extensions,
+  } = opts;
+  const hasExtension = platform === "win32" && Boolean(path.win32.extname(binary));
+  const hasExplicitExtensions = Array.isArray(extensions) && extensions.length > 0;
+  if (platform === "win32" && allowCmdShim === false && !hasExplicitExtensions && hasExtension && !/\.exe$/i.test(binary)) {
+    return null;
+  }
+  let suffixes;
+  if (platform !== "win32") {
+    suffixes = [""];
+  } else if (hasExtension) {
+    suffixes = [""];
+  } else if (hasExplicitExtensions) {
+    suffixes = extensions;
+  } else if (allowCmdShim === false) {
+    suffixes = [".exe"];
+  } else {
+    suffixes = ["", ".cmd", ".exe"];
+  }
   for (const dir of searchDirs) {
+    if (typeof dir !== "string" || !dir) continue;
     const candidate = path.join(dir, binary);
-    for (const suffix of platform === "win32" ? ["", ".cmd", ".exe"] : [""]) {
-      try {
-        if (fs.statSync(candidate + suffix).isFile()) return candidate + suffix;
-      } catch (_error) {}
+    for (const suffix of suffixes) {
+      const full = candidate + suffix;
+      if (isExecutableFile(full, platform)) return full;
     }
   }
   return null;
@@ -278,7 +323,7 @@ function statBinaryInDirs(binary, searchDirs, platform = process.platform) {
  * and on Windows cmd.exe searches the current directory first, which would
  * let an `arkcli.bat` dropped in the server cwd hijack the spawn.
  */
-async function resolveBinaryPath(binary, { commandRunner, home, platform = process.platform, signal, globalBinDirs } = {}) {
+async function resolveBinaryPath(binary, { commandRunner, home, platform = process.platform, signal, globalBinDirs, allowCmdShim = true, extensions } = {}) {
   let resolved = null;
   try {
     resolved = await whichBinary(binary, { commandRunner, platform, signal });
@@ -289,7 +334,7 @@ async function resolveBinaryPath(binary, { commandRunner, home, platform = proce
   const searchDirs = Array.isArray(globalBinDirs)
     ? globalBinDirs
     : commonGlobalBinDirectories({ home, platform });
-  return statBinaryInDirs(binary, searchDirs, platform);
+  return statBinaryInDirs(binary, searchDirs, { platform, allowCmdShim, extensions });
 }
 
 // Resolving an npm CLI's absolute path does not resolve its /usr/bin/env node
@@ -298,8 +343,9 @@ async function resolveBinaryPath(binary, { commandRunner, home, platform = proce
 // preserve the install's own runtime and use our running Node as a fallback.
 function resolvedCliEnvironment(binaryPath, { env = process.env, platform = process.platform } = {}) {
   if (platform === "win32") return { ...env };
-  const dirs = [path.dirname(binaryPath), ...(env.PATH || "/usr/bin:/bin").split(path.delimiter), path.dirname(process.execPath)];
-  return { ...env, PATH: [...new Set(dirs.filter(Boolean))].join(path.delimiter) };
+  const delimiter = ":";
+  const dirs = [path.dirname(binaryPath), ...(env.PATH || "/usr/bin:/bin").split(delimiter), path.dirname(process.execPath)];
+  return { ...env, PATH: [...new Set(dirs.filter(Boolean))].join(delimiter) };
 }
 
 module.exports = {
@@ -307,6 +353,7 @@ module.exports = {
   whichBinary,
   isBinaryAvailable,
   commonGlobalBinDirectories,
+  isExecutableFile,
   statBinaryInDirs,
   resolveBinaryPath,
   resolvedCliEnvironment,

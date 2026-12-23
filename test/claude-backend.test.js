@@ -263,7 +263,7 @@ test("limits expose a custom backend without OAuth and do not request Anthropic 
   f.hook("SessionStart", B);
   resetUsageLimitsCache();
   t.after(resetUsageLimitsCache);
-  const result = await getUsageLimits({ home: f.home, platform: "linux", providerTimeoutMs: 50,
+  const result = await getUsageLimits({ home: f.home, platform: "linux", globalBinDirs: [], providerTimeoutMs: 50,
     securityRunner: () => ({ status: 1, stdout: "" }), commandRunner: () => ({ status: 1, stdout: "" }),
     fetchImpl: async (url) => {
       const href = typeof url === "string" ? url : String(url?.url ?? url);
@@ -424,7 +424,7 @@ for (const cacheMode of ["live", "disk", "memory"]) {
     fs.writeFileSync(path.join(claudeDir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "test-oauth" } }));
     resetUsageLimitsCache(); t.after(resetUsageLimitsCache);
     let anthropicRequests = 0;
-    const options = { home: f.home, env: {}, platform: "linux", providerTimeoutMs: 50,
+    const options = { home: f.home, env: {}, platform: "linux", globalBinDirs: [], providerTimeoutMs: 50,
       securityRunner: () => ({ status: 1, stdout: "" }), commandRunner: () => ({ status: 1, stdout: "" }),
       fetchImpl: async (url) => {
         if (new URL(url).hostname === "api.anthropic.com") {

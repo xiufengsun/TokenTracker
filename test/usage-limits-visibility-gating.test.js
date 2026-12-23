@@ -20,6 +20,7 @@ function makeCountingDeps() {
     counts,
     options: {
       platform: "linux",
+      globalBinDirs: [],
       providerTimeoutMs: 2000,
       securityRunner() {
         counts.security += 1;

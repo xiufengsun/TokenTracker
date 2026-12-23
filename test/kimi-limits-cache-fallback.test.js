@@ -92,6 +92,7 @@ function baseOptions(home, overrides = {}) {
     // Empty env: the fetch side and the cache-identity fallback must resolve
     // Kimi's files inside the temp home, not under a host KIMI_HOME.
     env: {},
+    globalBinDirs: [],
     providerTimeoutMs: 2000,
     securityRunner: inactiveRunner,
     commandRunner: inactiveRunner,

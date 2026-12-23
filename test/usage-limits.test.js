@@ -228,6 +228,7 @@ it("does not use Antigravity credentials, RPCs, or a previous quota cache", asyn
     now,
     platform: "linux",
     env: {},
+    globalBinDirs: [],
     forceRefresh: true,
     hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "antigravity"),
     fetchImpl(url) { calls.push(String(url)); return { ok: false, status: 404 }; },
