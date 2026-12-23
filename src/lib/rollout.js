@@ -56,6 +56,12 @@ const {
 } = require("./devin-usage");
 const { USD_TICKS_PER_USD, normalizeGrokUsage, readGrokReportedCost } = require("./grok-usage");
 const { resolveTraeDbPaths, readTraeUsageRows } = require("./trae-db");
+const {
+  scanDoubaoIdbStore,
+  resolveDoubaoIdbStoreDiscovery,
+  resolveDoubaoIdbStoreDirs,
+  usageSignature: doubaoUsageSignature,
+} = require("./doubao-idb");
 const { normalizeTraeUsage, normalizeTraeModel, traeTimestamp } = require("./trae-usage");
 
 const DEFAULT_SOURCE = "codex";
@@ -20223,6 +20229,1715 @@ async function parseCraftIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Doubao desktop — 工作任务 (work-task) agent mode, estimated usage  [ESTIMATE]
+//
+// The Doubao desktop app never persists a token ledger. Model responses are
+// streamed to the renderer and dropped: the app's SQLite/LevelDB stores,
+// IndexedDB, Tea telemetry and sdk_storage logs contain no prompt/completion
+// counters at all. The one append-only artifact left on disk is the agent
+// runtime transcript:
+//   <workspace>/.sessions/<conversation>/agents/<agent>/system/trajectory.jsonl
+// One JSON message per line (user / assistant / tool), no timestamps, no usage.
+//
+// We rebuild each model round trip from that transcript: the runtime resends
+// the whole conversation on every turn, so for each `assistant` record the
+// prompt is everything accumulated so far plus the fixed system prompt and
+// skill catalog, and the output is that assistant message plus its tool-call
+// arguments. Tokens are estimated from character composition
+// (CJK ≈ 1 token/char, other text ≈ 1 token per 3.6 chars).
+//
+// Because these numbers are estimates and never billed usage, the provider is
+// opt-in: TOKENTRACKER_DOUBAO_ESTIMATE=1. Knobs:
+//   TOKENTRACKER_DOUBAO_HOME          workspace root (default: the app's)
+//   TOKENTRACKER_DOUBAO_MODEL         model label (default: "doubao-agent")
+//   TOKENTRACKER_DOUBAO_SYSTEM_TOKENS total per-request overhead (wins over all)
+//   TOKENTRACKER_DOUBAO_SKILL_CATALOG "0" disables the measured skill catalog
+//   TOKENTRACKER_DOUBAO_IMAGE_TOKENS  tokens per attached image (default: 1000)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DOUBAO_ESTIMATE_ENV = "TOKENTRACKER_DOUBAO_ESTIMATE";
+const DOUBAO_WORKSPACE_SEGMENTS = [
+  "Doubao",
+  "User Data",
+  "Default",
+  ".doubao",
+  "agent_mode",
+  "workspace",
+];
+const DOUBAO_DEFAULT_MODEL = "doubao-agent";
+// The runtime assembles each request from four parts, and the client reports
+// the exact bill in `context_window_usage`: system prompt, conversation
+// messages, skill catalog and tool/sub-agent output. Measured on 2026-12-09:
+//   system_prompt 4,084 + messages 74,377 + skills 9,216 + tools 144,964
+// `tools` is accumulated tool/sub-agent output, not a schema; the transcript
+// already carries it, so the only fixed part we add is system + skills.
+const DOUBAO_DEFAULT_SYSTEM_TOKENS = 4000;
+// The bundled manifest carries every installed skill; the live request injects
+// it as `name + ~80-char description + location` and resends it every turn.
+// 105 bundled entries at 80 chars reproduce the reported 9,216-skill block.
+// User skill roots are loaded on demand, not injected in this catalog.
+const DOUBAO_SKILL_DESC_CHARS = 80;
+const DOUBAO_SKILL_ENTRY_OVERHEAD = 6;
+const DOUBAO_SKILL_CATALOG_ENV = "TOKENTRACKER_DOUBAO_SKILL_CATALOG";
+// An attached image becomes vision input; ~1k tokens for a typical screenshot.
+const DOUBAO_DEFAULT_IMAGE_TOKENS = 1000;
+// `context_window_usage.total_window_size` is 300,000 for the current model,
+// but the request is compacted around the `300k_230` memory profile's 230k
+// input limit. The observed maximum was 232,641; 232k keeps the estimate
+// within 0.3% without pretending the full 300k window is sent.
+const DOUBAO_DEFAULT_CONTEXT_LIMIT = 232000;
+// Role markers, separators and tool-call scaffolding billed per message.
+const DOUBAO_MESSAGE_OVERHEAD_TOKENS = 6;
+const DOUBAO_CHARS_PER_TOKEN = 3.6;
+
+function isDoubaoEstimateEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_ESTIMATE_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized === "1" || normalized === "true";
+}
+
+function resolveDoubaoWorkspaceRoot(env = process.env) {
+  const home = doubaoHomeDir(env);
+  const override = expandHome(env?.TOKENTRACKER_DOUBAO_HOME, home);
+  if (override) return override;
+  const localAppData = resolveDoubaoLocalAppData(env);
+  if (localAppData) return path.join(localAppData, ...DOUBAO_WORKSPACE_SEGMENTS);
+  return path.join(home, ".doubao", "agent_mode", "workspace");
+}
+
+function doubaoHomeDir(env = process.env) {
+  return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
+}
+
+function resolveDoubaoLocalAppData(env = process.env) {
+  if (typeof env?.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim()) {
+    return env.LOCALAPPDATA.trim();
+  }
+  return process.platform === "win32" ? path.join(os.homedir(), "AppData", "Local") : null;
+}
+
+function resolveDoubaoSessionDiscovery(env = process.env) {
+  const sessionsDir = path.join(resolveDoubaoWorkspaceRoot(env), ".sessions");
+  const files = [];
+  const errors = [];
+  const recordError = (targetPath, err) => {
+    const code = err && typeof err.code === "string" ? err.code : "";
+    // A missing sessions/agents directory is simply "not installed".
+    if (code === "ENOENT") return;
+    errors.push({
+      path: targetPath,
+      code: code || null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  let sessions;
+  try {
+    sessions = fssync.readdirSync(sessionsDir, { withFileTypes: true });
+  } catch (err) {
+    recordError(sessionsDir, err);
+    return { files, errors };
+  }
+  for (const session of sessions) {
+    if (!session.isDirectory()) continue;
+    const agentsDir = path.join(sessionsDir, session.name, "agents");
+    let agents;
+    try {
+      agents = fssync.readdirSync(agentsDir, { withFileTypes: true });
+    } catch (err) {
+      recordError(agentsDir, err);
+      continue;
+    }
+    for (const agent of agents) {
+      if (!agent.isDirectory()) continue;
+      const filePath = path.join(agentsDir, agent.name, "system", "trajectory.jsonl");
+      try {
+        if (fssync.statSync(filePath).isFile()) files.push(filePath);
+      } catch (err) {
+        recordError(filePath, err);
+      }
+    }
+  }
+  return { files: files.sort(), errors };
+}
+
+function resolveDoubaoSessionFiles(env = process.env) {
+  return resolveDoubaoSessionDiscovery(env).files;
+}
+
+function resolveDoubaoSystemTokens(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_SYSTEM_TOKENS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  const catalog = isDoubaoSkillCatalogEnabled(env) ? estimateDoubaoSkillCatalogTokens(env) : 0;
+  return DOUBAO_DEFAULT_SYSTEM_TOKENS + catalog;
+}
+
+// The live request has four parts: system prompt, messages, skill catalog and
+// tool/sub-agent output. Only system + skills are fixed; the role is written to
+// assignment.md next to the transcript. Sub-agents do not get the skill catalog.
+function doubaoAgentRole(filePath) {
+  const assignment = path.join(path.dirname(path.dirname(filePath)), "assignment.md");
+  let raw;
+  try {
+    raw = fssync.readFileSync(assignment, "utf8");
+  } catch {
+    return "main";
+  }
+  const match = raw.match(/^\s*-\s*Role:\s*([A-Za-z_-]+)/m);
+  const role = match ? match[1].trim().toLowerCase() : "";
+  if (role === "subagent" || role === "sub-agent" || role === "sub_agent") return "subagent";
+  return "main";
+}
+
+function resolveDoubaoFixedTokens(env = process.env, role = "main") {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_SYSTEM_TOKENS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  const catalog =
+    role === "subagent" || !isDoubaoSkillCatalogEnabled(env)
+      ? 0
+      : estimateDoubaoSkillCatalogTokens(env);
+  return DOUBAO_DEFAULT_SYSTEM_TOKENS + catalog;
+}
+
+function isDoubaoSkillCatalogEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_SKILL_CATALOG_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized !== "0" && normalized !== "false";
+}
+
+function resolveDoubaoImageTokens(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_IMAGE_TOKENS);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DOUBAO_DEFAULT_IMAGE_TOKENS;
+}
+
+function resolveDoubaoContextLimit(env = process.env) {
+  const raw = Number(env?.TOKENTRACKER_DOUBAO_CONTEXT_LIMIT);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DOUBAO_DEFAULT_CONTEXT_LIMIT;
+}
+
+// Skill roots the runtime scans: the workspace's two skill folders plus the
+// per-user ones.
+function resolveDoubaoSkillRoots(env = process.env) {
+  const home = doubaoHomeDir(env);
+  const workspace = resolveDoubaoWorkspaceRoot(env);
+  return [
+    path.join(workspace, ".skills"),
+    path.join(workspace, ".user_skills"),
+    path.join(home, "Doubao", "skills"),
+    path.join(home, ".agents", "skills"),
+  ];
+}
+
+// Bundled (non-user) skills ship as metadata in the task-mode runtime bundle.
+function resolveDoubaoSkillManifestPath(env = process.env) {
+  const localAppData = resolveDoubaoLocalAppData(env);
+  if (!localAppData) return null;
+  return path.join(
+    localAppData,
+    "Doubao",
+    "Application",
+    "app",
+    "task-mode-resource",
+    "runtime-bundle",
+    "manifest.json",
+  );
+}
+
+// Inline + block-scalar (`key: >` / `key: |`) frontmatter field reader.
+function doubaoFrontmatterField(yaml, key) {
+  const lines = String(yaml).split(/\r?\n/);
+  const header = new RegExp(`^(\\s*)${key}:[ \\t]*(.*)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(header);
+    if (!match) continue;
+    const indent = match[1].length;
+    const inline = match[2].trim();
+    if (/^[>|][+-]?$/.test(inline)) {
+      const collected = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() === "") {
+          collected.push("");
+          continue;
+        }
+        const lineIndent = lines[j].match(/^(\s*)/)[1].length;
+        if (lineIndent <= indent) break;
+        collected.push(lines[j].trim());
+      }
+      return collected.join(" ");
+    }
+    return inline.replace(/^["']/, "").replace(/["']$/, "");
+  }
+  return "";
+}
+
+function doubaoSkillFrontmatter(filePath) {
+  let raw;
+  try {
+    raw = fssync.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+  const frontmatter = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+  if (!frontmatter) return null;
+  const name = doubaoFrontmatterField(frontmatter[1], "name").trim();
+  return {
+    name: name || path.basename(path.dirname(filePath)),
+    description: doubaoFrontmatterField(frontmatter[1], "description").replace(/\s+/g, " ").trim(),
+  };
+}
+
+// What one catalog line costs: name, truncated description, location label and
+// the separators between them.
+function estimateDoubaoSkillEntryTokens(name, description) {
+  const label = String(name || "");
+  const desc = String(description || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, DOUBAO_SKILL_DESC_CHARS);
+  return (
+    estimateDoubaoTextTokens(label) +
+    estimateDoubaoTextTokens(desc) +
+    estimateDoubaoTextTokens(`location: ${label}`) +
+    DOUBAO_SKILL_ENTRY_OVERHEAD
+  );
+}
+
+let doubaoSkillCatalogCache = null;
+
+function estimateDoubaoSkillCatalogTokens(env = process.env) {
+  const roots = resolveDoubaoSkillRoots(env);
+  const manifestPath = resolveDoubaoSkillManifestPath(env);
+  const cacheKey = [manifestPath || "", ...roots]
+    .map((target) => {
+      try {
+        return `${target}@${fssync.statSync(target).mtimeMs}`;
+      } catch {
+        return `${target}@0`;
+      }
+    })
+    .join("|");
+  if (doubaoSkillCatalogCache && doubaoSkillCatalogCache.key === cacheKey) {
+    return doubaoSkillCatalogCache.tokens;
+  }
+
+  let tokens = 0;
+  let sawManifest = false;
+  if (manifestPath) {
+    try {
+      const manifest = JSON.parse(fssync.readFileSync(manifestPath, "utf8"));
+      const bundled = Array.isArray(manifest?.skill_meta_list) ? manifest.skill_meta_list : [];
+      for (const skill of bundled) {
+        tokens += estimateDoubaoSkillEntryTokens(skill?.name, skill?.description);
+      }
+      sawManifest = true;
+    } catch {}
+  }
+
+  // The live catalog is the bundled manifest, not every SKILL.md on disk.
+  // User skill roots are loaded on demand; adding them here overcounted the
+  // 2026-12-09 snapshot by ~3x (29k estimated vs 9.2k reported). Only fall
+  // back to the roots when the manifest is unavailable.
+  if (!sawManifest) {
+    const seen = new Set();
+    for (const root of roots) {
+      let entries;
+      try {
+        entries = fssync.readdirSync(root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const meta = doubaoSkillFrontmatter(path.join(root, entry.name, "SKILL.md"));
+        if (!meta || !meta.name || seen.has(meta.name)) continue;
+        seen.add(meta.name);
+        tokens += estimateDoubaoSkillEntryTokens(meta.name, meta.description);
+      }
+    }
+  }
+
+  doubaoSkillCatalogCache = { key: cacheKey, tokens };
+  return tokens;
+}
+
+// Character-composition estimate. Doubao's tokenizer is a BPE over a mixed
+// Chinese/Latin vocabulary: roughly one token per CJK character and ~3.6
+// characters per token for ASCII-heavy text (code, JSON, logs).
+function estimateDoubaoTextTokens(text) {
+  if (!text) return 0;
+  let cjk = 0;
+  let other = 0;
+  for (const char of String(text)) {
+    const code = char.codePointAt(0) || 0;
+    if (code >= 0x2e80) cjk += 1;
+    else other += 1;
+  }
+  return Math.round(cjk + other / DOUBAO_CHARS_PER_TOKEN);
+}
+
+// Mirrors the runtime's message shape: `content` is a string, a block array
+// (`{type:"text",text}`, tool results, images) or an object; assistant turns
+// carry tool calls whose name + JSON arguments are output tokens too.
+function doubaoMessageText(entry) {
+  const parts = [];
+  const content = entry?.content;
+  if (typeof content === "string") {
+    parts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (typeof block === "string") parts.push(block);
+      else if (block && typeof block === "object") {
+        if (typeof block.text === "string") parts.push(block.text);
+        else if (typeof block.content === "string") parts.push(block.content);
+      }
+    }
+  } else if (content && typeof content === "object") {
+    parts.push(JSON.stringify(content));
+  }
+  if (Array.isArray(entry?.tool_calls)) {
+    for (const call of entry.tool_calls) {
+      const fn = call?.function || call;
+      if (typeof fn?.name === "string") parts.push(fn.name);
+      if (typeof fn?.arguments === "string") parts.push(fn.arguments);
+      else if (fn?.arguments && typeof fn.arguments === "object") {
+        parts.push(JSON.stringify(fn.arguments));
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+// Reads complete lines from `offset`. The trailing partial line (a turn still
+// being written) stays unread so the next sync can parse it in one piece.
+function readDoubaoTrajectoryChunk(filePath, offset, stat) {
+  if (!stat || stat.size <= offset) return { lines: [], nextOffset: offset };
+  const fd = fssync.openSync(filePath, "r");
+  try {
+    const length = stat.size - offset;
+    const buffer = Buffer.allocUnsafe(length);
+    const read = fssync.readSync(fd, buffer, 0, length, offset);
+    if (read <= 0) return { lines: [], nextOffset: offset };
+    const lastBreak = buffer.lastIndexOf(0x0a, read - 1);
+    if (lastBreak < 0) return { lines: [], nextOffset: offset };
+    const complete = buffer.subarray(0, lastBreak + 1).toString("utf8");
+    const body = complete.endsWith("\n") ? complete.slice(0, -1) : complete;
+    return {
+      lines: body.length > 0 ? body.split("\n") : [],
+      nextOffset: offset + lastBreak + 1,
+    };
+  } finally {
+    try {
+      fssync.closeSync(fd);
+    } catch {}
+  }
+}
+
+async function parseDoubaoIncremental({
+  sessionFiles,
+  discoveryErrors,
+  discoveryComplete,
+  cursors,
+  queuePath,
+  onProgress,
+  onError,
+  env,
+} = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const effectiveEnv = env || process.env;
+  const doubaoState =
+    cursors.doubao && typeof cursors.doubao === "object" ? cursors.doubao : {};
+  const fileStates =
+    doubaoState.files && typeof doubaoState.files === "object" ? { ...doubaoState.files } : {};
+  const errorCb = typeof onError === "function" ? onError : null;
+  const reportError = (scope, targetPath, err) => {
+    if (!errorCb) return;
+    errorCb({
+      scope,
+      path: targetPath,
+      code: err && typeof err.code === "string" ? err.code : null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  let files;
+  let discoveryFailed = { conversations: new Set(), global: false };
+  if (Array.isArray(sessionFiles)) {
+    files = sessionFiles;
+    if (Array.isArray(discoveryErrors)) {
+      discoveryFailed = doubaoDiscoveryFailureInfo(discoveryErrors);
+      if (
+        discoveryComplete === false &&
+        !discoveryFailed.global &&
+        discoveryFailed.conversations.size === 0
+      ) {
+        discoveryFailed = { conversations: new Set(), global: true };
+      }
+    } else if (discoveryComplete === false) {
+      discoveryFailed = { conversations: new Set(), global: true };
+    }
+  } else {
+    const discovery = resolveDoubaoSessionDiscovery(effectiveEnv);
+    files = discovery.files;
+    discoveryFailed = doubaoDiscoveryFailureInfo(discovery.errors);
+    if (discoveryComplete === false && discovery.errors.length === 0) {
+      discoveryFailed = { conversations: new Set(), global: true };
+    }
+    for (const entry of discovery.errors) reportError("discovery", entry.path, entry);
+  }
+  const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
+  const systemTokens = resolveDoubaoSystemTokens(effectiveEnv);
+  const imageTokensPerItem = resolveDoubaoImageTokens(effectiveEnv);
+  const contextLimit = resolveDoubaoContextLimit(effectiveEnv);
+  const exactEnabled = isDoubaoExactEnabled(effectiveEnv);
+  // Fixed per-request overhead is role-specific: a main agent gets the skill
+  // catalog, a sub-agent does not. The first run under the new model re-bases
+  // every stored context from the old single `systemTokens` floor to that
+  // file's role-specific fixed block.
+  const fixedModelVersion = 2;
+  const prevModelVersion = Number(doubaoState.fixedModelVersion) || 1;
+  const nowMs = Date.now();
+
+  if (files.length === 0) {
+    cursors.doubao = {
+      ...doubaoState,
+      files: fileStates,
+      systemTokens,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  }
+
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
+  const touchedBuckets = new Set();
+  const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  const deferredExactOverflow =
+    exactEnabled && Array.isArray(usageState.deferredExactOverflow)
+      ? new Set(usageState.deferredExactOverflow)
+      : new Set();
+  const deferredExactConversations =
+    exactEnabled && Array.isArray(usageState.deferredExactConversations)
+      ? new Set(
+          usageState.deferredExactConversations.filter(
+            (convKey) => !deferredExactOverflow.has(convKey)
+          )
+        )
+      : new Set();
+  seedDoubaoLegacyEstimateFence(usageState, doubaoState);
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+  const stagedChunks = [];
+  const turnsByConversation = new Map();
+  const failedConversations = new Set(discoveryFailed.conversations);
+
+  for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+    const filePath = files[fileIdx];
+    let stat;
+    try {
+      stat = fssync.statSync(filePath);
+    } catch (err) {
+      const failedConv = doubaoTrajectoryConversationId(filePath);
+      if (failedConv) failedConversations.add(failedConv);
+      reportError("transcript", filePath, err);
+      continue;
+    }
+    if (!stat.isFile()) {
+      const failedConv = doubaoTrajectoryConversationId(filePath);
+      if (failedConv) failedConversations.add(failedConv);
+      reportError("transcript", filePath, new Error("not a regular file"));
+      continue;
+    }
+
+    const prev =
+      fileStates[filePath] && typeof fileStates[filePath] === "object" ? fileStates[filePath] : null;
+    const role = doubaoAgentRole(filePath);
+    const convKey = doubaoTrajectoryConversationId(filePath);
+    const deferredConv =
+      exactEnabled && convKey && deferredExactConversations.has(convKey);
+    const fileFixedTokens = resolveDoubaoFixedTokens(effectiveEnv, role);
+    let offset =
+      prev && Number.isFinite(Number(prev.offset))
+        ? Math.max(0, Math.floor(Number(prev.offset)))
+        : 0;
+    let contextTokens = fileFixedTokens;
+    if (prev && Number.isFinite(Number(prev.contextTokens)) && Number(prev.contextTokens) >= 0) {
+      const prevFixed =
+        Number.isFinite(Number(prev.fixedTokens))
+          ? Math.floor(Number(prev.fixedTokens))
+          : prevModelVersion >= fixedModelVersion
+            ? fileFixedTokens
+            : Number.isFinite(Number(doubaoState.systemTokens))
+              ? Math.floor(Number(doubaoState.systemTokens))
+              : DOUBAO_DEFAULT_SYSTEM_TOKENS;
+      contextTokens = Math.max(
+        fileFixedTokens,
+        Math.floor(Number(prev.contextTokens)) - prevFixed + fileFixedTokens,
+      );
+    }
+    // A shrunk file means the runtime rewrote it. Restart the byte cursor but
+    // never re-bill the prefix already accounted for: skip every line that ends
+    // before the old offset.
+    let skipBefore = 0;
+    if (prev && stat.size < offset) {
+      skipBefore = offset;
+      offset = 0;
+      contextTokens = fileFixedTokens;
+    }
+
+    let chunk;
+    try {
+      chunk = readDoubaoTrajectoryChunk(filePath, offset, stat);
+    } catch (err) {
+      // Leave the failed file's cursor unchanged so the next sync retries it;
+      // readable transcripts still commit their progress.
+      const failedConv = doubaoTrajectoryConversationId(filePath);
+      if (failedConv) failedConversations.add(failedConv);
+      reportError("transcript", filePath, err);
+      continue;
+    }
+    const { lines, nextOffset } = chunk;
+    if (lines.length === 0) {
+      if (!deferredConv) {
+        fileStates[filePath] = {
+          ...(prev || {}),
+          offset,
+          contextTokens,
+          fixedTokens: fileFixedTokens,
+          role,
+          lastSeenAt: nowMs,
+        };
+      }
+      continue;
+    }
+    let deltaInput = 0;
+    let deltaOutput = 0;
+    let turns = 0;
+    let lineOffset = offset;
+
+    for (const line of lines) {
+      const lineEnd = lineOffset + Buffer.byteLength(line, "utf8") + 1;
+      lineOffset = lineEnd;
+      if (!line.trim()) continue;
+
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const entryRole = typeof entry?.role === "string" ? entry.role : "";
+      const tokens = estimateDoubaoTextTokens(doubaoMessageText(entry));
+      const imageCount = Array.isArray(entry?.image_link_list) ? entry.image_link_list.length : 0;
+      const imageTokens = imageCount * imageTokensPerItem;
+      if (lineEnd <= skipBefore) {
+        // Rewritten retained prefix: rebuild the context the next request will
+        // carry, without billing any of these already-billed lines again.
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+        continue;
+      }
+      if (entryRole === "assistant") {
+        // One assistant record == one model round trip: the whole transcript
+        // accumulated so far is resent as the prompt, truncated to the model's
+        // window (long sessions are compacted server-side).
+        deltaInput += contextLimit > 0 ? Math.min(contextTokens, contextLimit) : contextTokens;
+        deltaOutput += tokens;
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+        turns += 1;
+      } else {
+        contextTokens += tokens + DOUBAO_MESSAGE_OVERHEAD_TOKENS + imageTokens;
+      }
+    }
+
+    recordsProcessed += 1;
+    if (convKey && turns > 0 && !deferredConv) {
+      turnsByConversation.set(convKey, (turnsByConversation.get(convKey) || 0) + turns);
+    }
+    stagedChunks.push({
+      fileIdx,
+      filePath,
+      prev,
+      role,
+      fileFixedTokens,
+      nextOffset,
+      contextTokens,
+      mtimeMs: stat.mtimeMs,
+      deltaInput,
+      deltaOutput,
+      turns,
+      convKey,
+    });
+  }
+
+  // Exact-usage coordination (see parseDoubaoUsageIncremental): decide
+  // which source owns this conversation's input from the aggregate turns of
+  // every staged transcript of the conversation, never from the first file.
+  // If any transcript of the conversation failed to read, the aggregate is
+  // incomplete, so keep estimation authoritative and retry the failed file.
+  // A failed read that produced no estimated turn leaves the verdict
+  // undecided so a held exact call can still bill once the transcript is gone.
+  if (exactEnabled) {
+    for (const convKey of failedConversations) {
+      if (deferredExactConversations.has(convKey)) continue;
+      if (usageState.authority[convKey]) continue;
+      // If a failed transcript supplied no readable turn, this reader has no
+      // estimate to protect: leave the verdict undecided so a held exact call
+      // can still bill once discovery confirms the transcript is gone.
+      if ((turnsByConversation.get(convKey) || 0) <= 0) continue;
+      usageState.authority[convKey] = "estimate";
+    }
+    if (discoveryFailed.global) {
+      for (const convKey of turnsByConversation.keys()) {
+        if (deferredExactConversations.has(convKey)) continue;
+        if (usageState.authority[convKey]) continue;
+        usageState.authority[convKey] = "estimate";
+      }
+    }
+  }
+  for (const [convKey, totalTurns] of turnsByConversation) {
+    if (deferredExactConversations.has(convKey)) continue;
+    if (totalTurns <= 0 || usageState.authority[convKey]) continue;
+    if (!exactEnabled) continue;
+    if (deferredExactOverflow.has(convKey)) {
+      // Some exact payloads could not be persisted. Keep the transcript's
+      // estimated input authoritative instead of letting exact authority skip
+      // calls that cannot be replayed later.
+      usageState.authority[convKey] = "estimate";
+      continue;
+    }
+    const exactEvents = countDoubaoEligibleExactEvents(usageState, convKey);
+    if (exactEvents > 0) {
+      // The transcript bills every round ever recorded, while exact figures
+      // only survive back to the latest retained messages. If the transcript
+      // covers far more calls than the exact source holds, the estimate
+      // stays authoritative; otherwise the exact figures win and this
+      // transcript bills output only. Calls already covered by the estimate
+      // fence cannot supply uncovered input for a new turn.
+      usageState.authority[convKey] = totalTurns > 2 * exactEvents ? "estimate" : "exact";
+    } else {
+      // Estimation has already seen calls the exact store does not hold.
+      // The scan-time fence cannot match individual calls reliably, so keep
+      // estimation authoritative rather than risk dropping a partial turn's
+      // exact event later.
+      usageState.authority[convKey] = "estimate";
+    }
+  }
+  if (exactEnabled) markDoubaoPendingExactOwned(usageState);
+
+  for (const chunk of stagedChunks) {
+    const { fileIdx, filePath, prev, role, fileFixedTokens, nextOffset, mtimeMs, turns, convKey } =
+      chunk;
+    if (exactEnabled && convKey && deferredExactConversations.has(convKey)) {
+      // The exact reader deferred this conversation's live call for capacity.
+      // Leave the verdict undecided and the transcript cursor/fence untouched
+      // so the retry can still use the exact coverage once a slot is free.
+      continue;
+    }
+    const authority = convKey ? usageState.authority[convKey] : null;
+    // When exact tracking is disabled the transcript must supply input again,
+    // even for conversations that were exact-authoritative before, and record
+    // its coverage so re-enabling exact does not bill those rounds twice.
+    const outputOnly = authority === "exact" && exactEnabled;
+    if (convKey && turns > 0 && !outputOnly) {
+      usageState.estimateInputThrough[convKey] = nowMs;
+      pruneDoubaoConvEventTimes(usageState, convKey, nowMs);
+    }
+
+    if (turns > 0 && chunk.deltaInput + chunk.deltaOutput > 0) {
+      // The transcript has no timestamps, so a batch of new turns is bucketed
+      // at the file's last write (≈ "now" for a live session; session end for
+      // a backfill). Sync regularly to keep buckets close to real time.
+      const tsMs = Number.isFinite(mtimeMs) ? mtimeMs : nowMs;
+      const bucketStart = toUtcHalfHourStart(new Date(tsMs).toISOString());
+      if (bucketStart) {
+        let conversationCount = 0;
+        if (!outputOnly) {
+          if (convKey) {
+            if (!usageState.conversations[convKey] && Number(prev?.accountedTurns) > 0) {
+              // Legacy transcript cursor already counted this conversation
+              // before the shared marker existed.
+              usageState.conversations[convKey] = { counted: true };
+              usageState.conversationOrder.push(convKey);
+            } else {
+              conversationCount = recordDoubaoConversationCount(usageState, convKey);
+            }
+          } else {
+            conversationCount = Number(prev?.accountedTurns) > 0 ? 0 : 1;
+          }
+        }
+        const delta = {
+          input_tokens: outputOnly ? 0 : chunk.deltaInput,
+          cached_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: chunk.deltaOutput,
+          reasoning_output_tokens: 0,
+          total_tokens: (outputOnly ? 0 : chunk.deltaInput) + chunk.deltaOutput,
+          // One conversation per transcript, counted once through the shared
+          // marker (an empty file read earlier must not swallow the count).
+          // Output-only transcripts are counted by the exact reader instead.
+          conversation_count: conversationCount,
+        };
+        const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
+        addTotals(bucket.totals, delta);
+        // Downstream readers can tell these counts apart from reported usage
+        // (same marker Grok/Trae use for reconstructed numbers); a bucket
+        // that also carries exact input merges to "mixed".
+        bucket.usage_precision = mergeGrokUsagePrecision(bucket.usage_precision || null, "estimated");
+        touchedBuckets.add(bucketKey("doubao", model, bucketStart));
+        eventsAggregated += 1;
+      }
+    }
+
+    fileStates[filePath] = {
+      offset: nextOffset,
+      contextTokens: chunk.contextTokens,
+      fixedTokens: fileFixedTokens,
+      role,
+      accountedTurns: (Number(prev?.accountedTurns) || 0) + turns,
+      lastSeenAt: nowMs,
+    };
+
+    if (cb) {
+      cb({
+        index: fileIdx + 1,
+        total: files.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
+    }
+  }
+
+  // Bound cursor size without dropping progress for transcripts discovery
+  // still returns: an evicted transcript restarts from byte zero and re-bills
+  // its full history on every sync. Keep every discovered file and prune only
+  // vanished-file entries once the map outgrows the cap.
+  const discoveredFiles = new Set(files);
+  const entries = Object.entries(fileStates);
+  let capped = fileStates;
+  if (entries.length > 5000) {
+    const stale = entries
+      .filter(([filePath]) => !discoveredFiles.has(filePath))
+      .sort((a, b) => (a[1]?.lastSeenAt || 0) - (b[1]?.lastSeenAt || 0));
+    const staleAllowance = Math.max(0, 5000 - (entries.length - stale.length));
+    const evict = new Set(
+      stale.slice(0, Math.max(0, stale.length - staleAllowance)).map(([filePath]) => filePath),
+    );
+    if (evict.size > 0) {
+      capped = Object.fromEntries(entries.filter(([filePath]) => !evict.has(filePath)));
+    }
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({
+    queuePath,
+    hourlyState,
+    touchedBuckets,
+  });
+  usageState.deferredExactConversations = [];
+  usageState.deferredExactOverflow = [];
+  const updatedAt = new Date(nowMs).toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.doubaoUsage = usageState;
+  cursors.doubao = {
+    ...doubaoState,
+    files: capped,
+    systemTokens,
+    fixedModelVersion,
+    updatedAt,
+  };
+
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+// ─────────────────────────────────────────────────────────────────────────────
+// Doubao desktop work-task agent — IndexedDB EXACT usage  [REPORTED input]
+// ─────────────────────────────────────────────────────────────────────────────
+// Beyond the transcript estimate above, the app's own IndexedDB keeps the
+// client-reported context bill: every agent reply message carries
+// `extra.ext.context_window_usage`, the exact per-model-call input breakdown
+// (system prompt / messages / skills / tools). One user round maps to many
+// model calls and the figure is overwritten call by call, but every
+// intermediate state survives in the leveldb (the IndexedDB record plus the
+// im-sdk journal), so a harvest yields one exact input figure per call. No
+// output ledger exists anywhere on disk — output stays estimated from the
+// transcript. See src/lib/doubao-idb.js for the decode chain.
+//
+// Merging the two sources without double-billing input is decided per
+// conversation (`authority`):
+//   • no transcript on disk → exact usage bills input directly;
+//   • transcript exists → exact events are held back until the estimate
+//     reader first bills that conversation. If the transcript covers far
+//     more calls than we hold exact figures for (backfill: the IndexedDB
+//     only retains recent messages), the estimate stays authoritative;
+//     otherwise exact wins and the transcript contributes output only.
+//     Rounds the estimate already billed input for (tracked per
+//     conversation via `estimateInputThrough`) are never re-billed.
+// Knob: TOKENTRACKER_DOUBAO_EXACT=0 disables this reader while keeping the
+// transcript estimate. The master switch stays TOKENTRACKER_DOUBAO_ESTIMATE.
+
+const DOUBAO_EXACT_ENV = "TOKENTRACKER_DOUBAO_EXACT";
+// One dedup key per (session, message, usage figure): the same snapshot is
+// rewritten dozens of times per round. Compaction moves old WAL content
+// into new .ldb files, so the cap must comfortably outlive the retained
+// history or re-harvested events would be billed twice.
+const DOUBAO_IDB_EVENT_CAP = 20000;
+const DOUBAO_IDB_CONVERSATION_CAP = 5000;
+// Held-back events waiting for the estimate reader's authority decision.
+const DOUBAO_IDB_PENDING_CAP = 5000;
+// Deferred exact calls keep their replayable payloads until capacity frees.
+const DOUBAO_IDB_DEFERRED_EVENT_CAP = 20000;
+
+function isDoubaoExactEnabled(env = process.env) {
+  const value = env ? env[DOUBAO_EXACT_ENV] : undefined;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return normalized !== "0" && normalized !== "false";
+}
+
+function normalizeDoubaoUsageState(raw) {
+  const state = raw && typeof raw === "object" ? raw : {};
+  const asObject = (value) =>
+    value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const cloneEntries = (value) => {
+    const out = {};
+    for (const [key, entry] of Object.entries(asObject(value))) {
+      out[key] = entry && typeof entry === "object" && !Array.isArray(entry) ? { ...entry } : entry;
+    }
+    return out;
+  };
+  const pending = {};
+  for (const [convKey, list] of Object.entries(asObject(state.pending))) {
+    pending[convKey] = Array.isArray(list)
+      ? list.map((event) => (event && typeof event === "object" ? { ...event } : event))
+      : list;
+  }
+  const convEventTimes = {};
+  for (const [convKey, times] of Object.entries(asObject(state.convEventTimes))) {
+    if (Array.isArray(times)) convEventTimes[convKey] = [...times];
+  }
+  const deferredExactEvents = {};
+  for (const [key, entry] of Object.entries(asObject(state.deferredExactEvents))) {
+    if (!entry || typeof entry !== "object") continue;
+    const event = entry.event && typeof entry.event === "object" ? entry.event : null;
+    const billed = entry.billed === true;
+    if (!event && !billed) continue;
+    const convKey =
+      typeof entry.convKey === "string" && entry.convKey
+        ? entry.convKey
+        : event
+          ? doubaoConversationKeyOf(event)
+          : null;
+    if (!convKey) continue;
+    const normalized = { convKey };
+    if (typeof entry.sourcePath === "string" && entry.sourcePath) {
+      normalized.sourcePath = entry.sourcePath;
+    }
+    if (billed) normalized.billed = true;
+    if (event) {
+      normalized.event = {
+        ...event,
+        ...(event.usage && typeof event.usage === "object"
+          ? { usage: { ...event.usage } }
+          : {}),
+      };
+    }
+    deferredExactEvents[key] = normalized;
+  }
+  const deferredExactEventOrder = [];
+  const seenDeferredKeys = new Set();
+  for (const key of Array.isArray(state.deferredExactEventOrder)
+    ? state.deferredExactEventOrder
+    : []) {
+    if (typeof key !== "string" || !deferredExactEvents[key] || seenDeferredKeys.has(key)) {
+      continue;
+    }
+    seenDeferredKeys.add(key);
+    deferredExactEventOrder.push(key);
+  }
+  for (const key of Object.keys(deferredExactEvents)) {
+    if (seenDeferredKeys.has(key)) continue;
+    seenDeferredKeys.add(key);
+    deferredExactEventOrder.push(key);
+  }
+  return {
+    // Clone every container: callers mutate this staged state before the queue
+    // append succeeds, and the normalized maps must not alias the saved cursor.
+    files: cloneEntries(state.files),
+    events: { ...asObject(state.events) },
+    eventOrder: Array.isArray(state.eventOrder) ? [...state.eventOrder] : [],
+    conversations: cloneEntries(state.conversations),
+    conversationOrder: Array.isArray(state.conversationOrder) ? [...state.conversationOrder] : [],
+    convEvents: { ...asObject(state.convEvents) },
+    convEventTimes,
+    deferredExactEvents,
+    deferredExactEventOrder,
+    authority: { ...asObject(state.authority) },
+    pending,
+    pendingOrder: Array.isArray(state.pendingOrder) ? [...state.pendingOrder] : [],
+    estimateInputThrough: { ...asObject(state.estimateInputThrough) },
+    deferredExactConversations: Array.isArray(state.deferredExactConversations)
+      ? state.deferredExactConversations.filter((convKey) => typeof convKey === "string")
+      : [],
+    deferredExactOverflow: Array.isArray(state.deferredExactOverflow)
+      ? state.deferredExactOverflow.filter((convKey) => typeof convKey === "string")
+      : [],
+    legacyFenceSeeded: state.legacyFenceSeeded === true,
+  };
+}
+
+// normalizeHourlyState() aliases existing bucket objects. Stage the buckets
+// this provider may mutate so a failed queue append leaves the caller's cursor
+// untouched and the next sync re-reads the same turns instead of double-billing.
+function stageDoubaoHourlyState(raw) {
+  const hourlyState = normalizeHourlyState(raw);
+  hourlyState.groupQueued = { ...(hourlyState.groupQueued || {}) };
+  for (const [key, bucket] of Object.entries(hourlyState.buckets)) {
+    const source = parseBucketKey(key).source || "";
+    if (source !== "doubao" && !source.startsWith("doubao-")) continue;
+    if (!bucket || typeof bucket !== "object") continue;
+    hourlyState.buckets[key] = structuredClone(bucket);
+  }
+  return hourlyState;
+}
+
+function doubaoConversationKeyOf(event) {
+  return event.conversationId || `sid:${event.sessionId}`;
+}
+
+// Both input sources share one conversation-count marker so a conversation
+// first counted by the transcript estimate is not counted again when exact
+// input takes over (or vice versa).
+function recordDoubaoConversationCount(usageState, convKey) {
+  const existing = usageState.conversations[convKey];
+  if (existing && existing.counted) return 0;
+  if (existing) {
+    existing.counted = true;
+  } else {
+    usageState.conversations[convKey] = { counted: true };
+    usageState.conversationOrder.push(convKey);
+  }
+  return 1;
+}
+
+// The estimate-to-exact fence is a timestamp boundary. It only suppresses an
+// exact event with a valid positive timestamp at or before the boundary; an
+// untimed event has no timestamp to compare and is billed once at nowMs.
+function doubaoExactEventFenced(event, through) {
+  if (!through || through <= 0) return false;
+  const tsMs = Number(event && event.createTimeMs);
+  return Number.isFinite(tsMs) && tsMs > 0 && tsMs <= through;
+}
+
+// Per-conversation exact event timestamps let the authority verdict ignore
+// calls already covered by the estimate fence.
+function recordDoubaoConvEventTime(usageState, convKey, event) {
+  if (!usageState.convEventTimes || typeof usageState.convEventTimes !== "object") {
+    usageState.convEventTimes = {};
+  }
+  if (!Array.isArray(usageState.convEventTimes[convKey])) {
+    usageState.convEventTimes[convKey] = [];
+  }
+  const raw = Number(event && event.createTimeMs);
+  usageState.convEventTimes[convKey].push(Number.isFinite(raw) && raw > 0 ? raw : null);
+}
+
+function countDoubaoEligibleExactEvents(usageState, convKey) {
+  const through = usageState.estimateInputThrough[convKey] || 0;
+  const times =
+    usageState.convEventTimes && typeof usageState.convEventTimes === "object"
+      ? usageState.convEventTimes[convKey]
+      : undefined;
+  let count = 0;
+  if (!Array.isArray(times)) {
+    // Legacy cursor without per-event timestamps: if an estimate fence was
+    // already recorded, assume retained events are covered so a new turn keeps
+    // estimated input instead of being skipped as output-only.
+    if (through <= 0) count += Number(usageState.convEvents[convKey]) || 0;
+  } else {
+    for (const ts of times) {
+      if (!doubaoExactEventFenced({ createTimeMs: ts }, through)) count += 1;
+    }
+  }
+  // Deferred exact calls are persisted with their replayable usage payload
+  // before they are counted here, so a later sync can still bill them even if
+  // IndexedDB compacts the WAL file before the pending buffer frees capacity.
+  const deferredEvents =
+    usageState.deferredExactEvents && typeof usageState.deferredExactEvents === "object"
+      ? usageState.deferredExactEvents
+      : {};
+  const deferredOrder = Array.isArray(usageState.deferredExactEventOrder)
+    ? usageState.deferredExactEventOrder
+    : Object.keys(deferredEvents);
+  for (const key of deferredOrder) {
+    const entry = deferredEvents[key];
+    if (!entry || entry.billed || !entry.event || entry.convKey !== convKey) continue;
+    if (usageState.events && usageState.events[key]) continue;
+    if (doubaoExactEventFenced(entry.event, through)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+function pruneDoubaoConvEventTimes(usageState, convKey, through) {
+  if (!through || through <= 0) return;
+  const times =
+    usageState.convEventTimes && typeof usageState.convEventTimes === "object"
+      ? usageState.convEventTimes[convKey]
+      : undefined;
+  if (!Array.isArray(times)) return;
+  usageState.convEventTimes[convKey] = times.filter(
+    (ts) => !doubaoExactEventFenced({ createTimeMs: ts }, through),
+  );
+}
+
+// Events explicitly held by the exact reader before any estimate fence was
+// recorded stay exact-owned: a later estimate pass (e.g. while exact tracking
+// is temporarily disabled) must not fence them off and drop their input.
+function markDoubaoPendingExactOwned(usageState) {
+  for (const [convKey, list] of Object.entries(usageState.pending)) {
+    if (usageState.authority[convKey] !== "exact") continue;
+    if (!Array.isArray(list)) continue;
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    for (const event of list) {
+      if (!event || typeof event !== "object") continue;
+      if (!doubaoExactEventFenced(event, through)) event.exactOwned = true;
+    }
+  }
+}
+
+// The transcript layout is `.sessions/<conversation-id>/agents/<agent>/…`.
+function doubaoTrajectoryConversationId(filePath) {
+  const marker = `${path.sep}.sessions${path.sep}`;
+  const idx = filePath.lastIndexOf(marker);
+  if (idx === -1) return null;
+  const convId = filePath.slice(idx + marker.length).split(path.sep)[0];
+  return convId || null;
+}
+
+function doubaoTrajectoryConversationIds(files) {
+  const ids = new Set();
+  for (const filePath of Array.isArray(files) ? files : []) {
+    const convId = doubaoTrajectoryConversationId(filePath);
+    if (convId) ids.add(convId);
+  }
+  return ids;
+}
+
+// Map discovery failures back to the conversation whose transcript directory
+// could not be listed. An unmapped failure (e.g. the sessions root itself) is
+// global and holds every undecided conversation.
+function doubaoDiscoveryFailureInfo(errors) {
+  const conversations = new Set();
+  let global = false;
+  for (const entry of Array.isArray(errors) ? errors : []) {
+    const targetPath =
+      entry && typeof entry === "object" ? entry.path : typeof entry === "string" ? entry : null;
+    const convKey =
+      typeof targetPath === "string" ? doubaoTrajectoryConversationId(targetPath) : null;
+    if (convKey) conversations.add(convKey);
+    else global = true;
+  }
+  return { conversations, global };
+}
+
+// One-time upgrade bridge: an install that synced with the transcript estimate
+// before this reader existed already billed input (and output) for every round
+// present in each transcript up to the old cursor's `lastSeenAt`. Seed the
+// per-conversation fence with that timestamp once, so the exact reader never
+// re-bills those rounds on top of the historical estimate rows. Fresh installs
+// mark the flag without seeding anything.
+function seedDoubaoLegacyEstimateFence(usageState, doubaoState) {
+  if (usageState.legacyFenceSeeded) return;
+  usageState.legacyFenceSeeded = true;
+  const files =
+    doubaoState && doubaoState.files && typeof doubaoState.files === "object"
+      ? doubaoState.files
+      : null;
+  if (!files) return;
+  for (const [filePath, fileState] of Object.entries(files)) {
+    const convKey = doubaoTrajectoryConversationId(filePath);
+    if (!convKey) continue;
+    if (!(Number(fileState && fileState.accountedTurns) > 0)) continue;
+    const seen = Number(fileState && fileState.lastSeenAt) || 0;
+    if (seen > (usageState.estimateInputThrough[convKey] || 0)) {
+      usageState.estimateInputThrough[convKey] = seen;
+      pruneDoubaoConvEventTimes(usageState, convKey, seen);
+    }
+    // The legacy cursor already counted this conversation on its first
+    // billed turn; seed the shared marker so neither reader counts it again.
+    recordDoubaoConversationCount(usageState, convKey);
+  }
+}
+
+function doubaoConversationHasPending(state, convKey) {
+  const list = state.pending[convKey];
+  return Array.isArray(list) && list.length > 0;
+}
+
+function dropDoubaoConversationState(state, convKey) {
+  delete state.conversations[convKey];
+  delete state.convEvents[convKey];
+  if (state.convEventTimes) delete state.convEventTimes[convKey];
+  delete state.authority[convKey];
+  delete state.pending[convKey];
+  delete state.estimateInputThrough[convKey];
+  const pendingIdx = state.pendingOrder.indexOf(convKey);
+  if (pendingIdx !== -1) state.pendingOrder.splice(pendingIdx, 1);
+}
+
+function doubaoConversationIsEvictable(state, convKey, protectedConversations) {
+  return (
+    !doubaoConversationHasPending(state, convKey) &&
+    !(protectedConversations && protectedConversations.has(convKey))
+  );
+}
+
+function evictOldestEvictableDoubaoConversation(state, protectedConversations) {
+  for (let i = 0; i < state.conversationOrder.length; i += 1) {
+    const convKey = state.conversationOrder[i];
+    if (!doubaoConversationIsEvictable(state, convKey, protectedConversations)) continue;
+    state.conversationOrder.splice(i, 1);
+    dropDoubaoConversationState(state, convKey);
+    return true;
+  }
+  return false;
+}
+
+function createDoubaoConversationReservation(state, protectedConversations) {
+  let freeSlots = Math.max(
+    0,
+    DOUBAO_IDB_CONVERSATION_CAP - state.conversationOrder.length,
+  );
+  let neededEvictions = Math.max(
+    0,
+    state.conversationOrder.length - DOUBAO_IDB_CONVERSATION_CAP,
+  );
+  const evictable = new Set();
+  for (const convKey of state.conversationOrder) {
+    if (doubaoConversationIsEvictable(state, convKey, protectedConversations)) {
+      evictable.add(convKey);
+    }
+  }
+  return { freeSlots, neededEvictions, evictable };
+}
+
+// A conversation that still owns unresolved held calls, or that was billed by
+// a pending release earlier in this sync, must not be evicted as ordinary
+// metadata. Admission must also stay non-destructive while the scan still has
+// events to route: deleting an estimate authority/fence here could make a
+// later exact copy bill input that was already estimated. Each new
+// conversation reserves one slot from free capacity or from an unreserved
+// pre-pass evictable entry, so newly created conversations never count as
+// their own eviction witnesses; if no reserved slot remains, return false so
+// the caller can leave the new event retryable.
+function ensureDoubaoConversationSlot(state, convKey, reservation) {
+  if (state.conversations[convKey]) return true;
+  if (reservation.freeSlots > 0) {
+    reservation.freeSlots -= 1;
+    return true;
+  }
+  if (reservation.evictable.size > reservation.neededEvictions) {
+    reservation.neededEvictions += 1;
+    return true;
+  }
+  return false;
+}
+
+// A pre-pass evictable conversation that takes its first hold stops being an
+// eviction witness. Allow it only if its slot is still surplus (not already
+// needed for existing overflow or an earlier admission); otherwise defer the
+// hold so the file keeps a retryable checkpoint before the event.
+function releaseDoubaoEvictableWitness(reservation, convKey) {
+  if (!reservation.evictable.has(convKey)) return true;
+  if (reservation.evictable.size <= reservation.neededEvictions) return false;
+  reservation.evictable.delete(convKey);
+  return true;
+}
+
+function evictDoubaoUsageStateBounds(state, protectedConversations) {
+  while (state.eventOrder.length > DOUBAO_IDB_EVENT_CAP) {
+    delete state.events[state.eventOrder.shift()];
+  }
+  while (state.conversationOrder.length > DOUBAO_IDB_CONVERSATION_CAP) {
+    if (!evictOldestEvictableDoubaoConversation(state, protectedConversations)) break;
+  }
+  let pendingTotal = Object.values(state.pending).reduce(
+    (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+    0,
+  );
+  while (pendingTotal > DOUBAO_IDB_PENDING_CAP && state.pendingOrder.length > 0) {
+    const conv = state.pendingOrder.shift();
+    const list = state.pending[conv];
+    if (Array.isArray(list)) pendingTotal -= list.length;
+    delete state.pending[conv];
+    // Held events are dropped, so exact cannot bill them anymore. Keep the
+    // transcript estimate authoritative for this conversation so its input
+    // is still recorded instead of silently disappearing.
+    if (state.authority[conv] !== "exact") state.authority[conv] = "estimate";
+  }
+}
+
+async function parseDoubaoUsageIncremental({
+  sessionFiles,
+  discoveryErrors,
+  discoveryComplete,
+  cursors,
+  queuePath,
+  onProgress,
+  onError,
+  env,
+} = {}) {
+  await ensureDir(path.dirname(queuePath));
+  const effectiveEnv = env || process.env;
+  const usageState = normalizeDoubaoUsageState(cursors?.doubaoUsage);
+  usageState.deferredExactConversations = [];
+  usageState.deferredExactOverflow = [];
+  // Installations that synced with the transcript estimate before this reader
+  // existed: fence off every round the old cursor already billed.
+  seedDoubaoLegacyEstimateFence(usageState, cursors && cursors.doubao);
+  const model = normalizeModelInput(effectiveEnv.TOKENTRACKER_DOUBAO_MODEL) || DOUBAO_DEFAULT_MODEL;
+  const nowMs = Date.now();
+  const errorCb = typeof onError === "function" ? onError : null;
+  const reportError = (scope, targetPath, err) => {
+    if (!errorCb) return;
+    errorCb({
+      scope,
+      path: targetPath,
+      code: err && typeof err.code === "string" ? err.code : null,
+      message: err && err.message ? String(err.message) : String(err),
+    });
+  };
+  const storeDiscovery = resolveDoubaoIdbStoreDiscovery(effectiveEnv);
+  const storeDirs = storeDiscovery.dirs;
+  for (const entry of storeDiscovery.errors) {
+    reportError(entry.scope, entry.path, entry);
+  }
+  let files;
+  let discoveryFailed = { conversations: new Set(), global: false };
+  if (Array.isArray(sessionFiles)) {
+    files = sessionFiles;
+    if (Array.isArray(discoveryErrors)) {
+      discoveryFailed = doubaoDiscoveryFailureInfo(discoveryErrors);
+      if (
+        discoveryComplete === false &&
+        !discoveryFailed.global &&
+        discoveryFailed.conversations.size === 0
+      ) {
+        discoveryFailed = { conversations: new Set(), global: true };
+      }
+    } else if (discoveryComplete === false) {
+      discoveryFailed = { conversations: new Set(), global: true };
+    }
+  } else {
+    const discovery = resolveDoubaoSessionDiscovery(effectiveEnv);
+    files = discovery.files;
+    discoveryFailed = doubaoDiscoveryFailureInfo(discovery.errors);
+    if (discoveryComplete === false && discovery.errors.length === 0) {
+      discoveryFailed = { conversations: new Set(), global: true };
+    }
+    for (const entry of discovery.errors) reportError("discovery", entry.path, entry);
+  }
+  const trajectoryConvs = doubaoTrajectoryConversationIds(files);
+  const discoveryIncompleteFor = (convKey) =>
+    discoveryFailed.global || discoveryFailed.conversations.has(convKey);
+
+  const hourlyState = stageDoubaoHourlyState(cursors?.hourly);
+  const touchedBuckets = new Set();
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+
+  const billEvent = (convKey, event) => {
+    const tsMs = event.createTimeMs || nowMs;
+    const bucketStart = toUtcHalfHourStart(new Date(tsMs).toISOString());
+    if (!bucketStart) return false;
+    const inputTokens =
+      event.usage.systemPrompt + event.usage.messages + event.usage.skills + event.usage.tools;
+    const delta = {
+      input_tokens: inputTokens,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: 0,
+      reasoning_output_tokens: 0,
+      total_tokens: inputTokens,
+      conversation_count: recordDoubaoConversationCount(usageState, convKey),
+    };
+    const bucket = getHourlyBucket(hourlyState, "doubao", model, bucketStart);
+    addTotals(bucket.totals, delta);
+    bucket.usage_precision = mergeGrokUsagePrecision(bucket.usage_precision || null, "reported");
+    touchedBuckets.add(bucketKey("doubao", model, bucketStart));
+    return true;
+  };
+
+  const clearDoubaoPending = (convKey) => {
+    delete usageState.pending[convKey];
+    const idx = usageState.pendingOrder.indexOf(convKey);
+    if (idx !== -1) usageState.pendingOrder.splice(idx, 1);
+  };
+
+  const billPendingEvents = (convKey, list, lockExactAuthority) => {
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    let billedAny = false;
+    for (const event of list) {
+      if (!(event && event.exactOwned) && doubaoExactEventFenced(event, through)) continue;
+      if (billEvent(convKey, event)) {
+        eventsAggregated += 1;
+        billedAny = true;
+      }
+    }
+    if (lockExactAuthority && billedAny) usageState.authority[convKey] = "exact";
+    return billedAny;
+  };
+
+  // Conversations billed while releasing resolved holds must retain their
+  // exact authority for the rest of this sync; evicting one after admission
+  // would let its returning transcript estimate the same input again.
+  // Freshly admitted conversations and conversations whose live hold was
+  // deferred for capacity are also protected from same-pass trimming so their
+  // fences/authorities survive until the deferred call can retry.
+  const protectedConversations = new Set();
+  const deferredExactConversations = new Set();
+  const deferredExactOverflow = new Set();
+  let deferredExactEventCount = usageState.deferredExactEventOrder.length;
+  const removePersistedDeferredExactEvent = (key) => {
+    if (!usageState.deferredExactEvents[key]) return;
+    delete usageState.deferredExactEvents[key];
+    deferredExactEventCount = Math.max(0, deferredExactEventCount - 1);
+  };
+  const acknowledgePersistedDeferredExactEvent = (key) => {
+    const entry = usageState.deferredExactEvents[key];
+    if (!entry || entry.billed) return;
+    if (
+      typeof entry.sourcePath === "string" &&
+      entry.sourcePath &&
+      !fssync.existsSync(entry.sourcePath)
+    ) {
+      // A compacted-away source has no checkpoint left to consume the ack.
+      removePersistedDeferredExactEvent(key);
+      return;
+    }
+    const acknowledged = { convKey: entry.convKey, billed: true };
+    if (typeof entry.sourcePath === "string" && entry.sourcePath) {
+      acknowledged.sourcePath = entry.sourcePath;
+    }
+    usageState.deferredExactEvents[key] = acknowledged;
+  };
+
+  // Release holds whose verdict is already known before testing pending buffer
+  // and conversation-slot capacity: an estimate/exact verdict was decided by a
+  // previous pass, and complete discovery can confirm a transcript is gone and
+  // settle its hold now. Otherwise a previous hold could make a fresh hold or
+  // conversation look full while this same pass is about to free those slots.
+  const releaseResolvedPending = () => {
+    for (const convKey of Object.keys(usageState.pending)) {
+      const list = usageState.pending[convKey];
+      if (!Array.isArray(list) || list.length === 0) {
+        clearDoubaoPending(convKey);
+        continue;
+      }
+      const authority = usageState.authority[convKey];
+      if (authority === "estimate") {
+        clearDoubaoPending(convKey);
+        continue;
+      }
+      if (authority === "exact") {
+        if (billPendingEvents(convKey, list, false)) protectedConversations.add(convKey);
+        clearDoubaoPending(convKey);
+        continue;
+      }
+      if (trajectoryConvs.has(convKey) || discoveryIncompleteFor(convKey)) continue;
+      // Complete discovery confirmed the transcript is gone and no estimate
+      // owns the input: bill held events through the same fence as exact-only
+      // conversations, then lock exact authority only if something billed.
+      if (billPendingEvents(convKey, list, true)) protectedConversations.add(convKey);
+      clearDoubaoPending(convKey);
+    }
+  };
+
+  const acceptFreshEvent = ({ event, key, convKey }) => {
+    acknowledgePersistedDeferredExactEvent(key);
+    usageState.events[key] = true;
+    usageState.eventOrder.push(key);
+    usageState.convEvents[convKey] = (usageState.convEvents[convKey] || 0) + 1;
+    recordDoubaoConvEventTime(usageState, convKey, event);
+    if (!usageState.conversations[convKey]) {
+      usageState.conversations[convKey] = { counted: false };
+      usageState.conversationOrder.push(convKey);
+      protectedConversations.add(convKey);
+    }
+  };
+
+  releaseResolvedPending();
+  let pendingTotal = 0;
+  for (const list of Object.values(usageState.pending)) {
+    if (Array.isArray(list)) pendingTotal += list.length;
+  }
+  const conversationReservation = createDoubaoConversationReservation(
+    usageState,
+    protectedConversations,
+  );
+
+  // Bill or hold back per conversation (see the section comment). A deferral
+  // stops only the file containing that event; its cursor points just before
+  // the deferred event so accepted calls in other files keep their progress.
+  const route = (item) => {
+    const { event, convKey } = item;
+    const authority = usageState.authority[convKey];
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    const fenced = doubaoExactEventFenced(event, through);
+    const coveredCopy = fenced && authority !== "estimate" && authority !== "exact";
+    const needsHold =
+      authority !== "estimate" &&
+      authority !== "exact" &&
+      (trajectoryConvs.has(convKey) || discoveryIncompleteFor(convKey));
+    if (needsHold && !coveredCopy && pendingTotal >= DOUBAO_IDB_PENDING_CAP) {
+      return "defer";
+    }
+    if (
+      !usageState.conversations[convKey] &&
+      !ensureDoubaoConversationSlot(usageState, convKey, conversationReservation)
+    ) {
+      return "defer";
+    }
+    if (authority === "estimate") {
+      acceptFreshEvent(item);
+      return "handled";
+    }
+    if (coveredCopy) {
+      // The estimate fence already billed this call. Consume the exact copy
+      // without taking a hold, billing it again, or granting exact authority.
+      acceptFreshEvent(item);
+      return "handled";
+    }
+    if (needsHold) {
+      if (!releaseDoubaoEvictableWitness(conversationReservation, convKey)) {
+        return "defer";
+      }
+      acceptFreshEvent(item);
+      let list = usageState.pending[convKey];
+      if (!list) {
+        list = usageState.pending[convKey] = [];
+        usageState.pendingOrder.push(convKey);
+      }
+      list.push(event);
+      pendingTotal += 1;
+      return "handled";
+    }
+    acceptFreshEvent(item);
+    // Bill anything the transcript estimate has not already billed. Untimed
+    // events cannot be matched against the timestamp fence; they bill once at
+    // billEvent's nowMs fallback.
+    if (fenced) return "handled";
+    usageState.authority[convKey] = "exact";
+    return billEvent(convKey, event) ? "billed" : "handled";
+  };
+
+  // A conversation with no authority and no accepted holding coverage can
+  // still have its exact events deferred. Hold its transcript reconciliation
+  // back so the estimate pass does not lock in an estimate before the exact
+  // retry can supply coverage. Conversations that already hold accepted
+  // events must stay reconcilable so their holds can resolve and free the
+  // buffer; otherwise a full pending buffer would deadlock on every sync.
+  const markConversationDeferred = (convKey) => {
+    if (usageState.authority[convKey]) return;
+    if (doubaoConversationHasPending(usageState, convKey)) return;
+    deferredExactConversations.add(convKey);
+    if (usageState.conversations[convKey]) protectedConversations.add(convKey);
+  };
+
+  // Deferred exact calls keep their full replayable usage payload in the
+  // persisted cursor until capacity admits them. Timestamp-only markers cannot
+  // reconstruct input after IndexedDB compacts the WAL, and counting those
+  // markers toward exact authority would let the transcript skip estimated
+  // input while the deferred calls are lost.
+  const recordDeferredExactEvent = (convKey, event, key, sourcePath) => {
+    if (typeof key !== "string") return;
+    if (usageState.events[key] || usageState.deferredExactEvents[key]) return;
+    const through = usageState.estimateInputThrough[convKey] || 0;
+    if (doubaoExactEventFenced(event, through)) return;
+    if (deferredExactEventCount >= DOUBAO_IDB_DEFERRED_EVENT_CAP) {
+      // A payload that cannot be preserved must not count toward exact
+      // authority. Mark the conversation so the estimator falls back to
+      // estimated input instead of letting exact authority skip it.
+      deferredExactOverflow.add(convKey);
+      return;
+    }
+    const deferred = {
+      convKey,
+      event: {
+        ...event,
+        ...(event && event.usage && typeof event.usage === "object"
+          ? { usage: { ...event.usage } }
+          : {}),
+      },
+    };
+    if (typeof sourcePath === "string" && sourcePath) {
+      deferred.sourcePath = sourcePath;
+    }
+    usageState.deferredExactEvents[key] = deferred;
+    usageState.deferredExactEventOrder.push(key);
+    deferredExactEventCount += 1;
+  };
+
+  // Replay payloads deferred in an earlier sync before scanning new WAL events.
+  // This settles calls even after IndexedDB compacted the WAL that originally
+  // held them, while conversations with accepted holds remain reconcilable so
+  // the pending buffer cannot deadlock on its own holds.
+  const retryDeferredExactEvents = () => {
+    const remaining = [];
+    for (const key of usageState.deferredExactEventOrder) {
+      const entry = usageState.deferredExactEvents[key];
+      if (!entry) continue;
+      if (entry.billed) {
+        if (
+          typeof entry.sourcePath === "string" &&
+          entry.sourcePath &&
+          !fssync.existsSync(entry.sourcePath)
+        ) {
+          // Release acks whose source WAL is gone before scanning can hit the
+          // deferred-event cap and force an unnecessary estimate fallback.
+          removePersistedDeferredExactEvent(key);
+          continue;
+        }
+        remaining.push(key);
+        continue;
+      }
+      if (usageState.events[key]) {
+        acknowledgePersistedDeferredExactEvent(key);
+        remaining.push(key);
+        continue;
+      }
+      const convKey = entry.convKey || doubaoConversationKeyOf(entry.event);
+      const outcome = route({ event: { ...entry.event, convKey }, key, convKey });
+      if (outcome === "defer") {
+        markConversationDeferred(convKey);
+        remaining.push(key);
+        continue;
+      }
+      if (outcome === "billed") eventsAggregated += 1;
+      // Every accepted route marks the key seen through acceptFreshEvent,
+      // which converts the payload into a durable billing acknowledgement.
+      if (usageState.deferredExactEvents[key]) {
+        acknowledgePersistedDeferredExactEvent(key);
+        remaining.push(key);
+      }
+    }
+    usageState.deferredExactEventOrder = remaining;
+  };
+  retryDeferredExactEvents();
+
+  const fullyScannedFilePaths = new Set();
+  const processDescriptor = (descriptor) => {
+    const { filePath, events, finalState } = descriptor;
+    let deferred = false;
+    for (let itemIdx = 0; itemIdx < events.length; itemIdx += 1) {
+      const item = events[itemIdx];
+      const { event, cursorBefore, cursorAfter } = item;
+      const convKey = doubaoConversationKeyOf(event);
+      const key = `${event.sessionId}|${event.messageId}|${doubaoUsageSignature(event.usage)}`;
+      const acknowledged = usageState.deferredExactEvents[key];
+      if (usageState.events[key] || (acknowledged && acknowledged.billed)) {
+        if (
+          acknowledged &&
+          acknowledged.billed &&
+          (!acknowledged.sourcePath || acknowledged.sourcePath === filePath)
+        ) {
+          removePersistedDeferredExactEvent(key);
+        }
+        usageState.files[filePath] = cursorAfter;
+        continue;
+      }
+      const outcome = route({ event: { ...event, convKey }, key, convKey });
+      if (outcome === "defer") {
+        markConversationDeferred(convKey);
+        recordDeferredExactEvent(convKey, event, key, filePath);
+        // The checkpoint stops before this event, so the later events in this
+        // file will only be retried after capacity frees. Mark their
+        // conversations too, or the estimate pass would commit estimates for
+        // them and the retried exact events would be ignored.
+        for (let laterIdx = itemIdx + 1; laterIdx < events.length; laterIdx += 1) {
+          const laterEvent = events[laterIdx] && events[laterIdx].event;
+          if (!laterEvent) continue;
+          const laterKey = `${laterEvent.sessionId}|${laterEvent.messageId}|${doubaoUsageSignature(laterEvent.usage)}`;
+          if (usageState.events[laterKey]) continue;
+          const laterConvKey = doubaoConversationKeyOf(laterEvent);
+          markConversationDeferred(laterConvKey);
+          recordDeferredExactEvent(laterConvKey, laterEvent, laterKey, filePath);
+        }
+        if (cursorBefore) usageState.files[filePath] = cursorBefore;
+        else delete usageState.files[filePath];
+        deferred = true;
+        break;
+      }
+      if (outcome === "billed") eventsAggregated += 1;
+      usageState.files[filePath] = cursorAfter;
+    }
+    if (!deferred && finalState) {
+      usageState.files[filePath] = finalState;
+      fullyScannedFilePaths.add(filePath);
+    }
+  };
+
+  // 1. Scan every agent store, routing events file by file so a deferral only
+  //    holds back the file whose event it reached.
+  for (let dirIdx = 0; dirIdx < storeDirs.length; dirIdx++) {
+    const scanned = scanDoubaoIdbStore(storeDirs[dirIdx], usageState.files, nowMs, {
+      onError: (diagnostic) => {
+        if (errorCb) errorCb(diagnostic);
+      },
+    });
+    for (const descriptor of scanned) processDescriptor(descriptor);
+    recordsProcessed += 1;
+    if (cb) {
+      cb({
+        index: dirIdx + 1,
+        total: storeDirs.length,
+        recordsProcessed,
+        eventsAggregated,
+        bucketsQueued: touchedBuckets.size,
+      });
+    }
+  }
+
+  // Release any holds that became resolved during this pass (for example an
+  // exact-only conversation whose transcript disappeared). Remaining held
+  // events still have a present transcript or incomplete discovery, so their
+  // verdict stays with the estimate reader and they remain held.
+  releaseResolvedPending();
+  usageState.deferredExactConversations = Array.from(deferredExactConversations);
+  usageState.deferredExactOverflow = Array.from(deferredExactOverflow);
+  const retainedDeferredKeys = [];
+  for (const key of usageState.deferredExactEventOrder) {
+    let entry = usageState.deferredExactEvents[key];
+    if (!entry) continue;
+    if (!entry.billed && usageState.events[key]) {
+      acknowledgePersistedDeferredExactEvent(key);
+      entry = usageState.deferredExactEvents[key];
+    }
+    if (entry.billed) {
+      const sourcePath = entry.sourcePath;
+      if (
+        sourcePath &&
+        (!fssync.existsSync(sourcePath) || fullyScannedFilePaths.has(sourcePath))
+      ) {
+        delete usageState.deferredExactEvents[key];
+        continue;
+      }
+    }
+    retainedDeferredKeys.push(key);
+  }
+  usageState.deferredExactEventOrder = retainedDeferredKeys;
+
+  evictDoubaoUsageStateBounds(usageState, protectedConversations);
+  const bucketsQueued = await enqueueTouchedBuckets({
+    queuePath,
+    hourlyState,
+    touchedBuckets,
+  });
+  const updatedAt = new Date(nowMs).toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.doubaoUsage = usageState;
+
+  return { recordsProcessed, eventsAggregated, bucketsQueued };
+}
+// ─────────────────────────────────────────────────────────────────────────────
 // GitHub Copilot CLI — OpenTelemetry JSONL exporter
 // User must opt in by setting:
 //   COPILOT_OTEL_ENABLED=true
@@ -28444,6 +30159,21 @@ module.exports = {
   resolveCraftSessionFiles,
   resolveCraftDefaultModel,
   parseCraftIncremental,
+  isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
+  resolveDoubaoIdbStoreDiscovery,
+  resolveDoubaoIdbStoreDirs,
+  resolveDoubaoWorkspaceRoot,
+  resolveDoubaoSessionDiscovery,
+  resolveDoubaoSessionFiles,
+  estimateDoubaoTextTokens,
+  estimateDoubaoSkillCatalogTokens,
+  resolveDoubaoSkillRoots,
+  resolveDoubaoSystemTokens,
+  resolveDoubaoImageTokens,
+  resolveDoubaoContextLimit,
+  parseDoubaoIncremental,
+  parseDoubaoUsageIncremental,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
   normalizeReasonixModel,
