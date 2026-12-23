@@ -17,6 +17,7 @@ import { telemetry } from "./report-telemetry";
 import { likes, visibility } from "./report-social";
 import { wrappedShare } from "./report-wrapped-share";
 import { wrappedEvent } from "./report-wrapped-event";
+import { wrappedEntry } from "./report-wrapped-entry";
 
 declare const __TT_RELEASE_COMMIT__: string;
 
@@ -56,6 +57,7 @@ export async function dispatchReports(
   if (!match) return null;
   const name = match[1];
   if (name === "wrapped-event") return wrappedEvent(req, env.DB);
+  if (name === "wrapped-entry") return wrappedEntry(req);
   const kind = name.startsWith("account-") ? name.slice(8) : "";
   if (
     !accountKinds.has(kind) &&
