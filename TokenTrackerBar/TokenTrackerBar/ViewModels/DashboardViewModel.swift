@@ -1209,7 +1209,7 @@ class DashboardViewModel: ObservableObject {
 
         let unambiguous = try? NSRegularExpression(pattern: #"-(?:minimal|low|high|xhigh|extra-high)(?=(?:-fast)?$)"#, options: .caseInsensitive)
         let medium = try? NSRegularExpression(pattern: #"-medium(?=(?:-fast)?$)"#, options: .caseInsensitive)
-        let keepMedium = try? NSRegularExpression(pattern: #"(?:^|/)(?:mistral|magistral)-medium$"#, options: .caseInsensitive)
+        let keepMedium = try? NSRegularExpression(pattern: #"(?:^|/)(?:mistral|magistral)-medium(?:-fast)?$"#, options: .caseInsensitive)
         let maxFamily = try? NSRegularExpression(pattern: #"(?:^|/)(?:claude-|gpt-6|grok-|muse-wonder-|gemini-)"#, options: .caseInsensitive)
         let maxSuffix = try? NSRegularExpression(pattern: #"-max(?=(?:-fast)?$)"#, options: .caseInsensitive)
         let thinkingFamily = try? NSRegularExpression(pattern: #"(?:^|/)(?:claude-|gpt-|grok-|gemini-)"#, options: .caseInsensitive)

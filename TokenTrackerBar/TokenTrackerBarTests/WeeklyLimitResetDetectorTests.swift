@@ -453,4 +453,53 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
         XCTAssertFalse(WeeklyLimitResetDetector.toastEnabled(defaults))
         XCTAssertTrue(WeeklyLimitResetDetector.confettiEnabled(defaults))
     }
+
+    func testLegacyCursorSnapshotKeysMigrateToGrokWithoutClobberingCanonicalHistory() throws {
+        let json = """
+        {
+          "lastPercent": {
+            "cursor.primary": 85,
+            "cursor.secondary": 70,
+            "cursor.tertiary": 60,
+            "cursor.quaternary": 50,
+            "grok.primary": 42
+          },
+          "lastResetAt": {
+            "cursor.primary": 1000,
+            "cursor.secondary": 2000,
+            "cursor.tertiary": 3000,
+            "cursor.quaternary": 4000,
+            "grok.primary": 1500
+          },
+          "lastEventAt": {
+            "cursor.secondary": 900
+          }
+        }
+        """
+        let snapshot = try JSONDecoder().decode(WeeklyLimitResetDetector.Snapshot.self, from: Data(json.utf8))
+        // Existing canonical grok.primary history is preserved.
+        XCTAssertEqual(snapshot.lastPercent["grok.primary"], 42)
+        XCTAssertEqual(snapshot.lastResetAt["grok.primary"], 1500)
+        // Legacy cursor secondary/tertiary/quaternary migrate to canonical Grok keys.
+        XCTAssertEqual(snapshot.lastPercent["grok.grokModels"], 70)
+        XCTAssertEqual(snapshot.lastResetAt["grok.grokModels"], 2000)
+        XCTAssertEqual(snapshot.lastEventAt["grok.grokModels"], 900)
+        XCTAssertEqual(snapshot.lastPercent["grok.otherModels"], 60)
+        XCTAssertEqual(snapshot.lastResetAt["grok.otherModels"], 3000)
+        XCTAssertEqual(snapshot.lastPercent["grok.grokBot"], 50)
+        XCTAssertEqual(snapshot.lastResetAt["grok.grokBot"], 4000)
+        // Legacy cursor keys are cleaned up.
+        XCTAssertNil(snapshot.lastPercent["cursor.secondary"])
+
+        // A rollover on grok.grokModels across the upgrade still triggers its reset event.
+        let detector = WeeklyLimitResetDetector()
+        let result = detector.evaluate(
+            readings: [("grok", "grok.grokModels", "Grok Models", 5, 86_400)],
+            snapshot: snapshot,
+            now: 10_000
+        )
+        XCTAssertEqual(result.events.count, 1)
+        XCTAssertEqual(result.events.first?.windowKey, "grok.grokModels")
+        XCTAssertEqual(result.events.first?.previousPercent, 70)
+    }
 }

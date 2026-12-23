@@ -77,15 +77,37 @@ struct WeeklyLimitResetDetector {
 
         init() {}
 
+        private static let legacyWindowKeyMigrations: [(legacy: String, canonical: String)] = [
+            ("cursor.primary", "grok.primary"),
+            ("cursor.secondary", "grok.grokModels"),
+            ("cursor.tertiary", "grok.otherModels"),
+            ("cursor.quaternary", "grok.grokBot"),
+        ]
+
         /// Tolerate older persisted snapshots that predate `lastResetAt` (or any
         /// missing field) so an upgrade keeps the existing baseline + cooldown
-        /// memory instead of discarding it.
+        /// memory instead of discarding it, and migrate legacy Cursor window keys
+        /// onto their canonical Grok identities without clobbering existing history.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             codexAccountKey = try c.decodeIfPresent(String.self, forKey: .codexAccountKey)
             lastPercent = try c.decodeIfPresent([String: Double].self, forKey: .lastPercent) ?? [:]
             lastEventAt = try c.decodeIfPresent([String: Double].self, forKey: .lastEventAt) ?? [:]
             lastResetAt = try c.decodeIfPresent([String: Double].self, forKey: .lastResetAt) ?? [:]
+
+            for (legacy, canonical) in Self.legacyWindowKeyMigrations {
+                let legacyPercent = lastPercent.removeValue(forKey: legacy)
+                let legacyResetAt = lastResetAt.removeValue(forKey: legacy)
+                let legacyEventAt = lastEventAt.removeValue(forKey: legacy)
+
+                if lastPercent[canonical] == nil, lastResetAt[canonical] == nil {
+                    if let legacyPercent { lastPercent[canonical] = legacyPercent }
+                    if let legacyResetAt { lastResetAt[canonical] = legacyResetAt }
+                }
+                if lastEventAt[canonical] == nil, let legacyEventAt {
+                    lastEventAt[canonical] = legacyEventAt
+                }
+            }
         }
     }
 

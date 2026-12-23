@@ -171,7 +171,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Claude Code** | ✅ 自动 | 写入 `settings.json` 的 SessionEnd hook |
 | **Codex CLI** | ✅ 自动 | 写入 `config.toml` 的 TOML notify hook |
 | **AStudio** | ✅ 自动 | 写入 `config.toml` 的 TOML notify hook |
-| **Grok Build（账号）** | ✅ 自动 | API + SQLite 中的 auth token |
+| **Grok Build（账号）** | ✅ 自动 | API + `~/.grok/auth.json`（桌面端 SQLite 回退） |
 | **Kiro** | ✅ 自动 | SQLite + JSONL 混合读取 |
 | **Gemini CLI** | ✅ 自动 | SessionEnd hook |
 | **Antigravity** | ✅ 自动 | 被动读取 transcript.jsonl（`~/.gemini/{antigravity,antigravity-ide,antigravity-insiders,antigravity-cli}/brain/**/transcript.jsonl`，以及 T3 Code 配置目录 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`） |
@@ -222,8 +222,8 @@ brew install xiufengsun/tokentracker/tokentracker
 > - **基于 hook 的工具**（Claude Code、Codex、AStudio、Gemini、Every Code、**CodeBuddy**、**WorkBuddy**、**Grok Build**）—— 我们把 SessionEnd hook 或 TOML notify 条目写入它们自己的配置文件
 > - **基于插件的工具**（OpenCode、**OpenClaw**）—— 插件随 npm 包一起分发。OpenClaw 的 session plugin 位于 `~/.tokentracker/tracker/openclaw-plugin/openclaw-session-sync/`；TokenTracker 会通过 OpenClaw 自己的 CLI 挂接并启用它，然后写入 `hooks.allowConversationAccess=true`，让 OpenClaw 放行触发同步的会话结束事件。无需下载、无需拖拽
 > - **oh-my-pi** —— 被动会话扫描始终是计费/token 的事实来源（`~/.omp/agent/sessions/**/*.jsonl`）。检测到 OMP 时，`tokentracker init` 还会写入托管的 notify 扩展到 `~/.omp/agent/extensions/tokentracker-notify.ts`，以便回合结束后近实时触发同步。仅当文件带有 TokenTracker 托管标记时才视为我们拥有：同名用户自写扩展绝不会被覆盖或删除。`tokentracker uninstall` 也仅在文件仍为托管状态时删除它。
-> - **被动读取类**（Kiro、Hermes、Kimi Code、Copilot、**Grok Build**、**pi**、**Craft Agents**、**Reasonix**、**Muse Code**、**Kilo CLI**、**Kilo Code**、**Roo Code**、**Antigravity**、**Zed Agent**、**Goose**、**Droid**、**Mimo Code**、**DuMate**、**ZCode**、**Qoder**、**LM Studio**、**Unsloth Studio**、**OpenSquilla**、**AnythingLLM Desktop**、**Devin CLI**、**MiniMax Code**、**Claude Science**、**DeepSeek Harness**、**Cline**) —— 完全不往它们里面塞东西，只读取它们自己产生的文件（SQLite DB、JSONL、OTEL 导出、会话轨迹日志）。Copilot App / CLI 的用量按请求读取 `~/.copilot/session-store.db`；`data.db` 只提供一次旧数据迁移基线，并在 store 成为主源后保持仅观察，Chat 扩展和旧版 CLI 继续使用 OTEL。TokenTracker 会协调这些数据源，使重叠请求只统计一次。迁移前无法无损拆分模型的 App/CLI 混合历史会保留为 `github-copilot-legacy` 聚合量，而不会猜测请求模型
-> - **Grok Build** —— `cursor` 统计账号导出（含桌面和云端），`grok` 统计本机 CLI。合并统计时只扣除能确认是同一次调用的记录；导出缺少匹配标识时仍可能重复。CLI 2.x 按轮次和模型读取输入、缓存、输出及推理用量，不打开 `session.sqlite`。费用优先使用完整上报值，否则按模型单价估算。仅缺少轮次用量的旧版 1.x 日志才用上下文快照估算 token。
+> - **被动读取类**（Kiro、Hermes、Kimi Code、Copilot、**pi**、**Craft Agents**、**Reasonix**、**Muse Code**、**Kilo CLI**、**Kilo Code**、**Roo Code**、**Antigravity**、**Zed Agent**、**Goose**、**Droid**、**Mimo Code**、**DuMate**、**ZCode**、**Qoder**、**LM Studio**、**Unsloth Studio**、**OpenSquilla**、**AnythingLLM Desktop**、**Devin CLI**、**MiniMax Code**、**Claude Science**、**DeepSeek Harness**、**Cline**) —— 完全不往它们里面塞东西，只读取它们自己产生的文件（SQLite DB、JSONL、OTEL 导出、会话轨迹日志）。Copilot App / CLI 的用量按请求读取 `~/.copilot/session-store.db`；`data.db` 只提供一次旧数据迁移基线，并在 store 成为主源后保持仅观察，Chat 扩展和旧版 CLI 继续使用 OTEL。TokenTracker 会协调这些数据源，使重叠请求只统计一次。迁移前无法无损拆分模型的 App/CLI 混合历史会保留为 `github-copilot-legacy` 聚合量，而不会猜测请求模型
+> - **Grok Build** —— `cursor` 统计账号导出与账单项（含桌面和云端），`grok` 统计本机 CLI。在 coding billing 接管前，合并统计仅扣除可验证的单次调用镜像（导出缺少匹配标识时仍可能重复）；接管后，本机 `grok` 作为主账本，`cursor` 编程行仅补充本机 `grok` 未记录的半小时（Grok Bot 保留独立账号路径），因此在已有本机 `grok` 用量的同一半小时内，合并报表和云端上传会抑制并发的 `cursor` 编程行。CLI 2.x 按轮次和模型读取输入、缓存、输出及推理用量，不打开 `session.sqlite`。费用优先使用完整上报值，否则按模型单价估算。仅缺少轮次用量的旧版 1.x 日志才用上下文快照估算 token。
 > - **Grok 产品占比** —— Grok 限额卡片默认只用一根进度条显示共享的每周或每月额度的总用量。展开卡片（macOS 菜单栏中点击该卡片）后，这根进度条会按产品拆分成多段（Grok Build、聊天、语音、Imagine，以及账单接口返回的其他产品），并在下方用图例列出各产品的占比。这些分段是同一个上限的拆分，不是各自独立的配额，因此这根进度条在「剩余」模式下也始终显示已用百分比。
 >
 > 任何时候都可以用 `tokentracker status` 查看每个集成的状态。如果显示 `skipped`，`detail` 列会解释原因（例如某工具 CLI 不在 `PATH` 上、config 不可读等）。
@@ -477,10 +477,10 @@ xattr -cr /Applications/TokenTracker.app
 
 <br/>
 
-这个权限是 **Grok Build** 和 **Kiro** 集成需要的。它们把 auth token / 用量数据存在自己的 `~/Library/Application Support/` 目录下，而 macOS 用 App Management 权限保护这类访问。
+这个权限用于 **Kiro** 以及 **Grok Build 的桌面端凭证回退**（Grok Build CLI 本身直接读取 `~/.grok/auth.json` 与 `~/.grok/`，无需此权限）。Kiro 与桌面客户端把 auth token / 用量数据存在各自的 `~/Library/Application Support/` 目录下，而 macOS 用 App Management 权限保护这类访问。
 
-- ✅ 用 Grok Build / Kiro：点 **允许**
-- ❌ 不用：点 **不允许**，这两个 provider 会被静默跳过，其他一切正常
+- ✅ 用 Kiro 或需要读取桌面端凭证回退给 Grok Build：点 **允许**
+- ❌ 不用：点 **不允许**，Kiro 和桌面端回退会被静默跳过，Grok Build CLI（`~/.grok/`）与其他功能一切正常
 
 授权一次即可记住。注意 ad-hoc 签名的版本每次升级后签名身份会变，所以每次升级都会重新弹一次。
 

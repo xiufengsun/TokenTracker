@@ -4894,6 +4894,13 @@ describe("cursorSandDuplicatesGrokPool", () => {
     assert.deepEqual(independentBot.cursor, { configured: false });
     assert.equal(independentBot.grok.grok_bot_window?.used_percent, 12);
 
+    // Even when Grok billing DOES report a GrokBot product share, a Sand quota with
+    // a different percentage is an independent cap and must not be dropped.
+    const independentBotWithProduct = await readBoth(t, { exchange: true, bot: 12 });
+    assert.deepEqual(independentBotWithProduct.cursor, { configured: false });
+    assert.equal(independentBotWithProduct.grok.products.length, 2);
+    assert.equal(independentBotWithProduct.grok.grok_bot_window?.used_percent, 12);
+
     // When Cursor plan lacks model sub-windows, Grok keeps its own model windows intact.
     const planOnly = await readBoth(t, { plan: { autoPercentUsed: undefined, apiPercentUsed: undefined } });
     assert.deepEqual(planOnly.cursor, { configured: false });
@@ -5026,6 +5033,75 @@ describe("cursorSandDuplicatesGrokPool", () => {
     assert.equal(res.grok.grok_models_window, null);
     assert.equal(res.grok.other_models_window, null);
     assert.equal(res.grok.secondary_window, null);
+  });
+
+  it("keeps stale merged weekly Grok cache when Cursor monthly 0% stub shares the month-end reset timestamp", async (t) => {
+    resetUsageLimitsCache();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-grok-month-end-reset-"));
+    t.after(() => {
+      resetUsageLimitsCache();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const sub = "auth0|user_MONTH_END";
+    const jwt = encodeJwt({ sub, exp: Math.floor(Date.now() / 1000) + 3600 });
+    fs.mkdirSync(trackerDir, { recursive: true });
+    fs.writeFileSync(path.join(trackerDir, "cursor-session.json"), JSON.stringify({ accessToken: jwt }));
+    fs.mkdirSync(path.join(home, ".grok"));
+    fs.writeFileSync(path.join(home, ".grok", "auth.json"), JSON.stringify({
+      "cursor::session": { key: jwt },
+    }));
+    const sharedReset = Date.now() + 2 * 86_400_000;
+    const weekStart = sharedReset - 7 * 86_400_000;
+    const monthStart = sharedReset - 31 * 86_400_000;
+    const iso = (ms) => new Date(ms).toISOString();
+    const json = (body) => ({ ok: true, status: 200, json: async () => body });
+    const hiddenProviders = USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["cursor", "grok"].includes(id));
+
+    // Seed stale merged weekly Grok cache (Jan 25 -> Feb 1, 44% used).
+    await getUsageLimits({
+      home, trackerDir, env: {}, hiddenProviders,
+      fetchImpl: async (url) => {
+        switch (new URL(url).pathname.split("/").pop()) {
+          case "grok-build-xai-token": return json({ outcome: "token", accessToken: "mock-xai" });
+          case "billing": return json({
+            subscriptionTier: "SuperGrok",
+            config: {
+              isUnifiedBillingUser: true,
+              periodType: "USAGE_PERIOD_TYPE_WEEKLY",
+              currentPeriod: { start: iso(weekStart), end: iso(sharedReset) },
+              creditUsagePercent: 44,
+            },
+          });
+          case "usage-summary": return { ok: false, status: 503 };
+          default: return { ok: false, status: 500 };
+        }
+      },
+    });
+    resetUsageLimitsCache();
+
+    // Grok billing temporarily fails (serves 44% stale weekly cache), while Cursor
+    // returns a live monthly 0% stub ending on the EXACT same reset timestamp (Jan 1 -> Feb 1).
+    const res = await getUsageLimits({
+      home, trackerDir, env: {}, hiddenProviders,
+      fetchImpl: async (url) => {
+        switch (new URL(url).pathname.split("/").pop()) {
+          case "grok-build-xai-token": return json({ outcome: "token", accessToken: "mock-xai" });
+          case "billing": return { ok: false, status: 503 };
+          case "usage-summary": return json({
+            billingCycleStart: iso(monthStart),
+            billingCycleEnd: iso(sharedReset),
+            membershipType: "premium",
+            individualUsage: { plan: { enabled: true, totalPercentUsed: 0, autoPercentUsed: 0, apiPercentUsed: 0 } },
+          });
+          default: return { ok: false, status: 500 };
+        }
+      },
+    });
+    assert.deepEqual(res.cursor, { configured: false });
+    assert.equal(res.grok.stale, true);
+    assert.equal(res.grok.period_type, "weekly");
+    assert.equal(res.grok.primary_window.used_percent, 44);
   });
 
   it("does not read Cursor state DB or Grok auth.json when grok (or cursor) is hidden (#956)", async () => {

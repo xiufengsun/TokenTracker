@@ -8567,6 +8567,37 @@ async function parseCursorApiIncremental({
       ? toUtcHalfHourStart(csvWatermark)
       : cursorBillingWindowStart(coding.sinceMs);
   }
+  // Preserve the CSV-derived portion of the watermark half-hour separately so
+  // later overlapping billing replays can reset and refill billing items
+  // without wiping export-only tokens (such as another model before watermark).
+  const watermarkHour = csvWatermark ? toUtcHalfHourStart(csvWatermark) : null;
+  let csvWatermarkTotals = cursors?.cursorApi?.csvWatermarkTotals &&
+    typeof cursors.cursorApi.csvWatermarkTotals === "object"
+    ? cursors.cursorApi.csvWatermarkTotals
+    : null;
+  if (codingFrom && watermarkHour && watermarkHour === codingFrom && (!alreadyCoding || !csvWatermarkTotals)) {
+    let earliestCsvBucket = null;
+    for (const record of csvRecords) {
+      if (!record?.date || isCursorGrokBot(record.model)) continue;
+      const b = toUtcHalfHourStart(record.date);
+      if (b && (!earliestCsvBucket || b < earliestCsvBucket)) earliestCsvBucket = b;
+    }
+    if (!alreadyCoding || (earliestCsvBucket && earliestCsvBucket <= watermarkHour)) {
+      const totalsByModel = {};
+      for (const record of csvRecords) {
+        if (!record?.date || isCursorGrokBot(record.model)) continue;
+        if (record.date > csvWatermark) continue;
+        if (toUtcHalfHourStart(record.date) !== watermarkHour) continue;
+        const delta = normalizeCursorUsage(record);
+        if (isAllZeroUsage(delta) && !String(record.model || "").trim()) continue;
+        delta.conversation_count = 1;
+        const model = normalizeModelInput(record.model) || DEFAULT_MODEL;
+        if (!totalsByModel[model]) totalsByModel[model] = initTotals();
+        addTotals(totalsByModel[model], delta);
+      }
+      csvWatermarkTotals = totalsByModel;
+    }
+  }
   if (codingFrom) {
     records = records.filter(record => {
       if (isCursorGrokBot(record?.model)) return true;
@@ -8591,6 +8622,9 @@ async function parseCursorApiIncremental({
     const coverage = hour => handover ? hour.slice(0, 10) : hour;
     const replacements = new Set(billed.map(record => coverage(toUtcHalfHourStart(record.date))));
     const windowEnd = new Date(coding.untilMs).toISOString();
+    const replayingWatermarkHour = alreadyCoding && watermarkHour && watermarkHour === codingFrom &&
+      watermarkHour >= windowStart && watermarkHour < windowEnd &&
+      replacements.has(coverage(watermarkHour));
     for (const [key, bucket] of Object.entries(hourlyState.buckets || {})) {
       const parsed = parseBucketKey(key);
       if ((normalizeSourceInput(parsed.source) || DEFAULT_SOURCE) !== defaultSource) continue;
@@ -8600,6 +8634,13 @@ async function parseCursorApiIncremental({
       bucket.totals = initTotals();
       delete bucket.grokCandidates;
       touchedBuckets.add(key);
+    }
+    if (replayingWatermarkHour && csvWatermarkTotals) {
+      for (const [model, savedTotals] of Object.entries(csvWatermarkTotals)) {
+        const bucket = getHourlyBucket(hourlyState, defaultSource, model, watermarkHour);
+        addTotals(bucket.totals, savedTotals);
+        touchedBuckets.add(bucketKey(defaultSource, model, watermarkHour));
+      }
     }
     records = records.concat(billed);
   }
@@ -8713,6 +8754,7 @@ async function parseCursorApiIncremental({
   if (billing && billingFrom) cursors.cursorApi.grokBotBillingFrom = billingFrom;
   if (csvWatermark) cursors.cursorApi.csvLastRecordTimestamp = csvWatermark;
   if (coding && codingFrom) cursors.cursorApi.codingBillingFrom = codingFrom;
+  if (codingFrom && csvWatermarkTotals) cursors.cursorApi.csvWatermarkTotals = csvWatermarkTotals;
   cursors.cursorApi.updatedAt = new Date().toISOString();
 
   return { recordsProcessed: total, eventsAggregated, bucketsQueued };
@@ -23464,7 +23506,11 @@ async function parseGrokBuildIncremental({
       cumulativeTotal = Math.max(previousTotal, highWatermark);
     }
 
-    const finalTotal = Math.max(previousTotal, cumulativeTotal);
+    // Agent-host sessions support retractions (e.g. child-rollup replacement),
+    // so persist their adjusted contribution total instead of clamping monotonically.
+    const finalTotal = isAgentHost
+      ? Math.max(0, cumulativeTotal)
+      : Math.max(previousTotal, cumulativeTotal);
     // Sessions already observed under an older scanner must establish a watermark
     // without backfilling historical tokens as brand-new usage.
     const legacyBaselineOnly = previous.legacySeen && previousTotal === 0 && finalTotal > 0;
@@ -23492,7 +23538,18 @@ async function parseGrokBuildIncremental({
       }
     }
 
-    if (finalTotal > 0 && (tokenDeltaForSession > 0 || previousTotal > 0 || legacyBaselineOnly)) {
+    if (isAgentHost && (finalTotal > 0 || previousTotal > 0)) {
+      sessionSnapshots[sessionId] = {
+        totalTokens: finalTotal,
+        messageCount: finalTotal > 0 ? messageCount : 0,
+        model: lastModel || model,
+        source: source || previous.source || null,
+        lastEventId,
+        ...(lastTurnId ? { lastTurnId } : {}),
+        lastEventTimestamp,
+        updatedAt: new Date().toISOString(),
+      };
+    } else if (finalTotal > 0 && (tokenDeltaForSession > 0 || previousTotal > 0 || legacyBaselineOnly)) {
       sessionSnapshots[sessionId] = {
         totalTokens: finalTotal,
         messageCount: Math.max(previousMessageCount, messageCount),
@@ -23637,7 +23694,9 @@ async function parseGrokBuildIncremental({
             projectCumulativeTotal = Math.max(projectPreviousTotal, highWatermark);
           }
 
-          const projectFinalTotal = Math.max(projectPreviousTotal, projectCumulativeTotal);
+          const projectFinalTotal = isAgentHost
+            ? Math.max(0, projectCumulativeTotal)
+            : Math.max(projectPreviousTotal, projectCumulativeTotal);
 
           // legacyBaselineOnly applies only to global buckets.
           for (const pending of projectPendingDeltas) {
@@ -23676,7 +23735,15 @@ async function parseGrokBuildIncremental({
             projectUpdateOffsets[updatesPath] = projectUpdates.offsetEntry;
           }
 
-          if (projectFinalTotal > 0 && (projectTokenDelta > 0 || projectPreviousTotal > 0)) {
+          if (isAgentHost && (projectFinalTotal > 0 || projectPreviousTotal > 0)) {
+            projectSessionSnapshots[sessionId] = {
+              totalTokens: projectFinalTotal,
+              messageCount: projectFinalTotal > 0 ? (projectUpdates.messageCount ?? projectPreviousMessageCount) : 0,
+              model: projectLastModel || model,
+              source: projectSource || projectPrevious.source || null,
+              updatedAt: new Date().toISOString(),
+            };
+          } else if (projectFinalTotal > 0 && (projectTokenDelta > 0 || projectPreviousTotal > 0)) {
             projectSessionSnapshots[sessionId] = {
               totalTokens: projectFinalTotal,
               messageCount: Math.max(projectPreviousMessageCount, messageCount),

@@ -83,6 +83,9 @@ describe("buildFleetData", () => {
     expect(stripModelEffortSuffix("gpt-5.1-codex-max")).toBe("gpt-5.1-codex-max");
     expect(stripModelEffortSuffix("kimi-k2-thinking")).toBe("kimi-k2-thinking");
     expect(stripModelEffortSuffix("mistral/mistral-medium")).toBe("mistral/mistral-medium");
+    expect(stripModelEffortSuffix("mistral-medium-fast")).toBe("mistral-medium-fast");
+    expect(stripModelEffortSuffix("mistral/mistral-medium-high-fast")).toBe("mistral/mistral-medium-fast");
+    expect(stripModelEffortSuffix("grok-4.7-medium-fast")).toBe("grok-4.7-fast");
     expect(stripModelEffortSuffix("MiniMax-M2.7-highspeed")).toBe("MiniMax-M2.7-highspeed");
     expect(stripModelEffortSuffix("grok-bot-default")).toBe("grok-bot-default");
 

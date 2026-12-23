@@ -44,7 +44,7 @@ Le projet se compose de :
 Points importants :
 
 - `notify.cjs` est généré par `buildNotifyHandler()` dans `src/commands/init.js` (écrit par `writeNotifyHandler()`). Il n'utilise que des modules Node intégrés et ne doit jamais bloquer l'outil appelant : il lance `sync` en tâche de fond puis rend la main.
-- Les outils **passifs** (Grok Build, Kiro, Zed, Goose, Qoder…) n'ont pas de hook : leurs données sont lues à chaque `sync`, quel qu'en soit le déclencheur (hook d'un autre outil, `tokentracker sync`, démarrage de `serve`, actualisation des applications natives).
+- Les outils **passifs** (Kiro, Zed, Goose, Qoder…) n'ont pas de hook : leurs données sont lues à chaque `sync`, quel qu'en soit le déclencheur (hook d'un autre outil, `tokentracker sync`, démarrage de `serve`, actualisation des applications natives). Grok Build installe quant à lui ses propres hooks `Stop` et `SessionEnd` via `init`.
 - Malgré le schéma Mermaid du README (« SQLite local »), le stockage principal est le fichier **`queue.jsonl`**, en ajout seul. SQLite n'intervient qu'en lecture, pour les sources qui stockent leurs données ainsi (`src/lib/sqlite-reader.js`).
 - Les chemins sont centralisés dans `src/lib/tracker-paths.js` (`~/.tokentracker/{tracker,bin,cache}`) ; `resolveQueuePath()` de `src/lib/local-api.js` pointe sur `~/.tokentracker/tracker/queue.jsonl`.
 

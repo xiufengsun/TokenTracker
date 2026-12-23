@@ -91,13 +91,20 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
     });
   }, [formOpen, editingId]);
 
+  const editingRecord = useMemo(
+    () => (editingId ? (subscriptions || []).find((subscription) => subscription.id === editingId) || null : null),
+    [subscriptions, editingId],
+  );
+
   const providerOptions = useMemo(
-    () =>
-      LIMIT_PROVIDER_IDS.map((id) => {
+    () => {
+      const editingCanonical = editingRecord ? canonicalLimitProviderId(editingRecord.provider) : null;
+      return LIMIT_PROVIDER_IDS.map((id) => {
         // One subscription per tool: tools that already have a record are
-        // disabled in the picker so the clash never happens. The record
-        // being edited keeps its own tool selectable.
-        const taken = (subscriptions || []).some(
+        // disabled in the picker so the clash never happens. The record being
+        // edited keeps its own canonical tool selectable (including legacy
+        // cursor + grok pairs so users can still edit either record's metadata).
+        const taken = editingCanonical !== id && (subscriptions || []).some(
           (subscription) => canonicalLimitProviderId(subscription.provider) === id && subscription.id !== editingId,
         );
         const name = limitProviderName(id);
@@ -106,8 +113,9 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
           label: taken ? `${name} ${copy("subscriptions.form.provider_taken_suffix")}` : name,
           disabled: taken,
         };
-      }),
-    [copyLocale, subscriptions, editingId],
+      });
+    },
+    [copyLocale, subscriptions, editingId, editingRecord],
   );
 
   const cycleOptions = useMemo(
@@ -173,13 +181,19 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
         setProviderError(true);
         return;
       }
-      // One subscription per tool: an account can only hold one active plan,
-      // so the record represents the tool's current subscription. Editing a
-      // record keeps its own provider exempt from this check.
+      // One subscription per tool: enforce canonical uniqueness for new records
+      // and provider changes. If a user already has a pre-consolidation
+      // cursor + grok pair, keep both records editable without data loss.
       const canonicalProvider = canonicalLimitProviderId(form.provider);
-      const duplicate = (subscriptions || []).some(
-        (subscription) => canonicalLimitProviderId(subscription.provider) === canonicalProvider && subscription.id !== editingId,
-      );
+      const editingCanonical = editingRecord ? canonicalLimitProviderId(editingRecord.provider) : null;
+      const keepingOwnCanonical = Boolean(editingRecord && canonicalProvider === editingCanonical);
+      const duplicate = keepingOwnCanonical
+        ? (subscriptions || []).some(
+            (subscription) => subscription.provider === editingRecord.provider && subscription.id !== editingId,
+          )
+        : (subscriptions || []).some(
+            (subscription) => canonicalLimitProviderId(subscription.provider) === canonicalProvider && subscription.id !== editingId,
+          );
       if (duplicate) {
         setProviderTaken(true);
         return;
@@ -189,10 +203,16 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
         setFormError(true);
         return;
       }
+      const canonicalRawCollision = keepingOwnCanonical && (subscriptions || []).some(
+        (subscription) => subscription.provider === canonicalProvider && subscription.id !== editingId,
+      );
+      const persistedProvider = canonicalRawCollision
+        ? editingRecord.provider
+        : (form.provider || null);
       const payload = {
         service: limitProviderName(form.provider),
         plan: form.plan,
-        provider: form.provider || null,
+        provider: persistedProvider,
         autoRenew: form.autoRenew,
         cycle: form.cycle,
         // Persist the user-entered anchor alongside the derived boundary so
@@ -215,7 +235,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
         setSaving(false);
       }
     },
-    [closeForm, editingId, form, onChanged, subscriptions],
+    [closeForm, editingId, editingRecord, form, onChanged, subscriptions],
   );
 
   const confirmDelete = useCallback(async () => {

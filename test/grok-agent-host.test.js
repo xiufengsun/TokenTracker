@@ -527,6 +527,48 @@ test("an empty or corrupt child usage.json does not cause the parent to drop its
   fs.writeFileSync(path.join(childDir, "usage.json"), "{corrupt");
   await sync(home, cursors);
   assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "corrupt child file must not retract parent rollup");
+
+  // Non-empty modelUsage with only zero-token placeholders is not countable yet.
+  fs.writeFileSync(path.join(childDir, "usage.json"), JSON.stringify({
+    sessionId: childId,
+    turns: [{
+      turnNumber: 1,
+      turnId: "child-zero",
+      endedAt: "2026-12-22T05:11:00Z",
+      primaryModelId: "grok-4.7",
+      totalTokens: 0,
+      modelUsage: { "grok-4.7": { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+    }],
+  }));
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "zero-token child placeholder must not retract parent rollup");
+});
+
+test("agent-host session snapshot decreases after child-rollup retraction so later turns stay accurate", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const childId = "44444444-4444-4444-8444-444444444444";
+  const parentTurns = [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) }),
+    turn(`usage:${childId}:1:roll`, "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }, 2),
+  ];
+  writeSession(home.root, ID_A, parentTurns);
+  await sync(home, cursors);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].totalTokens, 132);
+
+  // Child takes over the 22-token rollup -> parent snapshot must decrease to 110.
+  writeSession(home.root, childId, [
+    turn("child-turn", "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }),
+  ], { createdAtMs: Date.parse("2026-12-22T05:10:30Z") });
+  await sync(home, cursors);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].totalTokens, 110);
+
+  // A later 10-token turn on the parent should store 120, not 142.
+  parentTurns.push(turn("t3", "2026-12-22T05:15:00Z", { "grok-4.7": usage(8, 2) }, 3));
+  writeSession(home.root, ID_A, parentTurns);
+  await sync(home, cursors);
+  assert.equal(cursors.grok.sessionSnapshots[`agent-host:${ID_A}`].totalTokens, 120);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 142);
 });
 
 test("deleted 2.x offsets are retained temporarily and pruned after 90 days", async () => {

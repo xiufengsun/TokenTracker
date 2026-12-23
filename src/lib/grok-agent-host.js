@@ -138,15 +138,33 @@ function childRollupSessionId(turnId) {
   return SESSION_UUID.test(childId) ? childId : null;
 }
 
-function childSessionHasUsage(session, childId) {
+function childSessionHasUsage(session, childId, extractEvents) {
   if (!childId) return false;
   const sessionsRoot = path.dirname(path.dirname(session.updatesPath || ""));
-  const childUsagePath = path.join(sessionsRoot, childId, USAGE_FILENAME);
+  const childDir = path.join(sessionsRoot, childId);
+  const childMeta = readGrokAgentHostMeta(childDir);
+  if (childMeta.unreadable) return false;
+  const childUsagePath = path.join(childDir, USAGE_FILENAME);
   const childTurns = readGrokAgentHostTurns(childUsagePath);
-  return Array.isArray(childTurns) && childTurns.some((turn) =>
-    (Number(turn?.usage?.totalTokens) || 0) > 0 ||
-    (turn?.usage?.modelUsage && typeof turn.usage.modelUsage === "object" && Object.keys(turn.usage.modelUsage).length > 0),
-  );
+  if (!Array.isArray(childTurns)) return false;
+  return childTurns.some((turn) => {
+    if (isInheritedTurn(turn, childMeta.createdAtMs)) return false;
+    if (typeof extractEvents === "function") {
+      return extractTurnEvents(turn, extractEvents).length > 0;
+    }
+    if ((Number(turn?.usage?.totalTokens) || 0) > 0) return true;
+    const models = turn?.usage?.modelUsage;
+    if (!models || typeof models !== "object") return false;
+    return Object.values(models).some((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      return (Number(entry.totalTokens) || 0) > 0 ||
+        (Number(entry.inputTokens) || 0) > 0 ||
+        (Number(entry.outputTokens) || 0) > 0 ||
+        (Number(entry.cachedReadTokens) || 0) > 0 ||
+        (Number(entry.cacheCreationTokens) || 0) > 0 ||
+        (Number(entry.reasoningTokens) || 0) > 0;
+    });
+  });
 }
 
 function rowKeyParts(key) {
@@ -322,7 +340,7 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
     if (owner && owner !== session.updatesPath) continue;
     if (seen.has(turn.turnId)) continue;
     const childId = childRollupSessionId(turn.turnId);
-    if (childId && childSessionHasUsage(session, childId)) {
+    if (childId && childSessionHasUsage(session, childId, extractEvents)) {
       const prior = priorByTurn.get(turn.turnId);
       if (prior) {
         for (const [key, old] of prior) {

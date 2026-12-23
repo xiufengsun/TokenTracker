@@ -57,7 +57,6 @@ struct UsageLimitsView: View {
     private static let providerIconAssetNames: [String: String] = [
         "claude": "ClaudeLogo",
         "codex": "CodexLogo",
-        "cursor": "GrokLogo",
         "gemini": "GeminiLogo",
         "kimi": "KimiLogo",
         "kiro": "KiroLogo",
@@ -181,7 +180,7 @@ struct UsageLimitsView: View {
             return toolSection(id: id, title: planTitle("Kiro", limits.kiro.planLabel), assetName: "KiroLogo", toolName: "Kiro", specs: kiroSpecs(limits.kiro))
         case "grok":
             if let grok = limits.grok, grok.configured, grok.error == nil {
-                return toolSection(id: id, title: planTitle(GrokBuild.card, grok.planLabel), assetName: Self.providerIconAssetNames[id], toolName: GrokBuild.card, specs: grokSpecs(grok.limitRows, pool: grok))
+                return toolSection(id: id, title: planTitle(GrokBuild.card, grok.planLabel), assetName: "GrokLogo", toolName: GrokBuild.card, specs: grokSpecs(grok.limitRows, pool: grok))
             }
         case "antigravity" where limits.antigravity.configured && limits.antigravity.error == nil:
             return toolSection(id: id, title: planTitle("Antigravity", limits.antigravity.planLabel), assetName: "AntigravityLogo", toolName: "Antigravity", specs: antigravitySpecs(limits.antigravity))

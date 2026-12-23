@@ -353,4 +353,39 @@ describe("SubscriptionSettingsCard", () => {
     });
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
+
+  it("allows editing metadata on colliding legacy cursor and grok records without losing data", async () => {
+    const onChanged = vi.fn();
+    const cursorSub = makeSubscription({
+      id: "sub-cursor",
+      service: "Cursor",
+      provider: "cursor",
+      plan: "Pro",
+    });
+    const grokSub = makeSubscription({
+      id: "sub-grok",
+      service: "Grok",
+      provider: "grok",
+      plan: "SuperGrok",
+    });
+    render(
+      <SubscriptionSettingsCard subscriptions={[cursorSub, grokSub]} onChanged={onChanged} />,
+    );
+
+    // Edit the legacy cursor record's plan while a grok record also exists.
+    fireEvent.click(screen.getByText("Pro"));
+    fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "Pro Annual" } });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() => {
+      expect(updateSubscription).toHaveBeenCalledWith(
+        "sub-cursor",
+        expect.objectContaining({
+          provider: "cursor",
+          plan: "Pro Annual",
+        }),
+      );
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
 });

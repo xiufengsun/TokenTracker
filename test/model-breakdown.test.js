@@ -341,7 +341,7 @@ test("Cursor display data falls back to total tokens when billable tokens are ze
 
   const fleetData = buildFleetData(modelBreakdown);
   assert.equal(fleetData.length, 1);
-  assert.equal(fleetData[0].source, "cursor");
+  assert.equal(fleetData[0].source, "grok");
   assert.equal(fleetData[0].usage, 12345);
   assert.equal(fleetData[0].models.length, 1);
   assert.equal(fleetData[0].models[0].usage, 12345);

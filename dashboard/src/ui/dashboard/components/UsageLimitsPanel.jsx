@@ -883,7 +883,8 @@ function DeepseekBalanceSection({ data }) {
 function renderProviderExtra(kind, data, { expanded = false } = {}) {
   if (kind === "grok_shared_pool") {
     if (!expanded) return null;
-    const prepaid = Number(data?.prepaid_balance);
+    const rawPrepaid = data?.prepaid_balance;
+    const prepaid = rawPrepaid != null && rawPrepaid !== "" ? Number(rawPrepaid) : NaN;
     const prepaidAmount = Number.isFinite(prepaid)
       ? new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(prepaid / 100)
       : null;

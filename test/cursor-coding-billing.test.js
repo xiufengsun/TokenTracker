@@ -232,6 +232,26 @@ test("billing in the export watermark half-hour is added without dropping CSV to
     }
     assert.equal(again.get("composer-2|2026-10-28T13:30:00.000Z").total_tokens, 44);
     assert.equal(again.get("grok-build|2026-10-28T13:30:00.000Z").total_tokens, 12);
+
+    // Overlapping billing replay covering the watermark half-hour must retain
+    // the CSV-derived composer-2 tokens while replaying billing items cleanly.
+    const overlappingReplay = {
+      records: [{
+        date: "2026-10-28T13:55:00.000Z", model: "grok-build",
+        inputTokens: 15, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5,
+      }],
+      sinceMs: Date.parse("2026-10-28T13:30:00.000Z"),
+      untilMs: Date.parse("2026-10-28T15:30:00.000Z"),
+    };
+    await parseCursorApiIncremental({
+      records: csv, cursors, queuePath, codingBilling: overlappingReplay,
+    });
+    const afterOverlap = new Map();
+    for (const row of (await fs.readFile(queuePath, "utf8")).trim().split("\n").map(JSON.parse)) {
+      afterOverlap.set(`${row.model}|${row.hour_start}`, row);
+    }
+    assert.equal(afterOverlap.get("composer-2|2026-10-28T13:30:00.000Z").total_tokens, 44);
+    assert.equal(afterOverlap.get("grok-build|2026-10-28T13:30:00.000Z").total_tokens, 20);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

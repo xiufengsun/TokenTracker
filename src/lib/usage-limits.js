@@ -2061,15 +2061,29 @@ function unifyGrokAndCursorLimits({ grok, cursor, grokWithCache, cursorWithCache
   const cursorReady = cursorWithCache?.configured === true && cursorWithCache?.error == null && hasAnyCursorWindow(cursorWithCache);
   const grokAccountId = normalizeCursorSubject(grok?.cache_identity) || grok?.cache_identity || null;
   const cursorAccountId = normalizeCursorSubject(cursor?.cache_identity) || cursor?.cache_identity || null;
+  const sameAccount = Boolean(grokAccountId && cursorAccountId && grokAccountId === cursorAccountId);
   const accountsDiffer = Boolean(grokAccountId && cursorAccountId && grokAccountId !== cursorAccountId);
   const browserConn = cursorWithCache?.connection_source === "browser" ? { connection_source: "browser" } : {};
   const grokMerged = grokWithCache?.plan_merged === true;
   const grokResetMs = Date.parse(grokWithCache?.primary_window?.reset_at || "");
   const cursorResetMs = Date.parse(cursorWithCache?.primary_window?.reset_at || "");
+  const grokStartMs = Date.parse(grokWithCache?.billing_period_start || "");
+  const cursorWindowSeconds = Number(cursorWithCache?.primary_window?.limit_window_seconds);
+  const cursorHasDuration = Number.isFinite(cursorWindowSeconds) && cursorWindowSeconds > 0;
+  // Compare both period boundaries: on the last week of a calendar month, a
+  // merged weekly Grok pool (e.g. Jan 25–Feb 1) and Cursor's legacy monthly
+  // 0% stub (Jan 1–Feb 1) share the exact same reset_at timestamp.
+  const cursorPeriodBoundaryMatchesGrok =
+    Number.isFinite(grokStartMs) && cursorHasDuration
+      ? Math.abs((cursorResetMs - cursorWindowSeconds * 1000) - grokStartMs) <= 60_000
+      : (Boolean(grokWithCache?.period_type) && cursorHasDuration
+        ? inferGrokPeriodTypeFromWindow(cursorWithCache.primary_window) === grokWithCache.period_type
+        : false);
   const cursorMatchesGrokPeriod =
     Number.isFinite(grokResetMs)
     && Number.isFinite(cursorResetMs)
-    && Math.abs(cursorResetMs - grokResetMs) <= 60_000;
+    && Math.abs(cursorResetMs - grokResetMs) <= 60_000
+    && cursorPeriodBoundaryMatchesGrok;
   // Never let Cursor's legacy calendar-month 0% stub overwrite a stale unified
   // weekly Grok cache, or graft mismatched monthly model windows onto it.
   const canUpgradeStaleGrok =
@@ -2084,11 +2098,18 @@ function unifyGrokAndCursorLimits({ grok, cursor, grokWithCache, cursorWithCache
     const hasProducts = Array.isArray(grokWithCache.products) && grokWithCache.products.length > 0;
     const canSupplement = cursorReady && !accountsDiffer;
     const canSupplementModels = canSupplement && !hasProducts && !grokMerged && cursorMatchesGrokPeriod;
+    // Sand is normally a standalone Grok Bot quota: suppress it only when the
+    // account identity matches and Sand actually mirrors the Grok pool (and
+    // when product shares are present, GrokBot must be among them).
+    const sandDuplicatesGrok = Boolean(
+      sameAccount
+      && matchesGrokPool(cursorWithCache.quaternary_window, grokWithCache)
+      && (!hasProducts || grokHasProduct(grokWithCache, "GrokBot")),
+    );
     const keepIndependentBot = Boolean(
       canSupplement
       && cursorWithCache.quaternary_window
-      && !grokHasProduct(grokWithCache, "GrokBot")
-      && !matchesGrokPool(cursorWithCache.quaternary_window, grokWithCache),
+      && !sandDuplicatesGrok,
     );
     grokLimits = {
       ...grokWithCache,

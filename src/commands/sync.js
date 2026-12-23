@@ -5403,8 +5403,9 @@ function normalizeUploadBucket(bucket, codingBillingFrom = null, grokCoveredHour
   if (require("../lib/source-metadata").cursorCodingSupplementedByGrok(
     bucket, codingBillingFrom, grokCoveredHours,
   )) {
+    const { cost_coverage: _droppedCoverage, ...rest } = bucket;
     return {
-      ...bucket,
+      ...rest,
       input_tokens: 0,
       cached_input_tokens: 0,
       cache_creation_input_tokens: 0,

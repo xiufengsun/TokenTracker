@@ -379,7 +379,7 @@ struct DynamicIslandView: View {
         case .grokMonth:
             return (nil, "Grok", limitPercentText(for: metric) ?? "--")
         case .grokModels:
-            return (nil, "Grok", limitPercentText(for: metric) ?? "--")
+            return (nil, "Models", limitPercentText(for: metric) ?? "--")
         case .grokOtherModels:
             return (nil, "Other", limitPercentText(for: metric) ?? "--")
         case .grokOndemand:

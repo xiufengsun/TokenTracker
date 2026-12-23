@@ -171,7 +171,7 @@ Aktualisieren mit `brew upgrade --cask xiufengsun/tokentracker/tokentracker`. De
 | **Claude Code** | ✅ Auto | SessionEnd-Hook in `settings.json` |
 | **Codex CLI** | ✅ Auto | TOML-Notify-Hook in `config.toml` |
 | **AStudio** | ✅ Auto | TOML-Notify-Hook in `config.toml` |
-| **Grok Build (Konto)** | ✅ Auto | API + SQLite-Auth-Token |
+| **Grok Build (Konto)** | ✅ Auto | API + `~/.grok/auth.json` (Desktop-SQLite-Fallback) |
 | **Kiro** | ✅ Auto | SQLite + JSONL hybrid |
 | **Gemini CLI** | ✅ Auto | SessionEnd-Hook |
 | **OpenCode** | ✅ Auto | Plugin-System + SQLite |
@@ -221,9 +221,9 @@ Aktualisieren mit `brew upgrade --cask xiufengsun/tokentracker/tokentracker`. De
 > **Muss ich Plugins oder Hooks manuell installieren?** Nein. `tokentracker` (oder `tokentracker init`) erledigt alles beim ersten Start:
 > - **Hook-basiert** (Claude Code, Codex, AStudio, Gemini, Every Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build) — wir schreiben einen SessionEnd-Hook oder TOML-Notify-Eintrag in die Konfiguration des Tools.
 > - **Plugin-basiert** (OpenCode, OpenClaw) — das Plugin ist im npm-Paket enthalten (`~/.tokentracker/app/openclaw-plugin/`). Wir verlinken es per CLI (`openclaw plugins install --link …` + `enable`). Kein Download, kein Drag-and-Drop.
-> - **Grok Build** — `cursor` erfasst den Kontoexport (Desktop und Cloud), `grok` die lokale CLI. Nur eindeutig zugeordnete Einzelaufrufe werden einmal gezählt. Ohne passende IDs sind Überschneidungen möglich. Die CLI 2.x liefert Token pro Runde und Modell einschließlich Cache und Reasoning, ohne `session.sqlite` zu öffnen. Fehlen vollständige Kosten, gelten Modellpreise. Nur für alte 1.x-Protokolle ohne Rundendaten wird der Verbrauch aus dem Kontext geschätzt.
+> - **Grok Build** — `cursor` erfasst Kontoexport und Abrechnungspositionen (Desktop und Cloud), `grok` die lokale CLI. Vor der Übernahme durch Coding-Billing werden eindeutig zugeordnete Einzelaufrufe einmal gezählt (ohne passende IDs sind Überschneidungen möglich); danach ist die lokale `grok`-CLI das Hauptbuch und `cursor`-Coding-Zeilen ergänzen nur Halbstunden ohne lokale `grok`-Nutzung (Grok Bot bleibt auf seinem eigenen Kontopfad). Die CLI 2.x liefert Token pro Runde und Modell einschließlich Cache und Reasoning, ohne `session.sqlite` zu öffnen. Fehlen vollständige Kosten, gelten Modellpreise. Nur für alte 1.x-Protokolle ohne Rundendaten wird der Verbrauch aus dem Kontext geschätzt.
 > - **Grok-Produktanteile** — Die Grok-Limitkarte zeigt den gemeinsamen Wochen- oder Monatspool als einen Balken mit dem Gesamtverbrauch. Klappt man die Karte auf (in der macOS-Menüleiste per Klick), teilt sich dieser Balken in ein Segment pro Produkt (Grok Build, Chat, Voice, Imagine und weitere Produkte aus der Billing-API), darunter eine Legende mit dem Anteil jedes Produkts. Die Segmente sind Anteile eines Limits, keine eigenen Kontingente; deshalb zeigt dieser Balken auch im Modus „Verbleibend“ immer den verbrauchten Prozentsatz.
-> - **Passive Reader** (Kiro, Hermes, Kimi Code, Copilot, Grok Build, oh-my-pi, pi, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Antigravity, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, LM Studio, Unsloth Studio, OpenSquilla, AnythingLLM Desktop, Devin CLI, MiniMax Code, Claude Science, DeepSeek Harness, Cline) — wir installieren nichts in diesen Tools. Wir lesen nur Dateien, die sie bereits produzieren (SQLite-DB, JSONL, OTEL-Export, Session-Logs). Die Nutzung von Copilot App / CLI wird pro Anfrage aus `~/.copilot/session-store.db` gelesen; `data.db` liefert einmalig die Legacy-Migrationsbasis und bleibt nach der kanonischen Übernahme des Stores schreibgeschützt im Beobachtungsmodus, während Chat-Erweiterung und ältere CLI-Versionen weiterhin OTEL verwenden. TokenTracker koordiniert diese Quellen, damit überlappende Anfragen nur einmal gezählt werden. Gemischte App/CLI-Historie vor der Übernahme bleibt als `github-copilot-legacy`-Aggregat erhalten, statt einem geratenen Anfrage-Modell zugeordnet zu werden.
+> - **Passive Reader** (Kiro, Hermes, Kimi Code, Copilot, oh-my-pi, pi, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Antigravity, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, LM Studio, Unsloth Studio, OpenSquilla, AnythingLLM Desktop, Devin CLI, MiniMax Code, Claude Science, DeepSeek Harness, Cline) — wir installieren nichts in diesen Tools. Wir lesen nur Dateien, die sie bereits produzieren (SQLite-DB, JSONL, OTEL-Export, Session-Logs). Die Nutzung von Copilot App / CLI wird pro Anfrage aus `~/.copilot/session-store.db` gelesen; `data.db` liefert einmalig die Legacy-Migrationsbasis und bleibt nach der kanonischen Übernahme des Stores schreibgeschützt im Beobachtungsmodus, während Chat-Erweiterung und ältere CLI-Versionen weiterhin OTEL verwenden. TokenTracker koordiniert diese Quellen, damit überlappende Anfragen nur einmal gezählt werden. Gemischte App/CLI-Historie vor der Übernahme bleibt als `github-copilot-legacy`-Aggregat erhalten, statt einem geratenen Anfrage-Modell zugeordnet zu werden.
 >
 > Führe `tokentracker status` aus, um den Status jeder Integration zu prüfen. Zeigt ein Tool `skipped`, erklärt die `detail`-Spalte warum.
 >
@@ -472,10 +472,10 @@ Danach öffnet die App normal.
 
 <br/>
 
-Das wird für die **Grok-Build**- und **Kiro**-Integration benötigt. Sie speichern Auth-Tokens / Nutzungsdaten in eigenen `~/Library/Application Support/`-Ordnern, die macOS mit der App-Management-Berechtigung schützt.
+Das wird für **Kiro** und für den **Desktop-Zugangsdaten-Fallback von Grok Build** benötigt (die Grok-Build-CLI liest `~/.grok/auth.json` und `~/.grok/` direkt ohne diese Berechtigung). Kiro und die Desktop-App speichern Auth-Tokens / Nutzungsdaten in eigenen `~/Library/Application Support/`-Ordnern, die macOS mit der App-Management-Berechtigung schützt.
 
-- ✅ **Erlauben** klicken, wenn du Grok Build oder Kiro nutzt
-- ❌ **Nicht erlauben** klicken, wenn nicht – diese Provider werden übersprungen, alles andere funktioniert
+- ✅ **Erlauben** klicken, wenn du Kiro oder den Desktop-Fallback für Grok Build nutzt
+- ❌ **Nicht erlauben** klicken, wenn nicht – Kiro und der Desktop-Fallback werden übersprungen, während Grok Build CLI (`~/.grok/`) und alles andere weiter funktionieren
 
 Nach einmaliger Gewährung wird die Berechtigung gemerkt. Ad-hoc-signierte Builds fragen nach jedem Update erneut, da jeder Build eine neue Signatur hat.
 

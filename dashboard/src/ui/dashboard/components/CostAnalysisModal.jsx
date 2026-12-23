@@ -59,6 +59,7 @@ export const CostAnalysisModal = React.memo(function CostAnalysisModal({
                 sortCost: cost,
                 pricing: model?.pricing,
                 costSource: model?.costSource,
+                unpriced: model?.unpriced,
                 tokens: model?.tokens,
               };
             })

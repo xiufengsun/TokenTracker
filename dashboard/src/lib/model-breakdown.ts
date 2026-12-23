@@ -11,7 +11,7 @@ type AnyRecord = Record<string, any>;
 // are explicitly protected.
 const UNAMBIGUOUS_EFFORT_SUFFIX_RE = /-(?:minimal|low|high|xhigh|extra-high)(?=(?:-fast)?$)/i;
 const MEDIUM_EFFORT_SUFFIX_RE = /-medium(?=(?:-fast)?$)/i;
-const KEEP_MEDIUM_BASE_RE = /(?:^|\/)(?:mistral|magistral)-medium$/i;
+const KEEP_MEDIUM_BASE_RE = /(?:^|\/)(?:mistral|magistral)-medium(?:-fast)?$/i;
 const MAX_EFFORT_FAMILY_RE = /(?:^|\/)(?:claude-|gpt-6|grok-|muse-wonder-|gemini-)/i;
 const MAX_EFFORT_SUFFIX_RE = /-max(?=(?:-fast)?$)/i;
 const THINKING_EFFORT_FAMILY_RE = /(?:^|\/)(?:claude-|gpt-|grok-|gemini-)/i;

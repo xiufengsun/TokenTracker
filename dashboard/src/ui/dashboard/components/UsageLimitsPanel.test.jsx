@@ -1920,3 +1920,25 @@ it("keeps the named custom service visible through a gateway outage until it is 
   rerender(panel({ configured: false }));
   expect(screen.queryByText(/Team gateway/)).not.toBeInTheDocument();
 });
+
+it("does not fabricate a $0.00 Grok prepaid balance when prepaid_balance is null, while showing explicit zero", () => {
+  setCopyLocale(EN_LOCALE);
+  const baseGrok = {
+    configured: true,
+    error: null,
+    plan_label: "Premium",
+    period_type: "weekly",
+    primary_window: { used_percent: 40, reset_at: "2030-01-11T10:45:00.000Z" },
+    products: [{ product: "GrokBuild", label: "Grok Build", window: { used_percent: 40 } }],
+  };
+  const { rerender } = render(
+    <UsageLimitsPanel grok={{ ...baseGrok, prepaid_balance: null }} order={["grok"]} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Grok Premium/ }));
+  expect(screen.queryByText(/Prepaid balance/i)).not.toBeInTheDocument();
+
+  rerender(
+    <UsageLimitsPanel grok={{ ...baseGrok, prepaid_balance: 0 }} order={["grok"]} />,
+  );
+  expect(screen.getByText(/Prepaid balance: (?:US)?\$0\.00/)).toBeInTheDocument();
+});

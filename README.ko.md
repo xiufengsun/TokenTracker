@@ -168,7 +168,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **Claude Code** | ✅ 자동 | `settings.json`의 SessionEnd hook |
 | **Codex CLI** | ✅ 자동 | `config.toml`의 TOML notify hook |
 | **AStudio** | ✅ 자동 | `config.toml`에 TOML notify hook 작성 |
-| **Grok Build (계정)** | ✅ 자동 | API + SQLite 인증 토큰 |
+| **Grok Build (계정)** | ✅ 자동 | API + `~/.grok/auth.json` (데스크톱 SQLite 폴백) |
 | **Kiro** | ✅ 자동 | SQLite + JSONL 하이브리드 |
 | **Gemini CLI** | ✅ 자동 | SessionEnd hook |
 | **OpenCode** | ✅ 자동 | 플러그인 시스템 + SQLite |
@@ -218,8 +218,8 @@ brew install xiufengsun/tokentracker/tokentracker
 > **플러그인이나 hook을 수동으로 설치해야 하나요?** 아니요. `tokentracker` (또는 `tokentracker init`)가 첫 실행에서 모든 것을 처리합니다:
 > - **Hook 기반** 도구 (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) — 도구 자체의 설정에 SessionEnd hook 또는 TOML notify 엔트리를 작성합니다.
 > - **플러그인 기반** 도구 (OpenCode, **OpenClaw**) — 플러그인은 npm 패키지 안에 포함되어 있습니다. OpenClaw 세션 플러그인은 `~/.tokentracker/tracker/openclaw-plugin/openclaw-session-sync/`에 있으며, OpenClaw 자체 CLI로 링크하고 활성화한 뒤 동기화를 트리거하는 세션 종료 이벤트를 허용하도록 `hooks.allowConversationAccess=true`를 설정합니다. 다운로드, 드래그 앤 드롭 불필요.
-> - **패시브 리더** (Kiro, Hermes, Kimi Code, Copilot, **Grok Build**, **oh-my-pi**, **pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) — 이들 도구에는 아무것도 설치하지 않습니다. 도구가 이미 생성하는 파일 (SQLite DB, JSONL, OTEL export, session logs)만 읽습니다. Copilot App / CLI 사용량은 `~/.copilot/session-store.db`에서 요청별로 읽습니다. `data.db`는 레거시 마이그레이션 기준선으로 한 번만 사용하며 store가 정식 소스가 된 뒤에는 관찰 전용으로 유지됩니다. Chat 확장과 이전 CLI는 계속 OTEL을 사용하며, TokenTracker가 겹치는 요청을 한 번만 집계합니다. 마이그레이션 전 혼합 App/CLI 기록에서 모델을 안전하게 분리할 수 없는 잔여분은 추정 모델 대신 `github-copilot-legacy` 집계로 보존합니다.
-> - **Grok Build** — `cursor`는 데스크톱과 클라우드를 포함한 계정 사용량, `grok`은 이 기기의 CLI 사용량입니다. 같은 단일 호출임을 확인한 경우에만 한 번 집계하며 공통 ID가 없으면 중복될 수 있습니다. CLI 2.x는 `session.sqlite`를 열지 않고 캐시와 추론을 포함한 턴별·모델별 토큰을 읽습니다. 비용 보고가 불완전하면 모델 단가로 계산합니다. 턴별 기록이 없는 구형 1.x 로그만 컨텍스트로 토큰을 추정합니다.
+> - **패시브 리더** (Kiro, Hermes, Kimi Code, Copilot, **oh-my-pi**, **pi**, **Craft Agents**, **Reasonix**, **Muse Code**, **Kilo CLI**, **Kilo Code**, **Roo Code**, **Antigravity**, **Zed Agent**, **Goose**, **Droid**, **Mimo Code**, **DuMate**, **ZCode**, **LM Studio**, **Unsloth Studio**, **OpenSquilla**, **AnythingLLM Desktop**, **Devin CLI**, **MiniMax Code**, **Claude Science**, **DeepSeek Harness**, **Cline**) — 이들 도구에는 아무것도 설치하지 않습니다. 도구가 이미 생성하는 파일 (SQLite DB, JSONL, OTEL export, session logs)만 읽습니다. Copilot App / CLI 사용량은 `~/.copilot/session-store.db`에서 요청별로 읽습니다. `data.db`는 레거시 마이그레이션 기준선으로 한 번만 사용하며 store가 정식 소스가 된 뒤에는 관찰 전용으로 유지됩니다. Chat 확장과 이전 CLI는 계속 OTEL을 사용하며, TokenTracker가 겹치는 요청을 한 번만 집계합니다. 마이그레이션 전 혼합 App/CLI 기록에서 모델을 안전하게 분리할 수 없는 잔여분은 추정 모델 대신 `github-copilot-legacy` 집계로 보존합니다.
+> - **Grok Build** — `cursor`는 데스크톱과 클라우드를 포함한 계정 내보내기 및 청구 항목 사용량, `grok`은 이 기기의 CLI 사용량입니다. 코딩 청구 전환 전에는 같은 단일 호출임이 확인된 경우에만 한 번 집계하며(공통 ID가 없으면 중복될 수 있음), 전환 후에는 로컬 `grok`이 주 원장이 되고 `cursor` 코딩 행은 로컬 `grok` 기록이 없는 30분 구간만 보완합니다(Grok Bot은 별도 계정 경로 유지). CLI 2.x는 `session.sqlite`를 열지 않고 캐시와 추론을 포함한 턴별·모델별 토큰을 읽습니다. 비용 보고가 불완전하면 모델 단가로 계산합니다. 턴별 기록이 없는 구형 1.x 로그만 컨텍스트로 토큰을 추정합니다.
 > - **Grok 제품별 비중** — Grok 한도 카드는 공유 주간 또는 월간 풀을 막대 하나로 총사용량만 보여 줍니다. 카드를 펼치면(macOS 메뉴 막대에서는 카드를 클릭) 그 막대가 제품별 구간(Grok Build, 채팅, 음성, Imagine, 그리고 청구 API가 돌려주는 기타 제품)으로 나뉘고, 아래에 각 제품의 비중을 보여 주는 범례가 표시됩니다. 구간은 하나의 한도를 나눈 값이며 별도의 할당량이 아니므로, 이 막대는 남은 양 모드에서도 항상 사용한 비율을 표시합니다.
 >
 > 언제든 `tokentracker status`로 각 통합의 상태를 확인할 수 있습니다. `skipped`로 표시되면 `detail` 컬럼이 이유를 설명합니다 (예: 도구 CLI가 `PATH`에 없음, 설정 읽기 불가).
@@ -445,10 +445,10 @@ xattr -cr /Applications/TokenTracker.app
 
 <br/>
 
-이것은 **Grok Build** 와 **Kiro** 통합에 필요합니다. 이들은 인증 토큰 / 사용 데이터를 자신의 `~/Library/Application Support/` 폴더에 저장하는데, macOS는 이를 App Management 권한으로 보호합니다.
+이것은 **Kiro**와 **Grok Build 데스크톱 인증 폴백**에 필요합니다(Grok Build CLI 자체는 `~/.grok/auth.json`과 `~/.grok/`을 직접 읽으므로 이 권한이 필요하지 않습니다). Kiro와 데스크톱 앱은 인증 토큰 / 사용 데이터를 각자의 `~/Library/Application Support/` 폴더에 저장하며, macOS는 이를 App Management 권한으로 보호합니다.
 
-- ✅ Grok Build 또는 Kiro를 쓴다면 **허용** 클릭
-- ❌ 쓰지 않는다면 **허용 안 함** 클릭 — 해당 프로바이더는 조용히 건너뛰고, 나머지는 그대로 작동합니다
+- ✅ Kiro 또는 Grok Build 데스크톱 인증 폴백을 쓴다면 **허용** 클릭
+- ❌ 쓰지 않는다면 **허용 안 함** 클릭 — Kiro와 데스크톱 폴백은 건너뛰고, Grok Build CLI(`~/.grok/`)와 나머지는 그대로 작동합니다
 
 한 번 허용하면 권한이 기억됩니다. 애드혹 서명된 빌드는 빌드마다 서명 ID가 새로 생기므로 업그레이드 후 다시 프롬프트가 뜬다는 점에 유의하세요.
 

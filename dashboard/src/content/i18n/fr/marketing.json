@@ -258,6 +258,6 @@
   "landing.v3.how.scene.appended": "ajouté localement",
   "landing.v3.how.scene.total_tokens": "total des tokens",
   "landing.discovery.tracked_usage": "Token Tracker suit les tokens d'entrée, de sortie, en cache et de création de cache par modèle, projet et période. Il détecte aussi les limites d'utilisation de 19 fournisseurs, dont Claude, Codex, Grok, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin et WorkBuddy.",
-  "landing.discovery.limits_summary": "l'état des quotas et des abonnements en direct pour 18 fournisseurs, avec mise en cache de la dernière valeur valide pour les fournisseurs locaux comme Antigravity et Qoder.",
+  "landing.discovery.limits_summary": "l'état des quotas et des abonnements en direct pour 19 fournisseurs, avec mise en cache de la dernière valeur valide pour les fournisseurs locaux comme Antigravity et Qoder.",
   "landing.discovery.faq_usage": "Tokens d'entrée, de sortie, en cache et de création de cache par modèle, projet et période. Il affiche aussi les limites d'utilisation de 19 fournisseurs, dont Claude, Codex, Grok, Gemini, Antigravity, Qoder, Qoder CN, Command Code, Devin et WorkBuddy."
 }
