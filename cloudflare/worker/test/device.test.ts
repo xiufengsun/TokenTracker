@@ -268,6 +268,60 @@ describe("Worker device flow and ingest", () => {
     expect(await env.DB.prepare("SELECT 1 FROM hourly_series WHERE user_id='archive-owner'").first()).toBeNull();
   });
 
+  it("leaves unchanged packed hours archived in a new window but reopens corrections and ties", async () => {
+    const owner = await start("churn-owner");
+    const issued = await post("device-token-issue", { machine_id: "churn-machine" }, owner);
+    const { token } = await issued.json<{ token: string }>();
+    let written = 0;
+    const DB = {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await env.DB.batch(statements);
+        for (const { meta } of results) written += meta.rows_written;
+        return results;
+      },
+    } as D1Database;
+    const upload = async (buckets: Record<string, unknown>[]) => {
+      // Admit a separate upload window every time.
+      await env.DB.prepare(`UPDATE tokentracker_cloud_machines SET last_upload_at='2020-01-01T00:00:00.000000Z',
+        upload_window_until=NULL,upload_id=NULL WHERE user_id='churn-owner'`).run();
+      written = 0;
+      const res = await post("ingest", { upload_id: crypto.randomUUID(), buckets }, token, { DB });
+      expect(await res.json()).toMatchObject({ ok: true, inserted: buckets.length });
+      return written;
+    };
+    const pack = () => env.DB.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id='churn-owner'").run();
+    const hot = () => env.DB.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE user_id='churn-owner' AND device_id<>'peer'").first("n");
+    const all = async () => (await env.DB.prepare("SELECT * FROM hourly_usage WHERE user_id='churn-owner' ORDER BY device_id,hour_start").all()).results;
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      ...bucket(42 + i), total_cost_usd: 0.5, hour_start: new Date(Date.parse(at) - i * 1_800_000).toISOString(),
+    }));
+    await upload(rows);
+    await pack();
+    const before = await all();
+    expect(await upload(rows)).toBeLessThanOrEqual(2);
+    expect(await hot()).toBe(0);
+    expect(await all()).toEqual(before);
+
+    // Every stored value counts, including one that leaves the total unchanged.
+    await upload([{ ...rows[0], total_cost_usd: 0.75 }, rows[1], { ...rows[2], input_tokens: 3, total_tokens: 3 }]);
+    expect(await hot()).toBe(2);
+    expect(await all()).toHaveLength(50);
+    expect((await all()).filter((r) => r.total_cost_usd === "0.75" || r.total_tokens === 3)).toHaveLength(2);
+    await pack();
+
+    // A second device at the same hour can still lose a tie on updated_at.
+    await env.DB.prepare(`INSERT INTO tokentracker_hourly SELECT user_id,'peer',source,model,hour_start,input_tokens,
+      cached_input_tokens,cache_creation_input_tokens,output_tokens,reasoning_output_tokens,total_tokens,billable_total_tokens,
+      conversations,created_at,updated_at,total_cost_usd,cost_coverage FROM hourly_archive
+      WHERE user_id='churn-owner' AND total_tokens=43`).run();
+    for (const packed of [false, true]) {
+      if (packed) await pack();
+      await upload([rows[1], rows[5]]);
+      expect(await hot()).toBe(1);
+    }
+  });
+
   it("bounds D1 writes on retries without losing corrections or cross-device ties", async () => {
     const owner = await start("replay-owner");
     const issued = await post("device-token-issue", {

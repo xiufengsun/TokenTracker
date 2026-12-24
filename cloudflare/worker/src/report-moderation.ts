@@ -114,6 +114,8 @@ export async function detectAnomalies(db: D1Database) {
   // Bind the configuration once as a one-row CTE shared by every candidate.
   const cut =
     "(peak_tokens>=hard OR (cohort_ratio>=cohort AND peak_tokens>=soft AND ratio>=exc_ratio) OR (day_tokens>=rev_day AND coalesce(split_count,0)>=exclude_split))";
+  // Seek hot and archived hours separately. A correlated lookup through the
+  // hourly_usage view materializes the whole archive and stalls the primary.
   const query = `WITH cfg(hard,soft,exc_ratio,cohort,rev_peak,rev_day,exclude_split,rev_ratio,rev_share,breaker) AS
     (VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)),
     scoped AS MATERIALIZED (
@@ -152,8 +154,11 @@ export async function detectAnomalies(db: D1Database) {
       SELECT b.*,row_number() OVER(PARTITION BY b.user_id,b.day,b.source,b.model ORDER BY hour_start) AS seq FROM buckets b
       JOIN candidates c ON c.user_id=b.user_id AND c.day=b.day CROSS JOIN cfg
       WHERE c.day_tokens>=rev_day AND b.tok>=rev_peak*0.75 AND b.tok<soft
-        AND NOT EXISTS (SELECT 1 FROM hourly_usage h WHERE h.user_id=b.user_id AND h.source=b.source AND h.model=b.model
-            AND h.hour_start=b.hour_start AND h.total_tokens>=soft)
+        AND NOT EXISTS (SELECT 1 FROM tokentracker_hourly h INDEXED BY tokentracker_hourly_user_hour
+          WHERE h.user_id=b.user_id AND h.hour_start=b.hour_start AND h.source=b.source AND h.model=b.model AND h.total_tokens>=soft)
+        AND NOT EXISTS (SELECT 1 FROM hourly_series d CROSS JOIN hourly_slots a
+            ON a.series=d.id AND a.t=(SELECT t FROM hourly_clock WHERE stamp=b.hour_start)
+          WHERE d.user_id=b.user_id AND d.source=b.source AND d.model=b.model AND a.total_tokens>=soft)
     ), runs AS (
       SELECT user_id,day,count(*) AS n FROM near GROUP BY user_id,day,source,model,unixepoch(hour_start)-seq*1800
     ), splits AS (SELECT user_id,day,max(n) AS split_count FROM runs GROUP BY user_id,day),

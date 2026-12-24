@@ -921,6 +921,38 @@ it("runs bounded moderation, preserves reviewed flags and rejects stale reconcil
   expect((await pruneSnapshots(db)).meta.changes).toBe(1);
 });
 
+it("checks near-threshold runs with index seeks across hot and archived hours",async()=>{
+  const who=crypto.randomUUID(), late=crypto.randomUUID();
+  const config=Object.fromEntries((await db.prepare("SELECT key,value FROM tokentracker_anticheat_config").all<{key:string;value:number}>()).results.map(r=>[r.key,r.value]));
+  const tokens=config.exclude_peak_soft-1, stamp=new Date().toISOString().replace(/Z$/,"000Z");
+  const add=(uid:string,device:string,hour:string,total:number)=>db.prepare(`INSERT INTO tokentracker_hourly
+    (user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at) VALUES (?,?,'codex','split-model',?,?,?,?)`)
+    .bind(uid,device,hour,total,stamp,stamp).run();
+  const hour=(day:number,i:number)=>new Date(Date.UTC(2020,0,day,0,i*30)).toISOString().replace(/Z$/,"000Z");
+  const count=Math.max(config.exclude_split_bucket_count,Math.ceil(config.review_day_total/tokens)+1);
+  for(let i=0;i<count;i++) { await add(who,"split-a",hour(6,i),tokens); await add(late,"split-b",hour(7,i),tokens); }
+  // An older, already archived observation breaks the second account's run.
+  await db.prepare("INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+    .bind(late,"split-c","codex","split-model",hour(7,1),config.exclude_peak_soft+1,"2020-01-08T00:00:00.000000Z","2020-01-08T00:00:00.000000Z").run();
+  await db.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE device_id='split-c'").run();
+  let plan:string[]=[];
+  const observed={prepare:(sql:string)=>{
+    const real=db.prepare(sql);
+    if(!sql.startsWith("WITH cfg(")) return real;
+    return {bind:(...args:unknown[])=>{ plan=[sql,...args as string[]]; return real.bind(...args); }};
+  },batch:(q:D1PreparedStatement[])=>db.batch(q)} as unknown as D1Database;
+  await detectAnomalies(observed);
+  const note=(uid:string)=>db.prepare("SELECT note FROM tokentracker_leaderboard_anomaly_flags WHERE user_id=?").bind(uid).first<string>("note");
+  expect(await note(who)).toContain(`${count} consecutive`);
+  expect(await note(late)??"").not.toContain(`${count} consecutive`);
+  const [sql,...args]=plan;
+  const steps=(await db.prepare("EXPLAIN QUERY PLAN "+sql).bind(...args).all<{detail:string}>()).results.map(r=>r.detail);
+  expect(steps.filter(d=>/^SCAN (tokentracker_hourly|[ahk])\b/.test(d))).toEqual([]);
+  expect(steps.some(d=>d.includes("tokentracker_hourly_user_hour"))).toBe(true);
+  await db.batch([who,late].flatMap(uid=>["tokentracker_leaderboard_anomaly_flags","tokentracker_hourly"].map(t=>db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(uid))));
+  await db.prepare("DELETE FROM hourly_slots WHERE series IN (SELECT id FROM hourly_series WHERE user_id=?)").bind(late).run();
+});
+
 it("merges split profiles before publishing new tools and retains compatibility totals", async () => {
   const who = crypto.randomUUID();
   await account(who);
