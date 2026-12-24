@@ -79,6 +79,7 @@ function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled
  * @param {React.ReactNode} [props.leadingIcon] - icon rendered before the value
  * @param {string} [props.className] - extra classes for the trigger button
  * @param {string} [props.popupClassName] - extra classes for the popup
+ * @param {string} [props.positionerClassName] - stacking level of the open list
  * @param {"start"|"center"|"end"} [props.align]
  * @param {boolean} [props.matchTriggerWidth] - size the popup to the trigger
  */
@@ -92,6 +93,7 @@ export function Select({
   leadingIcon = null,
   className = "",
   popupClassName = "",
+  positionerClassName = "z-50",
   align = "start",
   matchTriggerWidth = false,
   compactWidth,
@@ -154,7 +156,7 @@ export function Select({
           align={align}
           side="bottom"
           sideOffset={4}
-          className="z-50"
+          className={positionerClassName}
         >
           <BaseSelect.Popup
             className={cn(

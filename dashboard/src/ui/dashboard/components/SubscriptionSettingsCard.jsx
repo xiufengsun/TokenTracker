@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CalendarClock, Clock, Infinity, Plus } from "lucide-react";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { Button, ConfirmModal, Input, Select } from "../../components";
+import { DateField } from "../../components/DatePicker.jsx";
 import { ProviderIcon } from "./ProviderIcon.jsx";
 import {
   countdownText,
@@ -51,6 +52,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
   const [formError, setFormError] = useState(false);
   const [providerError, setProviderError] = useState(false);
   const [providerTaken, setProviderTaken] = useState(false);
+  const [dateError, setDateError] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
@@ -132,6 +134,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
     setFormError(false);
     setProviderError(false);
     setProviderTaken(false);
+    setDateError(false);
     setFormOpen(true);
   }, []);
 
@@ -151,6 +154,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
     setFormError(false);
     setProviderError(false);
     setProviderTaken(false);
+    setDateError(false);
     setFormOpen(true);
   }, []);
 
@@ -161,6 +165,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
     setFormError(false);
     setProviderError(false);
     setProviderTaken(false);
+    setDateError(false);
   }, []);
 
   const handleSubmit = useCallback(
@@ -184,7 +189,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
       }
       const startMs = new Date(form.startedAt).getTime();
       if (!Number.isFinite(startMs)) {
-        setFormError(true);
+        setDateError(true);
         return;
       }
       const payload = {
@@ -317,12 +322,21 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
             />
           </div>
           <div className="sm:col-span-2">
-            <Input
-              label={copy("subscriptions.form.started_at")}
-              type="datetime-local"
+            <label
+              htmlFor="subscription-started-at"
+              className="block text-sm font-medium text-oai-gray-700 dark:text-oai-gray-300 mb-1.5"
+            >
+              {copy("subscriptions.form.started_at")}
+            </label>
+            <DateField
+              id="subscription-started-at"
+              withTime
               value={form.startedAt}
-              required
-              onChange={(event) => setForm({ ...form, startedAt: event.target.value })}
+              onChange={(startedAt) => {
+                setDateError(false);
+                setForm((current) => ({ ...current, startedAt }));
+              }}
+              className="w-full"
             />
           </div>
           <div className="flex items-center justify-end gap-2 sm:col-span-2">
@@ -343,6 +357,11 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
             {providerError ? (
               <p className="mr-auto text-sm text-oai-error" role="alert">
                 {copy("subscriptions.form.provider_required")}
+              </p>
+            ) : null}
+            {dateError ? (
+              <p className="mr-auto text-sm text-oai-error" role="alert">
+                {copy("subscriptions.form.started_at_required")}
               </p>
             ) : null}
             {providerTaken ? (

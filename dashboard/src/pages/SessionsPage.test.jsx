@@ -263,7 +263,7 @@ describe("SessionsPage", () => {
     expect(screen.getByText("Review release")).toBeInTheDocument();
     expect(screen.getByText("Debug local proxy")).toBeInTheDocument();
     expect(screen.getByText("Reported cost")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Sessions from")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Session date range")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "View statistics for Debug local proxy" }));
     const grokDetails = screen.getByRole("dialog", { name: "Session statistics" });
     expect(within(grokDetails).getByText("Input").parentElement).toHaveTextContent("8.6K");
@@ -799,8 +799,7 @@ describe("SessionsPage", () => {
     expect(await screen.findByText("Review release")).toBeInTheDocument();
     expect(screen.queryByText("Fix authentication flow")).not.toBeInTheDocument();
     expect(screen.queryByText("Debug local proxy")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Sessions from")).toHaveValue("2026-07-23");
-    expect(screen.getByLabelText("Sessions through")).toHaveValue("2026-07-23");
+    expect(screen.getByLabelText("Session date range")).toHaveTextContent("Jul 23");
     expect(screen.getByRole("button", { name: "Filter by session model" })).toHaveTextContent("gpt-5.6-sol");
     const summary = screen.getByText("Matching sessions").closest("dl");
     expect(within(summary).getByText("8K")).toBeInTheDocument();
@@ -810,7 +809,7 @@ describe("SessionsPage", () => {
     fireEvent.click(await screen.findByRole("option", { name: "tokentracker" }));
     expect(screen.getByText("No matching sessions")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filter by session model" })).toHaveTextContent("gpt-5.6-sol");
-    expect(screen.getByLabelText("Sessions from")).toHaveValue("2026-07-23");
+    expect(screen.getByLabelText("Session date range")).toHaveTextContent("Jul 23");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByText("Fix authentication flow")).toBeInTheDocument();
@@ -977,10 +976,12 @@ describe("SessionsPage", () => {
   it("shows custom dates on demand and explains totals through the help control", async () => {
     render(<SessionsPage />);
     await screen.findByText("Fix authentication flow");
-    expect(screen.queryByLabelText("Sessions from")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Session date range")).not.toBeInTheDocument();
     await chooseSelect("Filter by date range", "Custom");
-    expect(screen.getByLabelText("Sessions from")).toHaveValue("");
-    expect(screen.getByLabelText("Sessions through")).toHaveValue("");
+    // Choosing Custom opens the calendar right away, with nothing filtered yet.
+    expect(screen.getByLabelText("Session date range")).toHaveTextContent("Pick a date range");
+    expect(await screen.findByRole("button", { name: "Last 7 days" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     const scope = copy("sessions.summary.scope");
     expect(screen.queryByText(scope)).not.toBeInTheDocument();
     const user = userEvent.setup();

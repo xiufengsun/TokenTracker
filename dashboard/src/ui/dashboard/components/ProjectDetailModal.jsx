@@ -307,8 +307,7 @@ function ProjectDetailModalContent({ entry, query = {}, onClose }) {
           {hasData && (
             <div className="divide-y divide-zinc-200/50 dark:divide-zinc-800/40">
               {/* Daily trend — the real TrendMonitor chart (embedded), so the
-                  stacked per-source bars and hover breakdown tooltip behave
-                  exactly like the dashboard's Usage Trend card. */}
+                  bars and the per-source hover breakdown behave exactly like the dashboard's Usage Trend card. */}
               {daily.length > 1 && (
                 <section className="px-5 py-5 md:px-6 first:md:pt-6">
                   <SectionLabel>{copy("dashboard.projects.detail.section_trend")}</SectionLabel>

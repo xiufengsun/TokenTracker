@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+import { pressDay } from "../../test/date-picker.js";
+import { formatDateRange } from "../../ui/components/DatePicker.jsx";
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -57,8 +59,7 @@ async function closeSettingsDialog(user) {
 it("downloads actual CSV and JSON Blob contents with accessible labels and effective range", async () => {
   mount(); await open();
   expect(screen.getByText("Daily totals · UTC dates · USD estimates")).toBeVisible();
-  expect(screen.getByLabelText("From (UTC)")).toHaveValue("2026-09-01");
-  expect(screen.getByLabelText("To (UTC)")).toHaveValue("2026-10-10");
+  expect(screen.getByLabelText("Date range (UTC)")).toHaveTextContent(formatDateRange("2026-09-01", "2026-10-10"));
   fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
   await waitFor(() => expect(blobs).toHaveLength(1));
   expect(links[0]).toBe("tokentracker-cloud-usage-2026-10-01-2026-10-10.csv");
@@ -94,7 +95,11 @@ it.each(["account", "client", "date", "device", "signout", "instance"])("does no
   await waitFor(() => expect(state.getter).toHaveBeenCalled());
   if (change === "account") { state.userId = "account-b"; view.rerender(<CloudUsageExport from="2026-09-01" to="2026-10-10" />); }
   if (change === "client") { state.client = { instance: "b" }; view.rerender(<CloudUsageExport from="2026-09-01" to="2026-10-10" />); }
-  if (change === "date") fireEvent.change(screen.getByLabelText("From (UTC)"), { target: { value: "2026-09-02" } });
+  if (change === "date") {
+    fireEvent.click(screen.getByLabelText("Date range (UTC)"));
+    pressDay("2026-09-02");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  }
   if (change === "device") view.rerender(<CloudUsageExport from="2026-09-01" to="2026-10-10" deviceId="33333333-3333-4333-8333-333333333333" />);
   if (change === "signout") { state.userId = null; view.rerender(<CloudUsageExport from="2026-09-01" to="2026-10-10" />); }
   if (change === "instance") act(() => window.dispatchEvent(new Event("tt.insforgeInstanceChanged")));
@@ -144,11 +149,11 @@ it.each([false, true])("opens one settings export dialog and restores trigger fo
   mountSettingsRow(controlled);
   const trigger = screen.getByRole("button", { name: "Export Cloud usage" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.queryByLabelText("From (UTC)")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Date range (UTC)")).not.toBeInTheDocument();
   const dialog = await openSettingsDialog(user);
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(within(dialog).getByRole("heading", { name: "Export Cloud usage" })).toBeVisible();
-  expect(within(dialog).getByRole("button", { name: "Pick a date range" })).toHaveTextContent("2026-09-01 → 2026-10-10");
+  expect(within(dialog).getByRole("button", { name: "Date range (UTC)" })).toHaveTextContent(formatDateRange("2026-09-01", "2026-10-10"));
   await closeSettingsDialog(user);
   await waitFor(() => expect(trigger).toHaveFocus());
 });
@@ -157,7 +162,7 @@ it("applies and cancels a draft range using the shared Dashboard calendar", asyn
   const user = userEvent.setup();
   mountSettingsRow();
   const dialog = await openSettingsDialog(user);
-  const range = within(dialog).getByRole("button", { name: "Pick a date range" });
+  const range = within(dialog).getByRole("button", { name: "Date range (UTC)" });
   await act(async () => user.click(range));
   expect(screen.getAllByRole("grid")).toHaveLength(2);
   await act(async () => user.keyboard("{Escape}"));
@@ -165,11 +170,12 @@ it("applies and cancels a draft range using the shared Dashboard calendar", asyn
   expect(screen.queryByRole("grid")).not.toBeInTheDocument();
   await act(async () => user.click(range));
   await act(async () => user.click(screen.getByRole("button", { name: "Cancel", exact: true })));
-  expect(range).toHaveTextContent("2026-09-01 → 2026-10-10");
+  expect(range).toHaveTextContent(formatDateRange("2026-09-01", "2026-10-10"));
   await act(async () => user.click(range));
   await act(async () => user.click(screen.getByRole("button", { name: /September 15th, 2026/ })));
+  await act(async () => user.click(screen.getByRole("button", { name: /September 1st, 2026/ })));
   await act(async () => user.click(screen.getByRole("button", { name: "Apply", exact: true })));
-  expect(range).toHaveTextContent("2026-09-01 → 2026-09-15");
+  expect(range).toHaveTextContent(formatDateRange("2026-09-01", "2026-09-15"));
   expect(screen.queryByRole("grid")).not.toBeInTheDocument();
 });
 

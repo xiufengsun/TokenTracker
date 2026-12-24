@@ -1,17 +1,24 @@
 import React from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { ChevronRight, Maximize2 } from "lucide-react";
+import { TabList, Tab } from "../../components/GlassControls.jsx";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { cn } from "../../../lib/cn";
 import { useCurrency } from "../../../hooks/useCurrency.js";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { formatUsdCurrency } from "../../../lib/format";
+import { formatTokenCount } from "../../../lib/token-format.js";
 import {
+  axisTickIndexes,
   formatBucketRange,
   formatTickLabel,
-  formatTrendRange,
   granularityFromPeriod,
+  monthOverMonth,
+  monthTicks,
+  trailingAverage,
+  trendTicks,
 } from "../../../lib/trend-stats";
+import { TrendCurve } from "./TrendCurve.jsx";
 import { TrendMonitorZoomModal } from "./TrendMonitorZoomModal";
 import { Link } from "react-router-dom";
 import { sessionModelKey, trendSessionsPath } from "../../../lib/sessions-insights";
@@ -222,6 +229,7 @@ const TrendBar = React.memo(function TrendBar({
   onMouseLeave,
   onSelect,
   label,
+  active = false,
 }) {
   const shouldReduceMotion = useReducedMotion();
   const kind = getBarKind(row, value);
@@ -243,18 +251,18 @@ const TrendBar = React.memo(function TrendBar({
     minHeight = `${BASELINE_HEIGHT_PX}px`;
   }
 
+  // The breakdown is read in the tooltip; the bar itself carries one number.
   const segments = kind === "real" ? getBarSegments(row) : [];
-  const totalSegmentsValue = segments.reduce((sum, s) => sum + s.value, 0);
-  const renderFlat = kind !== "real" || totalSegmentsValue <= 0;
+  const clipped = kind === "real" && scale.effectiveMax < value;
 
   return (
     <motion.div
-      className="group relative flex-1 self-stretch"
+      className="group relative min-w-0 flex-1 cursor-pointer self-stretch"
       initial={{ opacity: 0, scaleY: 0 }}
       animate={{ opacity: 1, scaleY: 1 }}
       transition={{
         duration: shouldReduceMotion ? 0 : 0.3,
-        delay: shouldReduceMotion ? 0 : 0.4 + index * 0.008,
+        delay: shouldReduceMotion ? 0 : index * 0.006,
         ease: [0.16, 1, 0.3, 1],
       }}
       style={{ originY: 1 }}
@@ -271,49 +279,31 @@ const TrendBar = React.memo(function TrendBar({
         }
       }}
     >
-      {/* 纵向整列 Hover 引导条 */}
-      <div className="absolute inset-x-0 top-0 bottom-0 bg-oai-gray-100/70 dark:bg-white/[0.08] opacity-0 group-hover:opacity-100 transition-opacity duration-150 pointer-events-none" />
-
       <div
-        className="absolute inset-x-0 bottom-0 flex flex-col-reverse justify-start overflow-hidden cursor-pointer transition-all duration-200"
+        className="pointer-events-none absolute bottom-0 left-1/2 w-full max-w-6 -translate-x-1/2 px-px"
         style={{
           height: barHeight,
           minHeight,
         }}
       >
-        {renderFlat ? (
-          /* 占位/预测/真实零：单色背景条 */
-          <div
-            data-trend-bar="true"
-            data-trend-kind={kind}
-            className={cn(
-              "h-full w-full group-hover:brightness-110 transition-all",
-              kind === "real" ? "" : "bg-oai-gray-100 dark:bg-oai-gray-800",
-            )}
-            style={{
-              opacity: isPreview ? PREVIEW_OPACITY : 1,
-              background: kind === "real" ? "#10b981" : undefined,
-            }}
-          />
-        ) : (
-          /* 堆叠拼接，自底向上绘制 */
-          segments.map((seg, sIdx) => {
-            const segColor =
-              seg.type === "token_type" ? TOKEN_COLORS[seg.name] : getModelColor(seg.name);
-            const segHeight = `${(seg.value / totalSegmentsValue) * 100}%`;
-            return (
-              <div
-                key={sIdx}
-                data-trend-bar={sIdx === 0 ? "true" : undefined}
-                className="w-full group-hover:brightness-110 transition-all"
-                style={{
-                  height: segHeight,
-                  background: segColor,
-                }}
-              />
-            );
-          })
-        )}
+        <div
+          data-trend-bar="true"
+          data-trend-kind={kind}
+          className={cn(
+            "relative h-full w-full overflow-hidden transition-opacity duration-150",
+            kind === "real_zero" ? "rounded-full bg-oai-gray-200 dark:bg-oai-gray-800" : "rounded-t-[3px]",
+            kind === "real" && "bg-oai-brand-600 dark:bg-oai-brand-500",
+            isPreview && "bg-oai-gray-300 dark:bg-oai-gray-600",
+            // Pointing at one bucket quiets the others; a pinned one stays lit.
+            kind === "real" && !active && "group-hover/plot:opacity-40 group-hover:!opacity-100",
+          )}
+          style={isPreview ? { opacity: PREVIEW_OPACITY } : undefined}
+        >
+          {/* A taller-than-axis bar is cut, and says so. */}
+          {clipped && (
+            <span data-trend-clipped="true" className="absolute inset-x-0 top-2 h-0.5 -skew-y-12 bg-white dark:bg-oai-gray-900" />
+          )}
+        </div>
       </div>
     </motion.div>
   );
@@ -443,6 +433,42 @@ export function chooseTrendTooltipPlacement({ columnTop, columnBottom, height, b
   return { side, maxHeight: Math.max(0, Math.floor(space - TOOLTIP_GAP_PX)) };
 }
 
+function TrendStat({ label, value, title }) {
+  return (
+    <div className="min-w-0" title={title}>
+      <dd className="text-lg font-semibold leading-none text-oai-black dark:text-white">{value}</dd>
+      <dt className="mt-1 truncate text-[11px] leading-4 text-oai-gray-500 dark:text-oai-gray-400">{label}</dt>
+    </div>
+  );
+}
+
+// A month or longer reads as a curve once it holds a week of days to average;
+// shorter ranges, and a month that has just begun, stay as bars.
+const CURVE_MIN_SLOTS = 15;
+const CURVE_MIN_DAYS = 7;
+
+// The days right before the range, so its first averages also cover a full week.
+function leadingValues(yearRows, firstDay) {
+  const end = (yearRows || []).findIndex((row) => row.day >= firstDay);
+  return end > 0 ? yearRows.slice(Math.max(0, end - 6), end).map((row) => readRowValue(row) ?? 0) : [];
+}
+
+const TREND_VIEW_KEY = "tt:trend-view";
+
+// All-time reads best as a curve; shorter ranges as bars.
+const defaultTrendView = (period) => (period === "total" ? "year" : "period");
+
+function readTrendView(period) {
+  try {
+    if (window.localStorage?.getItem(TREND_VIEW_KEY) === "year") return "year";
+  } catch { /* storage unavailable */ }
+  return defaultTrendView(period);
+}
+
+function rememberTrendView(view) {
+  try { window.localStorage?.setItem(TREND_VIEW_KEY, view); } catch { /* storage unavailable */ }
+}
+
 export function TrendMonitor({
   rows,
   from,
@@ -470,11 +496,33 @@ export function TrendMonitor({
   // present) on the standalone card; null disables the maximize button.
   zoomConfig = null,
   onSessionDrilldown = null,
+  // A year of day rows (see yearTrendRows). Adds the Year curve beside the
+  // selected period; `view` forces one of the two when the host owns the switch.
+  yearRows = null,
+  view: hostView = null,
 }) {
-  const series = React.useMemo(
-    () => (Array.isArray(rows) && rows.length ? rows : []),
-    [rows],
-  );
+  const hasYear = Array.isArray(yearRows) && yearRows.length > 0;
+  const [storedView, setStoredView] = React.useState(() => readTrendView(period));
+  const isYear = hasYear && (hostView ?? (embedded ? "period" : storedView)) === "year";
+  const selectView = (next) => {
+    setStoredView(next);
+    rememberTrendView(next);
+  };
+  // Choosing another range on the overview answers here too. Only custom
+  // compares dates, since a day or week also rolls over by itself. The curve
+  // Total brings up is not remembered: the page may reopen on another period.
+  const rangeKey = period === "custom" ? `${from}|${to}` : period;
+  const shownRange = React.useRef(rangeKey);
+  React.useEffect(() => {
+    if (shownRange.current === rangeKey) return;
+    shownRange.current = rangeKey;
+    setStoredView(defaultTrendView(period));
+    rememberTrendView("period");
+  }, [rangeKey, period]);
+  const series = React.useMemo(() => {
+    if (isYear) return yearRows;
+    return Array.isArray(rows) && rows.length ? rows : [];
+  }, [isYear, rows, yearRows]);
   const hasPredictions = React.useMemo(
     () => series.some((row) => row?.future),
     [series],
@@ -483,25 +531,47 @@ export function TrendMonitor({
   // rawValues: real observations (incl. 0) pass through; missing/future are null.
   // seriesValues: zero-padded view used for y-axis scaling so gaps don't skew the max.
   // interpolatedValues: per-index predicted height for missing/future gaps.
-  const { rawValues, seriesValues, scale, interpolatedValues } = React.useMemo(() => {
+  const granularity = isYear ? "daily" : granularityFromPeriod(period);
+  const { seriesValues, scale, interpolatedValues, averages, stats } = React.useMemo(() => {
     const raw = series.map(readRowValue);
     const padded = raw.map((v) => (v == null ? 0 : v));
+    const observed = raw.filter((v) => v != null);
+    const mean = observed.length ? observed.reduce((sum, v) => sum + v, 0) / observed.length : 0;
+    const peak = Math.max(0, ...observed);
+    const peakIndex = peak ? raw.indexOf(peak) : -1;
+    const elapsed = padded.filter((_, i) => !series[i]?.future);
+    const isCurve = isYear || ((!embedded || isZoom) && granularity === "daily" && Boolean(series[0]?.day) &&
+      series.length >= CURVE_MIN_SLOTS && elapsed.length >= CURVE_MIN_DAYS);
+    const lead = isCurve && !isYear ? leadingValues(yearRows, series[0].day) : [];
+    const daily = isCurve ? trailingAverage([...lead, ...elapsed]).slice(lead.length) : null;
+    let nextScale = getTrendMonitorScale(padded, { clipOutliers: !isYear && period !== "total" });
+    if (daily && !isYear) {
+      nextScale = { ...nextScale, effectiveMax: Math.max(nextScale.effectiveMax, ...daily) };
+    } else if (daily) {
+      // One extreme day must not press the average flat against the floor.
+      nextScale = { ...nextScale, effectiveMax: Math.max(1, Math.min(nextScale.rawMax, Math.max(...daily) * 1.25)) };
+    }
     return {
-      rawValues: raw,
       seriesValues: padded,
-      scale: getTrendMonitorScale(padded, { clipOutliers: period !== "total" }),
-      interpolatedValues: computeInterpolatedSeries(raw),
+      scale: nextScale,
+      interpolatedValues: isCurve ? [] : computeInterpolatedSeries(raw),
+      averages: daily,
+      stats: { mean, peakIndex, peak, change: isYear ? monthOverMonth(padded) : null },
     };
-  }, [series, period]);
+  }, [series, period, isYear, yearRows, granularity, embedded, isZoom]);
+  const isCurve = averages !== null;
 
+  const ticks = trendTicks(scale.effectiveMax, isZoom ? 5 : 3);
+  const hasRows = series.length > 0;
+  const hasPeak = stats.peak > 0;
   const { currency, rate } = useCurrency();
   const { formatTokens, formatTokensTooltip } = useTokenFormat();
-  const granularity = granularityFromPeriod(period);
   const locale = getCopyLocale();
-  const rangeLabels = React.useMemo(
-    () => formatTrendRange(from, to, granularity, locale),
-    [from, granularity, locale, to],
-  );
+  const axis = React.useMemo(() => {
+    if (isYear) return monthTicks(series, locale, isZoom ? 12 : 5);
+    const max = isZoom ? 8 : granularity === "monthly" ? 3 : 4;
+    return axisTickIndexes(series.length, max).map((index) => ({ index, label: formatTickLabel(series[index], granularity, locale) }));
+  }, [granularity, isYear, isZoom, locale, series]);
 
   const [hoveredBar, setHoveredBar] = React.useState(null);
   const [tooltipPos, setTooltipPos] = React.useState({ x: 0, y: 0, shiftX: 0, flipDown: false, maxHeight: null });
@@ -522,14 +592,16 @@ export function TrendMonitor({
   }, [sessionDay]);
   const [isZoomOpen, setIsZoomOpen] = React.useState(false);
   const containerRef = React.useRef(null);
-  const showBar = React.useCallback((e, row, value, segments, kind, displayValue) => {
-    setHoveredBar({ row, value, segments, timeLabel: formatBucketRange(row, granularity, locale), kind, displayValue });
+  // `point` is set by the year curve, where one element spans every day: its
+  // index, its average and its x offset stand in for a bar's own box.
+  const showBar = React.useCallback((e, row, value, segments, kind, displayValue, point = null) => {
+    setHoveredBar({ row, value, segments, timeLabel: formatBucketRange(row, granularity, locale), kind, displayValue, index: point?.index, average: point?.average });
     const rect = e.currentTarget.getBoundingClientRect();
     const container = containerRef.current;
     if (!container) return;
     anchorBarRef.current = e.currentTarget;
     const containerRect = container.getBoundingClientRect();
-    const x = rect.left - containerRect.left + rect.width / 2;
+    const x = rect.left - containerRect.left + (point ? point.at : rect.width / 2);
     const halfWidth = Math.min(140, containerRect.width / 2);
     const shiftX = Math.max(halfWidth, Math.min(x, containerRect.width - halfWidth)) - x;
     // Anchor to the full-height column rather than the variable bar top.
@@ -584,6 +656,12 @@ export function TrendMonitor({
     showBar(e, ...args);
     setPinned(true);
   }, [pinned, showBar]);
+
+  const curvePoint = (e, { index, at }) => {
+    const row = series[index];
+    const value = seriesValues[index];
+    return [e, row, value, getBarSegments(row), getBarKind(row, value), value, { index, at, average: averages[index] }];
+  };
 
   // Geometry is measured when a bar is selected. Once an ancestor scrolls or
   // the viewport resizes, that placement may overflow again (including pinned
@@ -642,119 +720,175 @@ export function TrendMonitor({
       )}
     >
       {!embedded && (
-        <div className="mb-3 flex items-start justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-medium text-oai-gray-500 dark:text-oai-gray-300 uppercase tracking-wide">
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-medium text-oai-gray-500 dark:text-oai-gray-300 uppercase tracking-wide">
               {copy("trend.monitor.label")}
             </h3>
             {showTimeZoneLabel && timeZoneLabel && (
               <p className="text-xs text-oai-gray-400 dark:text-oai-gray-400 mt-0.5">{timeZoneLabel}</p>
             )}
           </div>
-          {zoomConfig && (
-            <button
-              type="button"
-              onClick={() => setIsZoomOpen(true)}
-              aria-label={copy("trend.zoom.open_aria")}
-              title={copy("trend.zoom.open_aria")}
-              className="shrink-0 p-1.5 rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
-            >
-              <Maximize2 size={14} />
-            </button>
-          )}
-        </div>
-      )}
-      <div className={cn("space-y-3", isZoom && "flex flex-1 flex-col min-h-0 !space-y-0 gap-3")}>
-        <div className={cn("relative", isZoom && "flex-1 min-h-0")}>
-          <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
-            {[0, 25, 50, 75, 100].map((pct) => (
-              <div
-                key={pct}
-                className="w-full border-t border-oai-gray-100 dark:border-oai-gray-800"
-                style={{ top: `${100 - pct}%` }}
-              />
-            ))}
-          </div>
-          <div
-            className={cn("flex items-end gap-0.5 relative z-0", chartHeightClass)}
-            onMouseLeave={handleChartMouseLeave}
-          >
-            {seriesValues.length > 0 ? (
-              seriesValues.map((value, index) => {
-                const row = series[index];
-                const isGap = row?.missing || row?.future;
-                // Real observations (incl. 0) use the y-clipped value so they
-                // stay proportional to neighbours. Only true gaps fall back to
-                // the predicted curve, clipped to the visible max.
-                const displayValue = isGap
-                  ? Math.min(interpolatedValues[index] ?? 0, scale.effectiveMax)
-                  : scale.clippedValues[index] ?? 0;
-                return (
-                  <TrendBar
-                    key={index}
-                    value={value}
-                    displayValue={displayValue}
-                    scale={scale}
-                    index={index}
-                    row={row}
-                    totalBars={seriesValues.length}
-                    onMouseEnter={handleBarMouseEnter}
-                    onMouseLeave={handleBarMouseLeave}
-                    onSelect={handleBarSelect}
-                    label={formatBucketRange(row, granularity, locale)}
-                  />
-                );
-              })
-            ) : (
-              <div className="flex-1 h-full flex items-center justify-center">
-                <p className="text-sm text-oai-gray-400 dark:text-oai-gray-400">
-                  {copy("trend.monitor.empty")}
-                </p>
-              </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {hasYear && (
+              <TabList
+                value={isYear ? "year" : "period"}
+                role="tablist"
+                aria-label={copy("trend.view.aria")}
+                className="flex shrink-0 rounded-md border border-oai-gray-200 p-0.5 text-[11px] dark:border-oai-gray-800"
+              >
+                {["period", "year"].map((key) => (
+                  <Tab
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isYear === (key === "year")}
+                    onClick={() => selectView(key)}
+                    className={cn(
+                      "whitespace-nowrap rounded px-2.5 py-1 transition-colors",
+                      isYear === (key === "year")
+                        ? "bg-oai-gray-100 font-medium text-oai-black dark:bg-oai-gray-800 dark:text-oai-white"
+                        : "text-oai-gray-500 hover:text-oai-gray-700 dark:text-oai-gray-400 dark:hover:text-oai-gray-200",
+                    )}
+                  >
+                    {copy(`trend.view.${key}`)}
+                  </Tab>
+                ))}
+              </TabList>
+            )}
+            {zoomConfig && (
+              <button
+                type="button"
+                onClick={() => setIsZoomOpen(true)}
+                aria-label={copy("trend.zoom.open_aria")}
+                title={copy("trend.zoom.open_aria")}
+                className="-mr-1.5 shrink-0 p-1.5 rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
+              >
+                <Maximize2 size={14} />
+              </button>
             )}
           </div>
         </div>
-
-        {isZoom && seriesValues.length > 0 && (
-          <div className="flex gap-0.5 select-none">
-            {series.map((row, index) => {
-              const last = seriesValues.length - 1;
-              const step = Math.max(1, Math.ceil(seriesValues.length / 8));
-              const isTick = index % step === 0 || index === last;
-              const justify =
-                index === 0 ? "justify-start" : index === last ? "justify-end" : "justify-center";
-              return (
-                <div key={index} className={cn("flex-1 min-w-0 flex", justify)}>
-                  {isTick && (
-                    <span className="text-[9px] text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap font-mono">
-                      {formatTickLabel(row, granularity, locale)}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+      )}
+      {!embedded && hasPeak && (
+        <dl className="mb-5 flex gap-6">
+          <TrendStat label={copy(`trend.stat.average_${granularity}`)} value={formatTokenCount(stats.mean)} title={formatTokensTooltip(Math.round(stats.mean))} />
+          <TrendStat label={copy("trend.stat.peak", { when: formatTickLabel(series[stats.peakIndex], granularity, locale) })}
+            value={formatTokenCount(stats.peak)} title={formatTokensTooltip(stats.peak)} />
+          {stats.change != null && (
+            <TrendStat label={copy("trend.stat.change")} title={copy("trend.stat.change_hint")}
+              value={`${stats.change >= 0 ? "+" : "−"}${Math.round(Math.abs(stats.change) * 100)}%`} />
+          )}
+        </dl>
+      )}
+      <div className={cn("space-y-3", isZoom && "flex flex-1 flex-col min-h-0 !space-y-0 gap-3")}>
+        {hasRows ? (
+          <div className={cn("flex flex-col", isZoom && "min-h-0 flex-1")}>
+            <div className={cn("flex", isZoom ? "min-h-0 flex-1" : chartHeightClass)}>
+              <div className="relative min-w-0 flex-1 border-b border-oai-gray-200 dark:border-oai-gray-700">
+                {ticks.map((tick) => (
+                  <div key={tick} aria-hidden className="pointer-events-none absolute inset-x-0 border-t border-oai-gray-100 dark:border-oai-gray-800"
+                    style={{ bottom: `${(tick / scale.effectiveMax) * 100}%` }} />
+                ))}
+                {isCurve ? (
+                  <TrendCurve
+                    values={seriesValues.slice(0, averages.length)}
+                    slots={series.length}
+                    averages={averages}
+                    max={scale.effectiveMax}
+                    cursor={hoveredBar?.index}
+                    label={copy(isYear ? "trend.view.year_aria" : "trend.monitor.label")}
+                    valueText={(index) => `${formatBucketRange(series[index], granularity, locale)}, ${formatTokenCount(seriesValues[index])}`}
+                    onMove={(e, point) => handleBarMouseEnter(...curvePoint(e, point))}
+                    onStep={(e, point) => handleBarMouseEnter(...curvePoint(e, point))}
+                    onLeave={() => { handleBarMouseLeave(); handleChartMouseLeave(); }}
+                    onSelect={(e, point) => handleBarSelect(...curvePoint(e, point))}
+                  />
+                ) : (
+                  <div className="group/plot relative z-0 flex h-full items-end" onMouseLeave={handleChartMouseLeave}>
+                    {seriesValues.map((value, index) => {
+                      const row = series[index];
+                      const isGap = row?.missing || row?.future;
+                      // Real observations (incl. 0) use the y-clipped value so they
+                      // stay proportional to neighbours. Only true gaps fall back to
+                      // the predicted curve, clipped to the visible max.
+                      const displayValue = isGap
+                        ? Math.min(interpolatedValues[index] ?? 0, scale.effectiveMax)
+                        : scale.clippedValues[index] ?? 0;
+                      return (
+                        <TrendBar
+                          key={index}
+                          value={value}
+                          displayValue={displayValue}
+                          scale={scale}
+                          index={index}
+                          row={row}
+                          active={pinned && hoveredBar?.row === row}
+                          onMouseEnter={handleBarMouseEnter}
+                          onMouseLeave={handleBarMouseLeave}
+                          onSelect={handleBarSelect}
+                          label={formatBucketRange(row, granularity, locale)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div aria-hidden className="relative w-9 shrink-0 text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500">
+                {ticks.map((tick) => (
+                  <span key={tick} className="absolute right-0 translate-y-1/2 leading-none" style={{ bottom: `${(tick / scale.effectiveMax) * 100}%` }}>
+                    {formatTokenCount(tick)}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="relative mr-9 mt-2 h-3.5 select-none text-[10px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400" data-trend-axis="true">
+              {axis.map(({ index, label }, position) => {
+                const edge = isYear ? null : index === 0 ? "start" : index === series.length - 1 ? "end" : null;
+                return (
+                  <span
+                    key={index}
+                    className={cn("absolute whitespace-nowrap leading-none", !edge && "-translate-x-1/2", isZoom && position % 2 === 1 && "hidden md:block")}
+                    style={edge === "start" ? { left: 0 } : edge === "end" ? { right: 0 } : { left: `${((index + 0.5) / series.length) * 100}%` }}
+                  >
+                    {label}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className={cn("flex items-center justify-center", chartHeightClass)}>
+            <p className="text-sm text-oai-gray-400 dark:text-oai-gray-400">{copy("trend.monitor.empty")}</p>
           </div>
         )}
 
-        {hasPredictions && (
+        {isCurve && (
+          <div className="flex items-center justify-end gap-4 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="h-0.5 w-3.5 rounded-full bg-oai-brand-600 dark:bg-oai-brand-500" />
+              {copy("trend.year.average")}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="h-2.5 w-3 rounded-[2px] bg-oai-brand-600/25 dark:bg-oai-brand-500/25" />
+              {copy("trend.year.daily")}
+            </span>
+          </div>
+        )}
+
+        {hasPredictions && !isCurve && (
           <div
-            className="flex items-center justify-end gap-1.5 text-[10px] font-medium text-oai-gray-400 dark:text-oai-gray-500"
+            className="flex items-center justify-end gap-1.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400"
             data-trend-prediction-legend="true"
           >
             <span
               aria-hidden="true"
-              className="h-2.5 w-3 rounded-[2px] bg-oai-gray-100 dark:bg-oai-gray-800 opacity-50"
+              className="h-2.5 w-3 rounded-[2px] bg-oai-gray-300 opacity-35 dark:bg-oai-gray-600"
             />
             <span>~ {copy("trend.monitor.predicted")}</span>
           </div>
         )}
 
-        {rangeLabels && (
-          <div className="flex justify-between text-xs text-oai-gray-500 dark:text-oai-gray-300 font-medium pt-2 border-t border-oai-gray-100 dark:border-oai-gray-800">
-            <span>{rangeLabels.start}</span>
-            <span>{rangeLabels.end}</span>
-          </div>
-        )}
       </div>
 
       {/* 2D 精致 Hover Tooltip */}
@@ -782,7 +916,6 @@ export function TrendMonitor({
               ...(tooltipPos.maxHeight != null && { maxHeight: `${tooltipPos.maxHeight}px` }),
             }}
           >
-            {!pinned && <p className="text-[10px] text-oai-gray-400">{copy("trend.monitor.pin_hint")}</p>}
             {/* 顶栏 */}
             <div className="flex items-center justify-between gap-2 border-b border-oai-gray-100 dark:border-oai-gray-800/80 pb-1.5">
               <span className="text-[11px] font-semibold text-oai-gray-500 dark:text-oai-gray-400">
@@ -827,6 +960,12 @@ export function TrendMonitor({
                   {copy("heatmap.unit.tokens")}
                 </span>
               </div>
+
+              {hoveredBar.average != null && (
+                <p className="text-[11px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
+                  {copy("trend.year.average")} <span className="font-semibold text-oai-gray-700 dark:text-oai-gray-200">{formatTokens(Math.round(hoveredBar.average))}</span>
+                </p>
+              )}
 
               {isZoom &&
                 (hoveredBar.row?.total_cost_usd != null ||
@@ -895,7 +1034,6 @@ export function TrendMonitor({
                               style={{
                                 width: `${pct}%`,
                                 backgroundColor: color,
-                                boxShadow: `0 0 4px ${color}55`,
                               }}
                             />
                           </div>
@@ -906,6 +1044,7 @@ export function TrendMonitor({
                 </div>
               ) : null}
             </div>
+            {!pinned && <p className="text-[10px] text-oai-gray-400">{copy("trend.monitor.pin_hint")}</p>}
           </div>
 
           {/* 倒三角小尾巴 */}
@@ -926,6 +1065,8 @@ export function TrendMonitor({
           from={from}
           to={to}
           timeZoneLabel={timeZoneLabel}
+          yearRows={hasYear ? yearRows : null}
+          startWithYear={isYear}
           onClose={() => setIsZoomOpen(false)}
           renderChart={(chartProps) => (
             <TrendMonitor embedded isZoom chartHeightClass="h-full" {...chartProps} />

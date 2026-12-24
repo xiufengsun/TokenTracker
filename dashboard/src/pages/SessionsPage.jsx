@@ -1,9 +1,10 @@
 import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
-import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar, ChevronRight, Copy, Info, RefreshCw, Search, X as XIcon } from "lucide-react";
 import { Input, Select } from "../ui/components";
 import { Tooltip } from "@base-ui/react/tooltip";
+import { DateRangeField } from "../ui/components/DatePicker.jsx";
 import { SearchableSelect } from "../ui/components/SearchableSelect.jsx";
 import { ProviderIcon } from "../ui/dashboard/components/ProviderIcon.jsx";
 import { HoverTooltip } from "../ui/components/HoverTooltip.jsx";
@@ -844,16 +845,14 @@ export function SessionsPage() {
               <SearchableSelect options={modelOptions} value={modelFilter} onChange={setModelFilter} allLabel={copy("sessions.filter.model_all")} searchPlaceholder={copy("sessions.filter.model_search")} emptyLabel={copy("sessions.filter.model_empty")} ariaLabel={copy("sessions.filter.model_aria")} className="sessions-filter-trigger sessions-model-filter !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 bg-white text-oai-black dark:bg-oai-gray-900 dark:text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
             </div>
             {rangeFilter === "custom" ? (
-              <div className="grid max-w-lg grid-cols-2 gap-3">
-                <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
-                  <span className="mb-1 block">{copy("sessions.filter.from")}</span>
-                  <GlassTextField type="date" aria-label={copy("sessions.filter.from")} value={customFrom} onValueChange={setCustomFrom} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
-                </label>
-                <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
-                  <span className="mb-1 block">{copy("sessions.filter.to")}</span>
-                  <GlassTextField type="date" aria-label={copy("sessions.filter.to")} value={customTo} onValueChange={setCustomTo} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
-                </label>
-              </div>
+              <DateRangeField
+                from={customFrom}
+                to={customTo}
+                defaultOpen={!customFrom && !customTo}
+                aria-label={copy("sessions.filter.custom_range")}
+                onChange={(from, to) => { setCustomFrom(from); setCustomTo(to); }}
+                className="h-11 w-full sm:h-9 sm:w-auto sm:min-w-64"
+              />
             ) : null}
           </div>
 

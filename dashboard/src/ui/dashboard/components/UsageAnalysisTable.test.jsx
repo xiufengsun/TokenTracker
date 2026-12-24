@@ -4,7 +4,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { setCopyLocale, copy } from "../../../lib/copy";
 import { getModelTimings } from "../../../lib/api";
 import { EN_LOCALE } from "../../../lib/locale";
-import { DateRangePopover } from "./DateRangePopover.jsx";
+import { DateRangePanel } from "../../components/DatePicker.jsx";
+import { pickTime } from "../../../test/date-picker.js";
 import { UsageAnalysisTable } from "./UsageAnalysisTable.jsx";
 
 vi.mock("../../../lib/api", () => ({ getModelTimings: vi.fn() }));
@@ -14,23 +15,23 @@ const range = { from: "2026-12-14", to: "2026-12-14" };
 const timeWindow = "2026-12-14T09:00/2026-12-14T11:00";
 const click = key => fireEvent.click(screen.getByRole("button", { name: copy(key) }));
 
-it("uses the old apply contract unless half-hour filtering is explicitly selected", () => {
+it("uses the old apply contract unless half-hour filtering is explicitly selected", async () => {
   const onApply = vi.fn();
-  const picker = (allowTimes) => <DateRangePopover {...range} allowTimes={allowTimes} onApply={onApply} numberOfMonths={1} />;
+  const picker = (allowTimes) => <DateRangePanel {...range} allowTimes={allowTimes} onApply={onApply} />;
   const { rerender } = render(picker(false));
-  expect(screen.queryByLabelText(copy("usage.time.start"))).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
   click("shared.action.apply");
   expect(onApply).toHaveBeenCalledWith(range.from, range.to);
   rerender(picker(true));
-  const set = (key, value) => fireEvent.change(screen.getByLabelText(copy(key)), { target: { value } });
-  set("usage.time.start", "09:00");
-  set("usage.time.end", "09:00");
+  const set = (key, value) => pickTime(copy(key), value);
+  await set("usage.time.start", "09:00");
+  await set("usage.time.end", "09:00");
   expect(screen.getByRole("button", { name: copy("shared.action.apply") })).toBeDisabled();
-  set("usage.time.end", "11:00");
+  await set("usage.time.end", "11:00");
   click("shared.action.apply");
   expect(onApply).toHaveBeenLastCalledWith(range.from, range.to, { start: "09:00", end: "11:00" });
-  set("usage.time.start", "00:00");
-  set("usage.time.end", "24:00");
+  await set("usage.time.start", "00:00");
+  await set("usage.time.end", "24:00");
   click("shared.action.apply");
   expect(onApply).toHaveBeenLastCalledWith(range.from, range.to);
 });

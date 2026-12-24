@@ -215,7 +215,7 @@ trend.monitor.predicted,ui,TrendMonitor,TrendMonitor,predicted_label,"Estimated"
 trend.zoom.open_aria,ui,TrendMonitor,TrendMonitor,zoom_open_aria,"Expand to full screen",,active
 trend.zoom.close_aria,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_close_aria,"Close",,active
 trend.zoom.badge,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_badge,"Trend Insight",,active
-trend.zoom.desc,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_desc,"Hover any bar to inspect tokens, cost and conversations. Switch granularity to drill from months down to half-hours.",,active
+trend.zoom.desc,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_desc,"Hover the chart to inspect tokens, cost and conversations. Switch from a full year down to half-hours.",,active
 trend.zoom.insight_badge,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_badge,"Insight",,active
 trend.zoom.tooltip.cost,ui,TrendMonitor,TrendMonitor,zoom_tooltip_cost,"cost",,active
 trend.zoom.tooltip.conversations,ui,TrendMonitor,TrendMonitor,zoom_tooltip_conversations,"conversations",,active
@@ -237,6 +237,38 @@ trend.zoom.insight.calm,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insi
 trend.zoom.insight.steady,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_steady,"A steady rhythm across {{active}} active stretches, cresting at {{peak}}. The kind of pace that ships things without drama.",,active
 trend.zoom.insight.heavy,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_heavy,"Heavy lifting: {{active}} stretches running hot, peaking at {{peak}}. This is output from someone who manufactures momentum instead of waiting for it.",,active
 trend.zoom.insight.massive,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_massive,"Industrial scale. A {{peak}} peak and throughput that never cools. At this volume you are not using the model, you are running a foundry.",,active
+trend.view.aria,ui,DashboardPage,TrendMonitor,aria,"Trend range",,active
+trend.view.period,ui,DashboardPage,TrendMonitor,period,"Period",,active
+trend.view.year,ui,DashboardPage,TrendMonitor,year,"Year",,active
+trend.view.year_aria,ui,DashboardPage,TrendMonitor,year_aria,"Daily usage over the last 12 months",,active
+trend.year.average,ui,DashboardPage,TrendMonitor,average,"7-day average",,active
+trend.year.daily,ui,DashboardPage,TrendMonitor,daily,"Daily total",,active
+trend.stat.average_hourly,ui,DashboardPage,TrendMonitor,average_hourly,"Avg per 30 min",,active
+trend.stat.average_daily,ui,DashboardPage,TrendMonitor,average_daily,"Daily average",,active
+trend.stat.average_monthly,ui,DashboardPage,TrendMonitor,average_monthly,"Monthly average",,active
+trend.stat.peak,ui,DashboardPage,TrendMonitor,peak,"Peak · {{when}}",,active
+trend.stat.change,ui,DashboardPage,TrendMonitor,change,"Last 30 days",,active
+trend.stat.change_hint,ui,DashboardPage,TrendMonitor,change_hint,"Last 30 days compared with the 30 days before",,active
+datepicker.pick_date,ui,DashboardPage,DatePicker,pick_date,"Pick a date",,active
+datepicker.pick_range,ui,DashboardPage,DatePicker,pick_range,"Pick a date range",,active
+datepicker.pick_month,ui,DashboardPage,DatePicker,pick_month,"Choose month",,active
+datepicker.prev_month,ui,DashboardPage,DatePicker,prev_month,"Previous month",,active
+datepicker.next_month,ui,DashboardPage,DatePicker,next_month,"Next month",,active
+datepicker.prev_year,ui,DashboardPage,DatePicker,prev_year,"Previous year",,active
+datepicker.next_year,ui,DashboardPage,DatePicker,next_year,"Next year",,active
+datepicker.presets,ui,DashboardPage,DatePicker,presets,"Quick ranges",,active
+datepicker.last_7,ui,DashboardPage,DatePicker,last_7,"Last 7 days",,active
+datepicker.last_30,ui,DashboardPage,DatePicker,last_30,"Last 30 days",,active
+datepicker.last_90,ui,DashboardPage,DatePicker,last_90,"Last 90 days",,active
+datepicker.this_month,ui,DashboardPage,DatePicker,this_month,"This month",,active
+datepicker.last_month,ui,DashboardPage,DatePicker,last_month,"Last month",,active
+datepicker.this_year,ui,DashboardPage,DatePicker,this_year,"This year",,active
+datepicker.last_12_months,ui,DashboardPage,DatePicker,last_12_months,"Last 12 months",,active
+datepicker.hour,ui,DashboardPage,DatePicker,hour,"Hour",,active
+datepicker.minute,ui,DashboardPage,DatePicker,minute,"Minute",,active
+sessions.filter.custom_range,ui,SessionsPage,SessionsPage,custom_range,"Session date range",,active
+cloud.export.range,ui,CloudUsageExport,CloudUsageExport,range,"Date range (UTC)",,active
+subscriptions.form.started_at_required,ui,SubscriptionSettingsCard,SubscriptionSettingsCard,started_at_required,"Choose a subscription date.",,active
 heatmap.title,ui,ActivityHeatmap,ActivityHeatmap,title,"Activity Heatmap",,active
 heatmap.empty,ui,ActivityHeatmap,ActivityHeatmap,empty_state,"No activity data yet.",,active
 heatmap.legend.less,ui,ActivityHeatmap,ActivityHeatmap,legend_less,"Less",,active
@@ -1885,7 +1917,7 @@ quota.close,ui,QuotaWidget,QuotaWidget,close,"Close widget",,active
 quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen from the tray menu",,active
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
-trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click a bar to pin and scroll details",,active
+trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click to pin details",,active
 trend.monitor.sessions,dashboard,DashboardPage,TrendMonitor,link,View related sessions,,active
 trend.monitor.model_sessions,dashboard,DashboardPage,TrendMonitor,link,View sessions for {{model}},,active
 cloud.nav,cloud,*,Cloud,text,"Cloud",,active
@@ -2191,8 +2223,6 @@ sessions.filter.model_search,ui,SessionsPage,SessionInsights,model_search,Search
 sessions.filter.model_empty,ui,SessionsPage,SessionInsights,model_empty,No matching models,,active
 sessions.filter.model_aria,ui,SessionsPage,SessionInsights,model_aria,Filter by session model,,active
 sessions.filter.range_custom,ui,SessionsPage,SessionInsights,range_custom,Custom,,active
-sessions.filter.from,ui,SessionsPage,SessionInsights,from,Sessions from,,active
-sessions.filter.to,ui,SessionsPage,SessionInsights,to,Sessions through,,active
 sessions.filter.clear,ui,SessionsPage,SessionInsights,clear,Clear filters,,active
 sessions.group.aria,ui,SessionsPage,SessionInsights,aria,Group sessions,,active
 sessions.group.time,ui,SessionsPage,SessionInsights,time,By date,,active
@@ -2265,8 +2295,6 @@ sessions.detail.resume_command,ui,SessionsPage,SessionDetailModal,resume_command
 sessions.performance.first_response_value_single,ui,SessionsPage,SessionDetailModal,first_response_single,{{seconds}}s · {{count}} sample,,active
 cloud.export.open,cloud,*,CloudUsageExport,text,"Export Cloud usage",,active
 cloud.export.description,cloud,*,CloudUsageExport,text,Daily totals · UTC dates · USD estimates,,active
-cloud.export.from,cloud,*,CloudUsageExport,text,"From (UTC)",,active
-cloud.export.to,cloud,*,CloudUsageExport,text,"To (UTC)",,active
 cloud.export.csv,cloud,*,CloudUsageExport,text,"Download CSV",,active
 cloud.export.json,cloud,*,CloudUsageExport,text,"Download JSON",,active
 cloud.export.busy,cloud,*,CloudUsageExport,text,"Checking Cloud access and preparing your file…",,active

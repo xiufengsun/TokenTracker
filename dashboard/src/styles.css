@@ -980,40 +980,83 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
 }
 
 /* ========================================
-   DateRangePicker — black/white selection
+   DatePicker: ink ends joined by a light wash
    ======================================== */
-/* Range start/end/middle share black fill */
-.rdp-selected {
-  background: var(--oai-black) !important;
-  border-radius: 0 !important;
+.tt-cal {
+  --tt-cal-wash: var(--oai-gray-100);
 }
-.rdp-selected .rdp-day-btn {
-  background: transparent !important;
-  color: #fff !important;
-  border-radius: 0 !important;
+:root.dark .tt-cal {
+  --tt-cal-wash: var(--oai-gray-200);
 }
-/* Only round the outer edge of start/end */
-.rdp-range-start {
-  border-radius: 8px 0 0 8px !important;
+.tt-cal-day {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
 }
-.rdp-range-end {
-  border-radius: 0 8px 8px 0 !important;
+.tt-cal-start::before,
+.tt-cal-middle::before,
+.tt-cal-end::before {
+  content: "";
+  position: absolute;
+  inset: 2px 0;
+  background: var(--tt-cal-wash);
 }
-/* Single day selected (start == end) */
-.rdp-range-start.rdp-range-end {
-  border-radius: 8px !important;
+.tt-cal-start::before {
+  left: 50%;
 }
-:root.dark .rdp-selected {
-  background: var(--oai-white) !important;
+.tt-cal-end::before {
+  right: 50%;
 }
-:root.dark .rdp-selected .rdp-day-btn {
-  background: transparent !important;
-  color: var(--oai-black) !important;
+.tt-cal-start.tt-cal-end::before {
+  display: none;
 }
-/* Range middle inherits from .rdp-selected above */
-/* Navigation chevron arrows — dark mode */
-:root.dark .rdp-oai svg.rdp-chevron {
-  fill: var(--oai-gray-400);
+.tt-cal-middle:first-child::before,
+.tt-cal-end:first-child::before {
+  border-radius: 999px 0 0 999px;
+}
+.tt-cal-middle:last-child::before,
+.tt-cal-start:last-child::before {
+  border-radius: 0 999px 999px 0;
+}
+.tt-cal-button {
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--oai-black);
+  transition: background-color 120ms ease;
+}
+.tt-cal-button:hover {
+  background: var(--tt-cal-wash);
+}
+.tt-cal-today .tt-cal-button {
+  font-weight: 600;
+}
+.tt-cal-today .tt-cal-button::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 999px;
+  background: var(--brand-primary);
+}
+.tt-cal-selected:not(.tt-cal-middle) .tt-cal-button {
+  background: var(--oai-black);
+  color: var(--oai-white);
+  font-weight: 600;
+}
+.tt-cal-disabled .tt-cal-button {
+  opacity: 0.3;
+  pointer-events: none;
+}
+/* The global reset removes Tailwind rings; the calendar still needs one. */
+.tt-cal button:focus-visible {
+  box-shadow: 0 0 0 2px var(--oai-gray-400);
 }
 
 /* ========================================
