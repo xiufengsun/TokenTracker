@@ -1,15 +1,13 @@
-import { Control, GlassTextField } from "../../ui/components/GlassControls.jsx";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CalendarDays, ChevronDown, Download } from "lucide-react";
-import { Popover } from "@base-ui/react/popover";
+import { ChevronDown, Download } from "lucide-react";
 import { useInsforgeAuth } from "../../contexts/InsforgeAuthContext.jsx";
 import { INSFORGE_INSTANCE_CHANGED_EVENT, isCurrentInsforgeClient } from "../../lib/insforge-config";
 import { CloudUsageExportError, fetchCloudUsageExport, downloadCloudUsageExport } from "../../lib/cloud-usage-export";
 import { copy } from "../../lib/copy";
 import { Button } from "../../ui/components/Button.jsx";
 import { CloudActionDialog } from "./CloudActionDialog.jsx";
-import { DateRangePopover } from "../../ui/dashboard/components/DateRangePopover.jsx";
+import { DateRangeField } from "../../ui/components/DatePicker.jsx";
 
 function errorText(error) {
   if (error?.status === 401) return copy("cloud.export.error_auth");
@@ -33,8 +31,6 @@ export function CloudUsageExport({ from, to, deviceId = null, auth: providedAuth
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [calendarOpen, setCalendarOpen] = useState(false);
-  const [calendarMonths, setCalendarMonths] = useState(2);
   const id = useId();
   const owner = useRef(null);
   const generation = useRef(0);
@@ -48,14 +44,14 @@ export function CloudUsageExport({ from, to, deviceId = null, auth: providedAuth
   useEffect(() => {
     mounted.current = true;
     const changed = () => { ++generation.current; controller.current?.abort(); lock.current = false;
-      setBusy(false); setNotice(null); setError(null); setCalendarOpen(false); };
+      setBusy(false); setNotice(null); setError(null); };
     window.addEventListener(INSFORGE_INSTANCE_CHANGED_EVENT, changed);
     return () => { mounted.current = false; ++generation.current; controller.current?.abort();
       window.removeEventListener(INSFORGE_INSTANCE_CHANGED_EVENT, changed); };
   }, []);
   useEffect(() => {
     ++generation.current; controller.current?.abort(); lock.current = false;
-    setBusy(false); setError(null); setNotice(null); setCalendarOpen(false);
+    setBusy(false); setError(null); setNotice(null);
     if (from) setStart(from);
     if (to) setEnd(to);
   }, [userId, auth?.client, from, to, deviceId]);
@@ -63,19 +59,11 @@ export function CloudUsageExport({ from, to, deviceId = null, auth: providedAuth
     if (settingsRow && wasOpen.current && !expanded) invalidateDownload();
     wasOpen.current = expanded;
   }, [expanded, settingsRow]);
-  useEffect(() => {
-    const narrow = window.matchMedia?.("(max-width: 639px)");
-    if (!narrow) return;
-    const update = () => setCalendarMonths(narrow.matches ? 1 : 2);
-    update();
-    narrow.addEventListener("change", update);
-    return () => narrow.removeEventListener("change", update);
-  }, []);
   if (!userId || auth?.enabled === false) return null;
 
   function invalidateDownload() {
     ++generation.current; controller.current?.abort(); lock.current = false;
-    setBusy(false); setError(null); setNotice(null); setCalendarOpen(false);
+    setBusy(false); setError(null); setNotice(null);
   }
 
   function changeOpen(next) {
@@ -128,33 +116,11 @@ export function CloudUsageExport({ from, to, deviceId = null, auth: providedAuth
     panel = <div id={id} className={settingsRow ? undefined : compact ? "w-full rounded-lg bg-oai-gray-50 p-4 dark:bg-oai-gray-950/50" : "mt-2 border-l-2 border-oai-gray-200 pl-3 dark:border-oai-gray-700"} aria-busy={busy}>
       {!settingsRow ? <p className="text-xs leading-5 text-oai-gray-600 dark:text-oai-gray-300">{copy("cloud.export.description")}</p> : null}
       <div className={settingsRow ? "space-y-4" : "mt-3 flex flex-wrap items-end gap-3"}>
-        {settingsRow ? <Popover.Root open={calendarOpen} onOpenChange={setCalendarOpen}>
-          <Popover.Trigger render={<Control />} disabled={busy} aria-label={copy("trend.zoom.pick_range")}
-            className="inline-flex h-10 min-h-10 w-full items-center gap-2 rounded-md border border-oai-gray-300 bg-transparent px-3 text-sm text-oai-black transition-colors hover:bg-oai-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-oai-gray-500 disabled:opacity-50 dark:border-oai-gray-700 dark:text-oai-white dark:hover:bg-oai-gray-800">
-            <CalendarDays size={16} className="shrink-0 text-oai-gray-500" aria-hidden />
-            <span className="flex-1 text-left tabular-nums">{start} → {end}</span>
-            <ChevronDown size={14} className="shrink-0 text-oai-gray-500" aria-hidden />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner sideOffset={8} side="bottom" align="start" className="z-[110]">
-              <Popover.Popup className="max-w-[calc(100vw-2rem)] rounded-xl border border-oai-gray-200 bg-white shadow-lg outline-none dark:border-oai-gray-700 dark:bg-oai-gray-900">
-                <DateRangePopover from={start} to={end} numberOfMonths={calendarMonths}
-                  onApply={(nextFrom, nextTo) => {
-                    updateDate(setStart, nextFrom); setEnd(nextTo); setCalendarOpen(false);
-                  }} onCancel={() => setCalendarOpen(false)} />
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root> : <>
-        <label className="min-w-0 text-xs text-oai-gray-700 dark:text-oai-gray-200">{copy("cloud.export.from")}
-          <GlassTextField type="date" value={start} onValueChange={value => updateDate(setStart, value)} glassClassName="mt-1 w-full"
-            className={`${settingsRow ? "min-h-10 min-w-0 w-full " : ""}mt-1 block rounded-md border border-oai-gray-300 bg-white px-2 py-1.5 text-sm text-oai-black focus:outline-none focus:ring-2 focus:ring-inset focus:ring-oai-gray-500/40 dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-white`} />
-        </label>
-        <label className="min-w-0 text-xs text-oai-gray-700 dark:text-oai-gray-200">{copy("cloud.export.to")}
-          <GlassTextField type="date" value={end} onValueChange={value => updateDate(setEnd, value)} glassClassName="mt-1 w-full"
-            className={`${settingsRow ? "min-h-10 min-w-0 w-full " : ""}mt-1 block rounded-md border border-oai-gray-300 bg-white px-2 py-1.5 text-sm text-oai-black focus:outline-none focus:ring-2 focus:ring-inset focus:ring-oai-gray-500/40 dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-white`} />
-        </label>
-        </>}
+        <div className="min-w-0">
+          <label htmlFor={`${id}-range`} className="mb-1 block text-xs text-oai-gray-700 dark:text-oai-gray-200">{copy("cloud.export.range")}</label>
+          <DateRangeField id={`${id}-range`} from={start} to={end} max={today} className={settingsRow ? "w-full" : "min-w-56"}
+            onChange={(nextFrom, nextTo) => { updateDate(setStart, nextFrom); setEnd(nextTo); }} />
+        </div>
         <div className={settingsRow ? "flex justify-end gap-2" : "flex gap-2"}>
           <Button type="button" variant={settingsRow ? "secondary" : "ghost"} size="sm" className={`${neutral} ${settingsRow ? "!min-h-8 !h-8" : ""}`} disabled={busy} onClick={() => download("csv")}>{copy("cloud.export.csv")}</Button>
           <Button type="button" variant={settingsRow ? "secondary" : "ghost"} size="sm" className={`${neutral} ${settingsRow ? "!min-h-8 !h-8" : ""}`} disabled={busy} onClick={() => download("json")}>{copy("cloud.export.json")}</Button>

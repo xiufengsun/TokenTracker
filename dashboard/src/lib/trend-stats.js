@@ -179,33 +179,6 @@ export function formatBucketRange(row, granularity, locale) {
   return formatDayKey(raw, locale);
 }
 
-// Localized endpoint labels beneath the compact chart. Hourly ranges show the
-// selected date only once so the two endpoints stay legible in narrow cards.
-export function formatTrendRange(from, to, granularity, locale) {
-  if (!from || !to) return null;
-  const rawFrom = String(from);
-  const rawTo = String(to);
-
-  if (granularity === "hourly" && rawFrom === rawTo) {
-    return {
-      start: `${formatDayKey(rawFrom, locale)} · 00:00`,
-      end: "24:00",
-    };
-  }
-
-  if (granularity === "monthly") {
-    return {
-      start: formatMonthKey(rawFrom, locale),
-      end: formatMonthKey(rawTo, locale),
-    };
-  }
-
-  return {
-    start: formatDayKey(rawFrom, locale),
-    end: formatDayKey(rawTo, locale),
-  };
-}
-
 // One-line insight copy key for the zoom stats panel, tiered by total volume so
 // the line reads like a character note rather than a number it just restated.
 // The caller passes formatted params to copy(): { active, peak }.
@@ -230,4 +203,69 @@ export function formatTickLabel(row, granularity, locale) {
   }
   const day = String(row.day || row.label || "");
   return formatDayKey(day, locale, false);
+}
+
+// Gridline values at or below `max`, on clean 1 / 2 / 2.5 / 5 steps.
+export function trendTicks(max, count = 3) {
+  if (!(max > 0)) return [];
+  const rough = max / count;
+  const magnitude = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= rough) * magnitude;
+  return Array.from({ length: Math.floor(max / step + 1e-9) }, (_, i) => (i + 1) * step);
+}
+
+// Trailing mean: each point averages itself and up to `size - 1` days before it.
+export function trailingAverage(values, size = 7) {
+  let sum = 0;
+  return values.map((value, i) => {
+    sum += value - (i >= size ? values[i - size] : 0);
+    return Math.max(0, sum) / Math.min(i + 1, size);
+  });
+}
+
+const YEAR_MIN_DAYS = 56;
+
+// Day rows for the year curve, from the heatmap already on the page (its weeks,
+// or the daily fallback). Days before the first recorded one are cut, down to
+// eight weeks, so a new account does not start with months of flat zero.
+export function yearTrendRows(heatmap, daily) {
+  const cells = Array.isArray(heatmap?.weeks) && heatmap.weeks.length ? heatmap.weeks.flat() : daily;
+  if (!Array.isArray(cells)) return [];
+  const rows = cells.filter((cell) => cell?.day).sort((a, b) => (a.day < b.day ? -1 : 1));
+  const first = rows.findIndex((row) => rowBillable(row) > 0);
+  if (first < 0) return [];
+  return rows.slice(Math.max(0, Math.min(first, rows.length - YEAR_MIN_DAYS)));
+}
+
+// Last 30 days against the 30 before, as a signed ratio; null without both.
+export function monthOverMonth(values) {
+  if (values.length < 60) return null;
+  const sum = (list) => list.reduce((total, value) => total + value, 0);
+  const previous = sum(values.slice(-60, -30));
+  return previous > 0 ? sum(values.slice(-30)) / previous - 1 : null;
+}
+
+// Indexes that carry an x-axis label: evenly spaced, always including the last
+// bucket unless it would sit on top of its neighbour.
+export function axisTickIndexes(length, max) {
+  if (length <= 0) return [];
+  const step = Math.max(1, Math.ceil((length - 1) / max));
+  const indexes = [];
+  for (let i = 0; i < length; i += step) indexes.push(i);
+  const last = length - 1;
+  if (indexes.at(-1) !== last) {
+    if (last - indexes.at(-1) < step * 0.85 && indexes.length > 1) indexes.pop();
+    indexes.push(last);
+  }
+  return indexes;
+}
+
+// The first day of each month in a run of day rows, thinned to at most `max`.
+export function monthTicks(rows, locale, max) {
+  const starts = rows.flatMap((row, index) => (/-01$/.test(row.day) ? [{ index, day: row.day }] : []));
+  const step = Math.max(1, Math.ceil(starts.length / max));
+  const text = new Intl.DateTimeFormat(resolveDateLocale(locale), { month: "short", timeZone: "UTC" });
+  return starts
+    .filter((_, i) => (starts.length - 1 - i) % step === 0)
+    .map(({ index, day }) => ({ index, label: text.format(parseDayKey(day)) }));
 }

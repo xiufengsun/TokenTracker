@@ -15,6 +15,7 @@ import {
   getTrendMonitorScale,
   mergeModelSegments,
 } from "../TrendMonitor.jsx";
+import { smoothPath, weeklyCurve } from "../TrendCurve.jsx";
 
 describe("getTrendMonitorScale", () => {
   it("clips isolated outliers before deriving the chart max", () => {
@@ -68,6 +69,9 @@ describe("TrendMonitor", () => {
     expect(bars).toHaveLength(rows.length);
     expect(parseFloat(bars[0].parentElement?.style.height ?? "")).toBeGreaterThan(30);
     expect(parseFloat(bars.at(-1)?.parentElement?.style.height ?? "")).toBe(100);
+    // The cut bar says it was cut, and it is the only one that does.
+    expect(container.querySelectorAll("[data-trend-clipped]")).toHaveLength(1);
+    expect(bars.at(-1).querySelector("[data-trend-clipped]")).not.toBeNull();
     expect(bars[0].parentElement?.className).toContain("absolute");
     expect(bars[0].parentElement?.parentElement?.className).toContain("self-stretch");
   });
@@ -127,20 +131,159 @@ describe("TrendMonitor", () => {
     expect(container.querySelector('[data-trend-prediction-legend="true"]')).toBeNull();
   });
 
-  it("renders X-axis tick labels only in zoom mode (small card unchanged)", () => {
+  it("labels both axes in the card and in the zoom view", () => {
     const rows = [
       { hour: "2026-05-29T14:00:00", billable_total_tokens: 100 },
       { hour: "2026-05-29T14:30:00", billable_total_tokens: 200 },
     ];
 
     const plain = render(<TrendMonitor rows={rows} period="day" showTimeZoneLabel={false} />);
-    expect(plain.container.textContent).not.toContain("14:00");
+    expect(plain.container.querySelector("[data-trend-axis]").textContent).toBe("14:0014:30");
+    expect(plain.container.textContent).toContain("100");
 
-    const zoomed = render(
+    const { container: zoomed } = render(
       <TrendMonitor rows={rows} period="day" isZoom showTimeZoneLabel={false} />,
     );
-    expect(zoomed.container.textContent).toContain("14:00");
-    expect(zoomed.container.textContent).toContain("14:30");
+    expect(zoomed.textContent).toContain("14:00");
+    expect(zoomed.textContent).toContain("14:30");
+  });
+
+  describe("year curve", () => {
+    const yearRows = Array.from({ length: 70 }, (_, i) => ({
+      day: new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+      total_tokens: i < 40 ? 100 : 300,
+    }));
+    afterEach(() => window.localStorage.clear());
+
+    it("switches from the period bars, remembers the choice, and offers no switch without a year of rows", () => {
+      const rows = [{ day: "2026-03-01", total_tokens: 10 }];
+      const { container, unmount } = render(<TrendMonitor rows={rows} yearRows={yearRows} />);
+      expect(container.querySelector("[data-trend-curve]")).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Year" }));
+      expect(container.querySelector("[data-trend-curve]")).not.toBeNull();
+      expect(container.querySelector("[data-trend-bar]")).toBeNull();
+      // Last 30 days all at 300, the 30 before all at 100.
+      expect(container.textContent).toContain("+200%");
+      unmount();
+      const again = render(<TrendMonitor rows={rows} yearRows={yearRows} />);
+      expect(again.container.querySelector("[data-trend-curve]")).not.toBeNull();
+      again.unmount();
+      const { container: bare } = render(<TrendMonitor rows={rows} yearRows={[]} />);
+      expect(screen.queryByRole("tab")).toBeNull();
+      expect(bare.querySelector("[data-trend-bar]")).not.toBeNull();
+    });
+
+    it("follows the overview: another period or custom range leaves the year, a date rollover does not", () => {
+      const card = (props) => <TrendMonitor rows={[{ day: "2026-03-01", total_tokens: 10 }]} yearRows={yearRows} {...props} />;
+      const { container, rerender } = render(card({ period: "day", from: "2026-03-01", to: "2026-03-01" }));
+      const showsYear = () => container.querySelector("[data-trend-curve]") !== null;
+      const openYear = () => fireEvent.click(screen.getByRole("tab", { name: "Year" }));
+      openYear();
+      rerender(card({ period: "day", from: "2026-03-02", to: "2026-03-02" }));
+      expect(showsYear()).toBe(true);
+      rerender(card({ period: "week", from: "2026-03-02", to: "2026-03-08" }));
+      expect(showsYear()).toBe(false);
+      openYear();
+      rerender(card({ period: "custom", from: "2026-02-01", to: "2026-02-05" }));
+      expect(showsYear()).toBe(false);
+      openYear();
+      rerender(card({ period: "custom", from: "2026-02-01", to: "2026-02-09" }));
+      expect(showsYear()).toBe(false);
+    });
+
+    it("draws Total as the curve, keeps its bars one click away, and does not carry the curve to the next visit", () => {
+      const card = (period) => <TrendMonitor rows={[{ month: "2026-03", total_tokens: 10 }]} yearRows={yearRows} period={period} />;
+      const { container, rerender, unmount } = render(card("month"));
+      rerender(card("total"));
+      expect(container.querySelector("[data-trend-curve]")).not.toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Period" }));
+      expect(container.querySelector("[data-trend-bar]")).not.toBeNull();
+      rerender(card("day"));
+      rerender(card("total"));
+      unmount();
+      const next = render(card("month"));
+      expect(next.container.querySelector("[data-trend-curve]")).toBeNull();
+      next.unmount();
+      const opened = render(card("total"));
+      expect(opened.container.querySelector("[data-trend-curve]")).not.toBeNull();
+    });
+
+    it("rounds the line without passing the values it connects", () => {
+      const ys = [80, 20, 25, 90, 90, 10];
+      const points = smoothPath(ys).slice(1).split("C").map((part) => part.split(" ").map(Number));
+      points.slice(1).forEach(([, c1, , c2, , end], i) => {
+        const [low, high] = [Math.min(ys[i], ys[i + 1]), Math.max(ys[i], ys[i + 1])];
+        expect(end).toBe(ys[i + 1]);
+        for (const control of [c1, c2]) {
+          expect(control).toBeGreaterThanOrEqual(low);
+          expect(control).toBeLessThanOrEqual(high);
+        }
+      });
+      expect(points).toHaveLength(ys.length);
+    });
+
+    it("keeps the weekly values, and the latest one, when easing a year", () => {
+      const jittery = Array.from({ length: 24 }, (_, i) => i * 10 + (i % 2 ? 40 : 0));
+      const eased = weeklyCurve(jittery);
+      expect(eased).toHaveLength(24);
+      for (const kept of [0, 2, 9, 16, 23]) expect(eased[kept]).toBe(jittery[kept]);
+      // Between two weekly values it climbs steadily, without the daily zigzag.
+      const week = eased.slice(2, 10);
+      expect(week).toEqual([...week].sort((a, b) => a - b));
+      expect(weeklyCurve([5])).toEqual([5]);
+    });
+
+    describe("month", () => {
+      // March: 31 slots, `elapsed` of them recorded at 700 and the rest still ahead.
+      const march = (elapsed) => Array.from({ length: 31 }, (_, i) => ({
+        day: `2026-03-${String(i + 1).padStart(2, "0")}`,
+        total_tokens: i < elapsed ? 700 : null,
+        future: i >= elapsed,
+      }));
+      const curve = (container) => container.querySelector("[data-trend-curve]");
+
+      it("draws the average up to today, averaging the first days with the ones before the month", () => {
+        const { container } = render(<TrendMonitor rows={march(10)} yearRows={yearRows} period="month" />);
+        expect(curve(container)).toHaveAttribute("aria-valuemax", "9");
+        expect(container.querySelector("[data-trend-prediction-legend]")).toBeNull();
+        fireEvent.keyDown(curve(container), { key: "Home" });
+        // Six February days at 300 and March 1 at 700.
+        expect(container.querySelector("[data-trend-tooltip]").textContent).toContain("357");
+      });
+
+      it("keeps bars for a month that has just begun, a week, and embedded charts", () => {
+        for (const props of [
+          { rows: march(6), period: "month" },
+          { rows: march(31).slice(0, 7), period: "week" },
+          { rows: march(31), period: "month", embedded: true },
+        ]) {
+          const { container, unmount } = render(<TrendMonitor yearRows={yearRows} {...props} />);
+          expect(curve(container)).toBeNull();
+          expect(container.querySelector("[data-trend-bar]")).not.toBeNull();
+          unmount();
+        }
+      });
+    });
+
+    it("reads any day by pointer or arrow key and pins it", () => {
+      const { container } = render(<TrendMonitor rows={[]} yearRows={yearRows} view="year" />);
+      const curve = screen.getByRole("slider");
+      curve.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 160, width: 700, right: 700, height: 160 });
+      // jsdom has no PointerEvent, so fireEvent.pointerMove would drop clientX.
+      fireEvent(curve, new MouseEvent("pointermove", { bubbles: true, clientX: 5 }));
+      const tooltip = () => container.querySelector("[data-trend-tooltip]");
+      expect(tooltip().textContent).toContain("Jan 1, 2026");
+      fireEvent.keyDown(curve, { key: "ArrowRight" });
+      expect(tooltip().textContent).toContain("Jan 2, 2026");
+      fireEvent.keyDown(curve, { key: "End" });
+      expect(tooltip().textContent).toContain("Mar 11, 2026");
+      fireEvent.keyDown(curve, { key: "Enter" });
+      expect(tooltip().dataset.pinned).toBe("true");
+      fireEvent.pointerLeave(curve);
+      expect(tooltip()).not.toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(tooltip()).toBeNull();
+    });
   });
 
   it("shows the maximize button only when zoomConfig is provided", () => {

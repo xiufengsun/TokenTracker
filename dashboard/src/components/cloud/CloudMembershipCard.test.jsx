@@ -374,7 +374,7 @@ describe("Cloud membership management", () => {
     await click(screen.getByRole("button", { name: "Export Cloud usage" }));
     expect(screen.getByRole("button", { name: "Download CSV" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download JSON" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: copy("trend.zoom.pick_range") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: copy("cloud.export.range") })).toBeInTheDocument();
   });
   it.each([[], [{ id: "revoked-recent", state: "revoked", duration_days: 30 }]])(
     "honors current gift access even when recent history omits its active gift %j", async (gifts) => {

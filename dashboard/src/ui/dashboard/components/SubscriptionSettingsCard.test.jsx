@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { pickTime, pressDay } from "../../../test/date-picker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSubscription,
@@ -37,8 +38,17 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function pickSubscriptionDate(day, hour) {
+  const field = screen.getByLabelText("Subscription date");
+  fireEvent.click(field);
+  pressDay(day);
+  await pickTime("Hour", hour);
+  await pickTime("Minute", "00");
+  fireEvent.click(field);
+}
+
 describe("toDatetimeLocalValue", () => {
-  it("round-trips stored UTC timestamps through the local datetime-local input", () => {
+  it("round-trips stored UTC timestamps through the local date field", () => {
     // The stored record is UTC; the form input shows local wall time. Parsing
     // that value back must land on the same minute no matter which time zone
     // (or DST offset) the viewer sits in.
@@ -108,9 +118,7 @@ describe("SubscriptionSettingsCard", () => {
 
     fireEvent.click(screen.getByText("Add subscription"));
     fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "Plus" } });
-    fireEvent.change(screen.getByLabelText("Subscription date"), {
-      target: { value: "2026-08-16T14:00" },
-    });
+    await pickSubscriptionDate("2026-08-16", "14");
     // The linked-tool picker is the shared Base UI Select, so open the popup
     // and pick the option instead of firing a native change event. Base UI
     // ignores synthetic clicks on unhovered items, so press first like a real
@@ -139,7 +147,7 @@ describe("SubscriptionSettingsCard", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("clamps the derived anchor to the end of short months", () => {
+  it("clamps the derived anchor to the end of short months", async () => {
     const onChanged = vi.fn();
     render(<SubscriptionSettingsCard subscriptions={[]} onChanged={onChanged} />);
 
@@ -148,9 +156,7 @@ describe("SubscriptionSettingsCard", () => {
     const codexOption = screen.getByRole("option", { name: "Codex" });
     fireEvent.pointerDown(codexOption, { pointerType: "mouse" });
     fireEvent.click(codexOption);
-    fireEvent.change(screen.getByLabelText("Subscription date"), {
-      target: { value: "2026-01-31T10:00" },
-    });
+    await pickSubscriptionDate("2026-01-31", "10");
     fireEvent.click(screen.getByText("Save"));
 
     expect(createSubscription).toHaveBeenCalledWith(
@@ -161,13 +167,11 @@ describe("SubscriptionSettingsCard", () => {
     );
   });
 
-  it("refuses to save without a linked tool and explains why", () => {
+  it("refuses to save without a linked tool and explains why", async () => {
     render(<SubscriptionSettingsCard subscriptions={[]} onChanged={vi.fn()} />);
 
     fireEvent.click(screen.getByText("Add subscription"));
-    fireEvent.change(screen.getByLabelText("Subscription date"), {
-      target: { value: "2026-08-16T14:00" },
-    });
+    await pickSubscriptionDate("2026-08-16", "14");
     fireEvent.click(screen.getByText("Save"));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Select a linked tool.");
@@ -218,9 +222,7 @@ describe("SubscriptionSettingsCard", () => {
     );
 
     fireEvent.click(screen.getByText("GPT"));
-    fireEvent.change(screen.getByLabelText("Subscription date"), {
-      target: { value: "2026-08-16T14:00" },
-    });
+    await pickSubscriptionDate("2026-08-16", "14");
     fireEvent.click(screen.getByText("Save"));
 
     await waitFor(() => {
@@ -284,6 +286,18 @@ describe("SubscriptionSettingsCard", () => {
     ).toBeTruthy();
   });
 
+  it("asks for a subscription date before saving", async () => {
+    render(<SubscriptionSettingsCard subscriptions={[]} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByText("Add subscription"));
+    fireEvent.click(screen.getByLabelText("Linked tool"));
+    const codexOption = await screen.findByRole("option", { name: "Codex" });
+    fireEvent.pointerDown(codexOption, { pointerType: "mouse" });
+    fireEvent.click(codexOption);
+    fireEvent.click(screen.getByText("Save"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a subscription date.");
+    expect(createSubscription).not.toHaveBeenCalled();
+  });
+
   it("prefills the edit form with the persisted startedAt anchor", () => {
     // Round-trip: opening the edit dialog must surface the original anchor
     // (Jan 31), not the clamped stored boundary (Feb 28).
@@ -297,7 +311,7 @@ describe("SubscriptionSettingsCard", () => {
     fireEvent.click(screen.getByText("GPT"));
 
     const value = screen.getByLabelText("Subscription date").value;
-    // datetime-local renders in local time; compare instants, not strings.
+    // The field holds local time; compare instants, not strings.
     expect(new Date(value).getTime()).toBe(Date.parse("2026-01-31T10:07:00.000Z"));
   });
 

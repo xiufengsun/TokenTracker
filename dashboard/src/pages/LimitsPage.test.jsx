@@ -5,6 +5,7 @@ import {
   publishUsageLimitsPreloadState,
   resetDashboardPreload,
 } from "../lib/dashboard-preload.js";
+import { pickTime, pressDay } from "../test/date-picker.js";
 import { LimitsPage } from "./LimitsPage.jsx";
 
 const useUsageLimitsMock = vi.hoisted(() => vi.fn());
@@ -178,9 +179,9 @@ describe("LimitsPage", () => {
     const codexOption = screen.getByRole("option", { name: "Codex" });
     fireEvent.pointerDown(codexOption, { pointerType: "mouse" });
     fireEvent.click(codexOption);
-    fireEvent.change(screen.getByLabelText("Subscription date"), {
-      target: { value: "2027-08-16T14:00" },
-    });
+    fireEvent.click(screen.getByLabelText("Subscription date"));
+    pressDay("2026-08-16");
+    await pickTime("Hour", "14");
     fireEvent.click(screen.getByText("Save"));
   }
 

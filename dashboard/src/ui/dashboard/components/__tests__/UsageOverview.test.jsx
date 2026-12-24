@@ -810,7 +810,7 @@ describe("UsageOverview", () => {
       />,
     );
 
-    expect(screen.getByText("Aug 31 — Sep 6")).toBeTruthy();
+    expect(screen.getByText("Aug 31 – Sep 6")).toBeTruthy();
     expect(screen.getByText(copy("usage.overview.week_cross_month_hint"))).toBeTruthy();
   });
 
@@ -1018,7 +1018,7 @@ describe("UsageOverview", () => {
       />,
     );
 
-    expect(screen.getByText("Sep 7 — Sep 13")).toBeTruthy();
+    expect(screen.getByText("Sep 7 – Sep 13")).toBeTruthy();
     expect(screen.queryByText(copy("usage.overview.week_cross_month_hint"))).toBeNull();
   });
 
@@ -1035,7 +1035,7 @@ describe("UsageOverview", () => {
       />,
     );
 
-    expect(screen.queryByText("Oct 13 — Oct 13")).toBeNull();
+    expect(screen.queryByText("Oct 13 – Oct 13")).toBeNull();
   });
 
   it("still shows the covered date range for month", () => {
@@ -1051,7 +1051,7 @@ describe("UsageOverview", () => {
       />,
     );
 
-    expect(screen.getByText("Oct 1 — Oct 31")).toBeTruthy();
+    expect(screen.getByText("Oct 1 – Oct 31")).toBeTruthy();
   });
 
 

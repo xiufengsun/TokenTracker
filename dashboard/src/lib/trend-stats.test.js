@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  axisTickIndexes,
   computeZoomStats,
   formatBucketRange,
   formatTickLabel,
-  formatTrendRange,
   getTrendInsightKey,
   granularityFromPeriod,
+  monthOverMonth,
+  monthTicks,
+  trailingAverage,
+  trendTicks,
+  yearTrendRows,
 } from "./trend-stats";
 
 describe("granularityFromPeriod", () => {
@@ -79,23 +84,51 @@ describe("formatBucketRange", () => {
   });
 });
 
-describe("formatTrendRange", () => {
-  it("shows an hourly day once with readable endpoints", () => {
-    expect(formatTrendRange("2026-05-29", "2026-05-29", "hourly", "zh-CN")).toEqual({
-      start: "2026年5月29日 · 00:00",
-      end: "24:00",
-    });
+describe("axis helpers", () => {
+  it("puts gridlines on clean values inside the axis", () => {
+    expect(trendTicks(2.9e9)).toEqual([1e9, 2e9]);
+    expect(trendTicks(100)).toEqual([50, 100]);
+    expect(trendTicks(0)).toEqual([]);
   });
 
-  it("localizes daily and monthly range endpoints", () => {
-    expect(formatTrendRange("2026-05-01", "2026-05-29", "daily", "en-US")).toEqual({
-      start: "May 1, 2026",
-      end: "May 29, 2026",
-    });
-    expect(formatTrendRange("2026-01", "2026-05", "monthly", "zh-CN")).toEqual({
-      start: "2026年1月",
-      end: "2026年5月",
-    });
+  it("keeps the last label without crowding its neighbour", () => {
+    expect(axisTickIndexes(48, 4)).toEqual([0, 12, 24, 36, 47]);
+    expect(axisTickIndexes(31, 4)).toEqual([0, 8, 16, 30]);
+    expect(axisTickIndexes(1, 4)).toEqual([0]);
+    expect(axisTickIndexes(0, 4)).toEqual([]);
+  });
+});
+
+describe("year curve", () => {
+  const days = (count, value) => Array.from({ length: count }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+    billable_total_tokens: value(i),
+  }));
+
+  it("averages the days it has at the start, then a full week", () => {
+    expect(trailingAverage([7, 1, 1, 1, 1, 1, 1, 8])).toEqual([7, 4, 3, 2.5, 2.2, 2, 13 / 7, 2]);
+  });
+
+  it("cuts the days before first use but keeps at least eight weeks", () => {
+    const rows = days(364, (i) => (i >= 100 ? 5 : 0));
+    const weeks = [rows.slice(0, 7), rows.slice(7)];
+    expect(yearTrendRows({ weeks })[0].day).toBe(rows[100].day);
+    expect(yearTrendRows({ weeks: [days(364, (i) => (i >= 360 ? 5 : 0))] })).toHaveLength(56);
+    expect(yearTrendRows({ weeks: [days(364, () => 0)] })).toEqual([]);
+    expect(yearTrendRows(null, rows)).toHaveLength(264);
+    expect(yearTrendRows(null, null)).toEqual([]);
+  });
+
+  it("compares the last 30 days with the 30 before, only when both exist", () => {
+    expect(monthOverMonth([...Array(30).fill(2), ...Array(30).fill(3)])).toBeCloseTo(0.5);
+    expect(monthOverMonth(Array(59).fill(1))).toBeNull();
+    expect(monthOverMonth([...Array(30).fill(0), ...Array(30).fill(3)])).toBeNull();
+  });
+
+  it("labels month starts and thins them from the newest back", () => {
+    const rows = days(364, () => 1);
+    expect(monthTicks(rows, "en-US", 12)).toHaveLength(12);
+    expect(monthTicks(rows, "en-US", 5).map((tick) => tick.label)).toEqual(["Mar", "Jun", "Sep", "Dec"]);
   });
 });
 

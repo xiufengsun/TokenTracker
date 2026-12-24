@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TrendMonitorZoomModal } from "./TrendMonitorZoomModal.jsx";
 
-vi.mock("../../../hooks/use-trend-data", () => ({
-  useTrendData: () => ({ rows: [], from: null, to: null, loading: false }),
-}));
+const useTrendData = vi.hoisted(() => vi.fn(() => ({ rows: [], from: null, to: null, loading: false })));
+vi.mock("../../../hooks/use-trend-data", () => ({ useTrendData }));
 
-vi.mock("./DateRangePopover.jsx", () => ({
-  DateRangePopover: () => null,
+vi.mock("../../components/DatePicker.jsx", () => ({
+  DateField: () => null,
+  DateRangeField: () => null,
 }));
 
 describe("TrendMonitorZoomModal", () => {
@@ -34,6 +34,19 @@ describe("TrendMonitorZoomModal", () => {
       />,
     );
   }
+
+  it("opens the year from the rows it was given, without a request of its own", () => {
+    const yearRows = [{ day: "2026-08-31", total_tokens: 5 }];
+    const renderChart = vi.fn().mockReturnValue(null);
+    render(<TrendMonitorZoomModal zoomConfig={{}} period="day" from="2026-09-01" to="2026-09-01"
+      yearRows={yearRows} startWithYear onClose={vi.fn()} renderChart={renderChart} />);
+    // sharedRows is what makes useTrendData skip its fetch.
+    expect(useTrendData).toHaveBeenLastCalledWith(expect.objectContaining({ sharedRows: yearRows }));
+    expect(renderChart).toHaveBeenLastCalledWith(expect.objectContaining({ view: "year", yearRows }));
+    expect(screen.queryByText("Conversations")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Day" }));
+    expect(useTrendData.mock.lastCall[0]).not.toHaveProperty("sharedRows");
+  });
 
   it("finishes closing when CSS animationend is not delivered", () => {
     const onClose = vi.fn();

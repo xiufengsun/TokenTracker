@@ -1,10 +1,9 @@
 import { Control, TabList, Tab } from "../../components/GlassControls.jsx";
 import React from "react";
-import { Popover } from "@base-ui/react/popover";
 import { X, ChevronLeft, ChevronRight, Terminal } from "lucide-react";
 import { copy } from "../../../lib/copy";
 import { cn } from "../../../lib/cn";
-import { DateRangePopover } from "./DateRangePopover.jsx";
+import { DateField, DateRangeField } from "../../components/DatePicker.jsx";
 import { useCurrency } from "../../../hooks/useCurrency.js";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { formatTokenCount } from "../../../lib/token-format.js";
@@ -20,6 +19,8 @@ const GRANULARITIES = [
   { period: "month", labelKey: "trend.zoom.gran.day" },
   { period: "total", labelKey: "trend.zoom.gran.month" },
 ];
+// The last twelve months as one curve, drawn from rows the dashboard already has.
+const YEAR = { period: "year", labelKey: "trend.view.year" };
 
 const DAILY_WINDOW_DAYS = 30;
 const MONTHLY_WINDOW = 24;
@@ -105,6 +106,8 @@ export function TrendMonitorZoomModal({
   from,
   to,
   timeZoneLabel,
+  yearRows = null,
+  startWithYear = false,
   onClose,
   renderChart,
 }) {
@@ -126,15 +129,13 @@ export function TrendMonitorZoomModal({
     [zoomConfig?.timeZone, zoomConfig?.tzOffsetMinutes, zoomConfig?.now, to, from],
   );
 
-  const [zoomPeriod, setZoomPeriod] = React.useState(() => initialPeriod(period));
+  const [zoomPeriod, setZoomPeriod] = React.useState(() => (startWithYear && yearRows ? "year" : initialPeriod(period)));
   const [selectedDay, setSelectedDay] = React.useState(zoomConfig?.timeWindow ? to : todayKey);
   // Selected from/to window for the Day and Month tiers (the 30-min tier uses
   // selectedDay instead).
   const [rangeSel, setRangeSel] = React.useState(() =>
     zoomConfig?.timeWindow ? { from, to } : defaultRangeForPeriod(initialPeriod(period), todayKey),
   );
-  const [dayPickerOpen, setDayPickerOpen] = React.useState(false);
-  const [rangePickerOpen, setRangePickerOpen] = React.useState(false);
   const [isClosing, setIsClosing] = React.useState(false);
   const closeFinishedRef = React.useRef(false);
 
@@ -144,7 +145,7 @@ export function TrendMonitorZoomModal({
   // Switch tier; Day/Month reset to their default window so the range stays sane.
   const selectGranularity = (next) => {
     setZoomPeriod(next);
-    if (next !== "day") setRangeSel(defaultRangeForPeriod(next, todayKey));
+    if (next !== "day" && next !== "year") setRangeSel(defaultRangeForPeriod(next, todayKey));
   };
 
   // Per-granularity request window for the independent data instance.
@@ -158,6 +159,7 @@ export function TrendMonitorZoomModal({
     return { from: rangeSel.from, to: rangeSel.to, months: undefined };
   }, [zoomPeriod, selectedDay, rangeSel]);
 
+  const isYear = zoomPeriod === "year";
   const { rows, from: dataFrom, to: dataTo, loading } = useTrendData({
     ...zoomConfig,
     // A different date chosen inside the zoom is an independent view. Do
@@ -167,6 +169,8 @@ export function TrendMonitorZoomModal({
     from: requestRange.from,
     to: requestRange.to,
     months: requestRange.months,
+    // Year reuses the parent's rows, so opening it never sends a request.
+    ...(isYear ? { sharedRows: yearRows } : {}),
   });
 
   const stats = React.useMemo(() => computeZoomStats(rows), [rows]);
@@ -298,10 +302,12 @@ export function TrendMonitorZoomModal({
             {costValue ? (
               <StatCell label={copy("trend.zoom.stats.cost")} value={costValue} />
             ) : null}
-            <StatCell
-              label={copy("trend.zoom.stats.conversations")}
-              value={stats.conversationCount.toLocaleString()}
-            />
+            {isYear ? null : (
+              <StatCell
+                label={copy("trend.zoom.stats.conversations")}
+                value={stats.conversationCount.toLocaleString()}
+              />
+            )}
             {stats.peak ? (
               <StatCell
                 label={copy("trend.zoom.stats.peak")}
@@ -340,7 +346,7 @@ export function TrendMonitorZoomModal({
               aria-label={copy("trend.zoom.gran.aria")}
               className="flex shrink-0 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 p-0.5 text-[11px]"
             >
-              {GRANULARITIES.map((g) => (
+              {(yearRows ? [...GRANULARITIES, YEAR] : GRANULARITIES).map((g) => (
                 <Tab
                   key={g.period}
                   type="button"
@@ -371,29 +377,14 @@ export function TrendMonitorZoomModal({
                 >
                   <ChevronLeft size={16} />
                 </Control>
-                <Popover.Root open={dayPickerOpen} onOpenChange={setDayPickerOpen}>
-                  <Popover.Trigger render={<Control />}
-                    aria-label={copy("trend.zoom.pick_day")}
-                    className="inline-flex h-8 items-center justify-center whitespace-nowrap text-[12px] font-medium text-oai-gray-700 dark:text-oai-gray-200 tabular-nums min-w-[100px] text-center px-2 py-0.5 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
-                  >
-                    {selectedDay || "—"}
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Positioner sideOffset={8} side="bottom" align="center" className="!z-[9999]">
-                      <Popover.Popup className="bg-white dark:bg-oai-gray-900 border border-oai-gray-200 dark:border-oai-gray-700 rounded-xl shadow-lg">
-                        <DateRangePopover
-                          from={selectedDay}
-                          to={selectedDay}
-                          onApply={(fromStr) => {
-                            if (fromStr) setSelectedDay(fromStr);
-                            setDayPickerOpen(false);
-                          }}
-                          onCancel={() => setDayPickerOpen(false)}
-                        />
-                      </Popover.Popup>
-                    </Popover.Positioner>
-                  </Popover.Portal>
-                </Popover.Root>
+                <DateField
+                  value={selectedDay}
+                  max={maxDay}
+                  align="end"
+                  aria-label={copy("trend.zoom.pick_day")}
+                  onChange={setSelectedDay}
+                  className="h-8 text-xs"
+                />
                 <Control
                   type="button"
                   onClick={() => canNextDay && setSelectedDay((d) => shiftDay(d, 1))}
@@ -404,35 +395,18 @@ export function TrendMonitorZoomModal({
                   <ChevronRight size={16} />
                 </Control>
               </div>
-            ) : (
-              <Popover.Root open={rangePickerOpen} onOpenChange={setRangePickerOpen}>
-                <Popover.Trigger render={<Control />}
-                  aria-label={copy("trend.zoom.pick_range")}
-                  className="inline-flex h-8 items-center justify-center whitespace-nowrap text-xs font-medium text-oai-gray-600 dark:text-oai-gray-300 tabular-nums px-2.5 py-1 rounded-md border border-oai-gray-200 dark:border-oai-gray-800 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors select-none"
-                >
-                  {rangeSel.from && rangeSel.to
-                    ? rangeSel.from === rangeSel.to
-                      ? rangeSel.from
-                      : `${rangeSel.from} → ${rangeSel.to}`
-                    : "—"}
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Positioner sideOffset={8} side="bottom" align="end" className="!z-[9999]">
-                    <Popover.Popup className="bg-white dark:bg-oai-gray-900 border border-oai-gray-200 dark:border-oai-gray-700 rounded-xl shadow-lg">
-                      <DateRangePopover
-                        from={rangeSel.from}
-                        to={rangeSel.to}
-                        onApply={(f, t) => {
-                          if (f) setRangeSel({ from: f, to: t || f });
-                          setRangePickerOpen(false);
-                        }}
-                        onCancel={() => setRangePickerOpen(false)}
-                      />
-                    </Popover.Popup>
-                  </Popover.Positioner>
-                </Popover.Portal>
-              </Popover.Root>
-            )}
+            ) : null}
+            {zoomPeriod === "month" || zoomPeriod === "total" ? (
+              <DateRangeField
+                from={rangeSel.from}
+                to={rangeSel.to}
+                max={maxDay}
+                align="end"
+                aria-label={copy("trend.zoom.pick_range")}
+                onChange={(nextFrom, nextTo) => setRangeSel({ from: nextFrom, to: nextTo })}
+                className="h-8 text-xs"
+              />
+            ) : null}
           </div>
 
           <div className="tt-trend-chart flex-1 min-h-0 flex flex-col">
@@ -449,6 +423,8 @@ export function TrendMonitorZoomModal({
                 to: dataTo,
                 period: zoomPeriod,
                 timeZoneLabel,
+                yearRows,
+                view: isYear ? "year" : "period",
               })
             )}
           </div>

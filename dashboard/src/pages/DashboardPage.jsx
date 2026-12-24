@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
 import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
+import { yearTrendRows } from "../lib/trend-stats";
 import { useDashboardCardOrder } from "../hooks/use-dashboard-card-order.js";
 import { useProjectUsageSummary } from "../hooks/use-project-usage-summary";
 import { useTrendData } from "../hooks/use-trend-data";
@@ -738,6 +739,8 @@ export function DashboardPage({
     deviceId: selectedDevice,
     profile: selectedProfile,
   });
+
+  const trendYearRows = useMemo(() => yearTrendRows(heatmap, heatmapDaily), [heatmap, heatmapDaily]);
 
   useLimitsDisplayPrefs();
   const {
@@ -1567,6 +1570,7 @@ export function DashboardPage({
       trendFromForDisplay={trendFromForDisplay}
       trendToForDisplay={trendToForDisplay}
       trendZoomConfig={trendZoomConfig}
+      trendYearRows={trendYearRows}
       onSessionDrilldown={canDrillIntoSessions ? rememberTrendLocation : null}
       usageFrom={from}
       usageTo={to}

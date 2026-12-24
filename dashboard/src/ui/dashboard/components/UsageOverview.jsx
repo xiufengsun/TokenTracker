@@ -39,7 +39,7 @@ import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { CURRENCY_USD, getCurrencySymbol } from "../../../lib/currency";
 import { formatProviderDisplayName } from "../../../lib/provider-display";
-import { DateRangePopover, formatDateShort, getDateFnsLocale } from "./DateRangePopover.jsx";
+import { DatePopup, DateRangePanel, formatDateShort, getDateFnsLocale } from "../../components/DatePicker.jsx";
 import { ProviderIcon } from "./ProviderIcon.jsx";
 import { formatUsdCurrency } from "../../../lib/format";
 import {
@@ -290,7 +290,7 @@ export function UsageOverview({
   const periodRangeLabel = period === "custom" && allowTimes && customTimes && from && to
     ? `${formatDateShort(from, dateLocale)} ${customTimes.start} – ${from === to ? "" : formatDateShort(to, dateLocale) + " "}${customTimes.end}`
     : period !== "day" && from && to
-      ? `${formatDateShort(from, dateLocale)} — ${formatDateShort(to, dateLocale)}`
+      ? `${formatDateShort(from, dateLocale)} – ${formatDateShort(to, dateLocale)}`
       : null;
   // The digit-by-digit Counter renders at a fixed 72px and would clip on
   // phones. Below sm we drop it and render the plain value, which scales
@@ -506,21 +506,16 @@ export function UsageOverview({
                       <CalendarDays className="tt-period-calendar" size={14} aria-hidden />
                       <span className="tt-period-custom">{customLabel}</span>
                     </Popover.Trigger>
-                    <Popover.Portal>
-                      <Popover.Positioner sideOffset={8} side="bottom" align="start" className="!z-[9999]">
-                        <Popover.Popup className="bg-white dark:bg-oai-gray-900 border border-oai-gray-200 dark:border-oai-gray-700 rounded-xl shadow-lg">
-                          <DateRangePopover
-                            from={customFrom}
-                            to={customTo}
-                            allowTimes={allowTimes}
-                            times={customTimes}
-                            numberOfMonths={isCompactSummary ? 1 : 2}
-                            onApply={onCustomRangeApply}
-                            onCancel={() => onCustomRangeOpenChange?.(false)}
-                          />
-                        </Popover.Popup>
-                      </Popover.Positioner>
-                    </Popover.Portal>
+                    <DatePopup>
+                      <DateRangePanel
+                        from={customFrom || from}
+                        to={customTo || to}
+                        allowTimes={allowTimes}
+                        times={customTimes}
+                        onApply={onCustomRangeApply}
+                        onCancel={() => onCustomRangeOpenChange?.(false)}
+                      />
+                    </DatePopup>
                   </Popover.Root>
                 );
               }
