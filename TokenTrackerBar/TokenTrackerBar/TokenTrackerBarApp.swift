@@ -213,10 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         backgroundRefreshSuspension = BackgroundRefreshSuspensionState(
             initialSnapshot: SystemActivityProbe.currentSnapshot()
         )
-        if backgroundRefreshSuspension.isPaused {
-            viewModel.pauseBackgroundRefresh()
-            serverManager.pauseHealthCheckLoop()
-        }
+        applyInitialSuspensionState()
         registerWakeCatchUpObservers()
 
         // A normal Finder/Dock launch should behave like opening an app, while
@@ -252,18 +249,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await serverManager.ensureServerRunning()
             DashboardWindowController.shared.allowDashboardNavigation()
-            if backgroundRefreshSuspension.isPaused {
+            if backgroundRefreshSuspension.mode != .active {
                 // Launched while the screen is already locked/asleep (e.g.
                 // login item after reboot): keep the local HTTP server ready
-                // for hooks, but defer UI/provider polling until the user
-                // unlocks or wakes the display.
-                viewModel.pauseBackgroundRefresh()
+                // for hooks and run only the 5-minute sync loop while awake,
+                // deferring UI/provider polling and health checks until the
+                // user unlocks or wakes the display.
+                viewModel.setBackgroundRefreshMode(backgroundRefreshSuspension.mode)
                 serverManager.pauseHealthCheckLoop()
                 viewModel.startAutoRefresh()
             } else {
                 let serverHealthy = await APIClient.shared.checkServerHealth()
                 let isOnline = serverManager.isServerRunning || serverHealthy
-                if isOnline, !backgroundRefreshSuspension.isPaused {
+                if isOnline, backgroundRefreshSuspension.mode == .active {
                     dynamicIslandController.refreshLocalUsage()
                     await viewModel.syncThenLoad()
                 }
@@ -399,13 +397,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         handleResumeEvent(.screenUnlocked)
     }
 
+    private func applyInitialSuspensionState() {
+        let mode = backgroundRefreshSuspension.mode
+        viewModel.setBackgroundRefreshMode(mode)
+        if mode != .active {
+            serverManager.pauseHealthCheckLoop()
+        }
+    }
+
     private func handlePauseEvent(_ event: BackgroundRefreshSuspensionState.Event) {
         guard NativeQAProfile.current == nil else { return }
         backgroundRefreshSuspension.apply(event)
-        if backgroundRefreshSuspension.isPaused {
+        let mode = backgroundRefreshSuspension.mode
+        if mode != .active {
             wakeCatchUpTask?.cancel()
             wakeCatchUpTask = nil
-            viewModel.pauseBackgroundRefresh()
+            viewModel.setBackgroundRefreshMode(mode)
             serverManager.pauseHealthCheckLoop()
         }
     }
@@ -413,14 +420,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleResumeEvent(_ event: BackgroundRefreshSuspensionState.Event) {
         guard NativeQAProfile.current == nil else { return }
         backgroundRefreshSuspension.apply(event, snapshot: SystemActivityProbe.currentSnapshot())
-        if backgroundRefreshSuspension.isPaused {
-            // Stay paused during Dark Wake (displays off) or waking onto the
-            // Lock Screen — do not consume the wake catch-up debounce window.
-            viewModel.pauseBackgroundRefresh()
+        let mode = backgroundRefreshSuspension.mode
+        viewModel.setBackgroundRefreshMode(mode)
+        if mode != .active {
+            // Stay out of active UI/health polling during Dark Wake (displays
+            // off) or waking onto the Lock Screen — keep the health check loop
+            // paused and do not consume the wake catch-up debounce window.
             serverManager.pauseHealthCheckLoop()
             return
         }
-        viewModel.resumeBackgroundRefresh()
         serverManager.resumeHealthCheckLoop()
         scheduleWakeCatchUp()
     }
@@ -428,14 +436,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reconcileUserInteraction() {
         guard NativeQAProfile.current == nil else { return }
         backgroundRefreshSuspension.apply(.userInteraction, snapshot: SystemActivityProbe.currentSnapshot())
-        guard !backgroundRefreshSuspension.isPaused else { return }
-        viewModel.resumeBackgroundRefresh()
+        let mode = backgroundRefreshSuspension.mode
+        viewModel.setBackgroundRefreshMode(mode)
+        guard mode == .active else {
+            serverManager.pauseHealthCheckLoop()
+            return
+        }
         serverManager.resumeHealthCheckLoop()
     }
 
     private func scheduleWakeCatchUp() {
         guard NativeQAProfile.current == nil else { return }
-        guard !backgroundRefreshSuspension.isPaused else { return }
+        guard backgroundRefreshSuspension.mode == .active else { return }
         let now = Date()
         if let lastWakeCatchUpAttemptAt,
            now.timeIntervalSince(lastWakeCatchUpAttemptAt) < Self.wakeCatchUpDebounceInterval {
@@ -446,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             defer { if !Task.isCancelled { self.wakeCatchUpTask = nil } }
             await self.serverManager.ensureServerRunning()
-            guard !Task.isCancelled, !self.backgroundRefreshSuspension.isPaused else { return }
+            guard !Task.isCancelled, self.backgroundRefreshSuspension.mode == .active else { return }
             self.dynamicIslandController.refreshLocalUsage()
             await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
             if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }

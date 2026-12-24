@@ -82,9 +82,15 @@ class DashboardViewModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var resetBoundaryRefreshTask: Task<Void, Never>?
     private var autoRefreshConfiguration: (interval: TimeInterval, syncInterval: TimeInterval)?
-    /// True while the display is asleep, the screen is locked, the machine is
-    /// sleeping, or another Fast User Switching session owns the console.
-    private(set) var isBackgroundRefreshPaused = false
+    /// Current background refresh tier driven by `AppDelegate`:
+    /// - `.active`: full periodic sync + UI/limits/subscriptions + timers.
+    /// - `.syncOnly`: Mac awake with display asleep, screen locked, or another
+    ///   Fast User Switching session active; only the 5-minute sync + upload
+    ///   loop stays alive.
+    /// - `.fullyPaused`: system asleep (`willSleep`); everything is paused.
+    private(set) var backgroundRefreshMode: BackgroundRefreshMode = .active
+    var isUiRefreshPaused: Bool { backgroundRefreshMode != .active }
+    var isSyncPaused: Bool { backgroundRefreshMode == .fullyPaused }
     /// Hook for AppDelegate to reconcile suspension state if the user interacts
     /// directly with the app after a missed system unlock/wake notification.
     var onUserInteraction: (() -> Void)?
@@ -92,7 +98,9 @@ class DashboardViewModel: ObservableObject {
     /// `isSyncing` (which only drives the sync animation), this is also set
     /// during silent syncs so concurrent sync requests are still coalesced.
     private var syncInFlight = false
+    private var syncOnlyInFlight = false
     private var pendingManualSync = false
+    private var pendingActiveCatchUpAfterSyncOnly = false
     private var lastBackgroundSyncAt: Date?
     private var lastPopoverOpenSyncAttemptAt: Date?
     private var shouldReloadAfterCurrentLoad = false
@@ -504,14 +512,14 @@ class DashboardViewModel: ObservableObject {
     }
 
     private func scheduleAccountRecoveryRetry() {
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         guard accountRecoveryTask == nil else { return }
         guard accountRecoveryAttempt < Self.accountRecoveryDelays.count else { return }
         let delay = Self.accountRecoveryDelays[accountRecoveryAttempt]
         accountRecoveryAttempt += 1
         accountRecoveryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !self.isUiRefreshPaused else { return }
             self.accountRecoveryTask = nil
             await self.loadAll()
         }
@@ -537,7 +545,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     private func runPendingQueueRefreshIfNeeded() async {
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         // Keep the publication queued until every owning operation has fully
         // released its state. Otherwise finishDataLoad() can dequeue it while
         // syncInFlight is still true and leave it stranded indefinitely.
@@ -565,7 +573,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     func noteAgentBurst() {
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         if !isAgentBursting { isAgentBursting = true }
         agentBurstTask?.cancel()
         agentBurstTask = Task { @MainActor [weak self] in
@@ -576,7 +584,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     func refreshAfterQueueChange(menuBarSummaries summaries: MenuBarSummarySelection) async {
-        if isBackgroundRefreshPaused {
+        if isUiRefreshPaused {
             needsFullRefreshOnPopoverOpen = true
             return
         }
@@ -587,13 +595,13 @@ class DashboardViewModel: ObservableObject {
     /// offset advances. This avoids re-reading an old cloud aggregate merely
     /// because the local parser wrote its queue first.
     func refreshAfterAccountUpload(menuBarSummaries summaries: MenuBarSummarySelection) async {
-        if isBackgroundRefreshPaused {
+        if isUiRefreshPaused {
             needsFullRefreshOnPopoverOpen = true
             return
         }
         let relevantSummaries = isPopoverVisible ? .all : summaries
         await waitForAccountCacheVisibility(for: relevantSummaries)
-        guard !isBackgroundRefreshPaused else {
+        guard !isUiRefreshPaused else {
             needsFullRefreshOnPopoverOpen = true
             return
         }
@@ -669,7 +677,7 @@ class DashboardViewModel: ObservableObject {
         isMenuBarSummaryLoading = true
         if checkHealth {
             serverOnline = await APIClient.shared.checkServerHealth()
-            guard serverOnline, !isBackgroundRefreshPaused else {
+            guard serverOnline, !isUiRefreshPaused else {
                 isMenuBarSummaryLoading = false
                 isLoading = false
                 await finishDataLoad()
@@ -824,12 +832,54 @@ class DashboardViewModel: ObservableObject {
         }
         if isPopoverVisible {
             pendingFullRefreshAfterHiddenRefresh = true
+        } else if isUiRefreshPaused {
+            needsFullRefreshOnPopoverOpen = true
         } else {
             await refreshHiddenDataContents(menuBarSummaries: summaries)
         }
         syncInFlight = false
         isSyncing = false
         await finishHiddenRefresh()
+        await runPendingQueueRefreshIfNeeded()
+    }
+
+    /// Lightweight background sync used while the Mac is awake but the display
+    /// is off, the screen is locked, or another Fast User Switching session
+    /// owns the console. Runs only `triggerSync(auto: true)` and its sync
+    /// bookkeeping without touching `isSyncing`, health checks, widgets,
+    /// summaries, usage limits, or subscriptions.
+    private func syncOnlyInBackground() async {
+        guard !syncInFlight else { return }
+        syncInFlight = true
+        syncOnlyInFlight = true
+        needsFullRefreshOnPopoverOpen = true
+        var didSync = false
+        do {
+            acceptSync(try await APIClient.shared.triggerSync(auto: true))
+            didSync = true
+        } catch let pause as CloudUploadPause {
+            cloudUploadPausedUntil = pause.until
+        } catch {
+            // Sync failure is non-fatal; retry on the next 5-minute tick.
+        }
+        if didSync {
+            lastBackgroundSyncAt = Date()
+        }
+        syncOnlyInFlight = false
+        syncInFlight = false
+        if pendingManualSync {
+            pendingManualSync = false
+            pendingActiveCatchUpAfterSyncOnly = false
+            await performManualSync()
+            return
+        }
+        if pendingActiveCatchUpAfterSyncOnly {
+            pendingActiveCatchUpAfterSyncOnly = false
+            if !isUiRefreshPaused {
+                await catchUpAfterWakeOrSessionActive()
+                return
+            }
+        }
         await runPendingQueueRefreshIfNeeded()
     }
 
@@ -848,11 +898,11 @@ class DashboardViewModel: ObservableObject {
     ) async {
         needsFullRefreshOnPopoverOpen = true
         serverOnline = await APIClient.shared.checkServerHealth()
-        guard serverOnline, !isBackgroundRefreshPaused,
+        guard serverOnline, !isUiRefreshPaused,
               !pendingFullRefreshAfterHiddenRefresh,
               !isPopoverVisible else { return }
         let hasWidgets = await WidgetSnapshotWriter.hasConfiguredWidgets()
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         if hasWidgets {
             // Active desktop widgets are visible even while the popover is
             // closed. Preserve their complete snapshot refresh; the cheaper
@@ -867,10 +917,10 @@ class DashboardViewModel: ObservableObject {
         // replayed after it finishes.
         pendingUsagePublications.removeAll()
         await loadMenuBarSummaries(summaries, checkHealth: false)
-        guard !isBackgroundRefreshPaused, !pendingFullRefreshAfterHiddenRefresh,
+        guard !isUiRefreshPaused, !pendingFullRefreshAfterHiddenRefresh,
               !isPopoverVisible else { return }
         await refreshUsageLimits()
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         await refreshSubscriptions()
     }
 
@@ -883,6 +933,10 @@ class DashboardViewModel: ObservableObject {
     }
 
     func catchUpAfterWakeOrSessionActive(now: Date = Date()) async {
+        if syncOnlyInFlight {
+            pendingActiveCatchUpAfterSyncOnly = true
+            return
+        }
         let shouldSync = BackgroundRefreshPolicy.shouldRunCatchUpSync(
             now: now,
             lastSyncAt: lastBackgroundSyncAt
@@ -908,7 +962,7 @@ class DashboardViewModel: ObservableObject {
         syncInterval: TimeInterval = BackgroundRefreshPolicy.defaultPopoverOpenSyncInterval,
         loadInterval: TimeInterval = BackgroundRefreshPolicy.defaultPopoverOpenLoadInterval
     ) async {
-        if isBackgroundRefreshPaused {
+        if isUiRefreshPaused {
             onUserInteraction?()
         }
         if hiddenRefreshInFlight {
@@ -921,6 +975,10 @@ class DashboardViewModel: ObservableObject {
             if isMenuBarSummaryLoading {
                 shouldReloadAfterCurrentLoad = true
             }
+            return
+        }
+        if syncOnlyInFlight {
+            pendingActiveCatchUpAfterSyncOnly = true
             return
         }
         guard !syncInFlight else { return }
@@ -943,7 +1001,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     func triggerSync() async {
-        if isBackgroundRefreshPaused {
+        if isUiRefreshPaused {
             onUserInteraction?()
         }
         switch SyncRequestPolicy.manualRequestDisposition(
@@ -992,16 +1050,22 @@ class DashboardViewModel: ObservableObject {
     ) {
         autoRefreshConfiguration = (interval: interval, syncInterval: syncInterval)
         cancelAutoRefreshTask()
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isSyncPaused else { return }
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
-                guard !Task.isCancelled, let self, !self.isBackgroundRefreshPaused else { break }
+                guard !Task.isCancelled, let self, !self.isSyncPaused else { break }
                 let shouldSync = BackgroundRefreshPolicy.shouldRunSync(
                     now: Date(),
                     lastSyncAt: self.lastBackgroundSyncAt,
                     syncInterval: syncInterval
                 )
+                if self.backgroundRefreshMode == .syncOnly {
+                    if shouldSync {
+                        await self.syncOnlyInBackground()
+                    }
+                    continue
+                }
                 let summaries = MenuBarDisplayPreferences.summarySelection(
                     for: MenuBarDisplayPreferences.read()
                 )
@@ -1021,30 +1085,45 @@ class DashboardViewModel: ObservableObject {
         cancelAutoRefreshTask()
     }
 
-    /// Suspend all periodic and scheduled background work while no user can
-    /// observe the desktop (display asleep, screen locked, system asleep, or
-    /// Fast User Switching inactive). Preserves `autoRefreshConfiguration` so
-    /// `resumeBackgroundRefresh()` restores the schedule automatically.
-    func pauseBackgroundRefresh() {
-        isBackgroundRefreshPaused = true
-        cancelAutoRefreshTask()
+    /// Transition background work between `.active` (full periodic sync + UI /
+    /// limits / reset-boundary timers), `.syncOnly` (5-minute local sync + cloud
+    /// upload only while the Mac is awake with the display off, screen locked, or
+    /// Fast User Switching inactive), and `.fullyPaused` (system asleep).
+    /// Preserves `autoRefreshConfiguration` across sleep and keeps `refreshTask`
+    /// running across `.active` <-> `.syncOnly` transitions so the 5-minute sync
+    /// cadence is not reset unnecessarily.
+    func setBackgroundRefreshMode(_ mode: BackgroundRefreshMode) {
+        let previousMode = backgroundRefreshMode
+        guard mode != previousMode else { return }
+        backgroundRefreshMode = mode
+
+        switch mode {
+        case .fullyPaused:
+            cancelAutoRefreshTask()
+            cancelUiBackgroundTasks()
+
+        case .syncOnly:
+            cancelUiBackgroundTasks()
+            if refreshTask == nil, let config = autoRefreshConfiguration {
+                startAutoRefresh(interval: config.interval, syncInterval: config.syncInterval)
+            }
+
+        case .active:
+            if refreshTask == nil, let config = autoRefreshConfiguration {
+                startAutoRefresh(interval: config.interval, syncInterval: config.syncInterval)
+            }
+            scheduleResetBoundaryRefresh(for: usageLimits)
+        }
+    }
+
+    private func cancelUiBackgroundTasks() {
         resetBoundaryRefreshTask?.cancel()
         resetBoundaryRefreshTask = nil
         cancelAccountRecovery()
         agentBurstTask?.cancel()
         agentBurstTask = nil
         if isAgentBursting { isAgentBursting = false }
-    }
-
-    /// Re-arm background polling and reset-boundary scheduling once the display
-    /// and user session are active again.
-    func resumeBackgroundRefresh() {
-        guard isBackgroundRefreshPaused else { return }
-        isBackgroundRefreshPaused = false
-        if let config = autoRefreshConfiguration {
-            startAutoRefresh(interval: config.interval, syncInterval: config.syncInterval)
-        }
-        scheduleResetBoundaryRefresh(for: usageLimits)
+        pendingActiveCatchUpAfterSyncOnly = false
     }
 
     private func cancelAutoRefreshTask() {
@@ -1089,7 +1168,7 @@ class DashboardViewModel: ObservableObject {
                 UsageLimitsCache.save(adjusted, devinSelected: selected)
             }
         }
-        if !isBackgroundRefreshPaused {
+        if !isUiRefreshPaused {
             Task { await refreshUsageLimits() }
         }
     }
@@ -1160,7 +1239,7 @@ class DashboardViewModel: ObservableObject {
     private func scheduleResetBoundaryRefresh(for limits: UsageLimitsResponse?) {
         resetBoundaryRefreshTask?.cancel()
         resetBoundaryRefreshTask = nil
-        guard !isBackgroundRefreshPaused else { return }
+        guard !isUiRefreshPaused else { return }
         guard let limits else { return }
         let now = Date().timeIntervalSince1970
         let boundaries = limits.limitWindowReadings().compactMap { $0.resetAt }
@@ -1169,7 +1248,7 @@ class DashboardViewModel: ObservableObject {
         let delay = upcoming - now + Self.resetBoundaryGrace
         resetBoundaryRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self, !self.isBackgroundRefreshPaused else { return }
+            guard !Task.isCancelled, let self, !self.isUiRefreshPaused else { return }
             await self.refreshUsageLimits()
         }
     }
