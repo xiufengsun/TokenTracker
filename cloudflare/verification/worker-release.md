@@ -57,6 +57,22 @@ both source commits in the lineage, unchanged pricing files and the new rates
 in the candidate. Use the ordinary release command from a clean current main.
 All uploads still require normal Git provenance, schema and traffic checks.
 
+### Reconciled predecessor v89
+
+On 2026-12-22 a second out-of-band pricing change replaced v88. The release
+gate stopped before the 2026-12-24 release. The running leaderboard header
+still identified `150cf3b44e073d8ea2d6b968eb38d924083e4870`.
+
+An offline build reproduced the complete module byte for byte. It used that
+commit as the source and build revision, with only the two Worker pricing
+sources from `82b263e3b27fa00fad5784c83d3c0ded488c6635` (PR #1330). The
+live-mode build with Node 24.12.0 produced 647,658 bytes. Its SHA-256 was
+`52654a78250f9b83cff4d23a94ba4bc7c77c527cadef72a479753afe73190d56`.
+
+The gate now accepts this predecessor in place of v85, with the same limits.
+Publish pricing changes with `npm run release:live`. An overlay leaves out
+other fixes already on main. v89 omitted the badge pacing fix in `139bde7e`.
+
 ## Trial and reverse Smart Placement
 
 Keep placement separate from code and schema changes. First verify the ordinary

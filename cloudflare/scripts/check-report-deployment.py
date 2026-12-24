@@ -36,14 +36,15 @@ ALLOWANCES = {
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
 # The verified v81 module serving 03d21ad3 before migrations 0085/0086.
 PRE_HOURLY_STORAGE = "9654fd649c72a16065710206ccf261262e4a376b83bbbd43680fcb96158120f9"
-# v85 had no Git annotation. An offline build of v83 plus the two Worker
-# pricing sources from PR #1326 reproduced all 631,590 bytes. The public
+# v89 had no Git annotation. An offline build of v88 plus the two Worker
+# pricing sources from PR #1330 reproduced all 647,658 bytes. The public
 # leaderboard still reported the base revision. See worker-release.md.
-V85_BASE = "96a2e532c9efd5cfbc687bb1dbaf7f1d32dfdde4"
-V85_PRICING = "10c02c72653a9ead1ec6a32c9e09ec1edd3f6ab7"
-V85_DIGEST = "e4346aaae614643729f2621647845a04a9cb0d298f3fd5faf46d882e17cf16bb"
-V85_MESSAGE = ("PR #1326 Claude Opus 5.6/5.6 Fast/Sonnet 5.6/Opus 5.5 Fast/Fable 5.1 + "
-               "GPT-6.3 Astra Law pricing overlay on v83 96a2e532 (smart placement preserved)")
+OVERLAY_VERSION = 89
+OVERLAY_BASE = "150cf3b44e073d8ea2d6b968eb38d924083e4870"
+OVERLAY_PRICING = "82b263e3b27fa00fad5784c83d3c0ded488c6635"
+OVERLAY_DIGEST = "52654a78250f9b83cff4d23a94ba4bc7c77c527cadef72a479753afe73190d56"
+OVERLAY_MESSAGE = ("PR #1330 Kimi K3.2 Flash + OpenAI gpt-6.2-cyber/gpt-6-cyber/gpt-5.6-cyber "
+                   "pricing overlay on v88 150cf3b4 (smart placement preserved)")
 FEATURES = {
     "incremental rollups": ["report_day_stage", "report_changed_accounts", "report_total_parts", "total-build"],
     "aggregates": ["community_aggregate_cache", "community_platform_counts", "community_refresh_guard"],
@@ -321,23 +322,22 @@ def check_schedules(bindings):
 
 
 def pricing_overlay(live):
-    return live.get("number") == 85 and live.get("annotations", {}).get("workers/message") == V85_MESSAGE
+    return live.get("number") == OVERLAY_VERSION and live.get("annotations", {}).get("workers/message") == OVERLAY_MESSAGE
 
 
 def check_provenance(live, previous, candidate):
     digest = hashlib.sha256(previous).hexdigest()
     if pricing_overlay(live):
-        require(digest == V85_DIGEST and V85_BASE.encode() in previous,
+        require(digest == OVERLAY_DIGEST and OVERLAY_BASE.encode() in previous,
                 "Untracked production change. The reviewed pricing overlay differs.")
-        git("merge-base", "--is-ancestor", V85_BASE, V85_PRICING)
-        git("merge-base", "--is-ancestor", V85_PRICING, "HEAD")
-        require(not git("diff", "--name-only", V85_PRICING, "HEAD", "--",
+        git("merge-base", "--is-ancestor", OVERLAY_BASE, OVERLAY_PRICING)
+        git("merge-base", "--is-ancestor", OVERLAY_PRICING, "HEAD")
+        require(not git("diff", "--name-only", OVERLAY_PRICING, "HEAD", "--",
                         "worker/src/report-pricing.ts", "worker/src/report-public-pricing.ts"),
                 "Recheck changes to the reconciled pricing sources.")
-        require(all(key in candidate for key in (b"claude-opus-5-5-fast", b"claude-fable-5-1",
-                b"claude-opus-5-6-fast", b"claude-sonnet-5-6", b"gpt-6.3-astra-law")),
+        require(all(key in candidate for key in (b"kimi-k3.2-flash", b"gpt-6.2-cyber", b"gpt-6-cyber", b"gpt-5.6-cyber")),
                 "Missing reconciled pricing in the candidate.")
-        print("Verified the exact v85 pricing overlay and Git ancestry.")
+        print("Verified the exact v89 pricing overlay and Git ancestry.")
     elif digest != BASELINE:
         tag = live["annotations"].get("workers/message", "")
         match = re.fullmatch(r"git:([0-9a-f]{40}) sha256:([0-9a-f]{64})", tag)
@@ -455,7 +455,7 @@ def deploy(sha, live, code, placement=None):
     check_head(vid)
     print("Confirmed 100% traffic on", vid, "placement", target, flush=True)
     old = re.fullmatch(r"git:([a-f0-9]{40}) sha256:[a-f0-9]{64}", live.get("annotations", {}).get("workers/message", ""))
-    probe(sha, V85_BASE if pricing_overlay(live) else old[1] if old else None)
+    probe(sha, OVERLAY_BASE if pricing_overlay(live) else old[1] if old else None)
     check_head(vid)
 
 
