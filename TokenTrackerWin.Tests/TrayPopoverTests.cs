@@ -54,6 +54,25 @@ public sealed class TrayPopoverTests
     }
 
     [Fact]
+    public void FitCapsScaledHeightToWorkingArea()
+    {
+        var (width, height) = TrayPopoverPlacement.Fit(
+            width: 540, height: 750, workWidth: 1920, workHeight: 720);
+
+        Assert.Equal(540, width);
+        Assert.Equal(720 - TrayPopoverPlacement.Margin * 2, height);
+    }
+
+    [Fact]
+    public void FitKeepsSizeWhenItAlreadyFits()
+    {
+        var (width, height) = TrayPopoverPlacement.Fit(
+            width: 360, height: 500, workWidth: 1920, workHeight: 1040);
+
+        Assert.Equal((360, 500), (width, height));
+    }
+
+    [Fact]
     public void PreferenceDefaultsToCompactPopoverEnabled()
     {
         var path = Path.Combine(Path.GetTempPath(), $"tt-tray-popover-{Guid.NewGuid():N}.json");

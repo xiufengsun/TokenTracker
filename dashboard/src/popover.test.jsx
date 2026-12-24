@@ -2,29 +2,49 @@ import React from "react";
 import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const { summary, heatmap, limits } = vi.hoisted(() => ({
+  summary: vi.fn(),
+  heatmap: vi.fn(),
+  limits: vi.fn(),
+}));
 vi.mock("./lib/api", () => ({
-  getUsageSummary: vi.fn(async ({ rolling }) => {
-    if (rolling) {
-      return {
-        totals: { billable_total_tokens: 2000, total_tokens: 2500, total_cost_usd: "1.23" },
-        rolling: {
-          last_7d: { active_days: 4, totals: { billable_total_tokens: 1200000 } },
-          last_30d: { active_days: 12, avg_per_active_day: 300000, totals: { billable_total_tokens: 5000000 } },
-        },
-      };
-    }
-    return { totals: { billable_total_tokens: 9000000, total_cost_usd: "4.56" } };
-  }),
-  getUsageHeatmap: vi.fn(async () => ({
-    weeks: [Array.from({ length: 7 }, (_, index) => ({ day: `2026-01-0${index + 1}`, level: index % 5, billable_total_tokens: index * 100 }))],
-  })),
-  getUsageLimits: vi.fn(async () => ({
-    fetched_at: new Date().toISOString(),
-    codex: { configured: true, primary_window: { used_percent: 25, reset_at: Date.now() + 3600000 } },
-  })),
+  getUsageSummaryWithScope: summary,
+  getUsageHeatmapWithScope: heatmap,
+  getUsageLimits: limits,
 }));
 
 import { TrayPopover } from "./popover.jsx";
+
+const account = { kind: "account", transient: false, reason: "" };
+const localTransient = { kind: "local", transient: true, reason: "transient-network" };
+const localPermanent = { kind: "local", transient: false, reason: "signed-out" };
+
+function usage(rolling) {
+  return rolling
+    ? {
+      totals: { billable_total_tokens: 2000, total_tokens: 2500, total_cost_usd: "1.23" },
+      rolling: {
+        last_7d: { active_days: 4, totals: { billable_total_tokens: 1200000 } },
+        last_30d: { active_days: 12, avg_per_active_day: 300000, totals: { billable_total_tokens: 5000000 } },
+      },
+    }
+    : { totals: { billable_total_tokens: 9000000, total_cost_usd: "4.56" } };
+}
+
+function defaultFetches() {
+  summary.mockReset();
+  heatmap.mockReset();
+  limits.mockReset();
+  summary.mockImplementation(async ({ rolling }) => ({ data: usage(rolling), scope: account }));
+  heatmap.mockResolvedValue({
+    data: { weeks: [Array.from({ length: 7 }, (_, index) => ({ day: `2026-01-0${index + 1}`, level: index % 5, billable_total_tokens: index * 100 }))] },
+    scope: account,
+  });
+  limits.mockResolvedValue({
+    fetched_at: new Date().toISOString(),
+    codex: { configured: true, primary_window: { used_percent: 25, reset_at: Date.now() + 3600000 } },
+  });
+}
 
 function installWebview() {
   let receive;
@@ -43,7 +63,10 @@ function installWebview() {
 
 afterEach(() => {
   delete window.chrome;
+  defaultFetches();
 });
+
+defaultFetches();
 
 describe("tray popover", () => {
   it("announces readiness and renders summary, limits and footer actions", async () => {
@@ -74,5 +97,61 @@ describe("tray popover", () => {
     expect(postMessage).toHaveBeenCalledWith("popover:close");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(postMessage).toHaveBeenCalledWith("popover:close");
+  });
+
+  it("renders summary and heatmap before a slow limits request resolves", async () => {
+    let resolveLimits;
+    limits.mockReturnValue(new Promise((resolve) => { resolveLimits = resolve; }));
+    installWebview();
+    render(<TrayPopover />);
+    await waitFor(() => expect(screen.getByText("$1.23")).toBeInTheDocument());
+    expect(screen.getByRole("img", { name: "Activity Heatmap" })).toBeInTheDocument();
+    expect(screen.getByText("Loading limits…")).toBeInTheDocument();
+    await act(async () => {
+      resolveLimits({ fetched_at: new Date().toISOString() });
+    });
+    await waitFor(() => expect(screen.getByText("Limits")).toBeInTheDocument());
+  });
+
+  it("marks one failed card unavailable while keeping the other card visible", async () => {
+    summary.mockImplementation(async ({ rolling }) => {
+      if (rolling) throw new Error("today failed");
+      return { data: usage(false), scope: account };
+    });
+    installWebview();
+    render(<TrayPopover />);
+    await waitFor(() => expect(screen.getByText("$4.56")).toBeInTheDocument());
+    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+    expect(screen.getByRole("img", { name: "Activity Heatmap" })).toBeInTheDocument();
+  });
+
+  it("keeps the previous account snapshot when a refresh falls back to local transiently", async () => {
+    let calls = 0;
+    summary.mockImplementation(async ({ rolling }) => {
+      calls++;
+      if (calls <= 2) return { data: usage(rolling), scope: account };
+      return { data: usage(rolling), scope: localTransient };
+    });
+    installWebview();
+    const realSetInterval = globalThis.setInterval;
+    const intervals = [];
+    globalThis.setInterval = (callback, delay) => {
+      intervals.push({ callback, delay });
+      return realSetInterval(callback, delay);
+    };
+    try {
+      render(<TrayPopover />);
+      await waitFor(() => expect(screen.getByText("$1.23")).toBeInTheDocument());
+      const refresh = intervals.find((entry) => entry.delay === 60000);
+      expect(refresh).toBeTruthy();
+      await act(async () => {
+        refresh.callback();
+      });
+      await waitFor(() => expect(summary.mock.calls.length).toBeGreaterThan(2));
+      expect(screen.getByText("$1.23")).toBeInTheDocument();
+      expect(screen.getAllByText("Update delayed").length).toBeGreaterThan(0);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
   });
 });

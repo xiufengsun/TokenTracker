@@ -38,4 +38,21 @@ internal static class TrayPopoverPlacement
 
         return (left, top);
     }
+
+    /// <summary>
+    /// Cap a DPI-scaled popover size so it fits inside the monitor's working area
+    /// with the same margin used by <see cref="Compute"/>. Without this, 150%
+    /// scaling turns the 500-DIP height into 750 px, taller than a 720 px work area.
+    /// </summary>
+    public static (int Width, int Height) Fit(
+        int width,
+        int height,
+        int workWidth,
+        int workHeight,
+        int margin = Margin)
+    {
+        var maxWidth = Math.Max(1, workWidth - margin * 2);
+        var maxHeight = Math.Max(1, workHeight - margin * 2);
+        return (Math.Min(width, maxWidth), Math.Min(height, maxHeight));
+    }
 }

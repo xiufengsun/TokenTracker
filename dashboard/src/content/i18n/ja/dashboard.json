@@ -742,8 +742,9 @@
   "usage.analysis.cost": "推定料金",
   "popover.close": "閉じる",
   "popover.quit": "終了",
-  "popover.error": "使用データを読み込めませんでした。",
   "popover.summary": "使用状況の概要",
   "popover.activeDays": "{{count}} 日アクティブ",
-  "popover.avgPerDay": "1日あたり ~{{value}}"
+  "popover.avgPerDay": "1日あたり ~{{value}}",
+  "popover.unavailable": "利用できません",
+  "popover.loading": "読み込み中…"
 }

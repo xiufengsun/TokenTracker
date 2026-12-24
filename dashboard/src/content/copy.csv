@@ -1887,10 +1887,11 @@ quota.close,ui,QuotaWidget,QuotaWidget,close,"Close widget",,active
 quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen from the tray menu",,active
 popover.close,ui,TrayPopover,TrayPopover,close,"Close",,active
 popover.quit,ui,TrayPopover,TrayPopover,quit,"Quit",,active
-popover.error,ui,TrayPopover,TrayPopover,error,"Could not load usage data.",,active
 popover.summary,ui,TrayPopover,TrayPopover,summary,"Usage summary",,active
 popover.activeDays,ui,TrayPopover,TrayPopover,active_days,"{{count}} active days",,active
 popover.avgPerDay,ui,TrayPopover,TrayPopover,avg_per_day,"~{{value}}/day",,active
+popover.unavailable,ui,TrayPopover,TrayPopover,unavailable,"Unavailable",,active
+popover.loading,ui,TrayPopover,TrayPopover,loading,"Loading…",,active
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
 trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click a bar to pin and scroll details",,active

@@ -33,7 +33,6 @@ internal sealed class TrayPopoverWindow : Window
     private string _currencySymbol = Currency.ReadPersisted()?.Symbol ?? "$";
     private decimal _currencyRate = Currency.ReadPersisted()?.Rate ?? 1m;
     private string _tokenUnitSystem = TokenUnits.Current;
-    private long _dismissedAt;
     private string? _lastContext;
     private nint _hwnd;
     private (int Width, int Height, int Radius) _regionSize;
@@ -41,14 +40,6 @@ internal sealed class TrayPopoverWindow : Window
     private int _anchorY;
 
     public bool IsOpen => IsVisible;
-
-    /// <summary>
-    /// True when focus loss dismissed the popover just now. The tray icon's
-    /// left-click deactivates the popover before the click event arrives, so
-    /// that click must close it rather than immediately reopen it.
-    /// </summary>
-    public bool DismissedRecently(int windowMs = 300) =>
-        _dismissedAt != 0 && Environment.TickCount64 - _dismissedAt < windowMs;
 
     /// <summary>Raised whenever the popover hides (explicit close or focus loss).</summary>
     public event Action? Hidden;
@@ -89,9 +80,16 @@ internal sealed class TrayPopoverWindow : Window
         Deactivated += (_, _) =>
         {
             if (_closed || !IsVisible) return;
-            _dismissedAt = Environment.TickCount64;
             HidePopover();
             Dismissed?.Invoke();
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape)
+            {
+                e.Handled = true;
+                HidePopover();
+            }
         };
         Closing += (_, e) =>
         {
@@ -108,7 +106,6 @@ internal sealed class TrayPopoverWindow : Window
         _anchorX = anchorX;
         _anchorY = anchorY;
         _recoveryAttempts = 0;
-        _dismissedAt = 0;
         EnsureView();
         if (!IsVisible) Show();
         Place();
@@ -399,10 +396,10 @@ internal sealed class TrayPopoverWindow : Window
     {
         if (_hwnd == 0) return;
         var scale = GetDpiForWindow(_hwnd) / 96d;
-        var width = (int)Math.Round(Width * scale);
-        var height = (int)Math.Round(Height * scale);
         var screen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(_anchorX, _anchorY));
         var work = screen.WorkingArea;
+        var (width, height) = TrayPopoverPlacement.Fit(
+            (int)Math.Round(Width * scale), (int)Math.Round(Height * scale), work.Width, work.Height);
         var (left, top) = TrayPopoverPlacement.Compute(
             _anchorX, _anchorY, work.Left, work.Top, work.Right, work.Bottom, width, height);
         SetWindowPos(_hwnd, 0, left, top, width, height, 0x14); // NOZORDER | NOACTIVATE
@@ -437,5 +434,5 @@ internal sealed class TrayPopoverWindow : Window
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
     [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
     [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
-    [DllImport("user32.dll")] private static extern bool DeleteObject(nint obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint obj);
 }

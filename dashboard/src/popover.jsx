@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Power, X } from "lucide-react";
 import { copy, setCopyLocale } from "./lib/copy";
-import { getUsageSummary, getUsageHeatmap, getUsageLimits } from "./lib/api";
+import { getUsageSummaryWithScope, getUsageHeatmapWithScope, getUsageLimits } from "./lib/api";
+import {
+  initialPopoverState,
+  applySummaryOutcome,
+  applyHeatmapOutcome,
+  applyLimitsOutcome,
+  visibleSection,
+} from "./lib/popover-sections";
 import { getRangeForPeriod } from "./lib/date-range";
 import { getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "./lib/timezone";
 import { desktopQuotaRows, selectQuotaRows, quotaPeriodLabel, quotaResetCountdown } from "./lib/desktop-quota.js";
@@ -38,14 +45,37 @@ function formatTokens(value, unitSystem) {
   });
 }
 
-function StatCard({ title, value, subtitle }) {
+function settleOutcome(result) {
+  if (result.status !== "fulfilled") return { ok: false };
+  return { ok: true, value: result.value?.data, scope: result.value?.scope };
+}
+
+// getUsageLimits resolves the snapshot directly (it is always this-machine data).
+function settleLimitsOutcome(result) {
+  if (result.status !== "fulfilled") return { ok: false };
+  return { ok: true, value: result.value };
+}
+
+function StatCard({ title, value, subtitle, stale, unavailable, loading }) {
   return (
-    <div className="popover-card">
-      <span className="popover-card-title">{title}</span>
-      <strong className="popover-card-value">{value}</strong>
-      <span className="popover-card-subtitle">{subtitle}</span>
+    <div className={`popover-card ${unavailable ? "unavailable" : ""} ${stale && !unavailable && !loading ? "stale" : ""}`}>
+      <span className="popover-card-title">
+        {title}
+        {stale && !unavailable && !loading ? <span className="popover-card-stale">{copy("quota.stale")}</span> : null}
+      </span>
+      <strong className="popover-card-value">
+        {loading ? "…" : unavailable ? copy("popover.unavailable") : value}
+      </strong>
+      <span className="popover-card-subtitle">{unavailable || loading ? "" : subtitle}</span>
     </div>
   );
+}
+
+function sectionStatus(section) {
+  const hasValue = section.value != null;
+  if (hasValue) return "value";
+  if (section.failed || section.authority != null) return "unavailable";
+  return "loading";
 }
 
 export function TrayPopover() {
@@ -55,31 +85,40 @@ export function TrayPopover() {
     currency: { symbol: "$", rate: 1 },
     tokenUnitSystem: "english",
   });
-  const [data, setData] = useState({ today: null, total: null, heatmap: null, limits: null });
-  const [error, setError] = useState(false);
+  const [state, setState] = useState(initialPopoverState);
   const [now, setNow] = useState(Date.now());
   const mounted = useRef(true);
 
-  const load = useCallback(async () => {
+  const load = useCallback(() => {
     const current = new Date();
     const timeZone = getBrowserTimeZone();
     const tzOffsetMinutes = getBrowserTimeZoneOffsetMinutes(current);
     const today = getRangeForPeriod("day", { timeZone, offsetMinutes: tzOffsetMinutes, now: current });
     const total = getRangeForPeriod("total", { timeZone, offsetMinutes: tzOffsetMinutes, now: current });
-    const [todayResult, totalResult, heatmapResult, limitsResult] = await Promise.allSettled([
-      getUsageSummary({ from: today.from, to: today.to, timeZone, tzOffsetMinutes, rolling: true, account: true }),
-      getUsageSummary({ from: total.from, to: total.to, timeZone, tzOffsetMinutes, account: true }),
-      getUsageHeatmap({ weeks: 26, to: today.to, weekStartsOn: "sun", timeZone, tzOffsetMinutes, account: true }),
-      getUsageLimits(),
-    ]);
-    if (!mounted.current) return;
-    setData({
-      today: todayResult.status === "fulfilled" ? todayResult.value : null,
-      total: totalResult.status === "fulfilled" ? totalResult.value : null,
-      heatmap: heatmapResult.status === "fulfilled" ? heatmapResult.value : null,
-      limits: limitsResult.status === "fulfilled" ? limitsResult.value : null,
-    });
-    setError(todayResult.status !== "fulfilled" && totalResult.status !== "fulfilled");
+
+    // Each request updates its own section as soon as it settles, so a slow
+    // limits call never holds back the summary cards or the heatmap.
+    const applyOutcome = (fn, settled) => {
+      if (!mounted.current) return;
+      setState((prev) => fn(prev, settled));
+    };
+    const settle = (request, fn, outcome = settleOutcome) => request.then(
+      (value) => applyOutcome(fn, outcome({ status: "fulfilled", value })),
+      (reason) => applyOutcome(fn, outcome({ status: "rejected", reason })),
+    );
+    settle(
+      getUsageSummaryWithScope({ from: today.from, to: today.to, timeZone, tzOffsetMinutes, rolling: true }),
+      (prev, outcome) => applySummaryOutcome(prev, "today", outcome),
+    );
+    settle(
+      getUsageSummaryWithScope({ from: total.from, to: total.to, timeZone, tzOffsetMinutes }),
+      (prev, outcome) => applySummaryOutcome(prev, "total", outcome),
+    );
+    settle(
+      getUsageHeatmapWithScope({ weeks: 26, to: today.to, weekStartsOn: "sun", timeZone, tzOffsetMinutes }),
+      (prev, outcome) => applyHeatmapOutcome(prev, outcome, prev.pairAuthority),
+    );
+    settle(getUsageLimits(), applyLimitsOutcome, settleLimitsOutcome);
   }, []);
 
   useEffect(() => {
@@ -113,13 +152,18 @@ export function TrayPopover() {
   }, [load]);
 
   const { locale, light, currency, tokenUnitSystem } = context;
-  const todayTotals = data.today?.totals;
-  const rolling7 = data.today?.rolling?.last_7d;
-  const rolling30 = data.today?.rolling?.last_30d;
-  const totalTotals = data.total?.totals;
-  const rows = desktopQuotaRows(data.limits);
-  const snapshotStale = now - Date.parse(data.limits?.fetched_at || "") > 180000;
+  const todaySection = visibleSection(state.today, state.pairAuthority);
+  const totalSection = visibleSection(state.total, state.pairAuthority);
+  const heatmapSection = visibleSection(state.heatmap, state.pairAuthority);
+  const todayTotals = todaySection.value?.totals;
+  const rolling7 = todaySection.value?.rolling?.last_7d;
+  const rolling30 = todaySection.value?.rolling?.last_30d;
+  const totalTotals = totalSection.value?.totals;
+  const limits = state.limits.value;
+  const rows = desktopQuotaRows(limits);
+  const snapshotStale = now - Date.parse(limits?.fetched_at || "") > 180000;
   const compact = selectQuotaRows(rows, [], now, snapshotStale);
+  const limitsStale = state.limits.stale || snapshotStale;
   const stale = snapshotStale || compact.some((row) => row.stale);
   const label = (row) => quotaPeriodLabel(row, locale) || row.label || copy(row.labelKey);
   const resetText = (row) => {
@@ -128,8 +172,21 @@ export function TrayPopover() {
     if (row.resetMs <= now) return copy("quota.awaiting");
     return copy("quota.reset_in", { time: quotaResetCountdown(row.resetMs, now, locale) });
   };
-  const heatmapWeeks = Array.isArray(data.heatmap?.weeks) ? data.heatmap.weeks : [];
+  const heatmapWeeks = Array.isArray(heatmapSection.value?.weeks) ? heatmapSection.value.weeks : [];
   const timeZone = getBrowserTimeZone() || "UTC";
+  const card = (section, title, value, subtitle) => {
+    const status = sectionStatus(section);
+    return (
+      <StatCard
+        title={title}
+        loading={status === "loading"}
+        unavailable={status === "unavailable"}
+        stale={section.stale || section.degraded || section.failed}
+        value={value}
+        subtitle={subtitle}
+      />
+    );
+  };
 
   return (
     <main className={`popover ${light ? "light" : ""}`}>
@@ -145,31 +202,34 @@ export function TrayPopover() {
         </button>
       </header>
       <div className="popover-body">
-        {error ? <p className="popover-error">{copy("popover.error")}</p> : null}
         <section className="popover-summary" aria-label={copy("popover.summary")}>
           <div className="popover-cards">
-            <StatCard
-              title={copy("widgets.preview.today")}
-              value={formatTokens(billableTokens(todayTotals), tokenUnitSystem)}
-              subtitle={formatCost(todayTotals?.total_cost_usd, currency.symbol, currency.rate)}
-            />
-            <StatCard
-              title={copy("stats.period.last_7d")}
-              value={formatTokens(billableTokens(rolling7?.totals), tokenUnitSystem)}
-              subtitle={copy("popover.activeDays", { count: rolling7?.active_days ?? 0 })}
-            />
-            <StatCard
-              title={copy("stats.period.last_30d")}
-              value={formatTokens(billableTokens(rolling30?.totals), tokenUnitSystem)}
-              subtitle={copy("popover.avgPerDay", {
+            {card(
+              todaySection,
+              copy("widgets.preview.today"),
+              formatTokens(billableTokens(todayTotals), tokenUnitSystem),
+              formatCost(todayTotals?.total_cost_usd, currency.symbol, currency.rate),
+            )}
+            {card(
+              todaySection,
+              copy("stats.period.last_7d"),
+              formatTokens(billableTokens(rolling7?.totals), tokenUnitSystem),
+              copy("popover.activeDays", { count: rolling7?.active_days ?? 0 }),
+            )}
+            {card(
+              todaySection,
+              copy("stats.period.last_30d"),
+              formatTokens(billableTokens(rolling30?.totals), tokenUnitSystem),
+              copy("popover.avgPerDay", {
                 value: formatTokens(rolling30?.avg_per_active_day ?? 0, tokenUnitSystem),
-              })}
-            />
-            <StatCard
-              title={copy("usage.metric.total")}
-              value={formatTokens(billableTokens(totalTotals), tokenUnitSystem)}
-              subtitle={formatCost(totalTotals?.total_cost_usd, currency.symbol, currency.rate)}
-            />
+              }),
+            )}
+            {card(
+              totalSection,
+              copy("usage.metric.total"),
+              formatTokens(billableTokens(totalTotals), tokenUnitSystem),
+              formatCost(totalTotals?.total_cost_usd, currency.symbol, currency.rate),
+            )}
           </div>
         </section>
         <section className="popover-limits" aria-label={copy("quota.title")}>
@@ -199,9 +259,17 @@ export function TrayPopover() {
               </div>
             ))
           ) : (
-            <p className="popover-empty">{copy(data.limits ? "quota.empty" : "quota.loading")}</p>
+            <p className="popover-empty">
+              {copy(
+                state.limits.failed || state.limits.authority != null
+                  ? "popover.unavailable"
+                  : limits
+                    ? "quota.empty"
+                    : "quota.loading",
+              )}
+            </p>
           )}
-          {stale && compact.length ? <p className="popover-stale">{copy("quota.stale")}</p> : null}
+          {(stale || limitsStale) && compact.length ? <p className="popover-stale">{copy("quota.stale")}</p> : null}
         </section>
         <section className="popover-heatmap" aria-label={copy("heatmap.title")}>
           <h2>{copy("heatmap.title")}</h2>
@@ -225,8 +293,19 @@ export function TrayPopover() {
               ))}
             </div>
           ) : (
-            <p className="popover-empty">{copy("heatmap.empty")}</p>
+            <p className="popover-empty">
+              {copy(
+                heatmapSection.failed || heatmapSection.authority != null
+                  ? "popover.unavailable"
+                  : heatmapSection.authority == null
+                    ? "quota.loading"
+                    : "heatmap.empty",
+              )}
+            </p>
           )}
+          {(heatmapSection.stale || heatmapSection.degraded) && heatmapWeeks.length ? (
+            <p className="popover-stale">{copy("quota.stale")}</p>
+          ) : null}
         </section>
       </div>
       <footer>

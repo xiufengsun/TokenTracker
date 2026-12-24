@@ -21,6 +21,7 @@ import { dataBaseUrlFor, functionUrlFor, fetchFunctionResponse } from "./functio
 import { CLOUDFLARE_API_URL, OFFICIAL_INSFORGE_URL } from "./insforge-deployment-config.mjs";
 import { clearCloudPromptFailure, recordCloudPromptFailure } from "./cloud-prompt-policy.js";
 import { isLocalDashboardHost } from "./host-mode";
+import { parseAccountViewScope, type AccountViewScope } from "./account-view";
 
 type AnyRecord = Record<string, any>;
 
@@ -259,6 +260,46 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
   });
 }
 
+function buildLocalUsageUrl(slug: string, params?: AnyRecord) {
+  const url = new URL(`/functions/${slug}`, window.location.origin);
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value != null && value !== "") url.searchParams.set(key, String(value));
+    }
+  }
+  return url;
+}
+
+// Same-origin local GET that keeps the server's account-view authority instead
+// of discarding it. Callers that are fine with local fallback but must not mix
+// cross-device and this-machine figures use this (the Windows tray popover).
+function fetchLocalJsonWithScope(slug: string, params?: AnyRecord) {
+  if (!isLocalhostHost()) {
+    const error: any = new Error("Local API is unavailable on this host");
+    error.status = 404;
+    error.code = "LOCAL_API_UNAVAILABLE";
+    throw error;
+  }
+  const url = buildLocalUsageUrl(slug, params);
+  const requestKey = url.toString() + "\0scope";
+  return coalesceJsonGet(requestKey, async () => {
+    const response = await fetch(url.toString(), {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const err: any = new Error(`Request failed with HTTP ${response.status}`);
+      err.status = response.status;
+      throw err;
+    }
+    const scope: AccountViewScope = parseAccountViewScope(
+      response.headers.get("X-TokenTracker-Account-View"),
+      response.headers.get("X-TokenTracker-Account-Fallback"),
+    );
+    return { data: await response.json(), scope };
+  });
+}
+
 function buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }: AnyRecord = {}) {
   const params: AnyRecord = {};
   if (timeWindow && isLocalhostHost()) params.time_window = timeWindow;
@@ -296,7 +337,6 @@ export async function getUsageSummary({
   timeWindow,
   tzOffsetMinutes,
   rolling = false,
-  account = false,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
@@ -305,8 +345,30 @@ export async function getUsageSummary({
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   const rollingParams = rolling ? { rolling: "1" } : {};
-  const accountParams = account ? { account: "1" } : {};
-  return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams, ...accountParams }, { accessToken });
+  return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams }, { accessToken });
+}
+
+/**
+ * Cross-device summary that also reports whether the server actually served
+ * an account view, local data as the real scope, or local data because the
+ * cloud read failed transiently. Used by the Windows tray popover, which must
+ * not silently mix account-wide and this-machine figures.
+ */
+export async function getUsageSummaryWithScope({
+  from,
+  to,
+  timeZone,
+  tzOffsetMinutes,
+  rolling = false,
+}: AnyRecord = {}) {
+  const params: AnyRecord = {
+    from,
+    to,
+    ...buildTimeZoneParams({ timeZone, tzOffsetMinutes }),
+    ...(rolling ? { rolling: "1" } : {}),
+    account: "1",
+  };
+  return fetchLocalJsonWithScope(PATHS.usageSummary, params);
 }
 
 export async function getProjectUsageSummary({
@@ -982,7 +1044,6 @@ export async function getUsageHeatmap({
   profile,
   timeZone,
   tzOffsetMinutes,
-  account = false,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
@@ -990,15 +1051,30 @@ export async function getUsageHeatmap({
   }
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
   const filterParams = buildFilterParams({ source, model, device, profile });
-  const accountParams = account ? { account: "1" } : {};
   return fetchLocalJson(PATHS.usageHeatmap, {
     weeks: String(weeks),
     to,
     week_starts_on: weekStartsOn,
     ...filterParams,
     ...tzParams,
-    ...accountParams,
   }, { accessToken });
+}
+
+/** Cross-device heatmap with the same account-view authority as getUsageSummaryWithScope. */
+export async function getUsageHeatmapWithScope({
+  weeks,
+  to,
+  weekStartsOn,
+  timeZone,
+  tzOffsetMinutes,
+}: AnyRecord = {}) {
+  return fetchLocalJsonWithScope(PATHS.usageHeatmap, {
+    weeks: String(weeks),
+    to,
+    week_starts_on: weekStartsOn,
+    ...buildTimeZoneParams({ timeZone, tzOffsetMinutes }),
+    account: "1",
+  });
 }
 
 // ---------------------------------------------------------------------------

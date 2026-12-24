@@ -25,6 +25,8 @@ svg { flex-shrink:0; }
 .popover-cards { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .popover-card { display:flex; flex-direction:column; gap:2px; padding:9px 10px; border-radius:9px; background:var(--track); border:1px solid var(--track); min-width:0; }
 .popover-card-title { font-size:10px; font-weight:600; color:var(--secondary); }
+.popover-card-stale { margin-left:6px; font-weight:500; color:#ba8852; }
+.popover-card.unavailable .popover-card-value { color:var(--secondary); font-size:13px; }
 .popover-card-value { font-size:20px; font-weight:700; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
 .popover-card-subtitle { font-size:10px; color:var(--secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .popover-limits { margin-bottom:14px; }

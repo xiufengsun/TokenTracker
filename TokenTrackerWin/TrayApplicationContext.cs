@@ -26,6 +26,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private PetWindow? _petWindow;
     private QuotaWidgetWindow? _quotaWindow;
     private TrayPopoverWindow? _popoverWindow;
+    private bool _popoverDismissedOnPress;
+    private long _popoverDismissedAt;
     private readonly ToolStripMenuItem _quotaItem;
 
     private readonly ContextMenuStrip _menu;
@@ -241,11 +243,32 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // Left-click opens the compact popover by default (issue #1191); the
         // dashboard Settings toggle restores the old "open dashboard" behavior.
         // Double-click always opens the full dashboard.
+        //
+        // Pressing the tray icon deactivates the popover (focus loss) before the
+        // click event arrives; that press itself closed the popover, so the
+        // matching MouseClick is consumed instead of immediately reopening it.
+        _trayIcon.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _popoverDismissedOnPress = _popoverWindow?.IsOpen == true
+                || (_popoverWindow is not null && Environment.TickCount64 - _popoverDismissedAt < 250);
+            if (_popoverWindow?.IsOpen == true) _popoverWindow.HidePopover();
+        };
         _trayIcon.MouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            if (TrayPopoverPreference.Enabled) TogglePopover();
-            else ToggleDashboard();
+            if (!TrayPopoverPreference.Enabled)
+            {
+                _popoverDismissedOnPress = false;
+                ToggleDashboard();
+                return;
+            }
+            if (_popoverDismissedOnPress)
+            {
+                _popoverDismissedOnPress = false;
+                return;
+            }
+            TogglePopover();
         };
         _trayIcon.MouseDoubleClick += (_, e) =>
         {
@@ -327,8 +350,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _popoverWindow.HidePopover();
             return;
         }
-        if (_popoverWindow?.DismissedRecently() == true)
-            return;
         EnsurePopover();
         var anchor = System.Windows.Forms.Cursor.Position;
         _popoverWindow!.ShowAt(anchor.X, anchor.Y);
@@ -341,6 +362,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (_popoverWindow is not null) return;
         _popoverWindow = new TrayPopoverWindow(_server, OpenDashboard, Quit, _widgetWebViewEnvironment);
         _popoverWindow.Hidden += () => UpdateLimitsPolling();
+        _popoverWindow.Dismissed += () => _popoverDismissedAt = Environment.TickCount64;
     }
 
     private void ToggleQuota()

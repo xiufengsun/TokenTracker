@@ -742,8 +742,9 @@
   "usage.analysis.cost": "예상 비용",
   "popover.close": "닫기",
   "popover.quit": "종료",
-  "popover.error": "사용 데이터를 불러올 수 없습니다.",
   "popover.summary": "사용 요약",
   "popover.activeDays": "{{count}}일 활성",
-  "popover.avgPerDay": "하루 평균 ~{{value}}"
+  "popover.avgPerDay": "하루 평균 ~{{value}}",
+  "popover.unavailable": "사용할 수 없음",
+  "popover.loading": "불러오는 중…"
 }

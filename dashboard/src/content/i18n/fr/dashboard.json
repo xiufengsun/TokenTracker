@@ -1169,8 +1169,9 @@
   "usage.analysis.cost": "Coût estimé",
   "popover.close": "Fermer",
   "popover.quit": "Quitter",
-  "popover.error": "Impossible de charger les données d'utilisation.",
   "popover.summary": "Résumé d'utilisation",
   "popover.activeDays": "{{count}} jours actifs",
-  "popover.avgPerDay": "~{{value}}/jour"
+  "popover.avgPerDay": "~{{value}}/jour",
+  "popover.unavailable": "Indisponible",
+  "popover.loading": "Chargement…"
 }
