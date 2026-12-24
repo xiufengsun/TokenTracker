@@ -8201,6 +8201,32 @@ test("parseKimiIncremental counts a record that was half-written at the last syn
   }
 });
 
+test("parseKimiCodeIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-code-partial-"));
+  try {
+    const wireFile = path.join(tmp, "wire.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (uuid) => JSON.stringify({
+      type: "context.append_loop_event",
+      event: { type: "step.end", uuid, usage: { inputOther: 1000, output: 100 } },
+      time: 1775833108220,
+    });
+    const sync = async () =>
+      (await parseKimiCodeIncremental({ wireFiles: [wireFile], cursors, queuePath, env: { KIMI_CODE_HOME: tmp } }))
+        .eventsAggregated;
+
+    await fs.writeFile(wireFile, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(wireFile, record("b").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(await sync(), 0);
+    assert.equal((await readJsonLines(queuePath)).at(-1).total_tokens, 2200);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("parseKimiIncremental returns zero when no wire files exist", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-"));
   try {
