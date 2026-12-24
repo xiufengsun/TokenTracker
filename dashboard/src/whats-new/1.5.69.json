@@ -1,0 +1,35 @@
+{
+  "version": "1.5.69",
+  "items": [
+    {
+      "type": "improve",
+      "en": "Usage Trend is now a smooth curve that follows the period you pick. Month shows a 7-day average over daily usage, and a new year view charts the whole year.",
+      "zh": "使用趋势改为平滑曲线，并跟随所选周期联动。「月」显示 7 日均线和每日用量，新增全年曲线。",
+      "zh-TW": "使用趨勢改為平滑曲線，並跟隨所選週期連動。「月」顯示 7 日均線和每日用量，新增全年曲線。",
+      "ja": "使用量トレンドが滑らかな曲線になり、選択した期間に連動します。月表示では日別使用量に 7 日平均を重ね、年間表示も追加しました。",
+      "ko": "사용량 추세가 부드러운 곡선으로 바뀌고 선택한 기간에 맞춰 표시됩니다. 월 보기는 일별 사용량에 7일 평균을 함께 보여 주며, 연간 보기도 추가했습니다.",
+      "de": "Der Nutzungstrend ist jetzt eine glatte Kurve und folgt dem gewählten Zeitraum. Der Monat zeigt den 7-Tage-Schnitt über der Tagesnutzung, neu ist die Jahresansicht.",
+      "fr": "La tendance d’utilisation devient une courbe lissée qui suit la période choisie. Le mois affiche la moyenne sur 7 jours et l’usage quotidien, et une vue annuelle est ajoutée."
+    },
+    {
+      "type": "improve",
+      "en": "Every date picker has been redesigned with one consistent calendar, across the dashboard, sessions, subscriptions and exports.",
+      "zh": "所有日期选择器都重新设计，仪表盘、会话、订阅和导出使用统一的日历。",
+      "zh-TW": "所有日期選擇器都重新設計，儀表板、會話、訂閱和匯出使用統一的日曆。",
+      "ja": "すべての日付選択を刷新し、ダッシュボード、セッション、サブスクリプション、エクスポートで同じカレンダーを使うようにしました。",
+      "ko": "모든 날짜 선택기를 새로 디자인해 대시보드, 세션, 구독, 내보내기에서 같은 달력을 사용합니다.",
+      "de": "Alle Datumsauswahlen wurden neu gestaltet: Dashboard, Sitzungen, Abos und Exporte nutzen denselben Kalender.",
+      "fr": "Tous les sélecteurs de date ont été repensés : tableau de bord, sessions, abonnements et exports partagent le même calendrier."
+    },
+    {
+      "type": "improve",
+      "en": "Limits now folds tools that are not connected into one group. Small gray text is easier to read, and page titles line up.",
+      "zh": "限额页把未连接的工具收进一组。小号灰字更清晰，各页标题也已对齐。",
+      "zh-TW": "限額頁把未連線的工具收進一組。小號灰字更清晰，各頁標題也已對齊。",
+      "ja": "上限ページで未接続のツールを 1 つのグループにまとめました。小さな灰色の文字が読みやすくなり、各ページの見出しの位置も揃いました。",
+      "ko": "한도 페이지에서 연결되지 않은 도구를 한 그룹으로 접어 둡니다. 작은 회색 글자가 더 잘 보이고 페이지 제목 위치도 맞췄습니다.",
+      "de": "Die Limits-Seite fasst nicht verbundene Tools in einer Gruppe zusammen. Kleiner grauer Text ist besser lesbar, und die Seitentitel sind einheitlich ausgerichtet.",
+      "fr": "La page Limites regroupe les outils non connectés. Les petits textes gris sont plus lisibles et les titres de page sont alignés."
+    }
+  ]
+}
