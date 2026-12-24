@@ -47,6 +47,29 @@ test("decryptDoubaoCookieValue rejects wrong keys, short blobs and non-v10 magic
   assert.equal(decryptDoubaoCookieValue(wrongMagic, key), null);
 });
 
+test("decryptDoubaoCookieValue rejects non-ASCII/control bytes and wrong-key PKCS#7 collisions", () => {
+  const key = deriveDoubaoKey("keychain-secret");
+  const encryptRaw = (rawBuffer, secret = "keychain-secret") => {
+    const iv = crypto.randomBytes(16);
+    const cipher = crypto.createCipheriv("aes-128-cbc", deriveDoubaoKey(secret), iv);
+    const body = Buffer.concat([cipher.update(rawBuffer), cipher.final()]);
+    return Buffer.concat([Buffer.from("v10", "latin1"), crypto.randomBytes(16), iv, body]).toString("hex");
+  };
+
+  assert.equal(decryptDoubaoCookieValue(encryptRaw(Buffer.from([0x80, 0xff, 0xfe])), key), null);
+  assert.equal(decryptDoubaoCookieValue(encryptRaw(Buffer.from("bad\r\nvalue", "latin1")), key), null);
+  assert.equal(decryptDoubaoCookieValue(encryptRaw(Buffer.from("nul\x00byte", "latin1")), key), null);
+  assert.equal(decryptDoubaoCookieValue(encryptRaw(Buffer.from("del\x7fbyte", "latin1")), key), null);
+
+  // Wrong-key AES-CBC passes PKCS#7 padding ~1/256 of the time; over 512
+  // random ciphertexts we expect ~2 padding collisions, and all must still be
+  // rejected instead of producing invalid ByteString header garbage.
+  const wrongKey = deriveDoubaoKey("unrelated-secret");
+  for (let i = 0; i < 512; i += 1) {
+    assert.equal(decryptDoubaoCookieValue(encryptDoubaoValue("session-value", "keychain-secret"), wrongKey), null);
+  }
+});
+
 test("resolveDoubaoDataDir honors DOUBAO_HOME and platform defaults", () => {
   assert.equal(
     resolveDoubaoDataDir({ home: "/home", env: { DOUBAO_HOME: "/custom/doubao" }, platform: "darwin" }),
