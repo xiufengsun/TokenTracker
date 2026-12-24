@@ -400,7 +400,9 @@ export function useUsageData({
   // most every ~20s); this closes the *display* refresh gap. Throttled so
   // rapid window switches don't hammer the edge.
   useEffect(() => {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
+    // DashboardPage refreshes account totals, daily rows and the other cards
+    // together. Avoid a second pair of per-hook reads on the same focus event.
+    if (accountView || typeof window === "undefined" || typeof document === "undefined") return;
     const MIN_GAP_MS = 15_000;
     let lastAt = Date.now(); // mount already fired the initial fetch above
     const maybeRefresh = () => {
@@ -416,7 +418,7 @@ export function useUsageData({
       window.removeEventListener("focus", maybeRefresh);
       document.removeEventListener("visibilitychange", maybeRefresh);
     };
-  }, [refresh]);
+  }, [accountView, refresh]);
 
   const normalizedSource = mockEnabled ? "mock" : source;
 

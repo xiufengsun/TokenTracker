@@ -37,6 +37,7 @@ import { formatSummaryCost } from "../lib/summary-cost";
 import { shouldShowInstallCard } from "../lib/install-status";
 import { getMockNow, isMockEnabled } from "../lib/mock-data";
 import { publishUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
+import { startAccountUsageAutoRefresh } from "../lib/account-usage-auto-refresh";
 import { startLocalUsageAutoRefresh } from "../lib/local-usage-auto-refresh";
 import { buildDailyBreakdownRange, selectDailyBreakdownRows } from "../lib/daily-breakdown";
 import { buildFleetData, buildTopModels, resolveDisplayTokens } from "../lib/model-breakdown";
@@ -1046,9 +1047,9 @@ export function DashboardPage({
         refreshHeatmap(),
         refreshTrend(),
         refreshModelBreakdown(),
-        refreshProjectUsage(),
         refreshDailyBreakdown(),
-        ...(!accountView ? [refreshAccountDevices()] : []),
+        refreshAccountDevices(),
+        ...(!accountView ? [refreshProjectUsage()] : []),
       ]);
     });
   }, [
@@ -1067,11 +1068,15 @@ export function DashboardPage({
   const refreshAll = useCallback(async () => {
     return runSingleFlight(refreshAllFlightRef, refreshContextKey, async () => {
       await refreshDashboardAggregates({
-        refreshUsageStats,
+        // Projects are private to this device: keep the manual refresh, but
+        // don't read local projects when polling for other devices' usage.
+        refreshUsageStats: accountView
+          ? () => Promise.all([refreshUsageStats(), refreshProjectUsage()])
+          : refreshUsageStats,
         refreshUsageLimits,
       });
     });
-  }, [refreshContextKey, refreshUsageLimits, refreshUsageStats]);
+  }, [accountView, refreshContextKey, refreshProjectUsage, refreshUsageLimits, refreshUsageStats]);
 
   // Hold the latest aggregate refresher in a ref so the mount / auto-refresh
   // effects below can call it WITHOUT listing it as a dependency.
@@ -1132,6 +1137,18 @@ export function DashboardPage({
     });
     return () => autoRefresh.stop();
   }, [isLocalMode, mockEnabled, accountView]);
+
+  // Local hosts can render without credentials; only poll an actual account.
+  const accountRefreshEnabled = Boolean(
+    accountAccessToken && authTokenReady && !accountViewResolving && !mockEnabled && !screenshotMode,
+  );
+  useEffect(() => {
+    if (!accountRefreshEnabled) return undefined;
+    return startAccountUsageAutoRefresh(
+      () => refreshUsageStatsRef.current(),
+      (error) => console.warn("[DashboardPage] Automatic account refresh failed:", error),
+    );
+  }, [accountRefreshEnabled, refreshContextKey]);
 
   const handleUsageRefresh = useCallback(async () => {
     setManualSyncLoading(true);
