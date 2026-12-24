@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <Compile Include="../TokenTrackerWin/SilentStart.cs" Link="SilentStart.cs" />
+    <Compile Include="../TokenTrackerWin/NativeBooleanPreference.cs" Link="NativeBooleanPreference.cs" />
+    <Compile Include="../TokenTrackerWin/DashboardClosePolicy.cs" Link="DashboardClosePolicy.cs" />
     <Compile Include="../TokenTrackerWin/ChildProcessProxy.cs" Link="ChildProcessProxy.cs" />
     <Compile Include="../TokenTrackerWin/LocalSyncPublisher.cs" Link="LocalSyncPublisher.cs" />
     <Compile Include="../TokenTrackerWin/ResumableDownloader.cs" Link="ResumableDownloader.cs" />

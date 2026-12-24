@@ -511,6 +511,8 @@
   "settings.menubar.launchAtLoginHint": "登录 macOS 时自动启动 TokenTrackerBar。",
   "settings.menubar.silentStart": "静默启动",
   "settings.menubar.silentStartHint": "下次启动时仅驻留菜单栏（托盘），不自动打开仪表盘或桌宠。",
+  "settings.menubar.quitOnClose": "关闭仪表盘时退出",
+  "settings.menubar.quitOnCloseHint": "退出 TokenTracker，而不是让它继续在系统托盘中运行。内置服务也会停止。",
   "settings.menubar.syncNow": "立即同步",
   "settings.menubar.syncNowHint": "触发本地AI工具日志立即解析并上传。",
   "settings.menubar.syncing": "正在同步...",

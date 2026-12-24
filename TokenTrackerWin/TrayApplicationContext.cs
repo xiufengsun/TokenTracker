@@ -21,6 +21,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ServerManager _server = new();
     private readonly WidgetWebViewEnvironment _widgetWebViewEnvironment = new();
     private readonly UsagePoller _poller;
+    private readonly NativeBooleanPreference _quitOnClose = new("QuitOnClose");
     private DashboardWindow? _dashboard;
     private PetWindow? _petWindow;
     private QuotaWidgetWindow? _quotaWindow;
@@ -693,6 +694,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         if (_dashboard is not null) return;
         var dashboard = new DashboardWindow(_server);
+        dashboard.ClosePolicy.QuitOnClose = _quitOnClose.Enabled;
+        dashboard.QuitRequested += Quit;
         _dashboard = dashboard;
         // Re-render the cost when the dashboard reports a currency change (and once
         // it has loaded, so we pick up the user's chosen currency right away), and cache
@@ -806,6 +809,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // the tray menu.
             launchSilently = SilentStart.Enabled,
             launchSilentlySupported = true,
+            quitOnClose = _dashboard.ClosePolicy.QuitOnClose,
+            quitOnCloseSupported = true,
             updateStatus,
             updateError = _lastUpdateError,
             updateAvailable = _updateChecker.State == UpdateChecker.UpdateState.UpdateAvailable,
@@ -851,6 +856,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 // but only reflect state that actually persisted to disk.
                 if (SilentStart.Set(silent))
                     _silentItem.Checked = silent;
+                break;
+            case "quitOnClose" when value is bool quitOnClose:
+                if (_dashboard is not null && _quitOnClose.Set(quitOnClose))
+                    _dashboard.ClosePolicy.QuitOnClose = quitOnClose;
                 break;
             case TokenUnits.SettingKey when value is string unitSystem:
                 // Display-only preference: persist it, then re-render the tray summary

@@ -45,7 +45,7 @@ test("macOS keeps PKCE state only while native OAuth is in flight", () => {
   assert.match(callbackSource, /postNativeMessage\(\{ type: "authCompleted" \}\)/);
 });
 
-test("Windows hides and reuses the dashboard WebView2 on normal close", () => {
+test("Windows distinguishes dashboard close requests from temporary hides and final shutdown", () => {
   const windowSource = read("TokenTrackerWin/DashboardWindow.cs");
 
   assert.match(windowSource, /private void CloseOrHideForOAuth\(\)/);
@@ -62,12 +62,12 @@ test("Windows hides and reuses the dashboard WebView2 on normal close", () => {
   )?.[0];
   assert.ok(closingHandler, "Dashboard closing handler should exist");
   assert.match(closingHandler, /if \(!_exiting\)/);
-  assert.match(closingHandler, /e\.Cancel = true;\s*Hide\(\);/);
-  assert.doesNotMatch(
-    closingHandler,
-    /if \(!_exiting && _oauthInFlight\)/,
-    "normal closes should use the same hide path as OAuth",
-  );
+  assert.match(closingHandler, /e\.Cancel = true;\s*RequestUserClose\(\);/);
+  assert.match(windowSource, /case "win:close": RequestUserClose\(\);/);
+  assert.match(windowSource, /Key\.Escape\) CloseOrHideForOAuth\(\)/);
+  assert.match(windowSource, /ClosePolicy\.Request\(_oauthInFlight,\s*CloseOrHideForOAuth,[\s\S]*?Dispatcher\.BeginInvoke\(new Action\(\(\) => QuitRequested\?\.Invoke\(\)\)\)/);
+  assert.match(windowSource, /public void Shutdown\(\)\s*{\s*_exiting = true;\s*Close\(\);/);
+  assert.match(read("TokenTrackerWin/TrayApplicationContext.cs"), /dashboard\.QuitRequested \+= Quit;/);
 });
 
 test("Windows publishes WebView initialization before running it", () => {
