@@ -1,0 +1,45 @@
+{
+  "version": "1.5.68",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Antigravity forks and /btw side questions no longer double-bill inherited parent history, and Antigravity sessions now show titles, subagent lineage, and reliable CLI quota discovery.",
+      "zh": "修复 Antigravity 分支和 /btw 侧问重复计费父会话历史的问题，并补齐会话标题、子代理谱系与更可靠的 CLI 限额识别。",
+      "zh-TW": "修正 Antigravity 分支與 /btw 側問重複計費父會話歷史的問題，並補齊會話標題、子代理譜系與更可靠的 CLI 限額識別。",
+      "ja": "Antigravity のフォークや /btw サイド質問で親履歴が二重計上される問題を修正し、セッションタイトル・サブエージェント系統・CLI クォータ検出を改善しました。",
+      "ko": "Antigravity 포크 및 /btw 사이드 질문에서 부모 기록이 중복 청구되던 문제를 수정하고, 세션 제목·서브에이전트 계보·CLI 할당량 감지를 개선했습니다.",
+      "de": "Antigravity-Forks und /btw-Seitenfragen zählen vererbte Eltern-Verläufe nicht mehr doppelt; Sitzungstitel, Subagent-Abstammung und CLI-Kontingenterkennung wurden verbessert.",
+      "fr": "Les forks Antigravity et les questions /btw ne comptabilisent plus en double l’historique parent, et les titres de session, la lignée des sous-agents ainsi que la détection du quota CLI ont été améliorés."
+    },
+    {
+      "type": "fix",
+      "en": "Codex and Acode sessions archived between background syncs are now counted right away, and the Mac app keeps syncing and uploading usage while the display is off.",
+      "zh": "修复后台同步间隙归档的 Codex 与 Acode 会话漏计问题；Mac 端息屏但未休眠时现在会继续定时同步并上传用量。",
+      "zh-TW": "修正背景同步間隙歸檔的 Codex 與 Acode 會話漏計問題；Mac 端息屏但未休眠時現在會繼續定時同步並上傳用量。",
+      "ja": "バックグラウンド同期の間にアーカイブされた Codex と Acode のセッションが即座に集計されるようになり、Mac アプリは画面オフ中も同期とアップロードを継続します。",
+      "ko": "백그라운드 동기화 사이에 아카이브된 Codex 및 Acode 세션이 즉시 집계되며, Mac 앱은 화면이 꺼진 상태에서도 사용량 동기화와 업로드를 계속합니다.",
+      "de": "Zwischen Hintergrund-Syncs archivierte Codex- und Acode-Sitzungen werden sofort gezählt, und die Mac-App synchronisiert und lädt die Nutzung bei ausgeschaltetem Display weiter hoch.",
+      "fr": "Les sessions Codex et Acode archivées entre deux synchronisations sont désormais comptées immédiatement, et l’app Mac continue de synchroniser et d’envoyer l’utilisation écran éteint."
+    },
+    {
+      "type": "improve",
+      "en": "Account-wide usage now refreshes every 5 minutes while visible; Windows adds an optional close-to-quit setting, releases hidden desktop pet processes, and lowers idle GPU usage.",
+      "zh": "账号汇总视图在可见时每 5 分钟自动刷新；Windows 新增可选“关闭窗口即退出”开关、隐藏桌宠时释放子进程并降低静置 GPU 占用。",
+      "zh-TW": "帳號彙總檢視在可見時每 5 分鐘自動重新整理；Windows 新增可選「關閉視窗即退出」開關、隱藏桌寵時釋放子程序並降低閒置 GPU 佔用。",
+      "ja": "アカウント全体の利用状況が表示中に 5 分ごとに自動更新されるようになりました。Windows では「ウィンドウを閉じたら終了」オプションを追加し、非表示ペットのプロセス解放とアイドル時 GPU 負荷を改善しました。",
+      "ko": "계정 전체 사용량 화면이 표시 중 5분마다 자동 새로고침됩니다. Windows에 창 닫기 시 종료 옵션을 추가하고, 숨긴 펫 프로세스를 해제하며 유휴 GPU 사용량을 줄였습니다.",
+      "de": "Die kontoübergreifende Übersicht aktualisiert sich sichtbar alle 5 Minuten; Windows ergänzt optionales Beenden beim Schließen, gibt versteckte Pet-Prozesse frei und senkt die Leerlauf-GPU-Last.",
+      "fr": "La vue globale du compte s’actualise toutes les 5 minutes lorsqu’elle est visible ; Windows ajoute l’option quitter à la fermeture, libère les processus du compagnon masqué et réduit la charge GPU au repos."
+    },
+    {
+      "type": "new",
+      "en": "Added OpenKodo credit windows, Doubao free-account credit grants on the Limits page, and opt-in Doubao desktop usage tracking.",
+      "zh": "新增 OpenKodo 额度窗口、豆包免费账号赠送额度展示，以及可选的豆包桌面端用量统计。",
+      "zh-TW": "新增 OpenKodo 額度視窗、豆包免費帳號贈送額度展示，以及可選的豆包桌面端用量統計。",
+      "ja": "OpenKodo のクレジット枠、Doubao 無料アカウントの付与クレジット表示、オプトインの Doubao デスクトップ利用追跡を追加しました。",
+      "ko": "OpenKodo 크레딧 한도 창, Doubao 무료 계정 지급 크레딧 표시 및 옵트인 Doubao 데스크톱 사용량 추적을 추가했습니다.",
+      "de": "OpenKodo-Guthabenfenster, Doubao-Freikontingente auf der Limits-Seite sowie optionales Doubao-Desktop-Tracking hinzugefügt.",
+      "fr": "Ajout des fenêtres de crédits OpenKodo, de l’affichage des crédits gratuits Doubao sur la page Limites et du suivi optionnel de Doubao Desktop."
+    }
+  ]
+}
