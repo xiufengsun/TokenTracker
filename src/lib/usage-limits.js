@@ -220,7 +220,10 @@ function getSupersedingAntigravityObservation(tracker) {
         && tracker.ownObservedAtMs <= state.fenceSkippedStatuslineAtMs
       )
     );
-  if (state.fenceResult && (state.fenceOrder > tracker.startOrder || fenceMatchesStatusline)) {
+  const fenceMatchesClearedFallback = tracker.ownKind === null
+    && state.fenceSeq > tracker.startFenceSeq
+    && (state.fenceKind === "cleared" || state.fenceCleared);
+  if (state.fenceResult && (state.fenceOrder > tracker.startOrder || fenceMatchesStatusline || fenceMatchesClearedFallback)) {
     fenceCandidate = {
       kind: state.fenceKind,
       cleared: state.fenceCleared,
@@ -262,7 +265,10 @@ function getSupersedingAntigravityObservation(tracker) {
 
   if (!fenceCandidate) return statuslineCandidate;
   if (!statuslineCandidate) return fenceCandidate;
-  if ((fenceCandidate.kind === "cleared" || fenceCandidate.cleared) && fenceCandidate.fenceAtMs >= statuslineCandidate.observedAtMs) {
+  if (
+    (fenceCandidate.kind === "cleared" || fenceCandidate.cleared || fenceCandidate.kind === "live")
+    && fenceCandidate.fenceAtMs >= statuslineCandidate.observedAtMs
+  ) {
     return fenceCandidate;
   }
   return statuslineCandidate.observedAtMs > fenceCandidate.observedAtMs
@@ -4898,10 +4904,12 @@ async function fetchUsageLimitsUncached({
   let grokIdentity = null;
   const readsAntigravity = !hiddenSet.has("antigravity") && env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA !== "1";
   const antigravityDirKey = normalizeAntigravityDirKey(resolveTrackerDir({ home, trackerDir }));
+  const antigravityState = antigravityObservationByDir.get(antigravityDirKey);
   const antigravityTracker = {
     dirKey: antigravityDirKey,
     startOrder,
-    startStatuslineSeq: antigravityObservationByDir.get(antigravityDirKey)?.statuslineSeq ?? 0,
+    startFenceSeq: antigravityState?.fenceSeq ?? 0,
+    startStatuslineSeq: antigravityState?.statuslineSeq ?? 0,
     pollStartMs: nowMs,
     forceRefresh,
     skippedStatuslineAtMs: null,

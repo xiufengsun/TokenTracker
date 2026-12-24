@@ -130,7 +130,7 @@ const CLAUDE_DEDUP_VERSION = 1;
 // Invalidate Claude session rows when title resolution changes (prefer /rename custom-title).
 const CLAUDE_TITLE_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
-const ANTIGRAVITY_SESSION_VERSION = 3;
+const ANTIGRAVITY_SESSION_VERSION = 4;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
 const EDIT_TOOLS = new Set([
   "apply_patch",
