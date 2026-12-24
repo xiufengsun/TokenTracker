@@ -8171,6 +8171,36 @@ test("parseKimiIncremental reads StatusUpdate events from wire.jsonl", async () 
   }
 });
 
+test("parseKimiIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-partial-"));
+  try {
+    const wireFile = path.join(tmp, "wire.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (id) => JSON.stringify({
+      timestamp: 1775833108.22,
+      message: { type: "StatusUpdate", payload: { message_id: id, token_usage: { input_other: 1000, output: 100 } } },
+    });
+    const sync = async () =>
+      (await parseKimiIncremental({ wireFiles: [wireFile], cursors, queuePath })).eventsAggregated;
+
+    await fs.writeFile(wireFile, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    // The rest arrives, still without its newline: a complete record counts.
+    await fs.appendFile(wireFile, record("b").slice(60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(wireFile, "\n" + record("c").slice(0, 60));
+    assert.equal(await sync(), 0);
+    // A shorter rewrite is read again from the start without double counting.
+    await fs.writeFile(wireFile, record("d") + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.kimi.fileOffsets[wireFile].size, (await fs.stat(wireFile)).size);
+    assert.equal((await readJsonLines(queuePath)).at(-1).total_tokens, 3300);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("parseKimiIncremental returns zero when no wire files exist", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-"));
   try {
