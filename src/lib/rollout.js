@@ -11582,21 +11582,16 @@ async function parseCodebuddyIncremental({
     const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
     if (stat.size <= startOffset) continue;
 
-    let stream;
-    try {
-      stream = fssync.createReadStream(filePath, {
-        encoding: "utf8",
-        start: startOffset,
-      });
-    } catch { continue; }
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
     const isLogFile = filePath.endsWith(".log");
     const modelsByAgent = new Map();
     const agentModelKey = (agentId) => `${filePath}::${agentId}`;
 
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
+    // Resume after what was actually consumed: claudeLines leaves a half-written
+    // last record for the next sync.
+    let offset = startOffset;
+    for await (const { line, end } of claudeLines(filePath, startOffset, stat.size)) {
+      offset = end;
+      if (!line.trim()) continue;
 
       if (isLogFile) {
         if (line.includes("[CraftInvokableAgent]") && line.includes("Model prepared:")) {
@@ -11900,13 +11895,7 @@ async function parseCodebuddyIncremental({
       }
     }
 
-    let postStat = stat;
-    try { postStat = fssync.statSync(filePath); } catch {}
-    fileOffsets[filePath] = {
-      size: postStat.size,
-      mtimeMs: postStat.mtimeMs,
-      ino: postStat.ino,
-    };
+    fileOffsets[filePath] = { size: offset, mtimeMs: stat.mtimeMs, ino: stat.ino };
   }
 
   // Cap dedup set to last 10k IDs to bound cursor state size — same convention
