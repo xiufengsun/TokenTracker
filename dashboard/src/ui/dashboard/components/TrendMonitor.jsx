@@ -795,6 +795,7 @@ export function TrendMonitor({
                     values={seriesValues.slice(0, averages.length)}
                     slots={series.length}
                     averages={averages}
+                    weekly={isYear}
                     max={scale.effectiveMax}
                     cursor={hoveredBar?.index}
                     label={copy(isYear ? "trend.view.year_aria" : "trend.monitor.label")}

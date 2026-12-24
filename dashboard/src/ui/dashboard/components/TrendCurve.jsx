@@ -1,15 +1,56 @@
 import React from "react";
 
+// Monotone tangents (harmonic mean, flat at a peak or dip): a curve drawn with
+// them never rises above or falls below the values it connects.
+function tangents(xs, ys) {
+  const slope = ys.slice(1).map((y, i) => (y - ys[i]) / (xs[i + 1] - xs[i]));
+  return ys.map((_, i) => {
+    const before = slope[i - 1] ?? slope[i] ?? 0;
+    const after = slope[i] ?? before;
+    return before * after > 0 ? (2 * before * after) / (before + after) : 0;
+  });
+}
+
+// A rounded path through every point, one unit apart.
+export function smoothPath(ys) {
+  const tangent = tangents(ys.map((_, i) => i), ys);
+  return ys.map((y, i) => {
+    const x = i + 0.5;
+    if (!i) return `M${x} ${y.toFixed(2)}`;
+    const from = ys[i - 1] + tangent[i - 1] / 3;
+    return `C${(x - 2 / 3).toFixed(3)} ${from.toFixed(2)} ${(x - 1 / 3).toFixed(3)} ${(y - tangent[i] / 3).toFixed(2)} ${x} ${y.toFixed(2)}`;
+  }).join("");
+}
+
+// The same series read once a week, counted back from the last day, and eased in
+// between. A year has about one day per pixel, so daily steps only show as jitter.
+export function weeklyCurve(values) {
+  const last = values.length - 1;
+  const xs = values.map((_, i) => i).filter((i) => i === 0 || (last - i) % 7 === 0);
+  const ys = xs.map((i) => values[i]);
+  const tangent = tangents(xs, ys);
+  let k = 0;
+  return values.map((value, i) => {
+    if (i === xs[k + 1]) k += 1;
+    if (i === xs[k]) return value;
+    const width = xs[k + 1] - xs[k];
+    const t = (i - xs[k]) / width;
+    const u = 1 - t;
+    return u * u * (1 + 2 * t) * ys[k] + t * t * (3 - 2 * t) * ys[k + 1] + width * t * u * (u * tangent[k] - t * tangent[k + 1]);
+  });
+}
+
 // Days as one curve: the 7-day average is the line, each day's own total is the
 // pale silhouette behind it. Both use the same axis. `slots` is the width in
 // days when the range runs past the last value (the rest of this month).
-export function TrendCurve({ values, averages, slots = values.length, max, cursor, onMove, onLeave, onSelect, onStep, label, valueText }) {
+export function TrendCurve({ values, averages, weekly = false, slots = values.length, max, cursor, onMove, onLeave, onSelect, onStep, label, valueText }) {
   const n = values.length;
   const x = (i) => i + 0.5;
   const y = (value) => 100 - Math.min(value / max, 1) * 100;
-  const line = averages.map((value, i) => `${i ? "L" : "M"}${x(i)} ${y(value).toFixed(2)}`).join("");
+  const drawn = weekly ? weeklyCurve(averages) : averages;
+  const line = smoothPath(drawn.map(y));
   const close = `L${x(n - 1)} 100L${x(0)} 100Z`;
-  const days = values.map((value, i) => `${i ? "L" : "M"}${x(i)} ${y(value).toFixed(2)}`).join("");
+  const days = smoothPath(values.map(y));
   const gradient = React.useId();
   const dot = cursor ?? n - 1;
   const left = `${(x(dot) / slots) * 100}%`;
@@ -65,7 +106,7 @@ export function TrendCurve({ values, averages, slots = values.length, max, curso
       <span
         aria-hidden
         className="absolute size-2.5 -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-white bg-current dark:border-oai-gray-900"
-        style={{ left, bottom: `${100 - y(averages[dot])}%` }}
+        style={{ left, bottom: `${100 - y(drawn[dot])}%` }}
       />
     </div>
   );

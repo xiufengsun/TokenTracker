@@ -15,6 +15,7 @@ import {
   getTrendMonitorScale,
   mergeModelSegments,
 } from "../TrendMonitor.jsx";
+import { smoothPath, weeklyCurve } from "../TrendCurve.jsx";
 
 describe("getTrendMonitorScale", () => {
   it("clips isolated outliers before deriving the chart max", () => {
@@ -205,6 +206,31 @@ describe("TrendMonitor", () => {
       next.unmount();
       const opened = render(card("total"));
       expect(opened.container.querySelector("[data-trend-curve]")).not.toBeNull();
+    });
+
+    it("rounds the line without passing the values it connects", () => {
+      const ys = [80, 20, 25, 90, 90, 10];
+      const points = smoothPath(ys).slice(1).split("C").map((part) => part.split(" ").map(Number));
+      points.slice(1).forEach(([, c1, , c2, , end], i) => {
+        const [low, high] = [Math.min(ys[i], ys[i + 1]), Math.max(ys[i], ys[i + 1])];
+        expect(end).toBe(ys[i + 1]);
+        for (const control of [c1, c2]) {
+          expect(control).toBeGreaterThanOrEqual(low);
+          expect(control).toBeLessThanOrEqual(high);
+        }
+      });
+      expect(points).toHaveLength(ys.length);
+    });
+
+    it("keeps the weekly values, and the latest one, when easing a year", () => {
+      const jittery = Array.from({ length: 24 }, (_, i) => i * 10 + (i % 2 ? 40 : 0));
+      const eased = weeklyCurve(jittery);
+      expect(eased).toHaveLength(24);
+      for (const kept of [0, 2, 9, 16, 23]) expect(eased[kept]).toBe(jittery[kept]);
+      // Between two weekly values it climbs steadily, without the daily zigzag.
+      const week = eased.slice(2, 10);
+      expect(week).toEqual([...week].sort((a, b) => a - b));
+      expect(weeklyCurve([5])).toEqual([5]);
     });
 
     describe("month", () => {
