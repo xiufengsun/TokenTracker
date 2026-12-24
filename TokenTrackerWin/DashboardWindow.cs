@@ -81,6 +81,11 @@ internal sealed class DashboardWindow : Window
     /// <summary>Raised when the dashboard invokes a native action.</summary>
     public event Action<string>? NativeActionRequested;
     public event Action<string, string>? NotificationRequested;
+    private static readonly System.Windows.Media.SolidColorBrush ClassicLightBrush =
+        CreateFrozenBrush(DashboardAppearancePolicy.ClassicLightShell);
+    private static readonly System.Windows.Media.SolidColorBrush ClassicDarkBrush =
+        CreateFrozenBrush(DashboardAppearancePolicy.ClassicDarkShell);
+
     public DashboardWindow(ServerManager server)
     {
         _server = server;
@@ -97,9 +102,12 @@ internal sealed class DashboardWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;          // no OS title bar
         ResizeMode = ResizeMode.CanResize;
-        // Transparent window background so the DWM acrylic backdrop (set in
-        // OnSourceInitialized) shows through the page's now-transparent regions.
-        Background = System.Windows.Media.Brushes.Transparent;
+        // Transparent in glass mode so the DWM acrylic backdrop shows through;
+        // opaque theme-matched brush in classic mode to avoid DWM blur compositing.
+        var initialAppearance = ResolveCurrentAppearance();
+        Background = initialAppearance.UseTransparentSurface
+            ? System.Windows.Media.Brushes.Transparent
+            : (initialAppearance.IsLight ? ClassicLightBrush : ClassicDarkBrush);
         ShowInTaskbar = true;
         try { Icon = LoadWindowIcon(); } catch { /* fall back to default */ }
 
@@ -216,33 +224,92 @@ internal sealed class DashboardWindow : Window
         // recovery rebuilds.
         HwndSource.FromHwnd(_hwnd)?.AddHook(DashboardWndProc);
 
-        // Dark window chrome so any DWM-drawn pixels stay dark (the app defaults to a
-        // dark theme; a user's Settings choice still recolours the page contents).
-        int dark = 1;
-        DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-
         // Win11 rounded corners, matching the macOS window's rounded chrome.
         int round = DWMWCP_ROUND;
         DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
 
         // Extend the DWM frame across the whole client (sheet of glass) so the system
-        // backdrop fills the entire window, not just the caption band.
+        // backdrop fills the entire window in glass mode while preserving native rounded
+        // corners, drop shadow, resize borders, and Aero snap in classic mode.
         var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         DwmExtendFrameIntoClientArea(_hwnd, ref margins);
 
-        // Win11 system backdrop: Acrylic (semi-transparent frosted glass) — the
-        // supported replacement for the legacy SetWindowCompositionAttribute accent
-        // acrylic, which renders flat/near-black on current Win11 builds. Combined
-        // with the transparent WPF background + the transparent (composition-hosted)
-        // WebView2, the page's transparent regions now read as real frosted glass.
-        ApplyBackdrop(DWMSBT_TRANSIENTWINDOW);
+        // Apply the active appearance (Win11 Acrylic + transparent surface in glass mode;
+        // DWMSBT_NONE + opaque theme-matched surface in classic mode).
+        ApplyAppearance();
+    }
+
+    private static System.Windows.Media.SolidColorBrush CreateFrozenBrush(DashboardAppearancePolicy.RgbColor color)
+    {
+        var brush = new System.Windows.Media.SolidColorBrush(
+            System.Windows.Media.Color.FromRgb(color.R, color.G, color.B));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static DashboardAppearancePolicy.ResolvedAppearance ResolveCurrentAppearance() =>
+        DashboardAppearancePolicy.Resolve(
+            NativeTheme.Appearance,
+            NativeTheme.ResolveIsLight(NativeTheme.CurrentPreference));
+
+    /// <summary>
+    /// Synchronize the window's DWM system backdrop, WPF/WebView2 surface opacity, and
+    /// injected shell chrome with <see cref="NativeTheme.Appearance"/> and the active
+    /// light/dark theme.
+    /// </summary>
+    public void ApplyAppearance()
+    {
+        var appearance = ResolveCurrentAppearance();
+        ApplySurfaceAppearance(appearance);
+        if (_coreReady && _webView.CoreWebView2 is not null)
+            _ = ApplyAppearanceScriptAsync(appearance);
+    }
+
+    private void ApplySurfaceAppearance(DashboardAppearancePolicy.ResolvedAppearance appearance)
+    {
+        if (_hwnd != 0)
+        {
+            int dark = appearance.UseImmersiveDarkMode ? 1 : 0;
+            DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            ApplyBackdrop(appearance.DwmBackdropType);
+        }
+
+        Background = appearance.UseTransparentSurface
+            ? System.Windows.Media.Brushes.Transparent
+            : (appearance.IsLight ? ClassicLightBrush : ClassicDarkBrush);
+
+        if (_webView.CoreWebView2 is not null)
+            ApplyWebViewBackgroundColor(appearance);
+    }
+
+    private void ApplyWebViewBackgroundColor(DashboardAppearancePolicy.ResolvedAppearance appearance)
+    {
+        _webView.DefaultBackgroundColor = appearance.UseTransparentSurface
+            ? System.Drawing.Color.FromArgb(0, 0, 0, 0)
+            : System.Drawing.Color.FromArgb(
+                255,
+                appearance.ShellColor.R,
+                appearance.ShellColor.G,
+                appearance.ShellColor.B);
+    }
+
+    private async Task ApplyAppearanceScriptAsync(DashboardAppearancePolicy.ResolvedAppearance appearance)
+    {
+        if (!_coreReady || _exiting || _webView.CoreWebView2 is not { } core) return;
+        try
+        {
+            await core.ExecuteScriptAsync(
+                DashboardAppearancePolicy.BuildChromeScript(appearance, _backdropEnabled));
+        }
+        catch { /* page navigated away mid-script */ }
     }
 
     /// <summary>Set the Win11 DWM system backdrop type for this window.</summary>
     private void ApplyBackdrop(int type)
     {
         if (_hwnd == 0) return;
-        _backdropEnabled = DwmSetWindowAttribute(_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref type, sizeof(int)) == 0;
+        var ok = DwmSetWindowAttribute(_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref type, sizeof(int)) == 0;
+        _backdropEnabled = ok && type != DWMSBT_NONE;
     }
 
     // ── Native window procedure ────────────────────────────────────────
@@ -397,11 +464,10 @@ internal sealed class DashboardWindow : Window
         var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
         await _webView.EnsureCoreWebView2Async(env);
 
-        // Now that the controller exists, explicitly set a fully transparent default
-        // background. On the composition control this genuinely makes the surface
-        // transparent (host content shows through the page's transparent regions);
-        // only alpha 0 or 255 are valid.
-        _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0, 0, 0, 0);
+        // Now that the controller exists, apply the active appearance's background
+        // color: alpha 0 (transparent) in glass mode so DWM acrylic shows through,
+        // or opaque (alpha 255) theme-matched color in classic mode.
+        ApplyWebViewBackgroundColor(ResolveCurrentAppearance());
 
         var core = _webView.CoreWebView2;
         var view = _webView;
@@ -659,7 +725,8 @@ internal sealed class DashboardWindow : Window
             "document.documentElement.classList.add('native-app');" +
             "document.documentElement.classList.add('native-windows-app');" +
             "var s=document.createElement('style');" +
-            "s.textContent='html,html.dark,body,#root{background:transparent!important}';" +
+            "s.id='tt-native-win-boot-css';" +
+            "s.textContent='html.native-windows-app:not(.tt-native-classic-shell),html.native-windows-app.dark:not(.tt-native-classic-shell),html.native-windows-app:not(.tt-native-classic-shell) body,html.native-windows-app:not(.tt-native-classic-shell) #root{background:transparent!important}';" +
             "(document.head||document.documentElement).appendChild(s);" +
             "var _set=localStorage.setItem.bind(localStorage);" +
             "localStorage.setItem=function(k,v){_set(k,v);" +
@@ -798,113 +865,9 @@ internal sealed class DashboardWindow : Window
     private async Task ApplyNativeChromeAsync()
     {
         if (!_coreReady) return;
-        // The dashboard's committed styles.css paints body.tt-native-glass-shell AND the
-        // AppLayout root (.fixed.inset-0) with an opaque rgba(32,32,32,0.72) — that is
-        // what covered the transparent surface. We override with selectors at least as
-        // specific (html.native-windows-app …) and force the shells fully transparent.
-        // The frosted tint lives only on the body's ::before overlay at low alpha, so
-        // the window's DWM acrylic shows through. Solid cards keep their own bg.
-        var css = """
-            :not(.tt-visible-scrollbar)::-webkit-scrollbar{display:none!important}
-            *{-webkit-user-select:none;user-select:none}
-            input,textarea{-webkit-user-select:text;user-select:text}
-
-            html.native-windows-app,
-            html.native-windows-app.dark,
-            html.native-windows-app body,
-            html.native-windows-app body.tt-native-glass-shell,
-            html.native-windows-app #root,
-            html.native-windows-app #root>.fixed.inset-0{
-              background:transparent!important;
-              background-color:transparent!important;
-            }
-            html.native-windows-app body.tt-native-glass-shell{isolation:isolate}
-            /* Frosted tint overlay. MUST use >=3 classes (html.native-windows-app.dark
-               body.tt-native-glass-shell) to beat the committed styles.css rule
-               `html.native-windows-app.dark .tt-native-glass-shell::before` (3 classes);
-               the earlier 2-class rule lost the specificity war so neither the darker
-               tint nor the rounding ever applied. position:fixed + rounded corners so
-               the tint follows the window's DWM rounded edge (no hard top-left angle). */
-            html.native-windows-app.dark body.tt-native-glass-shell::before,
-            html.native-windows-app:not(.dark) body.tt-native-glass-shell::before{
-              content:"";
-              position:fixed!important;
-              inset:0!important;
-              z-index:0!important;
-              pointer-events:none!important;
-              border-radius:10px!important;
-              /* Older Windows keeps one CSS fallback when DWM cannot supply acrylic. */
-              backdrop-filter:blur(28px) saturate(135%)!important;
-              -webkit-backdrop-filter:blur(28px) saturate(135%)!important;
-            }
-            html.native-windows-app.dark body.tt-native-glass-shell::before{
-              background:
-                linear-gradient(180deg,rgba(255,255,255,.04),transparent 24%),
-                rgba(16,16,16,.72)!important;
-            }
-            html.native-windows-app:not(.dark) body.tt-native-glass-shell::before{
-              background:
-                linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.22) 24%),
-                rgba(236,236,238,.55)!important;
-            }
-            /* Keep a top gap above the main card so the top glass strip + the left
-               sidebar glass merge into one continuous L-shaped frosted frame, with the
-               solid card sitting as an island inside it (the macOS look). The dashboard's
-               own p-2 (8px) top padding provides this gap; bump to ~12px so it matches
-               the right/bottom gutter (lg:pr-3/lg:pb-3) for a uniform frame all around. */
-            html.native-windows-app #root .flex-1.min-w-0.min-h-0{
-              padding-top:12px!important;
-            }
-            /* Lift the app content above the fixed ::before glass overlay. Scoped to
-               #root (NOT >*): body also hosts React portals (e.g. the heatmap hover
-               tooltip) whose class-based position:fixed a >* rule would override,
-               dropping them into normal flow at the page bottom (#252). */
-            html.native-windows-app body.tt-native-glass-shell>#root{position:relative;z-index:1}
-            /* Sidebar must have NOTHING of its own — no fill, no border, no shadow, and
-               crucially NO backdrop-filter. The committed styles.css gives the aside its
-               own blur(30px), which double-blurs the sidebar region vs the top strip and
-               creates the visible seam. Killing it makes the sidebar show the single
-               body::before glass exactly like the top strip → one continuous surface. */
-            html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar]{
-              background:transparent!important;
-              border-right:none!important;
-              box-shadow:none!important;
-              backdrop-filter:none!important;
-              -webkit-backdrop-filter:none!important;
-            }
-            /* Main content card: cohesive rounded panel like macOS — keep its solid bg
-               (from the dashboard's own classes), just guarantee rounding on all four
-               corners + a subtle glass-friendly border. This is what makes the right
-               side read as ONE unit with proper bottom rounding. */
-            html.native-windows-app .tt-native-main-card{
-              border-radius:12px!important;
-              overflow:hidden!important;
-            }
-            html.native-windows-app.dark .tt-native-main-card{
-              border:1px solid rgba(255,255,255,.07)!important;
-            }
-            html.native-windows-app:not(.dark) .tt-native-main-card{
-              border:1px solid rgba(0,0,0,.08)!important;
-            }
-            #tt-titlebar{background:transparent!important}
-            """;
-        if (_backdropEnabled)
-            css += "html.native-windows-app.dark body.tt-native-glass-shell::before,html.native-windows-app:not(.dark) body.tt-native-glass-shell::before{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}";
-        var js =
-            "document.documentElement.classList.add('native-app','native-windows-app');" +
-            "document.body&&document.body.classList.add('tt-native-glass-shell');" +
-            "var s=document.getElementById('tt-native-win-css')||document.createElement('style');" +
-            "s.id='tt-native-win-css';s.textContent=" + JsonSerializer.Serialize(css) + ";" +
-            "(document.head||document.documentElement).appendChild(s);" +
-            // Inline !important on the actual shell elements — beats any stylesheet rule
-            // regardless of specificity. Covers html/body/#root and the AppLayout root
-            // (#root's full-viewport .fixed.inset-0 child), which both had the opaque bg.
-            "['documentElement','body'].forEach(function(k){var e=document[k];" +
-            "if(e)e.style.setProperty('background','transparent','important');});" +
-            "var rt=document.getElementById('root');" +
-            "if(rt){rt.style.setProperty('background','transparent','important');" +
-            "rt.querySelectorAll(':scope>.fixed.inset-0').forEach(function(e){" +
-            "e.style.setProperty('background','transparent','important');});}";
+        var appearance = ResolveCurrentAppearance();
+        ApplySurfaceAppearance(appearance);
+        var js = DashboardAppearancePolicy.BuildChromeScript(appearance, _backdropEnabled);
         try
         {
             await _webView.CoreWebView2.ExecuteScriptAsync(js);
@@ -941,17 +904,16 @@ internal sealed class DashboardWindow : Window
         "z-index:2147483647;pointer-events:none;display:flex;justify-content:flex-end;';" +
         "var g=document.createElement('div');g.id='tt-winbtns';" +
         "g.style.cssText='pointer-events:auto;display:flex;height:28px;';" +
-        "function mk(ch,kind,hov){var b=document.createElement('div');" +
+        "function mk(ch,kind,cls){var b=document.createElement('div');" +
+        "b.className=cls;" +
         "b.style.cssText='width:44px;height:28px;display:flex;align-items:center;" +
-        "justify-content:center;font-family:'+ff+';font-size:10px;color:#c8c8c8;" +
-        "cursor:default;transition:background .1s;';b.textContent=ch;" +
-        "b.addEventListener('mouseenter',function(){b.style.background=hov;b.style.color='#fff';});" +
-        "b.addEventListener('mouseleave',function(){b.style.background='transparent';b.style.color='#c8c8c8';});" +
+        "justify-content:center;font-family:'+ff+';font-size:10px;" +
+        "cursor:default;transition:background .1s,color .1s;';b.textContent=ch;" +
         "b.addEventListener('click',function(e){e.stopPropagation();" +
         "try{window.chrome.webview.postMessage('win:'+kind);}catch(_){}});return b;}" +
-        "var mn=mk('\\uE921','min','rgba(255,255,255,0.12)');" +
-        "var mx=mk('\\uE922','max','rgba(255,255,255,0.12)');" +
-        "var cl=mk('\\uE8BB','close','#c42b1c');" +
+        "var mn=mk('\\uE921','min','tt-winbtn');" +
+        "var mx=mk('\\uE922','max','tt-winbtn');" +
+        "var cl=mk('\\uE8BB','close','tt-winbtn tt-winbtn-close');" +
         "window.__ttSetMax=function(m){mx.textContent=m?'\\uE923':'\\uE922';};" +
         "g.appendChild(mn);g.appendChild(mx);g.appendChild(cl);bar.appendChild(g);" +
         "(document.body||document.documentElement).appendChild(bar);" +
@@ -1268,8 +1230,9 @@ internal sealed class DashboardWindow : Window
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
     private const int DWMWCP_ROUND = 2;
+    private const int DWMSBT_NONE = DashboardAppearancePolicy.DwmSystemBackdropNone;
     private const int DWMSBT_MAINWINDOW = 2;       // Mica
-    private const int DWMSBT_TRANSIENTWINDOW = 3;  // Acrylic
+    private const int DWMSBT_TRANSIENTWINDOW = DashboardAppearancePolicy.DwmSystemBackdropAcrylic;  // Acrylic
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MARGINS { public int Left, Right, Top, Bottom; }

@@ -358,15 +358,18 @@ export const PROVIDER_LIMIT_SPECS = {
   },
   doubao: {
     // Doubao subscription credits: 5-hour + 7-day rolling windows plus the
-    // plan-month window, straight from the usage_detail endpoint. Windows
-    // without credit numbers carry no empty-bucket risk, but a server 0/0
-    // bucket is dropped like Qoder's (no quota to read, full bar in
-    // remaining mode). Free accounts send empty groups → every row drops.
+    // plan-month window, straight from the usage_detail endpoint. Free
+    // accounts carry no subscription windows and instead pool active incentive
+    // grants from subscription/overview into credit_window (no shared reset,
+    // mirroring WorkBuddy's resource-package pool). Windows without credit
+    // numbers carry no empty-bucket risk, but a server 0/0 bucket is dropped
+    // like Qoder's (no quota to read, full bar in remaining mode).
     windows(data) {
       return [
         { key: "5h", labelKey: "limits.label.doubao_5h", window: dropEmptyQoderWindow(data.primary_window), windowSeconds: 5 * 3600 },
         { key: "7d", labelKey: "limits.label.doubao_7d", window: dropEmptyQoderWindow(data.secondary_window), windowSeconds: 7 * 86400 },
         { key: "monthly", labelKey: "limits.label.doubao_monthly", window: dropEmptyQoderWindow(data.tertiary_window) },
+        { key: "credits", labelKey: "limits.label.doubao_credits", window: dropEmptyQoderWindow(data.credit_window), creditPrecision: 2, showCreditDetail: true },
       ];
     },
   },
@@ -476,5 +479,6 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.doubao_5h"),
     copy("limits.label.doubao_7d"),
     copy("limits.label.doubao_monthly"),
+    copy("limits.label.doubao_credits"),
   ];
 }

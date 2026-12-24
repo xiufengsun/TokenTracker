@@ -563,6 +563,7 @@ function collectPetLimitRows(limits) {
     [copy("limits.label.doubao_5h"), limits.doubao?.primary_window],
     [copy("limits.label.doubao_7d"), limits.doubao?.secondary_window],
     [copy("limits.label.doubao_monthly"), limits.doubao?.tertiary_window],
+    [copy("limits.label.doubao_credits"), limits.doubao?.credit_window],
   ]);
 
   rows.sort((a, b) => {

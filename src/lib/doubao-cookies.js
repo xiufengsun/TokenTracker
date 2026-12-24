@@ -108,6 +108,14 @@ function deriveDoubaoKey(keychainSecret) {
   );
 }
 
+function isPrintableAsciiBuffer(buffer) {
+  for (let i = 0; i < buffer.length; i += 1) {
+    const byte = buffer[i];
+    if (byte < 0x20 || byte > 0x7e) return false;
+  }
+  return true;
+}
+
 // Accepts the hex string produced by DOUBAO_COOKIE_SQL or a raw buffer
 // (node:sqlite hands BLOBs back as typed arrays). Returns null for anything
 // that is not Doubao v10 or does not decrypt under `key`.
@@ -127,7 +135,12 @@ function decryptDoubaoCookieValue(encryptedValue, key) {
   try {
     const decipher = crypto.createDecipheriv("aes-128-cbc", key, iv);
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    const value = plain.toString("utf8").trim();
+    // AES-CBC with a wrong key still passes PKCS#7 padding ~1/256 of the time
+    // and emits random bytes (including control chars / invalid UTF-8 U+FFFD
+    // that crash fetch header ByteString conversion). HTTP cookie values are
+    // printable US-ASCII; reject anything outside 0x20..0x7e as a failed decrypt.
+    if (!isPrintableAsciiBuffer(plain)) return null;
+    const value = plain.toString("ascii").trim();
     return value.length > 0 ? value : null;
   } catch (_error) {
     return null;

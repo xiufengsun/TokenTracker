@@ -211,11 +211,12 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
                 areAllDisplaysAsleep: false
             )
         )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
         XCTAssertTrue(state.reasons.isEmpty)
     }
 
-    func testInitialSnapshotStartsPausedWhenLaunchedLockedAsleepOrOffConsole() {
+    func testInitialSnapshotStartsSyncOnlyWhenLaunchedLockedAsleepOrOffConsole() {
         let locked = BackgroundRefreshSuspensionState(
             initialSnapshot: SystemActivitySnapshot(
                 isOnConsole: true,
@@ -223,6 +224,7 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
                 areAllDisplaysAsleep: false
             )
         )
+        XCTAssertEqual(locked.mode, .syncOnly)
         XCTAssertTrue(locked.isPaused)
         XCTAssertEqual(locked.reasons, [.screenLocked])
 
@@ -233,6 +235,7 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
                 areAllDisplaysAsleep: true
             )
         )
+        XCTAssertEqual(asleep.mode, .syncOnly)
         XCTAssertTrue(asleep.isPaused)
         XCTAssertEqual(asleep.reasons, [.screensAsleep])
 
@@ -243,6 +246,7 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
                 areAllDisplaysAsleep: false
             )
         )
+        XCTAssertEqual(offConsole.mode, .syncOnly)
         XCTAssertTrue(offConsole.isPaused)
         XCTAssertEqual(offConsole.reasons, [.sessionInactive])
     }
@@ -255,33 +259,87 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
                 areAllDisplaysAsleep: nil
             )
         )
+        XCTAssertEqual(headless.mode, .active)
         XCTAssertFalse(headless.isPaused)
         XCTAssertTrue(headless.reasons.isEmpty)
 
         let fullyUnknown = BackgroundRefreshSuspensionState(initialSnapshot: .unknown)
+        XCTAssertEqual(fullyUnknown.mode, .active)
         XCTAssertFalse(fullyUnknown.isPaused)
     }
 
-    func testDisplaySleepWithoutLockPausesAndResumesCleanly() {
+    func testDisplaySleepWithoutLockTransitionsBetweenActiveAndSyncOnly() {
         var state = BackgroundRefreshSuspensionState()
 
-        XCTAssertEqual(state.apply(.screensDidSleep), .paused)
+        XCTAssertEqual(
+            state.apply(.screensDidSleep),
+            .changed(from: .active, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
+        XCTAssertTrue(state.isPaused)
         XCTAssertEqual(state.reasons, [.screensAsleep])
+
+        // Redundant display-sleep notification stays in syncOnly.
+        XCTAssertEqual(state.apply(.screensDidSleep), .unchanged)
+        XCTAssertEqual(state.mode, .syncOnly)
 
         let awakeSnapshot = SystemActivitySnapshot(
             isOnConsole: true,
             isScreenLocked: false,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.screensDidWake, snapshot: awakeSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.screensDidWake, snapshot: awakeSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
+
+        // Redundant wake notification while already active is unchanged.
+        XCTAssertEqual(
+            state.apply(.screensDidWake, snapshot: awakeSnapshot),
+            .unchanged
+        )
+        XCTAssertEqual(state.mode, .active)
     }
 
-    func testWakingDisplayOntoLockScreenStaysPausedUntilUnlock() {
+    func testSessionInactiveTransitionsBetweenActiveAndSyncOnly() {
         var state = BackgroundRefreshSuspensionState()
 
-        XCTAssertEqual(state.apply(.screenLocked), .paused)
+        XCTAssertEqual(
+            state.apply(.sessionResignedActive),
+            .changed(from: .active, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
+        XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(state.reasons, [.sessionInactive])
+
+        XCTAssertEqual(state.apply(.sessionResignedActive), .unchanged)
+
+        let activeSnapshot = SystemActivitySnapshot(
+            isOnConsole: true,
+            isScreenLocked: false,
+            areAllDisplaysAsleep: false
+        )
+        XCTAssertEqual(
+            state.apply(.sessionBecameActive, snapshot: activeSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
+        XCTAssertFalse(state.isPaused)
+        XCTAssertTrue(state.reasons.isEmpty)
+    }
+
+    func testWakingDisplayOntoLockScreenStaysSyncOnlyUntilUnlock() {
+        var state = BackgroundRefreshSuspensionState()
+
+        XCTAssertEqual(
+            state.apply(.screenLocked),
+            .changed(from: .active, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
         XCTAssertEqual(state.apply(.screensDidSleep), .unchanged)
+        XCTAssertEqual(state.mode, .syncOnly)
         XCTAssertEqual(state.reasons, [.screenLocked, .screensAsleep])
 
         // Mouse bump wakes the monitor, but the Lock Screen is still up.
@@ -290,26 +348,90 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
             isScreenLocked: true,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.screensDidWake, snapshot: lockScreenSnapshot), .unchanged)
+        XCTAssertEqual(
+            state.apply(.screensDidWake, snapshot: lockScreenSnapshot),
+            .unchanged
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
         XCTAssertTrue(state.isPaused)
         XCTAssertEqual(state.reasons, [.screenLocked])
 
-        // Password / Touch ID unlock finally resumes polling.
+        // Password / Touch ID unlock finally restores active UI/limit polling.
         let unlockedSnapshot = SystemActivitySnapshot(
             isOnConsole: true,
             isScreenLocked: false,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.screenUnlocked, snapshot: unlockedSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.screenUnlocked, snapshot: unlockedSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
         XCTAssertTrue(state.reasons.isEmpty)
     }
 
-    func testDarkWakeWithDisplaysStillAsleepStaysPaused() {
+    func testSystemSleepFromSyncOnlyTransitionsToFullyPausedAndReturnsToSyncOnlyOnLockedWake() {
+        var state = BackgroundRefreshSuspensionState()
+
+        XCTAssertEqual(
+            state.apply(.screensDidSleep),
+            .changed(from: .active, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
+
+        XCTAssertEqual(
+            state.apply(.willSleep),
+            .changed(from: .syncOnly, to: .fullyPaused)
+        )
+        XCTAssertEqual(state.mode, .fullyPaused)
+        XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(state.reasons, [.screensAsleep, .systemAsleep])
+
+        // Redundant pause notifications while system is asleep stay fullyPaused.
+        XCTAssertEqual(state.apply(.willSleep), .unchanged)
+        XCTAssertEqual(state.apply(.screenLocked), .unchanged)
+        XCTAssertEqual(state.mode, .fullyPaused)
+
+        // System wakes while screen is still locked and displays are asleep:
+        // resume sync-only without waking UI/limits polling.
+        let lockedAsleepSnapshot = SystemActivitySnapshot(
+            isOnConsole: true,
+            isScreenLocked: true,
+            areAllDisplaysAsleep: true
+        )
+        XCTAssertEqual(
+            state.apply(.didWake, snapshot: lockedAsleepSnapshot),
+            .changed(from: .fullyPaused, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
+        XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(state.reasons, [.screensAsleep, .screenLocked])
+
+        // Unlocking transitions syncOnly -> active.
+        let unlockedSnapshot = SystemActivitySnapshot(
+            isOnConsole: true,
+            isScreenLocked: false,
+            areAllDisplaysAsleep: false
+        )
+        XCTAssertEqual(
+            state.apply(.screenUnlocked, snapshot: unlockedSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
+        XCTAssertFalse(state.isPaused)
+        XCTAssertTrue(state.reasons.isEmpty)
+    }
+
+    func testDarkWakeWithDisplaysStillAsleepTransitionsFromFullyPausedToSyncOnly() {
         var state = BackgroundRefreshSuspensionState()
 
         // Machine sleeps without a prior screensDidSleep notification.
-        XCTAssertEqual(state.apply(.willSleep), .paused)
+        XCTAssertEqual(
+            state.apply(.willSleep),
+            .changed(from: .active, to: .fullyPaused)
+        )
+        XCTAssertEqual(state.mode, .fullyPaused)
         XCTAssertEqual(state.reasons, [.systemAsleep])
 
         // Power Nap / Dark Wake fires didWake while displays remain off.
@@ -318,7 +440,11 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
             isScreenLocked: true,
             areAllDisplaysAsleep: true
         )
-        XCTAssertEqual(state.apply(.didWake, snapshot: darkWakeSnapshot), .unchanged)
+        XCTAssertEqual(
+            state.apply(.didWake, snapshot: darkWakeSnapshot),
+            .changed(from: .fullyPaused, to: .syncOnly)
+        )
+        XCTAssertEqual(state.mode, .syncOnly)
         XCTAssertTrue(state.isPaused)
         XCTAssertEqual(state.reasons, [.screensAsleep, .screenLocked])
     }
@@ -326,8 +452,12 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
     func testFastUserSwitchReturnSelfHealsStaleScreenLockedReason() {
         var state = BackgroundRefreshSuspensionState()
 
-        XCTAssertEqual(state.apply(.screenLocked), .paused)
+        XCTAssertEqual(
+            state.apply(.screenLocked),
+            .changed(from: .active, to: .syncOnly)
+        )
         XCTAssertEqual(state.apply(.sessionResignedActive), .unchanged)
+        XCTAssertEqual(state.mode, .syncOnly)
         XCTAssertEqual(state.reasons, [.screenLocked, .sessionInactive])
 
         // Fast User Switching unlocks at LoginWindow before returning, so
@@ -337,14 +467,21 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
             isScreenLocked: false,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.sessionBecameActive, snapshot: activeSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.sessionBecameActive, snapshot: activeSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
         XCTAssertTrue(state.reasons.isEmpty)
     }
 
     func testUnlockAuthoritativelyClearsLockEvenIfSnapshotLags() {
         var state = BackgroundRefreshSuspensionState()
-        state.apply(.screenLocked)
+        XCTAssertEqual(
+            state.apply(.screenLocked),
+            .changed(from: .active, to: .syncOnly)
+        )
 
         // CoreGraphics session dictionary can briefly lag behind the
         // distributed screenIsUnlocked notification; unlock must still win.
@@ -353,21 +490,35 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
             isScreenLocked: true,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.screenUnlocked, snapshot: laggingSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.screenUnlocked, snapshot: laggingSnapshot),
+            .changed(from: .syncOnly, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
     }
 
     func testDidWakeSelfHealsMissingScreensDidWakeWhenDisplaysAreAwake() {
         var state = BackgroundRefreshSuspensionState()
-        state.apply(.screensDidSleep)
-        state.apply(.willSleep)
+        XCTAssertEqual(
+            state.apply(.screensDidSleep),
+            .changed(from: .active, to: .syncOnly)
+        )
+        XCTAssertEqual(
+            state.apply(.willSleep),
+            .changed(from: .syncOnly, to: .fullyPaused)
+        )
 
         let awakeSnapshot = SystemActivitySnapshot(
             isOnConsole: true,
             isScreenLocked: false,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.didWake, snapshot: awakeSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.didWake, snapshot: awakeSnapshot),
+            .changed(from: .fullyPaused, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
     }
 
@@ -375,14 +526,25 @@ final class BackgroundRefreshPolicyTests: XCTestCase {
         var state = BackgroundRefreshSuspensionState()
         state.apply(.screensDidSleep)
         state.apply(.willSleep)
+        XCTAssertEqual(state.mode, .fullyPaused)
 
         let awakeSnapshot = SystemActivitySnapshot(
             isOnConsole: true,
             isScreenLocked: false,
             areAllDisplaysAsleep: false
         )
-        XCTAssertEqual(state.apply(.userInteraction, snapshot: awakeSnapshot), .resumed)
+        XCTAssertEqual(
+            state.apply(.userInteraction, snapshot: awakeSnapshot),
+            .changed(from: .fullyPaused, to: .active)
+        )
+        XCTAssertEqual(state.mode, .active)
         XCTAssertFalse(state.isPaused)
         XCTAssertTrue(state.reasons.isEmpty)
+
+        // Redundant user interaction while active is unchanged.
+        XCTAssertEqual(
+            state.apply(.userInteraction, snapshot: awakeSnapshot),
+            .unchanged
+        )
     }
 }

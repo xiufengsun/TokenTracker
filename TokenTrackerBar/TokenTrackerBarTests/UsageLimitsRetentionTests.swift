@@ -574,6 +574,39 @@ final class UsageLimitsRetentionTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(tertiary.creditsDetail).contains("$"))
     }
 
+    func testDoubaoCreditWindowDecodesPooledFreeAccountGrants() throws {
+        let response = try decodeResponse(overrides: [
+            "doubao": [
+                "configured": true,
+                "credit_window": [
+                    "used_percent": 5.863636363636363,
+                    "reset_at": NSNull(),
+                    "used_credits": 129,
+                    "limit_credits": 2_200,
+                    "remaining_credits": 2_071,
+                ],
+            ],
+        ])
+
+        XCTAssertTrue(response.hasAnyProviderWithoutError)
+        let doubao = try XCTUnwrap(response.doubao)
+        XCTAssertNil(doubao.planLabel)
+        XCTAssertNil(doubao.primaryWindow)
+        XCTAssertNil(doubao.secondaryWindow)
+        XCTAssertNil(doubao.tertiaryWindow)
+        let credit = try XCTUnwrap(doubao.creditWindow)
+        XCTAssertNil(credit.resetAt)
+        XCTAssertEqual(credit.usedCredits, 129)
+        XCTAssertEqual(credit.limitCredits, 2_200)
+        XCTAssertEqual(credit.remainingCredits, 2_071)
+        XCTAssertEqual(credit.usedPercent, 5.863636363636363, accuracy: 1e-9)
+        XCTAssertEqual(
+            credit.creditsDetail,
+            Strings.limitCreditsDetail(used: 129, total: 2_200, remaining: 2_071)
+        )
+        XCTAssertFalse(Strings.doubaoCreditsLabel.isEmpty)
+    }
+
     /// Builds a UsageLimitsResponse via JSON decoding (the same path production
     /// data takes). All required providers default to unconfigured; pass
     /// per-provider dictionaries to override or to add optional providers

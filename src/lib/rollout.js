@@ -275,26 +275,177 @@ function directoryInventoryStatKey(st) {
   ].join(":");
 }
 
-// Collect rollout-*.jsonl at ANY depth under dir. listRolloutFiles requires the
-// strict YYYY/MM/DD/ nesting Codex itself writes, but Codex-Manager archives
-// sessions FLAT into ~/.codex/archived_sessions/ (issue #187), so the strict
-// scanner misses them. This recursive variant handles both flat and nested
-// layouts; safe because the codex event dedup keys on sessionUUID + timestamp,
-// so an archived copy of an already-counted session re-reads as a no-op.
-async function listRolloutFilesDeep(dir) {
+function isValidInventorySubdirName(name) {
+  if (typeof name !== "string" || name.length === 0) return false;
+  if (name === "." || name === "..") return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  return name === path.basename(name);
+}
+
+function sameStringArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isArchivedRolloutPath(filePath) {
+  if (typeof filePath !== "string") return false;
+  return /(?:^|[\\/])archived_sessions[\\/]/.test(filePath);
+}
+
+// Collect rollout-*.jsonl(.zst/.zstd) at ANY depth under dir. listRolloutFiles
+// requires the strict YYYY/MM/DD/ nesting Codex itself writes, but Codex-Manager
+// and Codex Desktop archive sessions FLAT into ~/.codex/archived_sessions/
+// (issues #187, #1336), so the strict scanner misses them. This recursive
+// variant handles both flat and nested layouts, and optionally caches per-dir
+// inventory keyed on directoryInventoryStatKey(st) so unchanged archive trees
+// require 0 readdir() calls across routine background syncs.
+async function listRolloutFilesDeep(dir, options = {}) {
   const out = [];
-  async function walk(d) {
-    const entries = await safeReadDir(d);
-    for (const e of entries) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) {
-        await walk(p);
-      } else if (e.isFile() && isRolloutFileName(e.name)) {
-        out.push(p);
+  const dirInventoryCache =
+    options?.dirInventoryCache &&
+    typeof options.dirInventoryCache === "object" &&
+    !Array.isArray(options.dirInventoryCache)
+      ? options.dirInventoryCache
+      : null;
+  const bypassCache = Boolean(options?.bypassCache);
+  const stats = options?.stats && typeof options.stats === "object" ? options.stats : null;
+
+  if (!dirInventoryCache) {
+    async function walk(d) {
+      const entries = await safeReadDir(d);
+      for (const e of entries) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) {
+          await walk(p);
+        } else if (e.isFile() && isRolloutFileName(e.name)) {
+          out.push(p);
+        }
       }
     }
+    await walk(dir);
+    out.sort((a, b) => a.localeCompare(b));
+    return out;
   }
-  await walk(dir);
+
+  let cacheDirty = false;
+  if (
+    dirInventoryCache.version !== 1 ||
+    !dirInventoryCache.dirs ||
+    typeof dirInventoryCache.dirs !== "object" ||
+    Array.isArray(dirInventoryCache.dirs)
+  ) {
+    dirInventoryCache.version = 1;
+    dirInventoryCache.dirs = {};
+    cacheDirty = true;
+  }
+  const cacheDirs = dirInventoryCache.dirs;
+  const rawDir = String(dir || "");
+  const rootDir =
+    rawDir.length > 1 && !/^[a-zA-Z]:[\\/]$/.test(rawDir)
+      ? rawDir.replace(/[\\/]+$/, "") || rawDir
+      : rawDir;
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : `${rootDir}${path.sep}`;
+  const visitedDirs = new Set();
+
+  async function walkCached(d) {
+    const st = await fs.stat(d).catch(() => null);
+    if (!st || !st.isDirectory()) return;
+    visitedDirs.add(d);
+
+    const statKey = directoryInventoryStatKey(st);
+    const cached = Object.prototype.hasOwnProperty.call(cacheDirs, d) ? cacheDirs[d] : null;
+    const cacheValid = Boolean(
+      !bypassCache &&
+      cached &&
+      typeof cached === "object" &&
+      !Array.isArray(cached) &&
+      cached.statKey === statKey &&
+      Array.isArray(cached.files) &&
+      cached.files.every(isRolloutFileName) &&
+      Array.isArray(cached.subdirs) &&
+      cached.subdirs.every(isValidInventorySubdirName),
+    );
+
+    let files;
+    let subdirs;
+    if (cacheValid) {
+      if (stats) stats.dirInventoryCacheHits = Number(stats.dirInventoryCacheHits || 0) + 1;
+      files = cached.files;
+      subdirs = cached.subdirs;
+    } else {
+      if (stats) stats.dirInventoryCacheMisses = Number(stats.dirInventoryCacheMisses || 0) + 1;
+      let entries;
+      try {
+        entries = await fs.readdir(d, { withFileTypes: true });
+      } catch (_error) {
+        // Unreadable or concurrently removed directory: avoid caching an empty
+        // inventory for a directory whose contents could not be listed.
+        if (!(await fs.stat(d).catch(() => null))) {
+          visitedDirs.delete(d);
+        }
+        return;
+      }
+      files = [];
+      subdirs = [];
+      for (const e of entries) {
+        if (e.isDirectory()) {
+          if (isValidInventorySubdirName(e.name)) subdirs.push(e.name);
+        } else if (e.isFile() && isRolloutFileName(e.name)) {
+          files.push(e.name);
+        }
+      }
+      files.sort((a, b) => a.localeCompare(b));
+      subdirs.sort((a, b) => a.localeCompare(b));
+      const unchanged = Boolean(
+        cached &&
+        typeof cached === "object" &&
+        !Array.isArray(cached) &&
+        cached.statKey === statKey &&
+        sameStringArray(cached.files, files) &&
+        sameStringArray(cached.subdirs, subdirs),
+      );
+      if (!unchanged) {
+        cacheDirs[d] = {
+          statKey,
+          files,
+          subdirs,
+          updatedAt: new Date().toISOString(),
+        };
+        cacheDirty = true;
+      }
+    }
+
+    for (const fileName of files) {
+      out.push(path.join(d, fileName));
+    }
+    if (subdirs.length > 0) {
+      await mapConcurrent(
+        subdirs,
+        FILE_METADATA_CONCURRENCY,
+        (subdirName) => walkCached(path.join(d, subdirName)),
+      );
+    }
+  }
+
+  await walkCached(rootDir);
+
+  for (const cachedDir of Object.keys(cacheDirs)) {
+    if (
+      (cachedDir === rootDir || cachedDir.startsWith(rootPrefix)) &&
+      !visitedDirs.has(cachedDir)
+    ) {
+      delete cacheDirs[cachedDir];
+      cacheDirty = true;
+    }
+  }
+
+  if (stats && cacheDirty) {
+    stats.dirInventoryCacheDirty = true;
+  }
+
   out.sort((a, b) => a.localeCompare(b));
   return out;
 }
@@ -511,6 +662,7 @@ async function parseRolloutIncremental({
   };
   const needsHistoricalRolloutDedup = ({
     filePath,
+    fileSource,
     prev,
     sameInode,
     truncated,
@@ -540,6 +692,13 @@ async function parseRolloutIncremental({
     // Steady state: one path, already read past, not rotated. Everything after
     // our own offset is genuinely new, so skip the persisted-set construction.
     if (sameInode && !truncated && startOffset > 0) return false;
+    // A newly discovered file under archived_sessions/ (or any unseen Codex
+    // path backed by the day-sharded v2 event store) may have been moved from a
+    // sessions/YYYY/MM/DD/ shard not loaded into cursors.files in this run
+    // (issue #1336). Always consult persisted event dedup so only unseen turns
+    // are counted.
+    if (isArchivedRolloutPath(filePath)) return true;
+    if (!prev && fileSource === DEFAULT_SOURCE && externalCodexEventStore) return true;
     if (prev?.lastTotal) return true;
     return false;
   };
@@ -672,6 +831,7 @@ async function parseRolloutIncremental({
       ? (compressedSnapshotRescan
           || needsHistoricalRolloutDedup({
           filePath,
+          fileSource,
           prev,
           sameInode,
           truncated,
@@ -25449,7 +25609,9 @@ const ANTIGRAVITY_CURSOR_VERSION = 2;
 // Bump when extractAntigravityGenInfo starts reading records it used to
 // discard. Kept apart from the cursor version: a cursor-version mismatch routes
 // to the legacy migration, which treats the cursor as having no per-file ledger.
-const ANTIGRAVITY_EXTRACTOR_REVISION = 3;
+// Revision 4: generations a fork or /btw side question inherited from its
+// parent are no longer billed to the child (they belong to the origin cascade).
+const ANTIGRAVITY_EXTRACTOR_REVISION = 4;
 const ANTIGRAVITY_MAX_CONTRIBUTIONS = 4096;
 
 function antigravityPlannerSteps(buffer) {
@@ -26331,19 +26493,27 @@ function antigravityReportedTotals(input, output, cached, written, reasoning) {
   return totals.total_tokens > 0 ? totals : null;
 }
 
-function extractAntigravityStepInfo(buffer, sessionId) {
+// `lineageOnly` answers "whose step is this?" for steps that are never billed
+// from their own counters: `{ borrowed: true }` for a step copied from another
+// cascade, `{ borrowed: false }` for one this session produced, null if unknown.
+function extractAntigravityStepInfo(buffer, sessionId, { lineageOnly = false } = {}) {
   try {
     const fields = findAntigravityProtoFields(buffer);
     const get = (fields, num) => fields.find((field) => field.num === num)?.val;
     const reference = get(fields, 20);
     const generation = reference ? findAntigravityProtoFields(reference) : [];
     const origin = get(generation, 4)?.toString();
-    if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin) &&
-        origin.toLowerCase() !== sessionId.toLowerCase()) {
+    const hasOrigin = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(origin);
+    if (hasOrigin && origin.toLowerCase() !== sessionId.toLowerCase()) {
       return { borrowed: true, generationIndex: get(generation, 3) ?? 0 };
     }
-    const usage = findAntigravityProtoFields(get(fields, 9));
-    const created = findAntigravityProtoFields(get(fields, 1));
+    const lineage = hasOrigin ? { borrowed: false, generationIndex: get(generation, 3) ?? 0 } : null;
+    if (lineageOnly) return lineage;
+    const usageBuf = get(fields, 9);
+    const createdBuf = get(fields, 1);
+    if (!Buffer.isBuffer(usageBuf) || !Buffer.isBuffer(createdBuf)) return lineage;
+    const usage = findAntigravityProtoFields(usageBuf);
+    const created = findAntigravityProtoFields(createdBuf);
     const millis = Number(get(created, 1) || 0) * 1000 + Number(get(created, 2) || 0) / 1e6;
     const reasoning = get(usage, 9) || 0;
     const visible = get(usage, 10);
@@ -26357,7 +26527,7 @@ function extractAntigravityStepInfo(buffer, sessionId) {
     const bucketStart = millis > 0 ? toUtcHalfHourStart(millis) : null;
     return totals && bucketStart
       ? { totals, bucketStart, timestamp: new Date(millis).toISOString(), generationIndex: reference ? (get(generation, 3) ?? 0) : null }
-      : null;
+      : lineage;
   } catch (_err) {
     return null;
   }
@@ -26382,10 +26552,12 @@ function readAntigravityConversationDb(dbPath) {
   }
   try {
     if (!fssync.existsSync(effectiveDbPath)) return null;
+    // A long-lived cascade and every fork of it carry tens of megabytes of
+    // metadata; a read that overflows the buffer would freeze the old totals.
     const read = (sql) => readSqliteJsonRows(effectiveDbPath, sql, {
       readOnly: true,
       throwOnReadFailure: true,
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: 256 * 1024 * 1024,
       timeout: 15_000,
     });
     const schema = read(
@@ -26394,23 +26566,40 @@ function readAntigravityConversationDb(dbPath) {
     );
     const queries = [];
     if (schema.some(({ name }) => name === "gen_metadata")) {
-      queries.push("SELECT 0 AS kind, idx, hex(data) AS hex FROM gen_metadata");
+      queries.push("SELECT 0 AS kind, idx, 3 AS status, hex(data) AS hex FROM gen_metadata");
     }
     if (schema.filter(({ name }) => name !== "gen_metadata").length === 4) {
-      queries.push("SELECT 1 AS kind, idx, hex(metadata) AS hex FROM steps WHERE step_type=15 AND status=3");
+      // Only completed (status 3) steps are billed from their own counters, but
+      // lineage is needed for every planner step: a fork or /btw side question
+      // copies its parent's whole history, most of it as cleared (status 5)
+      // steps, together with the parent's generation metadata.
+      queries.push("SELECT 1 AS kind, idx, status, hex(metadata) AS hex FROM steps WHERE step_type=15");
     }
     const generationsByStep = new Map();
     const generationsByIndex = new Map();
     const nativeSteps = new Map();
     const generations = new Map();
     const linkedGenerations = [];
+    const stepBorrowed = new Map();
+    const inheritedSteps = new Set();
+    const inheritedGenerationIndexes = new Set();
+    const ownedGenerationIndexes = new Set();
     const sessionId = path.basename(dbPath, ".db");
     for (const r of queries.length ? read(queries.join(" UNION ALL ") + " ORDER BY kind,idx") : []) {
       if (!r.hex) continue;
       const buf = Buffer.from(r.hex, "hex");
       if (r.kind === 1) {
-        const step = extractAntigravityStepInfo(buf, sessionId);
-        if (step) {
+        const completed = Number(r.status) === 3;
+        const step = extractAntigravityStepInfo(buf, sessionId, { lineageOnly: !completed });
+        if (step?.borrowed) {
+          inheritedSteps.add(r.idx);
+          inheritedGenerationIndexes.add(step.generationIndex);
+        }
+        if (step) stepBorrowed.set(r.idx, step.borrowed === true);
+        if (step && step.borrowed !== true && step.generationIndex != null) {
+          ownedGenerationIndexes.add(step.generationIndex);
+        }
+        if (step && completed && !step.borrowed && step.totals) {
           const generation = generationsByIndex.get(step.generationIndex);
           nativeSteps.set(r.idx, { ...step, model: generation?.model, generationIdentity: generation?.generationIdentity });
         }
@@ -26420,8 +26609,21 @@ function readAntigravityConversationDb(dbPath) {
       if (!info) continue;
       info.generationIdentity = antigravityGenerationIdentity(info, r.idx);
       generationsByIndex.set(r.idx, info);
+    }
+    // Step rows sort after generation rows, so ownership is settled here. The
+    // planner step a generation produced decides it; the step's own generation
+    // reference covers generations that carry no step link, and there one of
+    // this session's own steps outranks a copied step: a copied step that omits
+    // its generation index would otherwise claim the session's generation 0.
+    for (const [idx, info] of generationsByIndex) {
+      const producedBy = info.lastStepIndex == null ? undefined : stepBorrowed.get(info.lastStepIndex + 1);
+      if (producedBy ?? (inheritedGenerationIndexes.has(idx) && !ownedGenerationIndexes.has(idx))) {
+        info.inherited = true;
+      }
       if (!(info.hasUsageMetadata || info.contextTokens > 0)) continue;
-      if (info.hasUsageMetadata && !generations.has(info.generationIdentity)) {
+      // Inherited generations were billed by the cascade that ran them. Keeping
+      // them out of this map keeps every billing pass away from them.
+      if (info.hasUsageMetadata && !info.inherited && !generations.has(info.generationIdentity)) {
         generations.set(info.generationIdentity, info);
       }
       if (info.lastStepIndex != null) linkedGenerations.push(info);
@@ -26430,7 +26632,7 @@ function readAntigravityConversationDb(dbPath) {
     for (const info of linkedGenerations) {
       generationsByStep.set(info.lastStepIndex + 1, generations.get(info.generationIdentity) || info);
     }
-    return { generationsByStep, nativeSteps, generations };
+    return { generationsByStep, nativeSteps, generations, inheritedSteps };
   } catch (_) {
     return null;
   } finally {
@@ -26511,7 +26713,8 @@ async function parseAntigravityFile({
     };
   }
   const sqliteCursor = initialUsageSource === "sqlite";
-  const hasSqliteMetadata = Boolean(stepMap?.size || database?.generations.size) || hasNativeSteps;
+  const hasSqliteMetadata =
+    Boolean(stepMap?.size || database?.generations.size || database?.inheritedSteps?.size) || hasNativeSteps;
   const resumed =
     canResume &&
     (cachedTokens > 0 || cachedModel !== null) &&
@@ -26582,8 +26785,16 @@ async function parseAntigravityFile({
 
     const isPlanner = parsed.type === "PLANNER_RESPONSE";
     const nativeStep = isPlanner ? nativeSteps?.get(parsed.step_index) : null;
-    if (nativeStep?.borrowed) {
-      seenGenerations.add(stepMap?.get(parsed.step_index)?.generationIdentity);
+    const dbTurn =
+      isPlanner && stepMap && Number.isFinite(parsed.step_index)
+        ? stepMap.get(parsed.step_index)
+        : null;
+    // A turn copied from the parent cascade is that cascade's usage, whether it
+    // arrived as a completed step, a cleared step or bare generation metadata.
+    const inherited = isPlanner &&
+      Boolean(dbTurn?.inherited || database?.inheritedSteps.has(parsed.step_index));
+    if (inherited) {
+      seenGenerations.add(dbTurn?.generationIdentity);
       lastCompletedLine = i + 1;
       continue;
     }
@@ -26616,10 +26827,6 @@ async function parseAntigravityFile({
       lastCompletedLine = i + 1;
       continue;
     }
-    const dbTurn =
-      isPlanner && stepMap && Number.isFinite(parsed.step_index)
-        ? stepMap.get(parsed.step_index)
-        : null;
     if (dbTurn?.hasUsageMetadata) {
       const identity = dbTurn.generationIdentity;
       if (seenGenerations.has(identity)) {

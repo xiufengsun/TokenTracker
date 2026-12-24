@@ -881,6 +881,7 @@
   "limits.provider.workbuddy_ai": "WorkBuddy AI",
   "limits.label.workbuddy_plan": "Forfait",
   "limits.label.workbuddy_addon": "Crédits supplémentaires",
+  "limits.label.doubao_credits": "Crédits",
   "limits.provider.deepseek": "DeepSeek",
   "limits.deepseek.balance_label": "Solde ({{currency}})",
   "limits.deepseek.granted_detail": "dont {{amount}} offerts",

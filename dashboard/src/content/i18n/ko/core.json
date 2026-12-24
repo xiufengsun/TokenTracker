@@ -208,6 +208,7 @@
   "limits.label.codex_5h": "5h",
   "limits.label.codex_7d": "7d",
   "limits.label.codex_credits": "크레딧",
+  "limits.label.doubao_credits": "크레딧",
   "limits.label.codex_spark_5h": "Spark 5h",
   "limits.label.codex_spark_7d": "Spark 7d",
   "limits.codex_credits.detail": "{{used}} / {{limit}} 크레딧 사용 · 남은 {{remaining}}",

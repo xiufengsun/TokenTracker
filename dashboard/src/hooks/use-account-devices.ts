@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveAuthAccessToken } from "../lib/auth-token";
 import { fetchAccountDevices } from "../lib/api";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
@@ -23,6 +23,10 @@ export function useAccountDevices({
   const local = localView && !accountView && isLocalDashboardHost();
   const enabled = Boolean(local || (accountView && accountAccessToken));
   const localScope = local ? JSON.stringify([from, to, timeZone, tzOffsetMinutes, timeWindow]) : null;
+  const scopeKey = enabled
+    ? JSON.stringify([local, from, to, timeZone, tzOffsetMinutes, timeWindow, accountAccessToken])
+    : null;
+  const prevScopeKeyRef = useRef<string | null>(scopeKey);
   const [verifiedLocalScope, setVerifiedLocalScope] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [devices, setDevices] = useState<any[]>([]);
@@ -69,9 +73,9 @@ export function useAccountDevices({
       setVerifiedLocalScope(localScope);
     } catch (e: any) {
       if (!isCurrent()) return;
+      // Preserve last known devices/accountSources on transient fetch errors so
+      // background refreshes do not wipe the active device filter selection.
       setError(e?.message || String(e));
-      setDevices([]);
-      setAccountSources([]);
     } finally {
       if (isCurrent()) setLoading(false);
     }
@@ -84,14 +88,18 @@ export function useAccountDevices({
   }, [local, refresh]);
 
   useEffect(() => {
-    // Device totals are range-bound; clear them before loading a new range so
-    // the selector cannot expose an old range under the current period.
-    setDevices([]);
-    setAccountSources([]);
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
+    if (!enabled || scopeChanged) {
+      // Device totals are range-bound; clear them before loading a new range or
+      // scope so the selector cannot expose an old range under the current period.
+      setDevices([]);
+      setAccountSources([]);
+    }
     setError(null);
     if (enabled) setLoading(true);
     refresh();
-  }, [enabled, refresh]);
+  }, [enabled, scopeKey, refresh]);
 
   const localReady = localScope !== null && localScope === verifiedLocalScope;
   return { devices, accountSources, loading, error, refresh, revision, localReady };

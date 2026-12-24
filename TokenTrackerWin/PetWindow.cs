@@ -34,8 +34,13 @@ internal sealed class PetWindow : Window
 {
     // Windowless (DirectComposition) hosting — the only WPF WebView2 variant that
     // renders a genuinely transparent surface. AllowExternalDrop must be off
-    // (windowless hosting throws on init otherwise).
-    private readonly WebView2CompositionControl _webView = new() { AllowExternalDrop = false };
+    // (windowless hosting throws on init otherwise). Created lazily on ShowPet()
+    // and disposed on HidePet()/Shutdown() so hidden pets leave zero WebView2Pet
+    // Chromium subprocesses running.
+    private WebView2CompositionControl? _webView;
+    private CoreWebView2? _attachedCore;
+    private int _generation;
+    private Task? _initializationTask;
     private readonly ServerManager _server;
     private readonly WidgetWebViewEnvironment _webViewEnvironment;
     private readonly System.Windows.Threading.DispatcherTimer _saveTimer;
@@ -124,8 +129,6 @@ internal sealed class PetWindow : Window
 
         RestorePlacement();
 
-        Content = _webView;
-
         // Persist the position shortly after a drag settles (LocationChanged fires
         // continuously during an OS move).
         _saveTimer = new System.Windows.Threading.DispatcherTimer
@@ -161,28 +164,12 @@ internal sealed class PetWindow : Window
         };
         _clickThroughTimer.Tick += (_, _) => ClickThroughTick();
 
-        Loaded += OnLoaded;
         IsVisibleChanged += (_, _) =>
         {
             _activity?.Update(IsVisible);
             if (IsVisible) PushContext();
         };
         _server.StatusChanged += OnServerStatusChanged;
-    }
-
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            await InitializeWebViewAsync();
-        }
-        catch (Exception ex)
-        {
-            // WebView2 initialization runs from an async-void WPF event. Keep a
-            // renderer/profile failure from terminating the tray host; the pet can
-            // remain hidden while the dashboard and server continue to recover.
-            Diag.Log("pet", $"webview initialization failed: {ex}");
-        }
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -260,100 +247,228 @@ internal sealed class PetWindow : Window
             SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 
-    private async Task InitializeWebViewAsync()
+    private WebView2CompositionControl EnsureView()
     {
-        if (_coreReady) return;
+        if (_webView is not null) return _webView;
+        var view = new WebView2CompositionControl { AllowExternalDrop = false };
+        _webView = view;
+        Content = view;
+        return view;
+    }
 
-        var env = await _webViewEnvironment.GetAsync();
-        await _webView.EnsureCoreWebView2Async(env);
-        _coreReady = true;
+    private void EnsureInitialized()
+    {
+        if (_exiting || !IsVisible) return;
+        var view = EnsureView();
+        if (_coreReady || _initializationTask is { IsCompleted: false }) return;
+        _initializationTask = InitializeWebViewAsync(view, _generation);
+    }
 
-        _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0, 0, 0, 0);
+    private bool IsCurrent(WebView2CompositionControl view, int generation) =>
+        !_exiting && _generation == generation && ReferenceEquals(_webView, view);
 
-        var core = _webView.CoreWebView2;
-        _activity = new WebViewActivity(
-            visible => _webView.Visibility = visible ? Visibility.Visible : Visibility.Collapsed,
-            core.Resume, core.TrySuspendAsync, message => Diag.Log("pet", message));
-        core.Settings.AreDefaultContextMenusEnabled = false;
-        core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreDevToolsEnabled = false;
-        core.ProcessFailed += (_, e) =>
-            Diag.Log("pet", $"webview process failed kind={e.ProcessFailedKind}");
+    private WebView2CompositionControl ReplaceViewForRetry(WebView2CompositionControl oldView)
+    {
+        DetachCoreHandlers();
+        var next = new WebView2CompositionControl { AllowExternalDrop = false };
+        _webView = next;
+        Content = next;
+        try { oldView.Dispose(); }
+        catch { /* best-effort cleanup */ }
+        return next;
+    }
 
-        // Keep the surface transparent even before the page's own CSS lands.
-        await core.AddScriptToExecuteOnDocumentCreatedAsync(
-            "try{var s=document.createElement('style');" +
-            "s.textContent='html,body,#pet-root{background:transparent!important}';" +
-            "(document.head||document.documentElement).appendChild(s);}catch(e){}");
-
-        core.WebMessageReceived += (_, e) =>
+    private void ReleaseView()
+    {
+        _generation++;
+        _initializationTask = null;
+        _coreReady = false;
+        _contextQueued = false;
+        _contextCache.Invalidate();
+        _lastLookDirection = -1;
+        _mouseIdle = false;
+        _activity?.Dispose();
+        _activity = null;
+        DetachCoreHandlers();
+        var old = _webView;
+        _webView = null;
+        Content = null;
+        if (old is not null)
         {
-            string msg;
-            try { msg = e.TryGetWebMessageAsString(); }
-            catch { return; }
+            try { old.Dispose(); }
+            catch { /* control may already be disposed during shutdown */ }
+        }
+    }
 
-            switch (msg)
+    private void AttachCoreHandlers(CoreWebView2 core)
+    {
+        DetachCoreHandlers();
+        core.ProcessFailed += OnCoreProcessFailed;
+        core.WebMessageReceived += OnCoreWebMessageReceived;
+        core.NavigationStarting += OnCoreNavigationStarting;
+        core.NavigationCompleted += OnCoreNavigationCompleted;
+        _attachedCore = core;
+    }
+
+    private void DetachCoreHandlers()
+    {
+        if (_attachedCore is not { } core) return;
+        _attachedCore = null;
+        try
+        {
+            core.ProcessFailed -= OnCoreProcessFailed;
+            core.WebMessageReceived -= OnCoreWebMessageReceived;
+            core.NavigationStarting -= OnCoreNavigationStarting;
+            core.NavigationCompleted -= OnCoreNavigationCompleted;
+        }
+        catch { /* CoreWebView2 may already be closed/disposed */ }
+    }
+
+    private void OnCoreProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        if (_exiting || !ReferenceEquals(sender, _webView?.CoreWebView2)) return;
+        Diag.Log("pet", $"webview process failed kind={e.ProcessFailedKind}");
+    }
+
+    private void OnCoreNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (_exiting || !ReferenceEquals(sender, _webView?.CoreWebView2)) return;
+        _contextCache.Invalidate();
+    }
+
+    private void OnCoreNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (_exiting || !ReferenceEquals(sender, _webView?.CoreWebView2)) return;
+        _contextCache.Invalidate();
+        PushContext();
+        _activity?.Update(IsVisible);
+    }
+
+    private void OnCoreWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (_exiting || !ReferenceEquals(sender, _webView?.CoreWebView2)) return;
+        string msg;
+        try { msg = e.TryGetWebMessageAsString(); }
+        catch { return; }
+
+        switch (msg)
+        {
+            case string bubbleMessage when bubbleMessage.StartsWith("pet:bubble-height:", StringComparison.Ordinal):
             {
-                case string bubbleMessage when bubbleMessage.StartsWith("pet:bubble-height:", StringComparison.Ordinal):
+                var rawHeight = bubbleMessage["pet:bubble-height:".Length..];
+                if (double.TryParse(rawHeight, NumberStyles.Float, CultureInfo.InvariantCulture, out var height))
                 {
-                    var rawHeight = bubbleMessage["pet:bubble-height:".Length..];
-                    if (double.TryParse(rawHeight, NumberStyles.Float, CultureInfo.InvariantCulture, out var height))
-                    {
-                        ApplyBubbleBand(height);
-                    }
-                    break;
+                    ApplyBubbleBand(height);
                 }
-                case "pet:drag":
-                case "pet:drag-left":
-                case "pet:drag-right":
-                {
-                    // Hand the press off to the OS so the borderless window moves natively.
-                    // finally guarantees _isDragging resets even if the modal move loop
-                    // throws; a stuck true would permanently disable hover/click-through
-                    // ticks and placement saves.
-                    _isDragging = true;
-                    _lastDragLeft = Left;
-                    PushDragState(msg == "pet:drag-left" ? "running-left" : "running-right");
-                    try
-                    {
-                        StopEdgeAnimation();
-                        ReleaseCapture();
-                        SendMessage(_hwnd, WM_NCLBUTTONDOWN, (nint)HTCAPTION, nint.Zero);
-                    }
-                    finally
-                    {
-                        _isDragging = false;
-                        PushDragState(null);
-                    }
-                    // Settle placement synchronously, right here on the UI thread, before
-                    // any DispatcherTimer tick can run. Deferring to the 500ms _saveTimer
-                    // would let HoverTick fire first while _miniMode is still true; its
-                    // edge-anchored reveal/tuck would snap the window back to the right
-                    // edge, so SavePlacement would then always see it at the edge and the
-                    // pet could never leave mini mode. Running it now also covers the
-                    // "release without a final move fires no LocationChanged" case.
-                    _saveTimer.Stop();
-                    SavePlacement();
-                    break;
-                }
-                case "pet:context-menu":
-                    ContextMenuRequested?.Invoke();
-                    break;
+                break;
             }
-        };
+            case "pet:drag":
+            case "pet:drag-left":
+            case "pet:drag-right":
+            {
+                // Hand the press off to the OS so the borderless window moves natively.
+                // finally guarantees _isDragging resets even if the modal move loop
+                // throws; a stuck true would permanently disable hover/click-through
+                // ticks and placement saves.
+                _isDragging = true;
+                _lastDragLeft = Left;
+                PushDragState(msg == "pet:drag-left" ? "running-left" : "running-right");
+                try
+                {
+                    StopEdgeAnimation();
+                    ReleaseCapture();
+                    SendMessage(_hwnd, WM_NCLBUTTONDOWN, (nint)HTCAPTION, nint.Zero);
+                }
+                finally
+                {
+                    _isDragging = false;
+                    PushDragState(null);
+                }
+                // Settle placement synchronously, right here on the UI thread, before
+                // any DispatcherTimer tick can run. Deferring to the 500ms _saveTimer
+                // would let HoverTick fire first while _miniMode is still true; its
+                // edge-anchored reveal/tuck would snap the window back to the right
+                // edge, so SavePlacement would then always see it at the edge and the
+                // pet could never leave mini mode. Running it now also covers the
+                // "release without a final move fires no LocationChanged" case.
+                _saveTimer.Stop();
+                SavePlacement();
+                break;
+            }
+            case "pet:context-menu":
+                ContextMenuRequested?.Invoke();
+                break;
+        }
+    }
 
-        // Re-push currency + locale after every (re)load so the bubble + quips match
-        // the app's unit/language even across navigations.
-        core.NavigationStarting += (_, _) => _contextCache.Invalidate();
-        core.NavigationCompleted += (_, _) =>
+    private async Task InitializeWebViewAsync(WebView2CompositionControl view, int generation)
+    {
+        CoreWebView2Environment? env = null;
+        try
         {
-            _contextCache.Invalidate();
-            PushContext();
-            _activity?.Update(IsVisible);
-        };
+            if (!IsCurrent(view, generation)) return;
+            if (view.CoreWebView2 is null)
+            {
+                env = await _webViewEnvironment.GetAsync();
+                if (!IsCurrent(view, generation)) return;
+                try
+                {
+                    await view.EnsureCoreWebView2Async(env);
+                }
+                catch (Exception firstEx) when (IsCurrent(view, generation))
+                {
+                    // Rapid hide -> show can collide with the previous WebView2Pet
+                    // browser process tearing down; drop the cached environment and
+                    // retry once on a fresh control after a brief settle delay.
+                    Diag.Log("pet", $"webview init attempt 1 failed, retrying: {firstEx.Message}");
+                    _webViewEnvironment.Invalidate(env);
+                    await Task.Delay(300);
+                    if (!IsCurrent(view, generation)) return;
+                    view = ReplaceViewForRetry(view);
+                    env = await _webViewEnvironment.GetAsync();
+                    if (!IsCurrent(view, generation)) return;
+                    await view.EnsureCoreWebView2Async(env);
+                }
+                if (!IsCurrent(view, generation)) return;
+            }
 
-        NavigateWhenServerReady();
-        _activity.Update(IsVisible);
+            view.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0, 0, 0, 0);
+
+            var core = view.CoreWebView2;
+            if (core is null || !IsCurrent(view, generation)) return;
+
+            _activity?.Dispose();
+            _activity = new WebViewActivity(
+                visible => view.Visibility = visible ? Visibility.Visible : Visibility.Collapsed,
+                core.Resume, core.TrySuspendAsync, message => Diag.Log("pet", message));
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+
+            // Keep the surface transparent even before the page's own CSS lands.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "try{var s=document.createElement('style');" +
+                "s.textContent='html,body,#pet-root{background:transparent!important}';" +
+                "(document.head||document.documentElement).appendChild(s);}catch(e){}");
+            if (!IsCurrent(view, generation)) return;
+
+            // Re-push currency + locale after every (re)load so the bubble + quips match
+            // the app's unit/language even across navigations.
+            AttachCoreHandlers(core);
+            _coreReady = true;
+
+            NavigateWhenServerReady();
+            _activity.Update(IsVisible);
+        }
+        catch (Exception ex)
+        {
+            if (!IsCurrent(view, generation)) return;
+            if (env is not null) _webViewEnvironment.Invalidate(env);
+            // Keep a renderer/profile failure from terminating the tray host; release
+            // the failed control so a subsequent ShowPet() starts clean.
+            Diag.Log("pet", $"webview initialization failed: {ex}");
+            ReleaseView();
+        }
     }
 
     private void OnServerStatusChanged(ServerManager.ServerStatus status)
@@ -365,44 +480,49 @@ internal sealed class PetWindow : Window
 
     private void NavigateWhenServerReady()
     {
-        if (!_coreReady || _server.Status != ServerManager.ServerStatus.Running) return;
-        _webView.CoreWebView2.Navigate(_server.BaseUrl + "/pet.html?app=1");
+        if (!_coreReady || _server.Status != ServerManager.ServerStatus.Running
+            || _webView?.CoreWebView2 is not { } core) return;
+        core.Navigate(_server.BaseUrl + "/pet.html?app=1");
     }
 
     // ── Public API ─────────────────────────────────────────────────────
 
     public void ShowPet()
     {
+        if (_exiting) return;
+        EnsureView();
         if (!IsVisible) Show();
         Topmost = true;
+        _lastMouseActiveTime = Environment.TickCount64;
+        _mouseIdle = false;
         _hoverTimer.Start();
         _clickThroughTimer.Start();
         ClickThroughTick();
+        EnsureInitialized();
     }
 
     public void HidePet()
     {
         _isDragging = false;
-        PushDragState(null);
         _clickThroughTimer.Stop();
         StopEdgeAnimation();
         SetClickThrough(false);
         _hoverTimer.Stop();
         _lastHover = false;
-        PushHover(false);
         _typing = false; // re-evaluated on next show
         _rage = false;
         _typingStreakStart = 0;
-        PushState("Typing", false);
-        PushState("Rage", false);
-        // Reset transient animation state before sleeping the renderer. It must
-        // not reopen in an old typing/hover pose with no new event to clear it.
+        _mouseIdle = false;
+        _lastLookDirection = -1;
+        // Hide the window and release the WebView2 control so all WebView2Pet
+        // Chromium subprocesses exit cleanly while the pet is disabled.
         Hide();
+        ReleaseView();
     }
 
     private void HoverTick()
     {
-        if (!IsVisible || !_coreReady || _isDragging) return;
+        if (!IsVisible || !_coreReady || _isDragging || _webView?.CoreWebView2 is not { } core) return;
         if (!GetCursorPos(out var p)) return;
 
         // Global mouse movement & sleep/wake sequence
@@ -415,7 +535,7 @@ internal sealed class PetWindow : Window
             if (_mouseIdle)
             {
                 _mouseIdle = false;
-                _ = _webView.CoreWebView2.ExecuteScriptAsync(
+                _ = core.ExecuteScriptAsync(
                     "window.dispatchEvent(new CustomEvent('pet:wake'));");
             }
         }
@@ -425,7 +545,7 @@ internal sealed class PetWindow : Window
             if (!_mouseIdle && idleDuration >= 60000)
             {
                 _mouseIdle = true;
-                _ = _webView.CoreWebView2.ExecuteScriptAsync(
+                _ = core.ExecuteScriptAsync(
                     "window.dispatchEvent(new CustomEvent('pet:sleep', { detail: { phase: 'sleeping' } }));");
             }
         }
@@ -488,7 +608,7 @@ internal sealed class PetWindow : Window
             if (direction != _lastLookDirection)
             {
                 _lastLookDirection = direction;
-                _ = _webView.CoreWebView2.ExecuteScriptAsync(
+                _ = core.ExecuteScriptAsync(
                     $"window.__ttPetLookDirectionIndex={direction};" +
                     "window.dispatchEvent(new Event('pet:look'));"
                 );
@@ -517,10 +637,10 @@ internal sealed class PetWindow : Window
 
     private void PushHover(bool hovering)
     {
-        if (!_coreReady || !IsVisible) return;
+        if (!_coreReady || !IsVisible || _webView?.CoreWebView2 is not { } core) return;
         try
         {
-            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+            _ = core.ExecuteScriptAsync(
                 $"window.__ttPetHover={(hovering ? "true" : "false")};" +
                 "window.dispatchEvent(new Event('pet:hover'));");
         }
@@ -556,11 +676,11 @@ internal sealed class PetWindow : Window
 
     private void PushBubbleBand()
     {
-        if (!_coreReady || !IsVisible) return;
+        if (!_coreReady || !IsVisible || _webView?.CoreWebView2 is not { } core) return;
         try
         {
             var value = _bubbleBand.ToString(CultureInfo.InvariantCulture);
-            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+            _ = core.ExecuteScriptAsync(
                 $"window.__ttPetBubbleBand={value};" +
                 "window.dispatchEvent(new Event('pet:bubble-band'));");
         }
@@ -578,11 +698,11 @@ internal sealed class PetWindow : Window
 
     private void PushDragState(string? state)
     {
-        if (!_coreReady || !IsVisible) return;
+        if (!_coreReady || !IsVisible || _webView?.CoreWebView2 is not { } core) return;
         try
         {
             var value = System.Text.Json.JsonSerializer.Serialize(state);
-            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+            _ = core.ExecuteScriptAsync(
                 $"window.__ttPetDragState={value};" +
                 "window.dispatchEvent(new Event('pet:drag-state'));" +
                 (state is null ? "window.dispatchEvent(new Event('pet:drag-end'));" : ""));
@@ -642,10 +762,10 @@ internal sealed class PetWindow : Window
     /// <summary>Set a boolean <c>window.__ttPet&lt;name&gt;</c> flag + dispatch <c>pet:&lt;name lower&gt;</c>.</summary>
     private void PushState(string name, bool value)
     {
-        if (!_coreReady || !IsVisible) return;
+        if (!_coreReady || !IsVisible || _webView?.CoreWebView2 is not { } core) return;
         try
         {
-            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+            _ = core.ExecuteScriptAsync(
                 $"window.__ttPet{name}={(value ? "true" : "false")};" +
                 $"window.dispatchEvent(new Event('pet:{name.ToLowerInvariant()}'));");
         }
@@ -745,12 +865,16 @@ internal sealed class PetWindow : Window
         {
             long tokensDelta = stats.TodayTokens - prevTokens;
             decimal costDelta = stats.TodayCostUsd - prevCost;
-            if (_coreReady && IsVisible)
+            if (_coreReady && IsVisible && _webView?.CoreWebView2 is { } core)
             {
                 var modelName = "AI Model";
                 var costDeltaJs = costDelta.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                _ = _webView.CoreWebView2.ExecuteScriptAsync(
-                    $"window.dispatchEvent(new CustomEvent('pet:model-status', {{ detail: {{ modelName: '{modelName}', tokensDelta: {tokensDelta}, costDelta: {costDeltaJs} }} }}));");
+                try
+                {
+                    _ = core.ExecuteScriptAsync(
+                        $"window.dispatchEvent(new CustomEvent('pet:model-status', {{ detail: {{ modelName: '{modelName}', tokensDelta: {tokensDelta}, costDelta: {costDeltaJs} }} }}));");
+                }
+                catch { /* page mid-navigation */ }
             }
         }
         PushContext();
@@ -777,6 +901,7 @@ internal sealed class PetWindow : Window
 
     private async Task FlushContextAsync()
     {
+        if (!_coreReady || !IsVisible || _exiting || _webView?.CoreWebView2 is not { } core) return;
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var sym = System.Text.Json.JsonSerializer.Serialize(_curSymbol);
         var rate = _curRate.ToString(inv);
@@ -809,6 +934,8 @@ internal sealed class PetWindow : Window
         });
         var mini = _miniMode ? "true" : "false";
         var lookDirection = _lastLookDirection >= 0 ? _lastLookDirection.ToString() : "null";
+        var typing = _typing ? "true" : "false";
+        var rage = _rage ? "true" : "false";
         try
         {
             var script =
@@ -827,6 +954,8 @@ internal sealed class PetWindow : Window
                 $"window.__ttPetBubbleBand={bubbleBand};" +
                 $"window.__ttPetConnected={connected};" +
                 $"window.__ttPetMiniMode={mini};" +
+                $"window.__ttPetTyping={typing};" +
+                $"window.__ttPetRage={rage};" +
                 "window.dispatchEvent(new Event('pet:currency'));" +
                 "window.dispatchEvent(new Event('pet:locale'));" +
                 "window.dispatchEvent(new Event('pet:character'));" +
@@ -838,13 +967,15 @@ internal sealed class PetWindow : Window
                 "window.dispatchEvent(new Event('pet:limits'));" +
                 "window.dispatchEvent(new Event('pet:bubble-band'));" +
                 "window.dispatchEvent(new Event('pet:connected'));" +
-                "window.dispatchEvent(new Event('pet:minimode'));";
+                "window.dispatchEvent(new Event('pet:minimode'));" +
+                "window.dispatchEvent(new Event('pet:typing'));" +
+                "window.dispatchEvent(new Event('pet:rage'));";
             // One tray tick updates several fields. Send one complete snapshot,
             // and let an unchanged snapshot leave the renderer idle.
             if (!_contextCache.TryStart(script, out var ticket)) return;
             try
             {
-                await _webView.CoreWebView2.ExecuteScriptAsync(script);
+                await core.ExecuteScriptAsync(script);
                 _contextCache.Complete(ticket, true);
             }
             catch { _contextCache.Complete(ticket, false); }
@@ -942,7 +1073,8 @@ internal sealed class PetWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        // Hide instead of close unless the app is exiting, so reopening is instant.
+        // Hide instead of close unless the app is exiting; HidePet releases WebView2
+        // while keeping this lightweight WPF window and its placement ready to reopen.
         if (!_exiting)
         {
             e.Cancel = true;
@@ -955,7 +1087,7 @@ internal sealed class PetWindow : Window
         _hoverTimer.Stop();
         _clickThroughTimer.Stop();
         _server.StatusChanged -= OnServerStatusChanged;
-        _activity?.Dispose();
+        ReleaseView();
         base.OnClosing(e);
     }
 
@@ -984,7 +1116,10 @@ internal sealed class PetWindow : Window
         }
     }
 
-    public void StoreVisible(bool visible) => WriteSettings(s => s["PetVisible"] = visible);
+    public void StoreVisible(bool visible) => PersistVisible(visible);
+
+    /// <summary>Persist pet visibility without creating the floating window.</summary>
+    public static void PersistVisible(bool visible) => WriteSettings(s => s["PetVisible"] = visible);
 
     // ── Size (small / medium / large) ──────────────────────────────────
     //
@@ -1201,10 +1336,10 @@ internal sealed class PetWindow : Window
 
     private void PushMiniMode(bool value)
     {
-        if (!_coreReady) return;
+        if (!_coreReady || _webView?.CoreWebView2 is not { } core) return;
         try
         {
-            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+            _ = core.ExecuteScriptAsync(
                 $"window.__ttPetMiniMode={(value ? "true" : "false")};" +
                 $"window.dispatchEvent(new Event('pet:minimode'));");
         }

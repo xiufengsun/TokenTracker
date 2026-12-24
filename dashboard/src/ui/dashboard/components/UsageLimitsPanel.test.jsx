@@ -174,6 +174,51 @@ describe("UsageLimitsPanel", () => {
     await waitFor(() => expect(screen.getByText(/40 \/ 100/)).toBeVisible());
   });
 
+  it("renders a free Doubao account's pooled credit_window with localized label and credit detail", async () => {
+    setCopyLocale(ZH_CN_LOCALE);
+    const { rerender } = render(
+      <UsageLimitsPanel
+        order={["doubao"]}
+        doubao={{
+          configured: true,
+          plan_label: null,
+          primary_window: null,
+          secondary_window: null,
+          tertiary_window: null,
+          credit_window: {
+            used_percent: (129 / 2200) * 100,
+            reset_at: null,
+            used_credits: 129,
+            limit_credits: 2200,
+            remaining_credits: 2071,
+          },
+        }}
+      />,
+    );
+    const card = screen.getByRole("button", { name: /^Doubao/ });
+    expect(card).toBeInTheDocument();
+    expect(screen.getByText("额度")).toBeInTheDocument();
+    expect(screen.getByText("6%")).toBeInTheDocument();
+    expect(screen.getAllByRole("tooltip").some((node) => { return node.textContent.includes("已用 129 / 2,200 点额度 · 剩余 2,071"); })).toBe(true);
+    fireEvent.keyDown(card, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByText("已用 129 / 2,200 点额度 · 剩余 2,071")).toBeVisible();
+    });
+
+    // An empty 0/0 credit_window drops out instead of rendering a fake bar.
+    rerender(
+      <UsageLimitsPanel
+        order={["doubao"]}
+        doubao={{
+          configured: true,
+          plan_label: null,
+          credit_window: { used_percent: 0, reset_at: null, used_credits: 0, limit_credits: 0, remaining_credits: 0 },
+        }}
+      />,
+    );
+    expect(screen.queryByText("额度")).not.toBeInTheDocument();
+  });
+
   it("keeps Start grants collapsed inside the Pro row and expands them independently", () => {
     render(
       <UsageLimitsPanel
@@ -1832,4 +1877,28 @@ it("keeps the named custom service visible through a gateway outage until it is 
   expect(screen.queryByText("25%")).not.toBeInTheDocument();
   rerender(panel({ configured: false }));
   expect(screen.queryByText(/Team gateway/)).not.toBeInTheDocument();
+});
+
+it("disables animate-ping on live status badges only inside the native Windows app", () => {
+  setCopyLocale(EN_LOCALE);
+  const antigravity = { configured: true, cached: false, primary_window: { used_percent: 10 } };
+  const prevChrome = window.chrome;
+  window.localStorage.removeItem("tokentracker_native_app");
+  delete window.chrome;
+  try {
+    const { container, rerender } = render(
+      <UsageLimitsPanel antigravity={antigravity} order={["antigravity"]} />,
+    );
+    expect(container.querySelector(".animate-ping")).not.toBeNull();
+
+    window.chrome = { webview: { postMessage: vi.fn() } };
+    window.localStorage.setItem("tokentracker_native_app", "1");
+    rerender(<UsageLimitsPanel antigravity={{ ...antigravity, primary_window: { used_percent: 11 } }} order={["antigravity"]} />);
+    expect(container.querySelector(".animate-ping")).toBeNull();
+    expect(container.querySelector(".bg-emerald-500")).not.toBeNull();
+  } finally {
+    window.localStorage.removeItem("tokentracker_native_app");
+    if (prevChrome === undefined) delete window.chrome;
+    else window.chrome = prevChrome;
+  }
 });

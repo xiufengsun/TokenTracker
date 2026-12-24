@@ -777,7 +777,34 @@ struct ThreeWindowLimits: Codable, Equatable {
 
 typealias CodingPlanLimits = ThreeWindowLimits
 typealias AgentPlanLimits = ThreeWindowLimits
-typealias DoubaoLimits = ThreeWindowLimits
+
+/// Doubao (豆包): paid subscription windows (5h / 7d / monthly) from
+/// `usage_detail` / `quota/summary`, or a single pooled `creditWindow`
+/// aggregated from active free-account incentive grants on
+/// `subscription/overview` (no shared reset, mirroring WorkBuddy's pool).
+struct DoubaoLimits: Codable, Equatable {
+    let configured: Bool
+    let error: String?
+    let planLabel: String?
+    let primaryWindow: GenericLimitWindow?
+    let secondaryWindow: GenericLimitWindow?
+    let tertiaryWindow: GenericLimitWindow?
+    let creditWindow: GenericLimitWindow?
+    let cachedAt: String?
+    let stale: Bool?
+    let authActionRequired: String?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, error, stale
+        case planLabel = "plan_label"
+        case primaryWindow = "primary_window"
+        case secondaryWindow = "secondary_window"
+        case tertiaryWindow = "tertiary_window"
+        case creditWindow = "credit_window"
+        case cachedAt = "cached_at"
+        case authActionRequired = "auth_action_required"
+    }
+}
 
 /// One WorkBuddy edition's credits (China and AI each publish their own row).
 /// The plan window is the subscription's base credits with its cycle reset;

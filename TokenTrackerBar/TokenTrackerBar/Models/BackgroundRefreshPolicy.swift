@@ -102,9 +102,23 @@ struct SystemActivitySnapshot: Equatable, Sendable {
     }
 }
 
-/// Pure, deterministic state machine governing when macOS background refreshes
-/// (periodic sync/limits loop, reset-boundary timers, recovery retries, and
-/// server health polling) should stay paused vs. active.
+/// Operating tier for macOS background work:
+/// - `active`: user can observe the desktop; full periodic sync, UI summaries,
+///   usage limits, subscriptions, reset-boundary timers, and server health loop.
+/// - `syncOnly`: Mac is awake while no user can observe the UI (display asleep,
+///   screen locked, or Fast User Switching inactive); keep only the 5-minute
+///   local sync + cloud upload running and pause all UI/limit/health loops.
+/// - `fullyPaused`: system is sleeping (`willSleep`); pause everything including sync.
+enum BackgroundRefreshMode: Equatable, Sendable {
+    case active
+    case syncOnly
+    case fullyPaused
+}
+
+/// Pure, deterministic state machine governing which operating tier macOS
+/// background work should run in: `.active` (full UI + sync), `.syncOnly`
+/// (5-minute sync + cloud upload while awake with display off / screen locked /
+/// FUS inactive), or `.fullyPaused` (system asleep).
 struct BackgroundRefreshSuspensionState: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case willSleep
@@ -120,29 +134,40 @@ struct BackgroundRefreshSuspensionState: Equatable, Sendable {
 
     enum Transition: Equatable, Sendable {
         case unchanged
-        case paused
-        case resumed
+        case changed(from: BackgroundRefreshMode, to: BackgroundRefreshMode)
     }
 
     private(set) var reasons: BackgroundRefreshPauseReason
 
-    var isPaused: Bool { !reasons.isEmpty }
+    var mode: BackgroundRefreshMode {
+        if reasons.contains(.systemAsleep) {
+            return .fullyPaused
+        }
+        if !reasons.isEmpty {
+            return .syncOnly
+        }
+        return .active
+    }
+
+    /// True whenever UI/limit/health polling is paused (`.syncOnly` or `.fullyPaused`).
+    var isPaused: Bool { mode != .active }
 
     init(initialSnapshot: SystemActivitySnapshot = .unknown) {
         reasons = initialSnapshot.derivedPauseReasons
     }
 
-    /// Apply a lifecycle event and return whether the aggregate pause state
-    /// flipped. Resume events authoritatively clear their own reason (so a
-    /// lagging CoreGraphics dictionary read never cancels a real unlock/wake)
-    /// while reconciling orthogonal reasons from `snapshot` to self-heal
-    /// missed notifications and stay paused during Dark Wake / Lock Screen.
+    /// Apply a lifecycle event and return whether `mode` changed.
+    /// Resume events authoritatively clear their own reason (so a lagging
+    /// CoreGraphics dictionary read never cancels a real unlock/wake) while
+    /// reconciling orthogonal reasons from `snapshot` to self-heal missed
+    /// notifications and keep UI/limit polling paused during Dark Wake or
+    /// Lock Screen.
     @discardableResult
     mutating func apply(
         _ event: Event,
         snapshot: SystemActivitySnapshot = .unknown
     ) -> Transition {
-        let wasPaused = isPaused
+        let previousMode = mode
 
         switch event {
         case .willSleep:
@@ -182,11 +207,8 @@ struct BackgroundRefreshSuspensionState: Equatable, Sendable {
             reasons = snapshot.derivedPauseReasons
         }
 
-        if !wasPaused && isPaused {
-            return .paused
-        }
-        if wasPaused && !isPaused {
-            return .resumed
+        if mode != previousMode {
+            return .changed(from: previousMode, to: mode)
         }
         return .unchanged
     }

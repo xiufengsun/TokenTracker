@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { copy } from "../../lib/copy";
 import { Control, GLASS_GROUP_TINT, NavigationTab, NavigationTabs } from "./GlassControls.jsx";
-import { useGlass } from "../foundation/AppearanceProvider.jsx";
+import { useAppearance, useGlass } from "../foundation/AppearanceProvider.jsx";
 import { cn } from "../../lib/cn";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
@@ -646,13 +646,15 @@ export function AppLayout({ children }) {
     if (typeof window === "undefined") return false;
     return isNativeEmbed() || isNativeApp();
   }, []);
+  const appearanceControls = useAppearance();
+  const isWindowsClassic = isNativeWindowsApp() && appearanceControls?.appearance === "classic";
 
   return (
     <div
       className={cn(
         "fixed inset-0 flex flex-col text-oai-black dark:text-oai-white font-sans overflow-hidden",
-        isNativeWindowsApp() && "tt-native-glass-shell",
-        nativeEmbed ? "bg-transparent" : "bg-oai-gray-100 dark:bg-oai-gray-950",
+        isNativeWindowsApp() && !isWindowsClassic && "tt-native-glass-shell",
+        nativeEmbed && !isWindowsClassic ? "bg-transparent" : "bg-oai-gray-100 dark:bg-oai-gray-950",
       )}
     >
       {nativeEmbed && (

@@ -208,6 +208,17 @@ describe("desktop pet limit dialogue", () => {
         "Doubao 7d",
         "Doubao 每月",
       ]);
+
+      const freeReadings = buildPetLimitSummaries({
+        doubao: {
+          configured: true,
+          error: null,
+          credit_window: { used_percent: 6, reset_at: null, used_credits: 129, limit_credits: 2200, remaining_credits: 2071 },
+        },
+      });
+      expect(freeReadings.map(({ provider, window }) => `${provider} ${window}`)).toEqual([
+        "Doubao 额度",
+      ]);
     } finally {
       setCopyLocale(prevLocale);
     }

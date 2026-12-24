@@ -522,6 +522,120 @@ test("listRolloutFilesDeep finds flat archived_sessions files the strict scanner
   }
 });
 
+test("listRolloutFilesDeep caches unchanged directory inventory with 0 readdir calls, invalidates on change, and prunes deleted dirs (issue #1336)", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-deep-cache-"));
+  const realReaddir = fs.readdir;
+  const countReaddirCalls = async (fn, predicate = () => true) => {
+    let count = 0;
+    fs.readdir = async function countedReaddir(target, ...args) {
+      if (predicate(String(target))) count += 1;
+      return realReaddir.call(this, target, ...args);
+    };
+    try {
+      const value = await fn();
+      return { count, value };
+    } finally {
+      fs.readdir = realReaddir;
+    }
+  };
+  try {
+    const rootA = path.join(tmp, "root-a", "archived_sessions");
+    const rootB = path.join(tmp, "root-b", "archived_sessions");
+    const nestedA1 = path.join(rootA, "2026", "06");
+    const nestedA2 = path.join(rootA, "2026", "07");
+    await fs.mkdir(nestedA1, { recursive: true });
+    await fs.mkdir(nestedA2, { recursive: true });
+    await fs.mkdir(rootB, { recursive: true });
+
+    const flatA = path.join(rootA, "rollout-2026-06-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb1.jsonl");
+    const nestedFile1 = path.join(nestedA1, "rollout-2026-06-15T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb2.jsonl");
+    const nestedFile2 = path.join(nestedA2, "rollout-2026-07-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb3.jsonl");
+    const flatB = path.join(rootB, "rollout-2026-06-02T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb4.jsonl");
+    await Promise.all([
+      fs.writeFile(flatA, "{}\n", "utf8"),
+      fs.writeFile(nestedFile1, "{}\n", "utf8"),
+      fs.writeFile(nestedFile2, "{}\n", "utf8"),
+      fs.writeFile(flatB, "{}\n", "utf8"),
+    ]);
+
+    const cache = { version: 1, dirs: {} };
+    const firstStatsA = {};
+    const firstA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: firstStatsA }),
+    );
+    assert.deepEqual(firstA.value, [nestedFile1, nestedFile2, flatA].sort((a, b) => a.localeCompare(b)));
+    assert.equal(firstA.count, 4);
+    assert.equal(firstStatsA.dirInventoryCacheDirty, true);
+
+    // Populate a sibling root into the same shared cache.
+    const firstB = await listRolloutFilesDeep(rootB, { dirInventoryCache: cache });
+    assert.deepEqual(firstB, [flatB]);
+    assert.ok(cache.dirs[rootB]);
+
+    // Second call on unchanged tree: 0 readdir calls, not dirty.
+    const secondStatsA = {};
+    const secondA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: secondStatsA }),
+    );
+    assert.deepEqual(secondA.value, firstA.value);
+    assert.equal(secondA.count, 0);
+    assert.equal(secondStatsA.dirInventoryCacheHits, 4);
+    assert.equal(secondStatsA.dirInventoryCacheDirty, undefined);
+
+    // Adding an archived file with an old file mtime into one nested dir only re-reads that dir.
+    const addedOldMtime = path.join(nestedA1, "rollout-2025-01-01T00-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb5.jsonl");
+    await fs.writeFile(addedOldMtime, "{}\n", "utf8");
+    const oldTime = new Date("2025-01-01T00:00:00.000Z");
+    await fs.utimes(addedOldMtime, oldTime, oldTime);
+    const future = new Date(Date.now() + 2000);
+    await fs.utimes(nestedA1, future, future);
+
+    const thirdStatsA = {};
+    const thirdA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: thirdStatsA }),
+    );
+    assert.ok(thirdA.value.includes(addedOldMtime), "backdated archived file must be discovered");
+    assert.equal(thirdA.count, 1, "only the changed nested directory should be readdir'd");
+    assert.equal(thirdStatsA.dirInventoryCacheDirty, true);
+
+    // bypassCache forces readdir across all dirs without dirtying when unchanged.
+    const bypassStatsA = {};
+    const bypassA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, bypassCache: true, stats: bypassStatsA }),
+    );
+    assert.equal(bypassA.count, 4);
+    assert.deepEqual(bypassA.value, thirdA.value);
+    assert.equal(bypassStatsA.dirInventoryCacheDirty, undefined);
+
+    // Deleting a nested subdirectory prunes it cleanly while preserving rootB in the shared cache.
+    await fs.rm(nestedA2, { recursive: true, force: true });
+    const yearDir = path.join(rootA, "2026");
+    const later = new Date(Date.now() + 4000);
+    await fs.utimes(yearDir, later, later);
+    const pruneStatsA = {};
+    const afterPrune = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: pruneStatsA });
+    assert.equal(afterPrune.includes(nestedFile2), false);
+    assert.equal(Object.hasOwn(cache.dirs, nestedA2), false, "deleted subdir must be pruned");
+    assert.ok(cache.dirs[rootB], "pruning rootA must not evict sibling rootB");
+    assert.equal(pruneStatsA.dirInventoryCacheDirty, true);
+
+    // Corrupt cached filenames/subdirs/version fall back safely and repair the cache.
+    cache.dirs[rootA].files = ["../escape.jsonl"];
+    cache.dirs[rootA].subdirs = ["../escape"];
+    const repaired = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.deepEqual(repaired, afterPrune);
+    assert.ok(cache.dirs[rootA].files.includes(path.basename(flatA)));
+    assert.deepEqual(cache.dirs[rootA].subdirs, ["2026"]);
+
+    cache.version = 99;
+    const reset = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.equal(cache.version, 1);
+    assert.deepEqual(reset, afterPrune);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 async function compressZstdForTest(buf) {
   // Node >=22.15 has zlib.zstdCompressSync; Node 20 (engines.node) falls back
   // to @mongodb-js/zstd, matching production decodeDshZstd.
@@ -13626,6 +13740,200 @@ test("Antigravity backfills native-only steps once and keeps their history when 
   assert.deepEqual(cursors.hourly.buckets[key].totals, first);
   assert.equal(Object.keys(cursors.files).length, 1);
   assert.equal((await sync()).bucketsQueued, 0);
+});
+
+// A fork or /btw side question starts as a copy of its parent: every parent
+// step (mostly cleared, status 5) plus the parent's generation metadata. Only
+// the origin cascade may bill those generations.
+test("Antigravity never bills a fork for the generations it inherited from its parent", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-fork-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, lastStepIndex: 0, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 2, uncachedInput: 2000, cachedInput: 18000, outputTokens: 60 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 4, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 6, uncachedInput: 40, cachedInput: 60, outputTokens: 7 }),
+    ],
+  });
+  const step = ({ input, cached, output, generationIndex, origin }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ])),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      // proto3 omits a zero generation index, as the first copied step does.
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step({ input: 1000, cached: 9000, output: 50, generationIndex: 0, origin: parent })}'),
+      (3, 15, 3, X'${step({ input: 2000, cached: 18000, output: 60, generationIndex: 1, origin: parent })}'),
+      (5, 15, 3, X'${step({ input: 30, cached: 70, output: 5, generationIndex: 2, origin: child })}'),
+      (7, 15, 5, X'${step({ input: 40, cached: 60, output: 7, generationIndex: 3, origin: child })}');`,
+  ]);
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  const own = 30 + 70 + 5 + 40 + 60 + 7;
+
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+  assert.equal((await sync()).bucketsQueued, 0);
+
+  // A transcript that also exports the copied turns must not revive them.
+  const line = (stepIndex) => JSON.stringify({
+    type: "PLANNER_RESPONSE", step_index: stepIndex, created_at: "2026-04-05T13:00:00Z", model, content: "reply",
+  });
+  await fs.writeFile(transcriptPath, [1, 3, 5].map(line).join("\n") + "\n");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+
+  // A cursor written before the fix carries the parent's history in its ledger.
+  const [file] = Object.keys(cursors.files);
+  const inherited = { input_tokens: 3000, cached_input_tokens: 27000, output_tokens: 110, total_tokens: 30110,
+    billable_total_tokens: 30110, conversation_count: 2 };
+  const [ledger] = Object.values(cursors.files[file].contributions);
+  for (const [field, value] of Object.entries(inherited)) {
+    ledger.totals[field] += value;
+    cursors.hourly.buckets[key].totals[field] += value;
+  }
+  // The inflated totals are what that sync last queued.
+  cursors.hourly.buckets[key].queuedKey = "pre-fix";
+  cursors.files[file].extractorRevision = 3;
+  assert.equal((await sync()).bucketsQueued, 1);
+  assert.equal(cursors.files[file].extractorRevision, ANTIGRAVITY_EXTRACTOR_REVISION);
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.cached_input_tokens, 130);
+  const queued = (await fs.readFile(queuePath, "utf8")).trim().split("\n").map((row) => JSON.parse(row)).at(-1);
+  assert.equal(queued.total_tokens, own);
+  assert.equal((await sync()).bucketsQueued, 0);
+});
+
+test("Antigravity keeps an unlinked generation that one of the session's own steps references", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-unlinked-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so only step references place them.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = (origin, generationIndex) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step(parent, 0)}'), (3, 15, 5, X'${step(parent, 1)}'), (5, 15, 5, X'${step(child, 0)}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  // A copied step that omits its index defaults to 0, the index the session's
+  // own step names; generation 1 is referenced by a copied step alone.
+  assert.equal(database.generations.size, 1);
+  assert.equal([...database.generations.values()][0].uncachedInput, 30);
+});
+
+test("Antigravity completed borrowed step omitting generation index does not drop owned unlinked generation 0", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-completed-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const ts = "2026-04-05T13:00:00Z";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so generation 0 is placed only by step references.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = ({ origin, generationIndex, input, cached, output }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)),
+    ...(input != null ? [encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ]))] : []),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0, input: 1000, cached: 9000, output: 50 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1, input: 1000, cached: 9000, output: 50 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0, input: 30, cached: 70, output: 5 })}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  assert.equal(database.nativeSteps.has(1), false);
+  assert.equal(database.nativeSteps.has(3), false);
+  assert.equal(database.nativeSteps.has(5), true);
+  assert.equal(database.inheritedSteps.has(1), true);
+  assert.equal(database.inheritedSteps.has(3), true);
+
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 1);
+
+  // Even when the owned step has no step-level usage counters (billed via the
+  // supplemental pass), a completed borrowed step must not poison seenGenerations.
+  const tmp2 = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-supp-"));
+  t.after(() => fs.rm(tmp2, { recursive: true, force: true }));
+  const s2 = await setupAntigravitySqliteSession(tmp2, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(s2.transcriptPath, "");
+  const sessionMeta = encodeAntigravityTestLd(2, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [s2.dbPath,
+    `CREATE TABLE trajectory_metadata_blob (key TEXT PRIMARY KEY, data BLOB);
+    INSERT INTO trajectory_metadata_blob VALUES ('metadata', X'${sessionMeta}');
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0 })}');`,
+  ]);
+  const cursors2 = { files: {} };
+  await parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp2)).files,
+    cursors: cursors2,
+    queuePath: s2.queuePath,
+  });
+  assert.equal(cursors2.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors2.hourly.buckets[key].totals.conversation_count, 1);
 });
 
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {

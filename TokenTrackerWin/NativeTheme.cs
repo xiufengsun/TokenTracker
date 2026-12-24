@@ -23,6 +23,8 @@ internal static class NativeTheme
     public static string Appearance { get; private set; } =
         ReadSettingsObject()["Appearance"]?.ToString() == "classic" ? "classic" : "glass";
 
+    public static bool IsClassic => string.Equals(Appearance, "classic", StringComparison.Ordinal);
+
     public static void StoreAppearance(string value)
     {
         if (value is not ("classic" or "glass")) return;
