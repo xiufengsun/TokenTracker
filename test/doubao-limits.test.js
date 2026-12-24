@@ -997,3 +997,80 @@ test("doubao cache validates credit_window and rejects zero-limit entries", () =
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("fetchDoubaoLimits bounds credit_window cache by earliest grant expiry and clears cache on authoritative empty overview", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-credit-expire-"));
+  const baseMs = Date.parse("2030-07-29T10:00:00.000Z");
+  const expiresAtMs = baseMs + 60_000;
+  try {
+    let mode = "active";
+    const fetchImpl = async (url) => {
+      if (url === DOUBAO_QUOTA_SUMMARY_URL) {
+        return jsonResponse({ code: 0, data: { window_limit_section: {} } });
+      }
+      if (url === DOUBAO_USAGE_DETAIL_URL) {
+        return jsonResponse({ code: 0, data: { total_used_percent: 0, window_limit_groups: [] } });
+      }
+      if (url === DOUBAO_OVERVIEW_URL) {
+        if (mode === "active") {
+          return jsonResponse({
+            code: 0,
+            data: {
+              incentive_quota_entitlements: [
+                { used_amount: "40", total_amount: "200", end_time: expiresAtMs },
+              ],
+            },
+          });
+        }
+        if (mode === "empty") {
+          return jsonResponse({ code: 0, data: { incentive_quota_entitlements: [] } });
+        }
+        throw new Error("overview down");
+      }
+      throw new Error(`unexpected url: ${url}`);
+    };
+
+    const first = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-expiry" },
+      platform: "darwin",
+      fetchImpl,
+      nowMs: baseMs,
+      retryDelayMs: 0,
+    });
+    assert.equal(first.credit_window?.limit_credits, 200);
+    // Before earliest grant expiry: cache is valid.
+    assert.equal(readDoubaoLimitsCache({ home, nowMs: baseMs + 30_000 })?.credit_window?.limit_credits, 200);
+    // After earliest grant expiry: cache must NOT serve expired grant even within 12h TTL.
+    assert.equal(readDoubaoLimitsCache({ home, nowMs: expiresAtMs + 1000 }), null);
+
+    // Authoritative empty overview before expiry clears the superseded cache so a
+    // subsequent overview failure does not resurrect stale grants.
+    mode = "empty";
+    const emptyRes = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-expiry" },
+      platform: "darwin",
+      fetchImpl,
+      nowMs: baseMs + 10_000,
+      retryDelayMs: 0,
+    });
+    assert.equal(emptyRes.credit_window, null);
+    assert.equal(readDoubaoLimitsCache({ home, nowMs: baseMs + 15_000 }), null);
+
+    mode = "fail";
+    const afterFail = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-expiry" },
+      platform: "darwin",
+      fetchImpl,
+      nowMs: baseMs + 20_000,
+      retryDelayMs: 0,
+    });
+    assert.equal(afterFail.credit_window, null);
+    assert.equal(afterFail.error, null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+

@@ -58,6 +58,8 @@ public sealed class DashboardAppearancePolicyTests
         Assert.DoesNotContain("blur(", css);
         Assert.Contains("tt-native-classic-shell", css);
         Assert.Contains("#tt-titlebar{background:transparent!important}", css);
+        Assert.Contains("html.native-windows-app.tt-native-classic-shell:not(.dark) #tt-winbtns .tt-winbtn{color:#1f1f1f}", css);
+        Assert.Contains("#tt-winbtns .tt-winbtn-close:hover", css);
         Assert.Contains(".tt-native-main-card", css);
 
         Assert.Contains("classList.add('native-app','native-windows-app','tt-native-classic-shell')", script);

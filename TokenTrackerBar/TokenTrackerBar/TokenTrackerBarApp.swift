@@ -460,8 +460,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await self.serverManager.ensureServerRunning()
             guard !Task.isCancelled, self.backgroundRefreshSuspension.mode == .active else { return }
             self.dynamicIslandController.refreshLocalUsage()
-            await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
-            if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
+            let ranCatchUp = await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
+            if ranCatchUp, !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
         }
     }
 

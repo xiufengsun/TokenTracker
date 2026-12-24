@@ -934,6 +934,8 @@ internal sealed class PetWindow : Window
         });
         var mini = _miniMode ? "true" : "false";
         var lookDirection = _lastLookDirection >= 0 ? _lastLookDirection.ToString() : "null";
+        var typing = _typing ? "true" : "false";
+        var rage = _rage ? "true" : "false";
         try
         {
             var script =
@@ -952,6 +954,8 @@ internal sealed class PetWindow : Window
                 $"window.__ttPetBubbleBand={bubbleBand};" +
                 $"window.__ttPetConnected={connected};" +
                 $"window.__ttPetMiniMode={mini};" +
+                $"window.__ttPetTyping={typing};" +
+                $"window.__ttPetRage={rage};" +
                 "window.dispatchEvent(new Event('pet:currency'));" +
                 "window.dispatchEvent(new Event('pet:locale'));" +
                 "window.dispatchEvent(new Event('pet:character'));" +
@@ -963,7 +967,9 @@ internal sealed class PetWindow : Window
                 "window.dispatchEvent(new Event('pet:limits'));" +
                 "window.dispatchEvent(new Event('pet:bubble-band'));" +
                 "window.dispatchEvent(new Event('pet:connected'));" +
-                "window.dispatchEvent(new Event('pet:minimode'));";
+                "window.dispatchEvent(new Event('pet:minimode'));" +
+                "window.dispatchEvent(new Event('pet:typing'));" +
+                "window.dispatchEvent(new Event('pet:rage'));";
             // One tray tick updates several fields. Send one complete snapshot,
             // and let an unchanged snapshot leave the renderer idle.
             if (!_contextCache.TryStart(script, out var ticket)) return;

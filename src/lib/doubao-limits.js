@@ -260,6 +260,35 @@ function normalizeDoubaoIncentiveGrants(overviewData, { nowMs = Date.now() } = {
   };
 }
 
+function earliestDoubaoGrantEndMs(overviewData, { nowMs = Date.now() } = {}) {
+  if (!overviewData || typeof overviewData !== "object") return null;
+  const grants = firstDefinedIn(overviewData, [
+    "incentive_quota_entitlements",
+    "incentiveQuotaEntitlements",
+  ]) ?? firstDefinedIn(overviewData.data, [
+    "incentive_quota_entitlements",
+    "incentiveQuotaEntitlements",
+  ]);
+  if (!Array.isArray(grants) || grants.length === 0) return null;
+
+  let earliest = null;
+  for (const grant of grants) {
+    if (!grant || typeof grant !== "object") continue;
+    const endMs = parseDoubaoGrantEndMs(grant);
+    if (endMs !== null && endMs <= nowMs) continue;
+    const total = parseDoubaoAmount(firstDefinedIn(grant, ["total_amount", "totalAmount", "total_quota", "totalQuota", "total"]));
+    if (total === null || total <= 0) continue;
+    const rawUsed = parseDoubaoAmount(firstDefinedIn(grant, ["used_amount", "usedAmount", "used_quota", "usedQuota", "used"]));
+    const rawRemaining = parseDoubaoAmount(firstDefinedIn(grant, ["remaining_amount", "remainingAmount", "remaining_quota", "remainingQuota", "remaining"]));
+    const used = rawUsed ?? (rawRemaining !== null ? Math.max(0, total - rawRemaining) : null);
+    if (used === null) continue;
+    if (endMs !== null && (earliest === null || endMs < earliest)) {
+      earliest = endMs;
+    }
+  }
+  return earliest;
+}
+
 function doubaoPlanLabelFromSummary(summaryData) {
   const display = summaryData?.current_subscription?.display;
   const name = firstDefinedIn(display, ["product_name", "productName"]);
@@ -421,9 +450,13 @@ function readDoubaoLimitsCache({ home = os.homedir(), nowMs = Date.now(), finger
     const secondaryWindow = doubaoCachedWindow(raw.secondary_window, { cachedAtMs, nowMs });
     const tertiaryWindow = doubaoCachedWindow(raw.tertiary_window, { cachedAtMs, nowMs });
     const validCreditWindow = isValidDoubaoCreditWindow(raw.credit_window) ? raw.credit_window : null;
-    const creditWindow = doubaoCachedWindow(validCreditWindow, { cachedAtMs, nowMs });
+    const creditExpiresAtMs = Date.parse(raw.credit_cache_expires_at || "");
+    const creditWindow = validCreditWindow
+      && (!Number.isFinite(creditExpiresAtMs) || creditExpiresAtMs > nowMs)
+      ? doubaoCachedWindow(validCreditWindow, { cachedAtMs, nowMs })
+      : null;
     if (!primaryWindow && !secondaryWindow && !tertiaryWindow && !creditWindow) return null;
-    const hasUnexpiredDatedWindow = [primaryWindow, secondaryWindow, tertiaryWindow, creditWindow]
+    const hasUnexpiredDatedWindow = [primaryWindow, secondaryWindow, tertiaryWindow]
       .some((window) => Number.isFinite(Date.parse(window?.reset_at || "")));
     if (nowMs - cachedAtMs > DOUBAO_LIMITS_CACHE_MAX_AGE_MS && !hasUnexpiredDatedWindow) {
       return null;
@@ -446,10 +479,24 @@ function readDoubaoLimitsCache({ home = os.homedir(), nowMs = Date.now(), finger
   }
 }
 
+function clearDoubaoLimitsCache({ home = os.homedir(), fingerprint = null } = {}) {
+  const cachePath = doubaoLimitsCachePath({ home });
+  try {
+    if (fingerprint) {
+      const raw = JSON.parse(fs.readFileSync(cachePath, "utf8"))?.doubao;
+      if (raw?.cookie_fingerprint && raw.cookie_fingerprint !== fingerprint) return;
+    }
+    fs.rmSync(cachePath, { force: true });
+  } catch (_error) {}
+}
+
 // Only successful reads with at least one observable window are cached —
 // cookie values never touch the disk, and a free account's empty windows must
 // not be resurrected as data.
-function writeDoubaoLimitsCache(limits, { home = os.homedir(), nowMs = Date.now(), fingerprint = null } = {}) {
+function writeDoubaoLimitsCache(
+  limits,
+  { home = os.homedir(), nowMs = Date.now(), fingerprint = null, creditCacheExpiresAtMs = null } = {},
+) {
   const validCreditWindow = isValidDoubaoCreditWindow(limits?.credit_window) ? limits.credit_window : null;
   if (
     !limits?.configured
@@ -466,6 +513,9 @@ function writeDoubaoLimitsCache(limits, { home = os.homedir(), nowMs = Date.now(
       secondary_window: limits.secondary_window || null,
       ...(limits.tertiary_window ? { tertiary_window: limits.tertiary_window } : {}),
       ...(validCreditWindow ? { credit_window: validCreditWindow } : {}),
+      ...(validCreditWindow && Number.isFinite(creditCacheExpiresAtMs) && creditCacheExpiresAtMs > nowMs
+        ? { credit_cache_expires_at: new Date(creditCacheExpiresAtMs).toISOString() }
+        : {}),
       ...(fingerprint ? { cookie_fingerprint: fingerprint } : {}),
       cached_at: new Date(nowMs).toISOString(),
     },
@@ -535,13 +585,19 @@ async function fetchDoubaoLimits({
     const summaryData = await postDoubaoEndpoint(DOUBAO_QUOTA_SUMMARY_URL, session.cookieHeader, fetchImpl, retryOptions);
     const usageData = await postDoubaoEndpoint(DOUBAO_USAGE_DETAIL_URL, session.cookieHeader, fetchImpl, retryOptions);
     let normalized = normalizeDoubaoLimits({ summaryData, usageData, nowMs });
+    let creditCacheExpiresAtMs = null;
+    let overviewSucceeded = false;
     const hasPaidWindows = Boolean(
       normalized.primary_window || normalized.secondary_window || normalized.tertiary_window,
     );
     if (!hasPaidWindows) {
       try {
         const overviewData = await postDoubaoEndpoint(DOUBAO_OVERVIEW_URL, session.cookieHeader, fetchImpl, retryOptions);
+        overviewSucceeded = true;
         normalized = normalizeDoubaoLimits({ summaryData, usageData, overviewData, nowMs });
+        if (normalized.credit_window) {
+          creditCacheExpiresAtMs = earliestDoubaoGrantEndMs(overviewData, { nowMs });
+        }
       } catch (overviewError) {
         if (overviewError?.code === "AUTH_EXPIRED") throw overviewError;
         // Overview failure must not turn a valid empty free account into an
@@ -559,7 +615,11 @@ async function fetchDoubaoLimits({
       source: "provider-api",
       cookie_source: session.source,
     };
-    writeDoubaoLimitsCache(result, { home, nowMs, fingerprint });
+    if (!hasPaidWindows && overviewSucceeded && !result.credit_window) {
+      clearDoubaoLimitsCache({ home, fingerprint });
+    } else {
+      writeDoubaoLimitsCache(result, { home, nowMs, fingerprint, creditCacheExpiresAtMs });
+    }
     return result;
   } catch (error) {
     if (error?.code === "AUTH_EXPIRED") {

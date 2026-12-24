@@ -904,17 +904,16 @@ internal sealed class DashboardWindow : Window
         "z-index:2147483647;pointer-events:none;display:flex;justify-content:flex-end;';" +
         "var g=document.createElement('div');g.id='tt-winbtns';" +
         "g.style.cssText='pointer-events:auto;display:flex;height:28px;';" +
-        "function mk(ch,kind,hov){var b=document.createElement('div');" +
+        "function mk(ch,kind,cls){var b=document.createElement('div');" +
+        "b.className=cls;" +
         "b.style.cssText='width:44px;height:28px;display:flex;align-items:center;" +
-        "justify-content:center;font-family:'+ff+';font-size:10px;color:#c8c8c8;" +
-        "cursor:default;transition:background .1s;';b.textContent=ch;" +
-        "b.addEventListener('mouseenter',function(){b.style.background=hov;b.style.color='#fff';});" +
-        "b.addEventListener('mouseleave',function(){b.style.background='transparent';b.style.color='#c8c8c8';});" +
+        "justify-content:center;font-family:'+ff+';font-size:10px;" +
+        "cursor:default;transition:background .1s,color .1s;';b.textContent=ch;" +
         "b.addEventListener('click',function(e){e.stopPropagation();" +
         "try{window.chrome.webview.postMessage('win:'+kind);}catch(_){}});return b;}" +
-        "var mn=mk('\\uE921','min','rgba(255,255,255,0.12)');" +
-        "var mx=mk('\\uE922','max','rgba(255,255,255,0.12)');" +
-        "var cl=mk('\\uE8BB','close','#c42b1c');" +
+        "var mn=mk('\\uE921','min','tt-winbtn');" +
+        "var mx=mk('\\uE922','max','tt-winbtn');" +
+        "var cl=mk('\\uE8BB','close','tt-winbtn tt-winbtn-close');" +
         "window.__ttSetMax=function(m){mx.textContent=m?'\\uE923':'\\uE922';};" +
         "g.appendChild(mn);g.appendChild(mx);g.appendChild(cl);bar.appendChild(g);" +
         "(document.body||document.documentElement).appendChild(bar);" +

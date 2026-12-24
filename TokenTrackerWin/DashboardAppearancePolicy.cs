@@ -105,6 +105,12 @@ internal static class DashboardAppearancePolicy
                   border:1px solid rgba(0,0,0,.08)!important;
                 }
                 #tt-titlebar{background:transparent!important}
+                #tt-winbtns .tt-winbtn{background:transparent;color:#c8c8c8}
+                #tt-winbtns .tt-winbtn:hover{background:rgba(255,255,255,0.12);color:#fff}
+                html.native-windows-app.tt-native-classic-shell:not(.dark) #tt-winbtns .tt-winbtn{color:#1f1f1f}
+                html.native-windows-app.tt-native-classic-shell:not(.dark) #tt-winbtns .tt-winbtn:hover{background:rgba(0,0,0,0.08);color:#000}
+                #tt-winbtns .tt-winbtn-close:hover,
+                html.native-windows-app.tt-native-classic-shell:not(.dark) #tt-winbtns .tt-winbtn-close:hover{background:#c42b1c;color:#fff}
                 """;
         }
 
@@ -198,6 +204,9 @@ internal static class DashboardAppearancePolicy
               border:1px solid rgba(0,0,0,.08)!important;
             }
             #tt-titlebar{background:transparent!important}
+            #tt-winbtns .tt-winbtn{background:transparent;color:#c8c8c8}
+            #tt-winbtns .tt-winbtn:hover{background:rgba(255,255,255,0.12);color:#fff}
+            #tt-winbtns .tt-winbtn-close:hover{background:#c42b1c;color:#fff}
             """;
         if (backdropEnabled)
             css += "html.native-windows-app.dark body.tt-native-glass-shell::before,html.native-windows-app:not(.dark) body.tt-native-glass-shell::before{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}";

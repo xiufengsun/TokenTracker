@@ -126,7 +126,7 @@ test("macOS app uses sync-only mode while display is off or locked and pauses fu
   // A lock can arrive while a health request is suspended. Re-check after
   // awaiting it, and only debounce catch-up requests that ran to completion.
   assert.match(appDelegate, /let serverHealthy = await APIClient\.shared\.checkServerHealth\(\)[\s\S]*if isOnline, backgroundRefreshSuspension\.mode == \.active/);
-  assert.match(appDelegate, /guard wakeCatchUpTask == nil[\s\S]*await self\.viewModel\.catchUpAfterWakeOrSessionActive[\s\S]*if !Task\.isCancelled \{ self\.lastWakeCatchUpAttemptAt = now/);
+  assert.match(appDelegate, /guard wakeCatchUpTask == nil[\s\S]*let ranCatchUp = await self\.viewModel\.catchUpAfterWakeOrSessionActive[\s\S]*if ranCatchUp, !Task\.isCancelled \{ self\.lastWakeCatchUpAttemptAt = now/);
   assert.match(serverManager, /let healthy = await APIClient\.shared\.checkServerHealth\(\)\s+guard !Task\.isCancelled, !self\.isHealthCheckPaused/);
   assert.doesNotMatch(serverManager, /func resumeHealthCheckLoop\(\)\s*\{[^}]*\}[^}]*guard status == \.running/);
 });
