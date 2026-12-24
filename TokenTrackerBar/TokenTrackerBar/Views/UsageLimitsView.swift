@@ -705,6 +705,11 @@ struct UsageLimitsView: View {
         if let window = d.tertiaryWindow, window.limitCredits != 0 {
             specs.append(makeSpec("Monthly", window.usedPercent, iso: window.resetAt))
         }
+        if let window = d.creditWindow, window.limitCredits != 0 {
+            var spec = makeSpec(Strings.doubaoCreditsLabel, window.usedPercent, iso: window.resetAt)
+            spec.creditsDetail = window.creditsDetail
+            specs.append(spec)
+        }
         return specs
     }
 

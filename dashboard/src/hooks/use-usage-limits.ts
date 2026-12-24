@@ -188,6 +188,7 @@ interface UsageLimitsData {
     primary_window?: CodexCreditWindow | null;
     secondary_window?: CodexCreditWindow | null;
     tertiary_window?: CodexCreditWindow | null;
+    credit_window?: CodexCreditWindow | null;
     cached?: boolean;
     stale?: boolean;
     cached_at?: string | null;

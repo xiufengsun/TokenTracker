@@ -129,6 +129,8 @@ enum Strings {
     // WorkBuddy resource packages: every non-plan credit group (gift, top-up
     // and platform rewards) pooled into one window, as the desktop app shows.
     static var workbuddyAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
+    // Doubao free-account incentive grants pooled into a single credit window.
+    static var doubaoCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧", "Crédits") }
     static var qoderBonusLabel: String { t("Bonus", "奖励", "獎勵", "ボーナス", "보너스", "Bonus") }
     static var qoderAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
     static var grokMonthLabel: String { t("Month", "月度", "月度", "月間", "월간", "Mois") }

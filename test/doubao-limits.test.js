@@ -10,12 +10,15 @@ const {
   DOUBAO_AUTH_EXPIRED_CODE,
   DOUBAO_LIMITS_CACHE_FILE,
   DOUBAO_ORIGIN,
+  DOUBAO_OVERVIEW_URL,
   DOUBAO_QUOTA_SUMMARY_URL,
   DOUBAO_USAGE_DETAIL_URL,
   doubaoRequestHeaders,
+  normalizeDoubaoIncentiveGrants,
   normalizeDoubaoWindowGroup,
   normalizeDoubaoWindowGroups,
   normalizeDoubaoLimits,
+  parseDoubaoAmount,
   postDoubaoEndpoint,
   readDoubaoLimitsCache,
   readDoubaoLimitsFallback,
@@ -90,6 +93,7 @@ test("postDoubaoEndpoint sends Doubao's browser-shaped request", async () => {
 test("commerce endpoints carry the aid param Doubao needs for amount-bearing shapes", () => {
   assert.match(DOUBAO_QUOTA_SUMMARY_URL, /[?&]aid=1044603(?:$|&)/);
   assert.match(DOUBAO_USAGE_DETAIL_URL, /[?&]aid=1044603(?:$|&)/);
+  assert.match(DOUBAO_OVERVIEW_URL, /[?&]aid=1044603(?:$|&)/);
 });
 
 test("postDoubaoEndpoint treats code 710012001 and 401/403 as auth expiry", async () => {
@@ -664,6 +668,331 @@ test("readDoubaoLimitsFallback with allowKeychain=false reuses remembered finger
     assert.equal(keychainCalls, 1);
     assert.equal(fallback?.source, "disk-cache");
     assert.equal(fallback?.primary_window?.used_percent, 20);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("parseDoubaoAmount handles integers, comma-formatted strings, and sub-unit <1", () => {
+  assert.equal(parseDoubaoAmount("129"), 129);
+  assert.equal(parseDoubaoAmount("2,200"), 2200);
+  assert.equal(parseDoubaoAmount("1,234,567"), 1234567);
+  assert.equal(parseDoubaoAmount("0"), 0);
+  assert.equal(parseDoubaoAmount("<1"), 0);
+  assert.equal(parseDoubaoAmount(" < 1 "), 0);
+  assert.equal(parseDoubaoAmount(400), 400);
+  assert.equal(parseDoubaoAmount("12.5"), 12.5);
+  assert.equal(parseDoubaoAmount(""), null);
+  assert.equal(parseDoubaoAmount("-5"), null);
+  assert.equal(parseDoubaoAmount("N/A"), null);
+  assert.equal(parseDoubaoAmount(null), null);
+  assert.equal(parseDoubaoAmount(NaN), null);
+});
+
+test("normalizeDoubaoIncentiveGrants pools active grants, parses commas and <1, and drops expired or zero grants", () => {
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  const futureMs = nowMs + 7 * 24 * 60 * 60 * 1000;
+  const pastMs = nowMs - 60_000;
+
+  const pooled = normalizeDoubaoIncentiveGrants(
+    {
+      incentive_quota_entitlements: [
+        { used_amount: "129", total_amount: "200", total_used_percent: 64, end_time: futureMs },
+        { used_amount: "0", total_amount: "400", total_used_percent: 0, end_time: futureMs },
+        { used_amount: "<1", total_amount: "1,600", total_used_percent: 0, end_time: 0 },
+        // Expired grant must be excluded.
+        { used_amount: "100", total_amount: "500", total_used_percent: 20, end_time: pastMs },
+        // Zero-total grant must be excluded.
+        { used_amount: "0", total_amount: "0", end_time: futureMs },
+      ],
+    },
+    { nowMs },
+  );
+
+  assert.equal(pooled.used_credits, 129);
+  assert.equal(pooled.limit_credits, 2200);
+  assert.equal(pooled.remaining_credits, 2071);
+  assert.equal(pooled.reset_at, null);
+  assert.ok(Math.abs(pooled.used_percent - (129 / 2200) * 100) < 1e-9);
+
+  // All expired or empty grants drop the window completely.
+  assert.equal(
+    normalizeDoubaoIncentiveGrants(
+      {
+        incentive_quota_entitlements: [
+          { used_amount: "10", total_amount: "200", end_time: pastMs },
+          { used_amount: "0", total_amount: "0", end_time: futureMs },
+        ],
+      },
+      { nowMs },
+    ),
+    null,
+  );
+  assert.equal(normalizeDoubaoIncentiveGrants({ incentive_quota_entitlements: [] }, { nowMs }), null);
+  assert.equal(normalizeDoubaoIncentiveGrants(null, { nowMs }), null);
+});
+
+test("fetchDoubaoLimits pools free-account overview grants into credit_window and caches them", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-free-"));
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  const futureMs = nowMs + 14 * 24 * 60 * 60 * 1000;
+  const calls = [];
+  try {
+    const fetchImpl = async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) });
+      if (url === DOUBAO_QUOTA_SUMMARY_URL) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            current_subscription: { display: { product_name: "个人订阅" } },
+            window_limit_section: {},
+          },
+        });
+      }
+      if (url === DOUBAO_USAGE_DETAIL_URL) {
+        return jsonResponse({ code: 0, data: { total_used_percent: 0, window_limit_groups: [] } });
+      }
+      if (url === DOUBAO_OVERVIEW_URL) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            incentive_quota_entitlements: [
+              { used_amount: "129", total_amount: "200", total_used_percent: 64, end_time: futureMs },
+              { used_amount: "0", total_amount: "400", total_used_percent: 0, end_time: futureMs },
+              { used_amount: "<1", total_amount: "1,600", total_used_percent: 0, end_time: futureMs },
+            ],
+          },
+        });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    };
+
+    const result = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-account" },
+      platform: "darwin",
+      fetchImpl,
+      nowMs,
+      retryDelayMs: 0,
+    });
+
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [DOUBAO_QUOTA_SUMMARY_URL, DOUBAO_USAGE_DETAIL_URL, DOUBAO_OVERVIEW_URL],
+    );
+    assert.deepEqual(calls[2].body, { product_line: "" });
+    assert.equal(result.configured, true);
+    assert.equal(result.error, null);
+    // Free account keeps plan_label null even when summary reports "个人订阅".
+    assert.equal(result.plan_label, null);
+    assert.equal(result.primary_window, null);
+    assert.equal(result.secondary_window, null);
+    assert.equal(result.tertiary_window, null);
+    assert.equal(result.credit_window.used_credits, 129);
+    assert.equal(result.credit_window.limit_credits, 2200);
+    assert.equal(result.credit_window.remaining_credits, 2071);
+    assert.equal(result.credit_window.reset_at, null);
+
+    // Cached credit_window round-trips and expires after the 12h unknown-reset TTL.
+    const cached = readDoubaoLimitsCache({ home, nowMs: nowMs + 60_000 });
+    assert.equal(cached.source, "disk-cache");
+    assert.equal(cached.credit_window.used_credits, 129);
+    assert.equal(cached.credit_window.limit_credits, 2200);
+    assert.equal(cached.credit_window.remaining_credits, 2071);
+    assert.equal(readDoubaoLimitsCache({ home, nowMs: nowMs + 13 * 60 * 60 * 1000 }), null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("fetchDoubaoLimits skips the overview endpoint for paid accounts with subscription windows", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-paid-"));
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  const calledUrls = [];
+  try {
+    const result = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=paid-account" },
+      platform: "darwin",
+      fetchImpl: async (url) => {
+        calledUrls.push(url);
+        if (url === DOUBAO_QUOTA_SUMMARY_URL) {
+          return jsonResponse({
+            code: 0,
+            data: { current_subscription: { display: { product_name: "Doubao Pro" } } },
+          });
+        }
+        if (url === DOUBAO_USAGE_DETAIL_URL) {
+          return jsonResponse({
+            code: 0,
+            data: {
+              window_limit_groups: [
+                { window_type: "5h", used_quota: 20, total_quota: 100, reset_time: nowMs + 3600_000 },
+              ],
+            },
+          });
+        }
+        throw new Error(`overview must not be called for paid accounts: ${url}`);
+      },
+      nowMs,
+      retryDelayMs: 0,
+    });
+
+    assert.deepEqual(calledUrls, [DOUBAO_QUOTA_SUMMARY_URL, DOUBAO_USAGE_DETAIL_URL]);
+    assert.equal(result.plan_label, "Doubao Pro");
+    assert.equal(result.primary_window.used_percent, 20);
+    assert.equal(result.credit_window, null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("fetchDoubaoLimits degrades gracefully on overview failure unless auth expired", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-overview-err-"));
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  try {
+    const emptyFetch = (overviewResponder) => async (url) => {
+      if (url === DOUBAO_QUOTA_SUMMARY_URL) return jsonResponse({ code: 0, data: { window_limit_section: {} } });
+      if (url === DOUBAO_USAGE_DETAIL_URL) return jsonResponse({ code: 0, data: { window_limit_groups: [] } });
+      if (url === DOUBAO_OVERVIEW_URL) return overviewResponder();
+      throw new Error(`unexpected url: ${url}`);
+    };
+
+    // Non-auth overview error on an uncached free account does not turn it into an error.
+    const degraded = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-err" },
+      platform: "darwin",
+      fetchImpl: emptyFetch(() => jsonResponse({}, 500)),
+      nowMs,
+      retryDelayMs: 0,
+    });
+    assert.equal(degraded.configured, true);
+    assert.equal(degraded.error, null);
+    assert.equal(degraded.credit_window, null);
+
+    // Overview auth expiry surfaces reauth immediately.
+    const expired = await fetchDoubaoLimits({
+      home,
+      env: { DOUBAO_COOKIE: "sessionid=free-err" },
+      platform: "darwin",
+      fetchImpl: emptyFetch(() => jsonResponse({ code: DOUBAO_AUTH_EXPIRED_CODE, msg: "登录已过期" })),
+      nowMs,
+      retryDelayMs: 0,
+    });
+    assert.equal(expired.auth_action_required, "reauth");
+    assert.match(expired.error, /login expired/i);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("postDoubaoEndpoint retries transient network errors and 5xx up to 3 attempts, but skips retry on auth/4xx", async () => {
+  const sleepDelays = [];
+  const sleepImpl = async (ms) => { sleepDelays.push(ms); };
+
+  // Succeeds on 2nd attempt after ECONNRESET.
+  let econnAttempts = 0;
+  const recovered = await postDoubaoEndpoint(
+    DOUBAO_OVERVIEW_URL,
+    "sessionid=retry",
+    async () => {
+      econnAttempts += 1;
+      if (econnAttempts === 1) {
+        const err = new Error("read ECONNRESET");
+        err.code = "ECONNRESET";
+        throw err;
+      }
+      return jsonResponse({ code: 0, data: { incentive_quota_entitlements: [] } });
+    },
+    { retryDelayMs: 10, sleepImpl },
+  );
+  assert.equal(econnAttempts, 2);
+  assert.deepEqual(recovered, { incentive_quota_entitlements: [] });
+  assert.deepEqual(sleepDelays, [10]);
+
+  // Exhausts 3 attempts on persistent HTTP 502.
+  let serverErrorAttempts = 0;
+  await assert.rejects(
+    postDoubaoEndpoint(
+      DOUBAO_QUOTA_SUMMARY_URL,
+      "sessionid=retry",
+      async () => {
+        serverErrorAttempts += 1;
+        return jsonResponse({}, 502);
+      },
+      { retryDelayMs: 0 },
+    ),
+    /HTTP 502/,
+  );
+  assert.equal(serverErrorAttempts, 3);
+
+  // Never retries auth expired code 710012001 or HTTP 4xx.
+  let authAttempts = 0;
+  await assert.rejects(
+    postDoubaoEndpoint(
+      DOUBAO_OVERVIEW_URL,
+      "sessionid=expired",
+      async () => {
+        authAttempts += 1;
+        return jsonResponse({ code: DOUBAO_AUTH_EXPIRED_CODE, msg: "登录已过期" });
+      },
+      { retryDelayMs: 0 },
+    ),
+    (error) => error.code === "AUTH_EXPIRED",
+  );
+  assert.equal(authAttempts, 1);
+
+  let badRequestAttempts = 0;
+  await assert.rejects(
+    postDoubaoEndpoint(
+      DOUBAO_OVERVIEW_URL,
+      "sessionid=bad",
+      async () => {
+        badRequestAttempts += 1;
+        return jsonResponse({}, 400);
+      },
+      { retryDelayMs: 0 },
+    ),
+    /HTTP 400/,
+  );
+  assert.equal(badRequestAttempts, 1);
+});
+
+test("doubao cache validates credit_window and rejects zero-limit entries", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-credit-cache-"));
+  const nowMs = Date.parse("2030-07-29T00:00:00.000Z");
+  try {
+    writeDoubaoLimitsCache(
+      {
+        configured: true,
+        error: null,
+        plan_label: null,
+        primary_window: null,
+        secondary_window: null,
+        tertiary_window: null,
+        credit_window: { used_percent: 0, reset_at: null, used_credits: 0, limit_credits: 0, remaining_credits: 0 },
+      },
+      { home, nowMs },
+    );
+    assert.equal(readDoubaoLimitsCache({ home, nowMs }), null);
+
+    writeDoubaoLimitsCache(
+      {
+        configured: true,
+        error: null,
+        plan_label: null,
+        primary_window: null,
+        secondary_window: null,
+        tertiary_window: null,
+        credit_window: { used_percent: 25, reset_at: null, used_credits: 50, limit_credits: 200, remaining_credits: 150 },
+      },
+      { home, nowMs },
+    );
+    const cached = readDoubaoLimitsCache({ home, nowMs: nowMs + 60_000 });
+    assert.equal(cached?.credit_window?.used_credits, 50);
+    assert.equal(cached?.credit_window?.limit_credits, 200);
+    assert.equal(cached?.credit_window?.remaining_credits, 150);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

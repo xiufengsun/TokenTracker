@@ -17,13 +17,16 @@ bundles or responses), so nothing is added to token ingestion. Issue #826.
   `"Doubao"`). The first read on a new machine pops one macOS authorization
   prompt; choosing "Always Allow" silences later reads.
 - Endpoints (POST `https://www.doubao.com`, cookie auth only, no CSRF header).
-  Both carry the required `?aid=1044603` query: without it Doubao returns a
+  All carry the required `?aid=1044603` query: without it Doubao returns a
   degraded shape that has percentages but no credit amounts.
   - `/alice/commerce/sale/subscription/quota/summary/?aid=1044603` with `{"product_line":""}`
     — plan name (`current_subscription.display.product_name`) and
     `window_limit_section`.
   - `/alice/commerce/sale/entitlement/usage_detail/?aid=1044603` with `{}`
     — `total_used_percent` and `window_limit_groups`.
+  - `/alice/commerce/sale/subscription/overview?aid=1044603` with `{"product_line":""}`
+    — `incentive_quota_entitlements[]` (polled only when paid windows are absent,
+    pooling active free-account incentive grants into `credit_window`).
 - An expired session is reported as HTTP 200 with `code 710012001`
   ("登录已过期"), not as a 401; TokenTracker surfaces it as a re-auth hint.
 - Env precedence: `DOUBAO_COOKIE` (a manual cookie header) wins over local
@@ -48,6 +51,8 @@ Subscription usage is counted in **credits** across three rolling windows:
 - 5-hour rolling window (`primary_window`)
 - 7-day rolling window (`secondary_window`)
 - plan-month consumption (`tertiary_window`)
+- pooled free-account incentive grants (`credit_window`, `reset_at: null`,
+  mirroring WorkBuddy's non-plan resource pool when paid windows are absent)
 
 The three-window model is confirmed by Doubao's own UI strings
 (`doubao_member_manage_quota_usage_{5h,7d,1m}_abs` = "已用 {used_quota}/{total_quota}").
@@ -56,13 +61,14 @@ not reported.
 
 **Paid-account caveat:** the observations above come from a free account, whose
 `window_limit_section` / `window_limit_groups` are empty arrays. The exact field
-names inside a populated window group have not been observed yet, so the parser
-is deliberately lenient (candidate field spellings, `used/total` → percentage,
-several reset-timestamp fields, one nested wrapper level) and degrades unknown
-shapes to a missing window instead of an invented bar. Free accounts therefore
-render no rows at all (and no plan label) rather than fake 0% bars — the same
-treatment as Qoder's empty 0/0 buckets. A paid-account sample is needed to pin
-the precise mapping.
+names inside a populated paid window group have not been observed yet, so the
+parser is deliberately lenient (candidate field spellings, `used/total` →
+percentage, several reset-timestamp fields, one nested wrapper level) and
+degrades unknown shapes to a missing window instead of an invented bar. Free
+accounts with active incentive grants surface a single pooled `credit_window`
+row (and no subscription plan label); free accounts without active grants render
+no rows at all rather than fake 0% bars — the same treatment as Qoder's empty
+0/0 buckets. A paid-account sample is needed to pin the precise paid mapping.
 
 ## Privacy
 
