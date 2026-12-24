@@ -256,7 +256,7 @@ export function SettingsPage() {
   return (
     <div className={cn("flex flex-1 flex-col font-oai text-oai-black antialiased dark:text-oai-white", activeSection === SETTINGS_SECTION_IDS.CLOUD && "tt-cloud-settings")}>
       <main className="flex-1 pb-12 pt-8 sm:pb-16 sm:pt-10">
-        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
+        <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
           <div className="mb-7 max-w-2xl">
             <h1 className="text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">
               {copy("settings.page.title")}
@@ -275,7 +275,7 @@ export function SettingsPage() {
                 <NavigationTabs value={activeSection} label={copy("settings.page.title")} responsive>
                   {sectionGroups.map(({ id: groupId, label: groupLabel, sections: groupSections }) => (
                     <div key={groupId} className="flex shrink-0 gap-1 md:block">
-                      <div className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-oai-gray-400 dark:text-oai-gray-500 md:block">
+                      <div className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-oai-gray-500 dark:text-oai-gray-400 md:block">
                         {groupLabel}
                       </div>
                       <div className="flex gap-1 md:flex-col">

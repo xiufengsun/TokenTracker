@@ -221,7 +221,7 @@ function ProviderDistributionSkeleton() {
       className="space-y-6"
     >
       <div className="h-1.5 w-full rounded-full bg-oai-gray-100 dark:bg-oai-gray-800 animate-pulse motion-reduce:animate-none" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
         {[0, 1, 2, 3].map((index) => (
           <div
             key={index}
@@ -665,7 +665,7 @@ export function UsageOverview({
             </div>
           )}
           {periodRangeLabel ? (
-            <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+            <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
               <span className="tabular-nums">{periodRangeLabel}</span>
               {showCrossMonthHint ? (
                 <span>{copy("usage.overview.week_cross_month_hint")}</span>
@@ -724,7 +724,7 @@ export function UsageOverview({
             <div>
             {/* Provider Cards — responsive grid keeps cells equal-width so the
                 last row never stretches when the count doesn't divide evenly. */}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
               <button
                 type="button"
                 aria-expanded={activeProvider === ALL_PROVIDERS_KEY}
@@ -754,7 +754,7 @@ export function UsageOverview({
                 <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
                   {FULL_SHARE_LABEL}
                 </div>
-                <div className="mt-0.5 text-[11px] text-oai-gray-400 dark:text-oai-gray-400 tabular-nums">
+                <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
                   {copy("usage.overview.model_count", { count: allModels.length })}
                 </div>
               </button>
@@ -785,12 +785,12 @@ export function UsageOverview({
                   >
                     <div className="flex items-center gap-1.5 mb-1 min-w-0">
                       <ProviderIcon provider={provider.label} size={15} color={color} className="text-oai-gray-700 dark:text-oai-gray-300 shrink-0" />
-                      <span className="text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
+                      <span className="text-xs sm:text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
                     </div>
                     <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
                       {percentLabel}%
                     </div>
-                    <div className="mt-0.5 text-[11px] text-oai-gray-400 dark:text-oai-gray-400 tabular-nums">
+                    <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
                       {copy("usage.overview.model_count", { count: provider.models.length })}
                     </div>
                   </button>
@@ -890,7 +890,7 @@ function ModelTokenSplits({ tokens }) {
         const value = Math.max(0, Number(tokens?.[def.key]) || 0);
         return (
           <span key={def.key} className="inline-flex items-baseline gap-1 text-[11px] tabular-nums">
-            <span className="text-oai-gray-400 dark:text-oai-gray-500">{copy(def.labelKey)}</span>
+            <span className="text-oai-gray-500 dark:text-oai-gray-400">{copy(def.labelKey)}</span>
             <span
               title={formatTokensTooltip(value)}
               className="text-oai-gray-600 dark:text-oai-gray-300"
@@ -997,7 +997,7 @@ function ModelRowHeader({ model, tokensLabel, costLabel, unpricedLabel, costHint
             <ChevronDown
               size={14}
               aria-hidden
-              className={`shrink-0 text-oai-gray-400 transition-transform duration-200 ease-out motion-reduce:transition-none dark:text-oai-gray-500 ${
+              className={`shrink-0 text-oai-gray-500 transition-transform duration-200 ease-out motion-reduce:transition-none dark:text-oai-gray-400 ${
                 isExpanded ? "rotate-180" : ""
               }`}
             />
@@ -1114,7 +1114,7 @@ function AllModelsSection({ models }) {
 
 function DevinPricingNotice() {
   return (
-    <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
         {copy("usage.overview.devin_notice_title")}.
       </span>{" "}
@@ -1125,7 +1125,7 @@ function DevinPricingNotice() {
 
 function KiroEstimateNotice() {
   return (
-    <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
         {copy("usage.overview.kiro_notice_title")}.
       </span>{" "}
@@ -1148,7 +1148,7 @@ function RequestOnlyNotice({ providers }) {
     )
     .join(copy("usage.overview.request_only_separator"));
   return (
-    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <Info size={12} strokeWidth={2} className="shrink-0 -translate-y-[2px] opacity-80" aria-hidden="true" />
       <span>{copy("usage.overview.request_only_note", { items })}</span>
     </p>
@@ -1180,7 +1180,7 @@ function ProviderExpandedSection({ provider, color, providerHeading, contextSour
                           {contextSource && breakdownLoading && (
                             <Loader2
                               size={12}
-                              className="text-oai-gray-400 dark:text-oai-gray-500 animate-spin shrink-0"
+                              className="text-oai-gray-500 dark:text-oai-gray-400 animate-spin shrink-0"
                               aria-label={copy("dashboard.context_breakdown.loading_aria")}
                             />
                           )}
@@ -1207,7 +1207,7 @@ function ProviderExpandedSection({ provider, color, providerHeading, contextSour
                             SQLite generation metadata when available, falling back to
                             a ~4-char/token estimate for raw transcripts. */}
                         {isAntigravity && (
-                          <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+                          <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
                             <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
                               {copy("usage.overview.antigravity_notice_title")}.
                             </span>{" "}

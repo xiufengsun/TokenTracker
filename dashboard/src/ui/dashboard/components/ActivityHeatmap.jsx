@@ -418,7 +418,7 @@ export function ActivityHeatmap({
 
   if (!weeks.length) {
     return (
-      <div className="py-8 text-center text-sm text-oai-gray-500">
+      <div className="py-8 text-center text-sm text-oai-gray-500 dark:text-oai-gray-400">
         {copy("heatmap.empty")}
       </div>
     );
@@ -482,7 +482,7 @@ export function ActivityHeatmap({
 
 
 
-          <span className="text-xs text-oai-gray-400 dark:text-oai-gray-450">{timeZoneShortLabel || copy("heatmap.legend.utc")}</span>
+          <span className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{timeZoneShortLabel || copy("heatmap.legend.utc")}</span>
         </div>
       </div>
       )}
@@ -514,7 +514,7 @@ export function ActivityHeatmap({
         <div style={{ minWidth: gridCols }}>
           {/* Month labels */}
           <div
-            className="grid text-[10px] uppercase text-oai-gray-400 dark:text-oai-gray-400 mb-1"
+            className="grid text-[10px] uppercase text-oai-gray-500 dark:text-oai-gray-400 mb-1"
             style={{
               gridTemplateColumns: weekColTemplate,
               columnGap: colGap,
@@ -538,7 +538,7 @@ export function ActivityHeatmap({
           >
             {/* Day labels */}
             <div
-              className="grid text-[10px] text-oai-gray-400 dark:text-oai-gray-400 sticky left-0 bg-white dark:bg-oai-gray-900 pr-2"
+              className="grid text-[10px] text-oai-gray-500 dark:text-oai-gray-400 sticky left-0 bg-white dark:bg-oai-gray-900 pr-2"
               style={{ gridTemplateRows: `repeat(7, ${cellSize}px)`, rowGap: colGap }}
             >
               {dayLabels.map((l) => (
@@ -583,13 +583,13 @@ export function ActivityHeatmap({
       {/* Legend */}
       {!hideLegend && (
         <div className="flex items-center justify-center gap-2 mt-3">
-          <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-400">{copy("heatmap.legend.less")}</span>
+          <span className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("heatmap.legend.less")}</span>
           <div className="flex gap-0.5">
             {heatmapColors.map((c, i) => (
               <span key={i} className="rounded-[1px]" style={{ width: 10, height: 10, background: c }} />
             ))}
           </div>
-          <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-400">{copy("heatmap.legend.more")}</span>
+          <span className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("heatmap.legend.more")}</span>
         </div>
       )}
 
@@ -841,7 +841,7 @@ export function ActivityHeatmap({
               />
               
               {/* Corner tips */}
-              <div className="absolute bottom-4 right-4 flex items-center gap-1.5 text-[9px] font-bold text-oai-gray-400 bg-white/80 dark:bg-oai-gray-900/80 border border-oai-gray-200/50 dark:border-oai-gray-800/80 rounded-md px-2.5 py-1.5 select-none pointer-events-none backdrop-blur-md shadow-sm">
+              <div className="absolute bottom-4 right-4 flex items-center gap-1.5 text-[9px] font-bold text-oai-gray-500 dark:text-oai-gray-400 bg-white/80 dark:bg-oai-gray-900/80 border border-oai-gray-200/50 dark:border-oai-gray-800/80 rounded-md px-2.5 py-1.5 select-none pointer-events-none backdrop-blur-md shadow-sm">
                 <Info size={10} className={activeAccent.accentText} />
                 <span>{copy("heatmap.3d.modal.footer.tip")}</span>
               </div>
@@ -905,14 +905,14 @@ export function ActivityHeatmap({
                 >
                   {formatTokens(hoveredCell.total_tokens ?? hoveredCell.value)}
                 </span>
-                <span className="text-[10px] text-oai-gray-400 uppercase tracking-wider font-semibold">
+                <span className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400 uppercase tracking-wider font-semibold">
                   {copy("heatmap.unit.tokens")}
                 </span>
               </div>
               
               {hoveredCell.models && Object.keys(hoveredCell.models).length > 0 ? (
                 <div className="mt-1.5 border-t border-oai-gray-100 dark:border-oai-gray-800/60 pt-2 flex flex-col gap-1.5">
-                  <div className="text-[10px] font-semibold text-oai-gray-400 dark:text-oai-gray-500 uppercase tracking-wider">
+                  <div className="text-[10px] font-semibold text-oai-gray-500 dark:text-oai-gray-400 uppercase tracking-wider">
                     {copy("heatmap.tooltip.model_breakdown")}
                   </div>
                   <div className="flex flex-col gap-2 max-h-[150px] overflow-y-auto pr-1.5 oai-scrollbar">
@@ -935,7 +935,7 @@ export function ActivityHeatmap({
                                 >
                                   {formatTokens(val)}
                                 </span>
-                                <span className="text-[9px] text-oai-gray-450 dark:text-oai-gray-500 min-w-[28px] text-right font-medium">
+                                <span className="text-[9px] text-oai-gray-450 dark:text-oai-gray-400 min-w-[28px] text-right font-medium">
                                   {pct}%
                                 </span>
                               </div>
@@ -1043,7 +1043,7 @@ function HeatmapActions({ kit, playing, onPlay, onReset, accent }) {
     );
   }
   const button = "inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
-  const idle = "text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250";
+  const idle = "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250";
   return (
     <div className="flex items-center gap-1 pr-1">
       <button type="button" aria-label={play} title={play} onClick={onPlay} className={cn(button, playing ? accent : idle)}>

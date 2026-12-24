@@ -623,7 +623,7 @@ export function ActivityHeatmap3D({
 
   if (cells.length === 0) {
     return (
-      <div className="py-8 text-center text-sm text-oai-gray-500">
+      <div className="py-8 text-center text-sm text-oai-gray-500 dark:text-oai-gray-400">
         {copy("heatmap.empty")}
       </div>
     );

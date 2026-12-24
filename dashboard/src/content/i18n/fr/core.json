@@ -275,6 +275,7 @@
   "limits.status.not_connected": "Non connecté",
   "limits.status.no_data": "Aucune donnée de limite en direct reçue",
   "limits.opencodeGo.status.inactive": "L'abonnement OpenCode Go est inactif",
+  "limits.group.not_connected": "Non connectés · {{count}}",
   "limits.status.all_hidden": "Tous les fournisseurs de limites sont masqués. Ouvrez les paramètres d'affichage pour les afficher.",
   "nav.usage": "Tokens",
   "nav.limits": "Limites",

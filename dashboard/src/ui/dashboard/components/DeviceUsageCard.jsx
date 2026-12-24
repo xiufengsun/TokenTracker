@@ -116,7 +116,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
           <button
             type="button"
             onClick={() => onSelectDevice("")}
-            className="text-xs text-oai-gray-400 hover:text-oai-brand focus:outline-none transition-colors"
+            className="text-xs text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-brand focus:outline-none transition-colors"
           >
             {copy("dashboard.device_card.clear")}
           </button>
@@ -237,7 +237,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
                         }`}
                       >
                         {formatTokens(tokens)}
-                        <span className="text-oai-gray-400 dark:text-oai-gray-500 font-normal">
+                        <span className="text-oai-gray-500 dark:text-oai-gray-400 font-normal">
                           {DOT_DIVIDER}
                           {percent}
                           {PCT_SIGN}
@@ -258,7 +258,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
                       type="button"
                       aria-label={copy("dashboard.device_card.rename_aria")}
                       onClick={() => beginEdit(d)}
-                      className="absolute right-2 top-1.5 flex h-4 items-center text-oai-gray-400 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-oai-brand focus:outline-none transition-opacity duration-150"
+                      className="absolute right-2 top-1.5 flex h-4 items-center text-oai-gray-500 dark:text-oai-gray-400 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-oai-brand focus:outline-none transition-opacity duration-150"
                     >
                       <Pencil className="h-3 w-3" />
                     </Control>
@@ -300,7 +300,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
                   <span className="block truncate text-[13px] font-medium text-oai-black dark:text-oai-white">
                     {formatProviderDisplayName(s.source)}
                   </span>
-                  <span className="shrink-0 text-[10px] uppercase tracking-wide text-oai-gray-400 dark:text-oai-gray-500">
+                  <span className="shrink-0 text-[10px] uppercase tracking-wide text-oai-gray-500 dark:text-oai-gray-400">
                     {copy("dashboard.device_card.account_scope")}
                   </span>
                 </div>
@@ -309,7 +309,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
                   className="shrink-0 text-[13px] font-semibold tabular-nums text-oai-black dark:text-oai-white"
                 >
                   {formatTokens(tokens)}
-                  <span className="text-oai-gray-400 dark:text-oai-gray-500 font-normal">
+                  <span className="text-oai-gray-500 dark:text-oai-gray-400 font-normal">
                     {DOT_DIVIDER}
                     {percent}
                     {PCT_SIGN}

@@ -245,6 +245,7 @@
   "limits.opencodeGo.setupHint.note_app": "macOS 앱: launchctl setenv 줄을 사용한 후 앱을 다시 여세요.",
   "limits.opencodeGo.setupHint.copy": "복사",
   "limits.opencodeGo.setupHint.copied": "복사됨",
+  "limits.group.not_connected": "연결되지 않음 · {{count}}",
   "limits.status.all_hidden": "모든 한도 제공자가 숨겨져 있습니다. 표시 설정을 열어 다시 표시하세요.",
   "nav.usage": "토큰",
   "nav.limits": "한도",

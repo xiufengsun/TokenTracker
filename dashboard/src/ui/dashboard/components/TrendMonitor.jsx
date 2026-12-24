@@ -726,7 +726,7 @@ export function TrendMonitor({
               {copy("trend.monitor.label")}
             </h3>
             {showTimeZoneLabel && timeZoneLabel && (
-              <p className="text-xs text-oai-gray-400 dark:text-oai-gray-400 mt-0.5">{timeZoneLabel}</p>
+              <p className="text-xs text-oai-gray-500 dark:text-oai-gray-400 mt-0.5">{timeZoneLabel}</p>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -762,7 +762,7 @@ export function TrendMonitor({
                 onClick={() => setIsZoomOpen(true)}
                 aria-label={copy("trend.zoom.open_aria")}
                 title={copy("trend.zoom.open_aria")}
-                className="-mr-1.5 shrink-0 p-1.5 rounded-md text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
+                className="-mr-1.5 shrink-0 p-1.5 rounded-md text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-700 dark:hover:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
               >
                 <Maximize2 size={14} />
               </button>
@@ -835,7 +835,7 @@ export function TrendMonitor({
                   </div>
                 )}
               </div>
-              <div aria-hidden className="relative w-9 shrink-0 text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500">
+              <div aria-hidden className="relative w-9 shrink-0 text-[10px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
                 {ticks.map((tick) => (
                   <span key={tick} className="absolute right-0 translate-y-1/2 leading-none" style={{ bottom: `${(tick / scale.effectiveMax) * 100}%` }}>
                     {formatTokenCount(tick)}
@@ -860,7 +860,7 @@ export function TrendMonitor({
           </div>
         ) : (
           <div className={cn("flex items-center justify-center", chartHeightClass)}>
-            <p className="text-sm text-oai-gray-400 dark:text-oai-gray-400">{copy("trend.monitor.empty")}</p>
+            <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400">{copy("trend.monitor.empty")}</p>
           </div>
         )}
 
@@ -935,12 +935,12 @@ export function TrendMonitor({
                 </Link>
               )}
               {hoveredBar.kind === "predicted" && (
-                <span className="text-[9px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500">
+                <span className="text-[9px] font-semibold uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400">
                   {copy("trend.monitor.predicted")}
                 </span>
               )}
               {hoveredBar.kind === "unsynced" && (
-                <span className="text-[9px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500">
+                <span className="text-[9px] font-semibold uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400">
                   {copy("trend.monitor.unsynced")}
                 </span>
               )}
@@ -957,7 +957,7 @@ export function TrendMonitor({
                     ? `~${formatTokens(Math.round(hoveredBar.displayValue ?? 0))}`
                     : formatTokens(hoveredBar.value)}
                 </span>
-                <span className="text-[10px] text-oai-gray-400 uppercase tracking-wider font-semibold">
+                <span className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400 uppercase tracking-wider font-semibold">
                   {copy("heatmap.unit.tokens")}
                 </span>
               </div>
@@ -993,7 +993,7 @@ export function TrendMonitor({
 
               {hoveredBar.segments && hoveredBar.segments.length > 0 ? (
                 <div className="mt-1.5 border-t border-oai-gray-100 dark:border-oai-gray-800/60 pt-2 flex flex-col gap-1.5">
-                  <div className="text-[10px] font-semibold text-oai-gray-400 dark:text-oai-gray-500 uppercase tracking-wider">
+                  <div className="text-[10px] font-semibold text-oai-gray-500 dark:text-oai-gray-400 uppercase tracking-wider">
                     {hoveredBar.segments[0].type === "model"
                       ? copy("heatmap.tooltip.model_breakdown")
                       : copy("heatmap.tooltip.token_breakdown")}
@@ -1024,7 +1024,7 @@ export function TrendMonitor({
                               >
                                 {formatTokens(val)}
                               </span>
-                              <span className="text-[9px] text-oai-gray-450 dark:text-oai-gray-500 min-w-[28px] text-right font-medium">
+                              <span className="text-[9px] text-oai-gray-450 dark:text-oai-gray-400 min-w-[28px] text-right font-medium">
                                 {pct}%
                               </span>
                             </div>
@@ -1045,7 +1045,7 @@ export function TrendMonitor({
                 </div>
               ) : null}
             </div>
-            {!pinned && <p className="text-[10px] text-oai-gray-400">{copy("trend.monitor.pin_hint")}</p>}
+            {!pinned && <p className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("trend.monitor.pin_hint")}</p>}
           </div>
 
           {/* 倒三角小尾巴 */}

@@ -134,7 +134,7 @@ export default function AchievementsPage() {
   return (
     <div className="flex flex-1 flex-col font-oai text-oai-black antialiased dark:text-oai-white">
       <main className="flex-1 pb-12 pt-8 sm:pb-16 sm:pt-10">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           {/* items-baseline: the 12/12 figure sits on the SAME baseline as
               the page title — the two big text elements read as one line. */}
           <div className="mb-7 flex items-baseline justify-between gap-4">

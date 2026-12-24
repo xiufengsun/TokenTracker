@@ -129,7 +129,7 @@ function NavGroupLabel({ label, collapsed, first }) {
   return (
     <div
       className={cn(
-        "px-3 pb-1 text-[10px] uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-500",
+        "px-3 pb-1 text-[10px] uppercase tracking-wider text-oai-gray-600 dark:text-oai-gray-400",
         first ? "pt-2" : "pt-4",
       )}
     >

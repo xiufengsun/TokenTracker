@@ -125,8 +125,8 @@ const VALID_INDICATORS = new Set(["none", "minor", "major", "critical"]);
 
 /** Tailwind classes per Statuspage indicator; `unknown` = probe failed. */
 const INDICATOR_STYLES = {
-  none: { dot: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" },
-  minor: { dot: "bg-yellow-500", text: "text-yellow-600 dark:text-yellow-400" },
+  none: { dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-400" },
+  minor: { dot: "bg-yellow-500", text: "text-yellow-700 dark:text-yellow-400" },
   major: { dot: "bg-orange-500", text: "text-orange-600 dark:text-orange-400" },
   critical: { dot: "bg-red-500", text: "text-red-600 dark:text-red-400" },
   unknown: { dot: "bg-oai-gray-400", text: "text-oai-gray-500 dark:text-oai-gray-400" },
@@ -256,7 +256,7 @@ function StatusCard({ provider, result }) {
             <span className={`relative inline-flex h-2 w-2 rounded-full ${style.dot}`} />
           </span>
         )}
-        <span className={`text-sm font-medium ${loading ? "text-oai-gray-400" : style.text}`}>
+        <span className={`text-sm font-medium ${loading ? "text-oai-gray-500 dark:text-oai-gray-400" : style.text}`}>
           {loading ? copy("status.state.checking") : indicatorLabel(result.indicator)}
         </span>
       </div>
@@ -317,7 +317,7 @@ export function ServiceStatusPage() {
             </div>
             <div className="flex items-center gap-3 shrink-0">
               {checkedLabel ? (
-                <span className="hidden sm:inline text-xs text-oai-gray-400 dark:text-oai-gray-500">
+                <span className="hidden sm:inline text-xs text-oai-gray-500 dark:text-oai-gray-400">
                   {checkedLabel}
                 </span>
               ) : null}
@@ -340,7 +340,7 @@ export function ServiceStatusPage() {
             ))}
           </div>
 
-          <p className="mt-6 text-xs text-oai-gray-400 dark:text-oai-gray-500">
+          <p className="mt-6 text-xs text-oai-gray-500 dark:text-oai-gray-400">
             {copy("status.page.source_note")}
           </p>
         </div>
