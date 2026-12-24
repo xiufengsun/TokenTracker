@@ -26347,9 +26347,13 @@ function extractAntigravityStepInfo(buffer, sessionId, { lineageOnly = false } =
     if (hasOrigin && origin.toLowerCase() !== sessionId.toLowerCase()) {
       return { borrowed: true, generationIndex: get(generation, 3) ?? 0 };
     }
-    if (lineageOnly) return hasOrigin ? { borrowed: false, generationIndex: get(generation, 3) ?? 0 } : null;
-    const usage = findAntigravityProtoFields(get(fields, 9));
-    const created = findAntigravityProtoFields(get(fields, 1));
+    const lineage = hasOrigin ? { borrowed: false, generationIndex: get(generation, 3) ?? 0 } : null;
+    if (lineageOnly) return lineage;
+    const usageBuf = get(fields, 9);
+    const createdBuf = get(fields, 1);
+    if (!Buffer.isBuffer(usageBuf) || !Buffer.isBuffer(createdBuf)) return lineage;
+    const usage = findAntigravityProtoFields(usageBuf);
+    const created = findAntigravityProtoFields(createdBuf);
     const millis = Number(get(created, 1) || 0) * 1000 + Number(get(created, 2) || 0) / 1e6;
     const reasoning = get(usage, 9) || 0;
     const visible = get(usage, 10);
@@ -26363,7 +26367,7 @@ function extractAntigravityStepInfo(buffer, sessionId, { lineageOnly = false } =
     const bucketStart = millis > 0 ? toUtcHalfHourStart(millis) : null;
     return totals && bucketStart
       ? { totals, bucketStart, timestamp: new Date(millis).toISOString(), generationIndex: reference ? (get(generation, 3) ?? 0) : null }
-      : null;
+      : lineage;
   } catch (_err) {
     return null;
   }
@@ -26435,7 +26439,7 @@ function readAntigravityConversationDb(dbPath) {
         if (step && step.borrowed !== true && step.generationIndex != null) {
           ownedGenerationIndexes.add(step.generationIndex);
         }
-        if (step && completed) {
+        if (step && completed && !step.borrowed && step.totals) {
           const generation = generationsByIndex.get(step.generationIndex);
           nativeSteps.set(r.idx, { ...step, model: generation?.model, generationIdentity: generation?.generationIdentity });
         }
@@ -26627,7 +26631,7 @@ async function parseAntigravityFile({
     // A turn copied from the parent cascade is that cascade's usage, whether it
     // arrived as a completed step, a cleared step or bare generation metadata.
     const inherited = isPlanner &&
-      Boolean(nativeStep?.borrowed || dbTurn?.inherited || database?.inheritedSteps.has(parsed.step_index));
+      Boolean(dbTurn?.inherited || database?.inheritedSteps.has(parsed.step_index));
     if (inherited) {
       seenGenerations.add(dbTurn?.generationIdentity);
       lastCompletedLine = i + 1;

@@ -13741,6 +13741,87 @@ test("Antigravity keeps an unlinked generation that one of the session's own ste
   assert.equal([...database.generations.values()][0].uncachedInput, 30);
 });
 
+test("Antigravity completed borrowed step omitting generation index does not drop owned unlinked generation 0", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-completed-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const ts = "2026-04-05T13:00:00Z";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so generation 0 is placed only by step references.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = ({ origin, generationIndex, input, cached, output }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)),
+    ...(input != null ? [encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ]))] : []),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0, input: 1000, cached: 9000, output: 50 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1, input: 1000, cached: 9000, output: 50 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0, input: 30, cached: 70, output: 5 })}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  assert.equal(database.nativeSteps.has(1), false);
+  assert.equal(database.nativeSteps.has(3), false);
+  assert.equal(database.nativeSteps.has(5), true);
+  assert.equal(database.inheritedSteps.has(1), true);
+  assert.equal(database.inheritedSteps.has(3), true);
+
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 1);
+
+  // Even when the owned step has no step-level usage counters (billed via the
+  // supplemental pass), a completed borrowed step must not poison seenGenerations.
+  const tmp2 = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-supp-"));
+  t.after(() => fs.rm(tmp2, { recursive: true, force: true }));
+  const s2 = await setupAntigravitySqliteSession(tmp2, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(s2.transcriptPath, "");
+  const sessionMeta = encodeAntigravityTestLd(2, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [s2.dbPath,
+    `CREATE TABLE trajectory_metadata_blob (key TEXT PRIMARY KEY, data BLOB);
+    INSERT INTO trajectory_metadata_blob VALUES ('metadata', X'${sessionMeta}');
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0 })}');`,
+  ]);
+  const cursors2 = { files: {} };
+  await parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp2)).files,
+    cursors: cursors2,
+    queuePath: s2.queuePath,
+  });
+  assert.equal(cursors2.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors2.hourly.buckets[key].totals.conversation_count, 1);
+});
+
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {
   const proto = buildAntigravityTestProto({
     model: "gemini-3.8-flash",
