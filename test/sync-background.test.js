@@ -376,42 +376,54 @@ async function syncAfterObservedContention(t, home, args, lockWaitOptions) {
   }
 }
 
-test("background auto sync skips deep Codex archives", async () => {
+test("background auto sync scans Codex archives and caches unchanged archive directories", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
     await writeCodexRollout(codexHome, "2026-06-30", "019f16bd-1000-7000-8000-aaaaaaaaaaaa", 31);
     await writeArchivedCodexRollout(codexHome, "2026-06-30", "019f16bd-1001-7000-8000-aaaaaaaaaaaa", 47);
 
     const archiveRoot = path.join(codexHome, "archived_sessions");
-    const archiveReads = await countReaddir(
+    const firstArchiveReads = await countReaddir(
       () => cmdSync(["--auto", "--background"]),
       (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
 
-    assert.equal(archiveReads, 0);
-    const queue = await readQueue(home);
-    assert.match(queue, /"source":"codex"/);
-    assert.match(queue, /"total_tokens":31/);
-    assert.doesNotMatch(queue, /"total_tokens":47/);
+    assert.ok(firstArchiveReads > 0);
+    const firstQueue = await readQueue(home);
+    assert.match(firstQueue, /"source":"codex"/);
+    assert.match(firstQueue, /"total_tokens":78/);
+
+    const secondArchiveReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(secondArchiveReads, 0);
+    assert.equal(await readQueue(home), firstQueue);
   });
 });
 
-test("background drain skips deep Codex archives while retaining drain semantics", async () => {
+test("background drain scans Codex archives with stat-cached inventory while retaining drain semantics", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
     await writeCodexRollout(codexHome, "2026-06-30", "019f16bd-1002-7000-8000-aaaaaaaaaaaa", 53);
     await writeArchivedCodexRollout(codexHome, "2026-06-30", "019f16bd-1003-7000-8000-aaaaaaaaaaaa", 59);
 
     const archiveRoot = path.join(codexHome, "archived_sessions");
-    const archiveReads = await countReaddir(
+    const firstArchiveReads = await countReaddir(
       () => cmdSync(["--auto", "--background", "--drain"]),
       (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
 
-    assert.equal(archiveReads, 0);
-    const queue = await readQueue(home);
-    assert.match(queue, /"total_tokens":53/);
-    assert.doesNotMatch(queue, /"total_tokens":59/);
+    assert.ok(firstArchiveReads > 0);
+    const firstQueue = await readQueue(home);
+    assert.match(firstQueue, /"total_tokens":112/);
+
+    const secondArchiveReads = await countReaddir(
+      () => cmdSync(["--auto", "--background", "--drain"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(secondArchiveReads, 0);
+    assert.equal(await readQueue(home), firstQueue);
   });
 });
 
@@ -532,6 +544,7 @@ test("Codex notify sync does not create Acode inventory state", async () => {
     const cursors = await readCursors(home);
     assert.ok(cursors.codexDayInventoryCache);
     assert.equal(Object.hasOwn(cursors, "acodeDayInventoryCache"), false);
+    assert.equal(Object.hasOwn(cursors, "acodeArchiveInventoryCache"), false);
   });
 });
 
@@ -548,19 +561,36 @@ test("background auto sync still includes Every Code sessions", async () => {
   });
 });
 
-test("background auto sync includes live Acode sessions but skips archives", async () => {
+test("background auto sync includes live and archived Acode sessions with stat-cached inventory", async () => {
   await withTempSyncEnv(async (home) => {
     const acodeHome = process.env.TOKENTRACKER_ACODE_HOME;
     await writeAcodeRollout(acodeHome, "2026-06-30", "019f16bd-1100-7000-8000-aaaaaaaaaaaa", 43);
     await writeArchivedAcodeRollout(acodeHome, "2026-06-30", "019f16bd-1101-7000-8000-aaaaaaaaaaaa", 47);
 
-    await cmdSync(["--auto", "--background"]);
+    const archiveRoot = path.join(acodeHome, "archived_sessions");
+    const firstArchiveReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.ok(firstArchiveReads > 0);
 
-    const rows = (await readQueue(home)).trim().split("\n").map(JSON.parse);
+    const firstQueue = await readQueue(home);
+    const rows = firstQueue.trim().split("\n").map(JSON.parse);
     const acodeRows = rows.filter((row) => row.source === "acode");
     assert.equal(acodeRows.length, 1);
     assert.equal(acodeRows[0].model, "xopglm52");
-    assert.equal(acodeRows[0].total_tokens, 43);
+    assert.equal(acodeRows[0].total_tokens, 90);
+
+    const cursors = await readCursors(home);
+    assert.equal(cursors.acodeArchiveInventoryCache?.version, 1);
+    assert.ok(cursors.acodeArchiveInventoryCache?.dirs?.[archiveRoot]);
+
+    const secondArchiveReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(secondArchiveReads, 0);
+    assert.equal(await readQueue(home), firstQueue);
   });
 });
 
@@ -1970,12 +2000,21 @@ test("lightweight flag aliases bounded background sync", async () => {
     const codexHome = process.env.CODEX_HOME;
     await writeCodexRollout(codexHome, "2026-06-30", "019f16bd-1004-7000-8000-aaaaaaaaaaaa", 36);
     await writeArchivedCodexRollout(codexHome, "2026-06-30", "019f16bd-1005-7000-8000-aaaaaaaaaaaa", 58);
+    await writeClaudeSession(home, "2026-06-30", "claude-lightweight-skip", 99);
 
     await cmdSync(["--auto", "--lightweight"]);
 
     const queue = await readQueue(home);
-    assert.match(queue, /"total_tokens":36/);
-    assert.doesNotMatch(queue, /"total_tokens":58/);
+    assert.match(queue, /"source":"codex"/);
+    assert.match(queue, /"total_tokens":94/);
+    assert.doesNotMatch(queue, /"source":"claude"/);
+
+    const archiveRoot = path.join(codexHome, "archived_sessions");
+    const repeatArchiveReads = await countReaddir(
+      () => cmdSync(["--auto", "--lightweight"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(repeatArchiveReads, 0);
   });
 });
 
@@ -2241,3 +2280,346 @@ test("slow Cursor exports resume on complete buckets without an account or times
     assert.deepEqual(calls.at(-1), [undefined, undefined], "a different login never reuses a window");
   });
 });
+
+function tokenCountDeltaLine({ ts, lastTokens, totalTokens }) {
+  const mk = (n) => ({
+    input_tokens: n,
+    cached_input_tokens: 0,
+    output_tokens: 0,
+    reasoning_output_tokens: 0,
+    total_tokens: n,
+  });
+  return JSON.stringify({
+    type: "event_msg",
+    timestamp: ts,
+    payload: {
+      type: "token_count",
+      info: { last_token_usage: mk(lastTokens), total_token_usage: mk(totalTokens) },
+    },
+  });
+}
+
+function latestTotalsByBucket(queueText, source) {
+  const byKey = new Map();
+  for (const line of queueText.trim().split("\n").filter(Boolean)) {
+    const row = JSON.parse(line);
+    if (row.source !== source) continue;
+    byKey.set(`${row.source}|${row.model}|${row.hour_start}`, row.total_tokens);
+  }
+  let sum = 0;
+  for (const value of byKey.values()) sum += Number(value || 0);
+  return { byKey, sum };
+}
+
+for (const mode of ["legacy", "v2"]) {
+  test(`background sync captures Codex sessions moved or archived between syncs without double counting (${mode}, issue #1336)`, async () => {
+    await withTempSyncEnv(async (home) => {
+      const { STORE_DIRNAME } = require("../src/lib/cursor-store");
+      const codexHome = process.env.CODEX_HOME;
+      const trackerDir = path.join(home, ".tokentracker", "tracker");
+      const syncContext = mode === "v2"
+        ? () => ({ diagnostics: {}, cursorStoreOptions: { forceV2: true } })
+        : () => ({ diagnostics: {} });
+
+      // Session A starts live in sessions/ with 1,000 tokens.
+      const uuidA = "019f16bd-1336-7000-8000-aaaaaaaaaaaa";
+      const liveDirA = path.join(codexHome, "sessions", "2026", "06", "30");
+      await fs.mkdir(liveDirA, { recursive: true });
+      const fileNameA = `rollout-2026-06-30T10-00-00-${uuidA}.jsonl`;
+      const livePathA = path.join(liveDirA, fileNameA);
+      const turn1A = tokenCountDeltaLine({
+        ts: "2026-06-30T10:01:00.000Z",
+        lastTokens: 1000,
+        totalTokens: 1000,
+      });
+      await fs.writeFile(livePathA, `${turn1A}\n`, "utf8");
+
+      const ctx1 = syncContext();
+      await cmdSync(["--auto", "--background"], ctx1);
+      const afterSync1 = latestTotalsByBucket(await readQueue(home), "codex");
+      assert.equal(afterSync1.sum, 1000);
+
+      // Between two background syncs:
+      // 1) Session A uses 5,000 more tokens (6,000 cumulative) and moves from
+      //    sessions/2026/06/30/ to flat archived_sessions/, leaving the live
+      //    day dir empty and preserving an old file mtime.
+      // 2) Session B (2,000 tokens, older creation date and backdated mtime)
+      //    starts and is archived directly in archived_sessions/.
+      const archiveRoot = path.join(codexHome, "archived_sessions");
+      await fs.mkdir(archiveRoot, { recursive: true });
+      const turn2A = tokenCountDeltaLine({
+        ts: "2026-06-30T10:05:00.000Z",
+        lastTokens: 5000,
+        totalTokens: 6000,
+      });
+      await fs.appendFile(livePathA, `${turn2A}\n`, "utf8");
+      const archivedPathA = path.join(archiveRoot, fileNameA);
+      await fs.rename(livePathA, archivedPathA);
+
+      const uuidB = "019f16bd-1336-7000-8000-bbbbbbbbbbbb";
+      const archivedPathB = path.join(
+        archiveRoot,
+        `rollout-2026-04-01T08-00-00-${uuidB}.jsonl`,
+      );
+      const turn1B = tokenCountDeltaLine({
+        ts: "2026-04-01T08:05:00.000Z",
+        lastTokens: 2000,
+        totalTokens: 2000,
+      });
+      await fs.writeFile(archivedPathB, `${turn1B}\n`, "utf8");
+
+      // Backdate both archived files' mtime to prove archived files are never
+      // filtered by file mtime, and advance archiveRoot mtime to avoid Linux
+      // coarse-tick stat collisions in fast tests.
+      const oldMtime = new Date("2025-01-15T00:00:00.000Z");
+      await fs.utimes(archivedPathA, oldMtime, oldMtime);
+      await fs.utimes(archivedPathB, oldMtime, oldMtime);
+      const futureDirTime = new Date(Date.now() + 2000);
+      await fs.utimes(archiveRoot, futureDirTime, futureDirTime);
+
+      const ctx2 = syncContext();
+      await cmdSync(["--auto", "--background"], ctx2);
+      const queueAfterSync2 = await readQueue(home);
+      const afterSync2 = latestTotalsByBucket(queueAfterSync2, "codex");
+      assert.equal(
+        afterSync2.byKey.get("codex|unknown|2026-06-30T10:00:00.000Z"),
+        6000,
+        "Session A must total 1,000 + 5,000 = 6,000 (never 7,000)",
+      );
+      assert.equal(
+        afterSync2.byKey.get("codex|unknown|2026-04-01T08:00:00.000Z"),
+        2000,
+        "Session B archived between two background syncs must be counted immediately",
+      );
+      assert.equal(afterSync2.sum, 8000);
+
+      const manifestPath = path.join(trackerDir, STORE_DIRNAME, "manifest.json");
+      const manifestBeforeNoOp = mode === "v2"
+        ? await fs.readFile(manifestPath, "utf8")
+        : null;
+      const coreBeforeNoOp = mode === "v2"
+        ? await fs.readFile(ctx2.diagnostics.cursor_path, "utf8")
+        : null;
+
+      // Consecutive unchanged background syncs: 0 readdir on archived_sessions/,
+      // 0 new buckets queued, 0 cursor commits in v2, fully idempotent.
+      for (let run = 0; run < 2; run += 1) {
+        const ctxIdle = syncContext();
+        const archiveReads = await countReaddir(
+          () => cmdSync(["--auto", "--background"], ctxIdle),
+          (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+        );
+        assert.equal(archiveReads, 0, `unchanged bg sync #${run + 3} must do 0 readdir on archived_sessions`);
+        assert.equal(await readQueue(home), queueAfterSync2, "unchanged bg sync must not queue new buckets");
+        if (mode === "v2") {
+          assert.equal(ctxIdle.diagnostics.cursor_commits, 0, "unchanged v2 bg sync must skip cursor commit");
+          assert.equal(ctxIdle.diagnostics.cursor_bytes, 0);
+          assert.equal(await fs.readFile(manifestPath, "utf8"), manifestBeforeNoOp);
+          assert.equal(await fs.readFile(ctxIdle.diagnostics.cursor_path, "utf8"), coreBeforeNoOp);
+        }
+      }
+    });
+  });
+}
+
+test("v2 background sync initializes codexArchiveInventoryCache once on upgrade and stays no-op afterward (issue #1336)", async () => {
+  await withTempSyncEnv(async (home) => {
+    const { STORE_DIRNAME, openCursorStore } = require("../src/lib/cursor-store");
+    const codexHome = process.env.CODEX_HOME;
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const cursorsPath = path.join(trackerDir, "cursors.json");
+    const archiveRoot = path.join(codexHome, "archived_sessions");
+    await fs.mkdir(archiveRoot, { recursive: true });
+    await fs.mkdir(trackerDir, { recursive: true });
+
+    // Simulate an existing v2 install from before codexArchiveInventoryCache:
+    // codexColdScanAudit is fresh (codexColdAuditDue === false) and
+    // archived_sessions/ already exists on disk (empty).
+    const nowMs = Date.now();
+    await fs.writeFile(
+      cursorsPath,
+      JSON.stringify({
+        version: 1,
+        files: {},
+        codexHashes: [],
+        codexColdScanAudit: {
+          version: 1,
+          lastFullScanAtMs: nowMs - 60_000,
+          lastFullScanAt: new Date(nowMs - 60_000).toISOString(),
+          syncsSinceFullScan: 1,
+          lastSkippedFiles: 0,
+          updatedAt: new Date(nowMs - 60_000).toISOString(),
+        },
+        migrations: {
+          codex_usage_lineage_2026_07_v2: new Date(nowMs - 60_000).toISOString(),
+        },
+      }) + "\n",
+      "utf8",
+    );
+    const seedStore = await openCursorStore({ trackerDir, cursorsPath, forceV2: true });
+    await seedStore.commit();
+
+    // First background sync after upgrade: initializes codexArchiveInventoryCache
+    // and commits exactly once cleanly.
+    const firstDiagnostics = {};
+    const firstReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"], { diagnostics: firstDiagnostics }),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(firstReads, 1);
+    assert.equal(firstDiagnostics.cursor_commits, 1);
+
+    const manifestPath = path.join(trackerDir, STORE_DIRNAME, "manifest.json");
+    const manifestAfterInit = await fs.readFile(manifestPath, "utf8");
+    const persistedCore = JSON.parse(await fs.readFile(firstDiagnostics.cursor_path, "utf8"));
+    assert.equal(persistedCore.codexArchiveInventoryCache?.version, 1);
+    assert.ok(persistedCore.codexArchiveInventoryCache?.dirs?.[archiveRoot]);
+
+    // Second unchanged background sync: true no-op (0 readdir, 0 cursor commits).
+    const secondDiagnostics = {};
+    const secondReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"], { diagnostics: secondDiagnostics }),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(secondReads, 0);
+    assert.equal(secondDiagnostics.cursor_commits, 0);
+    assert.equal(secondDiagnostics.cursor_bytes, 0);
+    assert.equal(await fs.readFile(manifestPath, "utf8"), manifestAfterInit);
+  });
+});
+
+test("background sync captures Acode sessions moved or archived between syncs without double counting (issue #1336)", async () => {
+  await withTempSyncEnv(async (home) => {
+    const acodeHome = process.env.TOKENTRACKER_ACODE_HOME;
+    const uuidA = "019f16bd-ac0d-7000-8000-aaaaaaaaaaaa";
+    const liveDirA = path.join(acodeHome, "sessions", "2026", "06", "30");
+    await fs.mkdir(liveDirA, { recursive: true });
+    const fileNameA = `rollout-2026-06-30T10-00-00-${uuidA}.jsonl`;
+    const livePathA = path.join(liveDirA, fileNameA);
+    const modelLine = JSON.stringify({
+      type: "turn_context",
+      timestamp: "2026-06-30T10:00:00.000Z",
+      payload: { model: "xopglm52" },
+    });
+    const turn1A = tokenCountDeltaLine({
+      ts: "2026-06-30T10:01:00.000Z",
+      lastTokens: 1000,
+      totalTokens: 1000,
+    });
+    await fs.writeFile(livePathA, `${modelLine}\n${turn1A}\n`, "utf8");
+
+    await cmdSync(["--auto", "--background"]);
+    assert.equal(latestTotalsByBucket(await readQueue(home), "acode").sum, 1000);
+
+    // Move Session A to archived_sessions/ with +5,000 new tokens, and archive
+    // a new Session B (2,000 tokens) directly into archived_sessions/.
+    const archiveRoot = path.join(acodeHome, "archived_sessions");
+    await fs.mkdir(archiveRoot, { recursive: true });
+    const turn2A = tokenCountDeltaLine({
+      ts: "2026-06-30T10:05:00.000Z",
+      lastTokens: 5000,
+      totalTokens: 6000,
+    });
+    await fs.appendFile(livePathA, `${turn2A}\n`, "utf8");
+    const archivedPathA = path.join(archiveRoot, fileNameA);
+    await fs.rename(livePathA, archivedPathA);
+
+    const uuidB = "019f16bd-ac0d-7000-8000-bbbbbbbbbbbb";
+    const archivedPathB = path.join(
+      archiveRoot,
+      `rollout-2026-04-01T08-00-00-${uuidB}.jsonl`,
+    );
+    await fs.writeFile(
+      archivedPathB,
+      [
+        JSON.stringify({
+          type: "turn_context",
+          timestamp: "2026-04-01T08:00:00.000Z",
+          payload: { model: "xopglm52" },
+        }),
+        tokenCountDeltaLine({
+          ts: "2026-04-01T08:05:00.000Z",
+          lastTokens: 2000,
+          totalTokens: 2000,
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const oldMtime = new Date("2025-02-01T00:00:00.000Z");
+    await fs.utimes(archivedPathA, oldMtime, oldMtime);
+    await fs.utimes(archivedPathB, oldMtime, oldMtime);
+    const futureDirTime = new Date(Date.now() + 2000);
+    await fs.utimes(archiveRoot, futureDirTime, futureDirTime);
+
+    await cmdSync(["--auto", "--background"]);
+    const queueAfterSync2 = await readQueue(home);
+    const acodeTotals = latestTotalsByBucket(queueAfterSync2, "acode");
+    assert.equal(acodeTotals.byKey.get("acode|xopglm52|2026-06-30T10:00:00.000Z"), 6000);
+    assert.equal(acodeTotals.byKey.get("acode|xopglm52|2026-04-01T08:00:00.000Z"), 2000);
+    assert.equal(acodeTotals.sum, 8000);
+
+    // Consecutive unchanged background syncs: 0 readdir on archived_sessions/, idempotent.
+    for (let run = 0; run < 2; run += 1) {
+      const reads = await countReaddir(
+        () => cmdSync(["--auto", "--background"]),
+        (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+      );
+      assert.equal(reads, 0);
+      assert.equal(await readQueue(home), queueAfterSync2);
+    }
+  });
+});
+
+test("background sync scans scanRoots.codex archived_sessions and bypasses cache when 24h audit is due (issue #1336)", async () => {
+  await withTempSyncEnv(async (home) => {
+    const trackerDir = path.join(home, ".tokentracker", "tracker");
+    const extraCodexRoot = path.join(home, "extra-codex-profile");
+    const extraArchiveRoot = path.join(extraCodexRoot, "archived_sessions");
+    await fs.mkdir(trackerDir, { recursive: true });
+    await fs.mkdir(extraArchiveRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(trackerDir, "config.json"),
+      JSON.stringify({ scanRoots: { codex: [extraCodexRoot] } }) + "\n",
+      "utf8",
+    );
+
+    const uuid = "019f16bd-e77a-7000-8000-cccccccccccc";
+    const archivedPath = path.join(
+      extraArchiveRoot,
+      `rollout-2026-05-15T12-00-00-${uuid}.jsonl`,
+    );
+    await fs.writeFile(
+      archivedPath,
+      `${tokenCountDeltaLine({ ts: "2026-05-15T12:05:00.000Z", lastTokens: 1234, totalTokens: 1234 })}\n`,
+      "utf8",
+    );
+
+    await cmdSync(["--auto", "--background"]);
+    const firstQueue = await readQueue(home);
+    assert.equal(latestTotalsByBucket(firstQueue, "codex").sum, 1234);
+
+    // Unchanged repeat background sync uses cached inventory (0 readdir).
+    const cachedReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === extraArchiveRoot || target.startsWith(`${extraArchiveRoot}${path.sep}`),
+    );
+    assert.equal(cachedReads, 0);
+    assert.equal(await readQueue(home), firstQueue);
+
+    // Expire codexColdScanAudit (>24h ago) to verify the 24h safety net bypasses
+    // the archive directory cache without duplicating tokens.
+    const cursorsPath = path.join(trackerDir, "cursors.json");
+    const cursors = JSON.parse(await fs.readFile(cursorsPath, "utf8"));
+    cursors.codexColdScanAudit.lastFullScanAtMs = Date.now() - 25 * 60 * 60 * 1000;
+    await fs.writeFile(cursorsPath, JSON.stringify(cursors) + "\n", "utf8");
+
+    const auditReads = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === extraArchiveRoot || target.startsWith(`${extraArchiveRoot}${path.sep}`),
+    );
+    assert.ok(auditReads > 0, "24h codexColdAuditDue safety net must bypass archive inventory cache");
+    assert.equal(await readQueue(home), firstQueue, "24h audit rescan must remain idempotent");
+  });
+});
+

@@ -561,7 +561,7 @@ test("full sync discovers live and archived Codex roots concurrently", async () 
   });
 });
 
-test("background auto sync stays bounded and skips deep Codex archives", async () => {
+test("background auto sync stays bounded while scanning Codex archives with stat-cached inventory", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
     await writeCodexRollout(
@@ -578,16 +578,26 @@ test("background auto sync stays bounded and skips deep Codex archives", async (
     );
 
     const archiveRoot = path.join(codexHome, "archived_sessions");
-    const { count } = await countReaddir(
+    const first = await countReaddir(
       () => cmdSync(["--auto", "--background"]),
-      (target) => target.startsWith(archiveRoot),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
-
-    assert.equal(count, 0, "background auto sync must not enumerate archived Codex sessions");
+    assert.ok(first.count > 0, "first background sync should enumerate archived Codex sessions once");
     const queue = await fs.readFile(path.join(home, ".tokentracker", "tracker", "queue.jsonl"), "utf8");
     assert.match(queue, /"source":"codex"/);
-    assert.match(queue, /"total_tokens":31/);
-    assert.doesNotMatch(queue, /"total_tokens":47/);
+    assert.match(queue, /"total_tokens":78/);
+
+    const cursors = JSON.parse(
+      await fs.readFile(path.join(home, ".tokentracker", "tracker", "cursors.json"), "utf8"),
+    );
+    assert.equal(cursors.codexArchiveInventoryCache?.version, 1);
+    assert.ok(cursors.codexArchiveInventoryCache?.dirs?.[archiveRoot]);
+
+    const second = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(second.count, 0, "unchanged cached archive tree must require 0 readdir calls");
   });
 });
 
@@ -666,13 +676,25 @@ test("lightweight flag is an alias for bounded background sync", async () => {
       "019f16bd-6aaa-7777-8888-999999999999",
       58,
     );
+    const claudeRoot = path.join(home, ".claude");
+    await fs.mkdir(path.join(claudeRoot, "projects", "sample"), { recursive: true });
 
-    await cmdSync(["--auto", "--lightweight"]);
+    const { count: claudeReads } = await countReaddir(
+      () => cmdSync(["--auto", "--lightweight"]),
+      (target) => target === claudeRoot || target.startsWith(`${claudeRoot}${path.sep}`),
+    );
 
+    assert.equal(claudeReads, 0, "lightweight sync must skip broad non-lightweight provider roots");
     const queue = await fs.readFile(path.join(home, ".tokentracker", "tracker", "queue.jsonl"), "utf8");
     assert.match(queue, /"source":"codex"/);
-    assert.match(queue, /"total_tokens":36/);
-    assert.doesNotMatch(queue, /"total_tokens":58/);
+    assert.match(queue, /"total_tokens":94/);
+
+    const archiveRoot = path.join(codexHome, "archived_sessions");
+    const { count: repeatArchiveReads } = await countReaddir(
+      () => cmdSync(["--auto", "--lightweight"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(repeatArchiveReads, 0, "repeat lightweight sync must reuse cached archive inventory");
   });
 });
 
@@ -708,11 +730,11 @@ test("second unchanged background sync does not deep-read archive descendants or
         () => cmdSync(["--auto", "--background"]),
         (target) => target === historicalRolloutPath,
       ),
-      (target) => target.startsWith(`${archiveRoot}${path.sep}`),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
     const after = await fs.readFile(queuePath, "utf8");
 
-    assert.equal(archiveReads, 0, "second background sync must not readdir descendants under archived_sessions");
+    assert.equal(archiveReads, 0, "second background sync must not readdir archived_sessions or its descendants");
     assert.equal(
       historicalStats.count,
       0,
@@ -720,8 +742,7 @@ test("second unchanged background sync does not deep-read archive descendants or
     );
     assert.equal(after, before, "idle background sync must leave Codex queue output stable");
     assert.match(after, /"total_tokens":17/);
-    assert.match(after, /"total_tokens":41/);
-    assert.doesNotMatch(after, /"total_tokens":67/);
+    assert.match(after, /"total_tokens":108/);
   });
 });
 

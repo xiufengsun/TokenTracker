@@ -522,6 +522,120 @@ test("listRolloutFilesDeep finds flat archived_sessions files the strict scanner
   }
 });
 
+test("listRolloutFilesDeep caches unchanged directory inventory with 0 readdir calls, invalidates on change, and prunes deleted dirs (issue #1336)", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-deep-cache-"));
+  const realReaddir = fs.readdir;
+  const countReaddirCalls = async (fn, predicate = () => true) => {
+    let count = 0;
+    fs.readdir = async function countedReaddir(target, ...args) {
+      if (predicate(String(target))) count += 1;
+      return realReaddir.call(this, target, ...args);
+    };
+    try {
+      const value = await fn();
+      return { count, value };
+    } finally {
+      fs.readdir = realReaddir;
+    }
+  };
+  try {
+    const rootA = path.join(tmp, "root-a", "archived_sessions");
+    const rootB = path.join(tmp, "root-b", "archived_sessions");
+    const nestedA1 = path.join(rootA, "2026", "06");
+    const nestedA2 = path.join(rootA, "2026", "07");
+    await fs.mkdir(nestedA1, { recursive: true });
+    await fs.mkdir(nestedA2, { recursive: true });
+    await fs.mkdir(rootB, { recursive: true });
+
+    const flatA = path.join(rootA, "rollout-2026-06-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb1.jsonl");
+    const nestedFile1 = path.join(nestedA1, "rollout-2026-06-15T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb2.jsonl");
+    const nestedFile2 = path.join(nestedA2, "rollout-2026-07-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb3.jsonl");
+    const flatB = path.join(rootB, "rollout-2026-06-02T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb4.jsonl");
+    await Promise.all([
+      fs.writeFile(flatA, "{}\n", "utf8"),
+      fs.writeFile(nestedFile1, "{}\n", "utf8"),
+      fs.writeFile(nestedFile2, "{}\n", "utf8"),
+      fs.writeFile(flatB, "{}\n", "utf8"),
+    ]);
+
+    const cache = { version: 1, dirs: {} };
+    const firstStatsA = {};
+    const firstA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: firstStatsA }),
+    );
+    assert.deepEqual(firstA.value, [nestedFile1, nestedFile2, flatA].sort((a, b) => a.localeCompare(b)));
+    assert.equal(firstA.count, 4);
+    assert.equal(firstStatsA.dirInventoryCacheDirty, true);
+
+    // Populate a sibling root into the same shared cache.
+    const firstB = await listRolloutFilesDeep(rootB, { dirInventoryCache: cache });
+    assert.deepEqual(firstB, [flatB]);
+    assert.ok(cache.dirs[rootB]);
+
+    // Second call on unchanged tree: 0 readdir calls, not dirty.
+    const secondStatsA = {};
+    const secondA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: secondStatsA }),
+    );
+    assert.deepEqual(secondA.value, firstA.value);
+    assert.equal(secondA.count, 0);
+    assert.equal(secondStatsA.dirInventoryCacheHits, 4);
+    assert.equal(secondStatsA.dirInventoryCacheDirty, undefined);
+
+    // Adding an archived file with an old file mtime into one nested dir only re-reads that dir.
+    const addedOldMtime = path.join(nestedA1, "rollout-2025-01-01T00-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb5.jsonl");
+    await fs.writeFile(addedOldMtime, "{}\n", "utf8");
+    const oldTime = new Date("2025-01-01T00:00:00.000Z");
+    await fs.utimes(addedOldMtime, oldTime, oldTime);
+    const future = new Date(Date.now() + 2000);
+    await fs.utimes(nestedA1, future, future);
+
+    const thirdStatsA = {};
+    const thirdA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: thirdStatsA }),
+    );
+    assert.ok(thirdA.value.includes(addedOldMtime), "backdated archived file must be discovered");
+    assert.equal(thirdA.count, 1, "only the changed nested directory should be readdir'd");
+    assert.equal(thirdStatsA.dirInventoryCacheDirty, true);
+
+    // bypassCache forces readdir across all dirs without dirtying when unchanged.
+    const bypassStatsA = {};
+    const bypassA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, bypassCache: true, stats: bypassStatsA }),
+    );
+    assert.equal(bypassA.count, 4);
+    assert.deepEqual(bypassA.value, thirdA.value);
+    assert.equal(bypassStatsA.dirInventoryCacheDirty, undefined);
+
+    // Deleting a nested subdirectory prunes it cleanly while preserving rootB in the shared cache.
+    await fs.rm(nestedA2, { recursive: true, force: true });
+    const yearDir = path.join(rootA, "2026");
+    const later = new Date(Date.now() + 4000);
+    await fs.utimes(yearDir, later, later);
+    const pruneStatsA = {};
+    const afterPrune = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: pruneStatsA });
+    assert.equal(afterPrune.includes(nestedFile2), false);
+    assert.equal(Object.hasOwn(cache.dirs, nestedA2), false, "deleted subdir must be pruned");
+    assert.ok(cache.dirs[rootB], "pruning rootA must not evict sibling rootB");
+    assert.equal(pruneStatsA.dirInventoryCacheDirty, true);
+
+    // Corrupt cached filenames/subdirs/version fall back safely and repair the cache.
+    cache.dirs[rootA].files = ["../escape.jsonl"];
+    cache.dirs[rootA].subdirs = ["../escape"];
+    const repaired = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.deepEqual(repaired, afterPrune);
+    assert.ok(cache.dirs[rootA].files.includes(path.basename(flatA)));
+    assert.deepEqual(cache.dirs[rootA].subdirs, ["2026"]);
+
+    cache.version = 99;
+    const reset = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.equal(cache.version, 1);
+    assert.deepEqual(reset, afterPrune);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 async function compressZstdForTest(buf) {
   // Node >=22.15 has zlib.zstdCompressSync; Node 20 (engines.node) falls back
   // to @mongodb-js/zstd, matching production decodeDshZstd.
