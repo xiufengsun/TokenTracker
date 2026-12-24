@@ -292,7 +292,7 @@ export function DateRangePanel({ from, to, onApply, onCancel, max = toKey(new Da
             </p>
           </div>
         )}
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-oai-gray-200/70 pt-3 dark:border-oai-gray-800">
+        <div className="tt-datepicker-actions mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-oai-gray-200/70 pt-3 dark:border-oai-gray-800">
           <span className="mr-auto text-[13px] tabular-nums text-oai-gray-600 dark:text-oai-gray-300">
             {formatDateRange(fromKeyValue, toKeyValue)}
           </span>

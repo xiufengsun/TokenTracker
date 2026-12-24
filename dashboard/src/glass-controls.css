@@ -417,7 +417,8 @@ html[data-appearance="glass"] .tt-glass-select.tt-session-order {
 
 /* Canvas shadow bounds deliberately extend beyond a pill. Keep them out
    of scroll measurements without clipping the controls' own focus rings. */
-html[data-appearance="glass"] .tt-ip-mask {
+html[data-appearance="glass"] .tt-ip-mask,
+html[data-appearance="glass"] .tt-datepicker-actions {
   overflow: clip;
   overflow-clip-margin: 10px;
 }
@@ -443,13 +444,16 @@ html[data-appearance="glass"] .tt-period-actions > [role="toolbar"] { flex-shrin
   .tt-profile-actions a { padding-inline: 0; width: 32px; justify-content: center; }
   .tt-profile-actions button { white-space: nowrap; }
   .tt-period-tabs.tt-glass-tabs .tt-period-calendar { display: block; }
-  html[data-appearance="glass"] .tt-period-row { margin-inline: -6px; }
+  html[data-appearance="glass"] .tt-period-row {
+    margin-inline: -10px;
+    gap: 12px;
+  }
   .tt-period-tabs.tt-glass-tabs {
     gap: 0;
   }
   .tt-period-tabs.tt-glass-tabs > [role="tab"] {
     position: relative;
-    padding-inline: 8px;
+    padding-inline: 7px;
     font-size: 11px;
   }
   /* 44px tall to a finger, still 28px to the eye. */
