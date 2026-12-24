@@ -447,6 +447,52 @@ describe("UsageLimitsPanel", () => {
     expect(screen.queryByText(copy("limits.zcode.reset_bank.title"))).not.toBeInTheDocument();
   });
 
+  describe("not-connected providers", () => {
+    const claude = { configured: true, five_hour: { utilization: 20 } };
+    const groupButton = (count) =>
+      screen.queryByRole("button", { name: new RegExp(copy("limits.group.not_connected", { count })) });
+
+    it("folds several into one collapsed group after the connected cards", () => {
+      render(
+        <UsageLimitsPanel order={["codex", "claude", "gemini"]}
+          claude={claude} codex={{ configured: false }} gemini={{ configured: false }} />,
+      );
+      const toggle = groupButton(2);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByText("Codex")).not.toBeInTheDocument();
+      expect(screen.getByText("Claude").compareDocumentPosition(toggle)
+        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("Codex")).toBeInTheDocument();
+      expect(screen.getByText("Gemini")).toBeInTheDocument();
+    });
+
+    it("keeps a single one as its own card", () => {
+      render(<UsageLimitsPanel order={["claude", "codex"]} claude={claude} codex={{ configured: false }} />);
+      expect(groupButton(1)).not.toBeInTheDocument();
+      expect(screen.getByText("Codex")).toBeInTheDocument();
+    });
+
+    it("opens the group when nothing is connected", () => {
+      render(<UsageLimitsPanel order={["codex", "gemini"]}
+        codex={{ configured: false }} gemini={{ configured: false }} />);
+      expect(groupButton(2)).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("Codex")).toBeInTheDocument();
+    });
+
+    it("never folds away a provider that is failing", () => {
+      render(
+        <UsageLimitsPanel order={["claude", "codex", "gemini"]}
+          claude={{ configured: true, error: "Claude API returned 403" }}
+          codex={{ configured: false }} gemini={{ configured: false }} />,
+      );
+      expect(screen.getByText(/Claude API returned 403/)).toBeInTheDocument();
+      expect(groupButton(2)).toHaveAttribute("aria-expanded", "false");
+    });
+  });
+
   it("shows provider status rows instead of hiding configured providers with errors", () => {
     render(
       <UsageLimitsPanel

@@ -78,38 +78,38 @@ export function StatsPanel({
     <Card className={`h-full ${className}`}>
         {/* Rolling Stats */}
         <div className="grid grid-cols-2 lg:grid-cols-2 xl:grid-cols-4 gap-2">
-          <div className="min-w-0 flex flex-col items-center justify-center px-2 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
+          <div className="min-w-0 flex flex-col items-center justify-center px-1 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
             <span
               title={formatTokensTooltip(rolling?.last_7d?.totals?.billable_total_tokens)}
               className="w-full min-w-0 truncate text-center text-sm font-semibold text-oai-black dark:text-oai-white tabular-nums"
             >
               {formatCountValue(rolling?.last_7d?.totals?.billable_total_tokens)}
             </span>
-            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-400 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.last7d}</span>
+            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-500 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.last7d}</span>
           </div>
-          <div className="min-w-0 flex flex-col items-center justify-center px-2 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
+          <div className="min-w-0 flex flex-col items-center justify-center px-1 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
             <span
               title={formatTokensTooltip(rolling?.last_30d?.totals?.billable_total_tokens)}
               className="w-full min-w-0 truncate text-center text-sm font-semibold text-oai-black dark:text-oai-white tabular-nums"
             >
               {formatCountValue(rolling?.last_30d?.totals?.billable_total_tokens)}
             </span>
-            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-400 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.last30d}</span>
+            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-500 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.last30d}</span>
           </div>
-          <div className="min-w-0 flex flex-col items-center justify-center px-2 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
+          <div className="min-w-0 flex flex-col items-center justify-center px-1 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
             <span
               title={formatTokensTooltip(rolling?.last_30d?.avg_per_active_day)}
               className="w-full min-w-0 truncate text-center text-sm font-semibold text-oai-black dark:text-oai-white tabular-nums"
             >
               {formatCountValue(rolling?.last_30d?.avg_per_active_day)}
             </span>
-            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-400 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.avg}</span>
+            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-500 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.avg}</span>
           </div>
-          <div className="min-w-0 flex flex-col items-center justify-center px-2 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
+          <div className="min-w-0 flex flex-col items-center justify-center px-1 py-2 bg-oai-gray-50 dark:bg-oai-gray-800 rounded-lg">
             <span className="w-full min-w-0 truncate text-center text-sm font-semibold text-oai-black dark:text-oai-white tabular-nums">
               {formatCountValue(periodConversations)}
             </span>
-            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-400 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.convs}</span>
+            <span className="w-full min-w-0 truncate text-center text-[10px] text-oai-gray-500 dark:text-oai-gray-400 mt-0.5 whitespace-nowrap">{rollingLabels.convs}</span>
           </div>
         </div>
 
@@ -158,7 +158,7 @@ export function StatsPanel({
         )}
 
         {/* Footer */}
-        <div className="mt-4 pt-3 border-t border-oai-gray-100 dark:border-oai-gray-800 flex items-center justify-between text-xs text-oai-gray-400 dark:text-oai-gray-400">
+        <div className="mt-4 pt-3 border-t border-oai-gray-100 dark:border-oai-gray-800 flex items-center justify-between text-xs text-oai-gray-500 dark:text-oai-gray-400">
           <div className="flex items-center gap-1.5">
             <span>{copy("identity_card.rank_label")}</span>
             <span className="text-oai-gray-500 dark:text-oai-gray-300 tabular-nums">{startDateValue}</span>

@@ -164,14 +164,14 @@ export function CloudPlanView({ catalogState, accountState, initialSelection, se
 
   return (
     <div ref={pageRef} className="tt-cloud-theme flex flex-1 flex-col font-oai text-oai-black dark:text-oai-white">
-      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-5xl overflow-x-clip px-4 py-8 sm:px-6 sm:py-10">
+      <main className="tt-cloud-layout relative isolate mx-auto w-full max-w-6xl overflow-x-clip px-4 py-8 sm:px-6 sm:py-10">
         <div className="tt-cloud-art" aria-hidden="true">
           <CloudElectricLogo />
         </div>
-        <header className="relative z-10 mb-9 max-w-xl">
+        <div className="relative z-10 mb-9 max-w-xl">
           <h1 className="text-balance text-3xl font-semibold tracking-tight sm:text-4xl">{copy("cloud.page.title")}</h1>
           <p className="mt-3 text-base leading-7 text-oai-gray-500 dark:text-oai-gray-400">{copy("cloud.page.subtitle")}</p>
-        </header>
+        </div>
         {paymentConflict ? <div className="mb-6"><CloudPaymentConflictNotice /></div> : null}
         <div className="tt-plan-grid relative z-10">
           <Card className="tt-plan-card" bodyClassName="tt-plan-body" onPointerMove={followPlanPointer}>

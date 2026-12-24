@@ -151,6 +151,7 @@
   "limits.opencodeGo.setupHint.note_app": "macOS-App: die launchctl-setenv-Zeile verwenden, dann die App neu öffnen.",
   "limits.opencodeGo.setupHint.copy": "Kopieren",
   "limits.opencodeGo.setupHint.copied": "Kopiert",
+  "limits.group.not_connected": "Nicht verbunden · {{count}}",
   "limits.status.all_hidden": "Alle Limit-Anbieter sind ausgeblendet. Öffne die Anzeigeeinstellungen, um sie wieder einzublenden.",
   "nav.usage": "Nutzung",
   "nav.limits": "Limits",

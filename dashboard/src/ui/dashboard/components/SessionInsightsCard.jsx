@@ -104,7 +104,7 @@ export function SessionInsightsCard({ from, to }) {
         <SessionCardHeader />
         <div
           role="status"
-          className="flex h-24 items-center justify-center rounded-lg bg-oai-gray-50 text-xs text-oai-gray-400 dark:bg-oai-gray-800/50 dark:text-oai-gray-500"
+          className="flex h-24 items-center justify-center rounded-lg bg-oai-gray-50 text-xs text-oai-gray-500 dark:bg-oai-gray-800/50 dark:text-oai-gray-400"
         >
           {copy("sessions.card.loading")}
         </div>
@@ -140,7 +140,7 @@ export function SessionInsightsCard({ from, to }) {
         />
       </div>
 
-      <div className="mb-3 flex items-center justify-between gap-3 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+      <div className="mb-3 flex items-center justify-between gap-3 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">
         <span>{copy("sessions.card.sample", { sessions: count(sessionCount), edits: count(editTurns) })}</span>
         <span className="group relative inline-flex shrink-0">
           <button
@@ -163,7 +163,7 @@ export function SessionInsightsCard({ from, to }) {
       {Boolean(models.length) && (
         <LeaderboardTableScroll wrapperClassName="w-full" label={copy("sessions.card.scroll")}>
           <table className="w-full text-xs">
-            <thead className="text-[10px] uppercase tracking-wide text-oai-gray-400">
+            <thead className="text-[10px] uppercase tracking-wide text-oai-gray-500 dark:text-oai-gray-400">
               <tr>
                 <th className="pb-1.5 text-left font-medium whitespace-nowrap">{copy("sessions.card.model")}</th>
                 <th className="pb-1.5 text-right font-medium whitespace-nowrap">{copy("sessions.card.edit_sessions")}</th>
@@ -206,7 +206,7 @@ export function SessionInsightsCard({ from, to }) {
           ))}
         </div>
       )}
-      <p className="mt-2 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">{copy("sessions.card.privacy")}</p>
+      <p className="mt-2 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.card.privacy")}</p>
     </Card>
   );
 }
@@ -216,7 +216,7 @@ function Metric({ label, value, detail }) {
     <div className="rounded-lg bg-oai-gray-50 dark:bg-oai-gray-800/50 px-2.5 py-2">
       <div className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400 truncate">{label}</div>
       <div className="mt-0.5 text-sm font-semibold tabular-nums text-oai-black dark:text-white">{value}</div>
-      <div className="mt-0.5 text-[9px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500 truncate">{detail}</div>
+      <div className="mt-0.5 text-[9px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400 truncate">{detail}</div>
     </div>
   );
 }

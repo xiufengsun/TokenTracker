@@ -660,18 +660,18 @@ export function WidgetsPage() {
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
       <main className="flex-1 pt-8 sm:pt-10 pb-12 sm:pb-16">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           {/* Page header — H1 + adaptive CTA. No page subtitle (the two H2
               sections speak for themselves; subtitles only added title noise). */}
           <FadeIn y={12}>
-            <header className="mb-10 flex items-start justify-between gap-4 sm:mb-12">
+            <div className="mb-10 flex items-start justify-between gap-4 sm:mb-12">
               <h1 className="text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">
                 {copy("widgets.page.title")}
               </h1>
               <div className="shrink-0">
                 <HeaderCta />
               </div>
-            </header>
+            </div>
           </FadeIn>
 
           {/* Menu Bar — own section, dedicated card */}

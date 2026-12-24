@@ -230,7 +230,7 @@ function MobileRankCell({ rank, placeholder }) {
     );
   }
   return (
-    <span className="text-[13px] font-bold tabular-nums text-oai-gray-400 dark:text-oai-gray-500">
+    <span className="text-[13px] font-bold tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
       {rank == null ? placeholder : `#${rank}`}
     </span>
   );
@@ -364,14 +364,14 @@ function MobileLeaderboardRow({
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={cn(
               "min-w-0 truncate text-sm tracking-tight",
-              isMe ? "font-semibold text-oai-black dark:text-oai-white" : isAnon ? "font-normal text-oai-gray-400 dark:text-oai-gray-500" : "font-medium text-oai-gray-800 dark:text-oai-gray-200",
+              isMe ? "font-semibold text-oai-black dark:text-oai-white" : isAnon ? "font-normal text-oai-gray-500 dark:text-oai-gray-400" : "font-medium text-oai-gray-800 dark:text-oai-gray-200",
             )}>
               {rowName}
             </span>
             <LeaderboardProBadge proActive={entry?.pro_active === true} />
             <BadgeMini badges={entry?.badges} className="shrink-0 scale-95" />
           </div>
-          <div className="mt-1 text-[11px] text-oai-gray-400 dark:text-oai-gray-500">
+          <div className="mt-1 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
             <span>{selectedTool ? copy("leaderboard.tools.overall") : copy("leaderboard.column.est_cost")}</span>
             <span className={cn("ml-1 tabular-nums font-medium", isAnon ? "text-oai-gray-400/80 dark:text-oai-gray-500/80" : "text-oai-gray-600 dark:text-oai-gray-300")}>
               {selectedTool ? <TotalTokens value={entry.all_tokens} /> : formatCost(entry?.estimated_cost_usd, currency, rate)}
@@ -379,12 +379,12 @@ function MobileLeaderboardRow({
           </div>
         </div>
         <div className="shrink-0 text-right">
-          <div className="max-w-28 truncate text-[10px] font-semibold text-oai-gray-400 dark:text-oai-gray-500">
+          <div className="max-w-28 truncate text-[10px] font-semibold text-oai-gray-500 dark:text-oai-gray-400">
             {selectedTool?.label ?? copy("leaderboard.column.total")}
           </div>
           <div className={cn(
             "mt-0.5 text-sm font-semibold tabular-nums tracking-tight",
-            isMe ? "text-oai-black dark:text-oai-white" : isAnon ? "text-oai-gray-400 dark:text-oai-gray-500" : "text-oai-gray-800 dark:text-oai-gray-200",
+            isMe ? "text-oai-black dark:text-oai-white" : isAnon ? "text-oai-gray-500 dark:text-oai-gray-400" : "text-oai-gray-800 dark:text-oai-gray-200",
           )}>
             <TotalTokens value={entry?.total_tokens} />
           </div>
@@ -819,10 +819,10 @@ export function LeaderboardPage({
         <table className="min-w-max w-full text-left text-sm">
           <thead className="border-b border-oai-gray-200 dark:border-oai-gray-800">
             <tr>
-              <th className={cn(LB_STICKY_TH_RANK, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500")}>
+              <th className={cn(LB_STICKY_TH_RANK, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400")}>
                 {copy("leaderboard.column.rank")}
               </th>
-              <th className={cn(LB_STICKY_TH_USER, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500")}>
+              <th className={cn(LB_STICKY_TH_USER, "text-[11px] font-semibold uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400")}>
                 {copy("leaderboard.column.user")}
               </th>
               <th aria-sort="descending"
@@ -831,7 +831,7 @@ export function LeaderboardPage({
                   <LeaderboardProviderColumnHeader iconSrc={selectedTool.icon} source={agent} label={selectedTool.label} />
                 ) : copy("leaderboard.column.total")}
               </th>
-              <th className="hidden sm:table-cell min-w-28 px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 whitespace-nowrap text-right align-middle" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
+              <th className="hidden sm:table-cell min-w-28 px-4 py-4 text-[11px] font-semibold uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400 whitespace-nowrap text-right align-middle" title={selectedTool ? undefined : copy("leaderboard.tools.estimate")}>
                 {selectedTool ? copy("leaderboard.tools.overall") : copy("leaderboard.column.est_cost")}
               </th>
               <SortableContext items={orderedColumns.map(col => col.source)} strategy={horizontalListSortingStrategy}>
@@ -1048,7 +1048,7 @@ export function LeaderboardPage({
         return (
           <span
             key={`ellipsis-${idx}`}
-            className="px-2 text-oai-gray-400 dark:text-oai-gray-500"
+            className="px-2 text-oai-gray-500 dark:text-oai-gray-400"
           >
             {copy("leaderboard.pagination.ellipsis")}
           </span>
@@ -1080,11 +1080,11 @@ export function LeaderboardPage({
 
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
-      <main className="flex-1 pt-6 pb-12 sm:pt-8 sm:pb-16">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+      <main className="flex-1 pt-8 pb-12 sm:pt-10 sm:pb-16">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div className="mb-4 flex items-center justify-between gap-2 sm:mb-5">
             <div className="flex min-w-0 items-baseline gap-4">
-              <h1 className="min-w-0 truncate text-2xl font-semibold tracking-tight sm:text-3xl">
+              <h1 className="min-w-0 truncate text-2xl font-semibold tracking-tight sm:text-4xl">
                 {copy("leaderboard.title")}
               </h1>
               {generatedAtTime && (
@@ -1255,11 +1255,11 @@ export function LeaderboardPage({
       </main>
 
       <footer className="border-t border-oai-gray-200 dark:border-oai-gray-900 py-8 transition-colors duration-200">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 text-sm text-oai-gray-400 dark:text-oai-gray-500">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 sm:px-6 text-sm text-oai-gray-500 dark:text-oai-gray-400">
           <p>{copy("landing.v2.footer.line")}</p>
           <a
             href="https://github.com/xiufengsun/TokenTracker"
-            className="text-oai-gray-400 dark:text-oai-gray-500 hover:text-oai-black dark:hover:text-white transition-colors"
+            className="text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-black dark:hover:text-white transition-colors"
             target="_blank"
             rel="noopener noreferrer"
           >

@@ -1000,6 +1000,7 @@ limits.antigravity.status.unavailable,ui,LimitsPage,UsageLimitsPanel,status,Quot
 limits.antigravity.status.setup,ui,LimitsPage,UsageLimitsPanel,setup,Show quotas from the official CLI,,active
 limits.status.no_data,ui,LimitsPage,UsageLimitsPanel,status_no_data,"No live limit data returned",,active
 limits.opencodeGo.status.inactive,ui,LimitsPage,UsageLimitsPanel,opencode_go_status_inactive,"OpenCode Go subscription is inactive",,active
+limits.group.not_connected,ui,LimitsPage,UsageLimitsPanel,group_not_connected,"Not connected · {{count}}",,active
 limits.status.all_hidden,ui,LimitsPage,UsageLimitsPanel,status_all_hidden,"All limit providers are hidden. Open display settings to show them.",,active
 shared.time.now,shared,*,Shared,time_now,"now",,active
 shared.time.m_ago,shared,*,Shared,time_m_ago,"{{n}}m",,active

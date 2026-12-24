@@ -457,14 +457,14 @@ export function PetPage() {
   return (
     <div className="flex flex-1 flex-col font-oai text-oai-black antialiased dark:text-oai-white">
       <main className="flex-1 pb-14 pt-8 sm:pt-10">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <FadeIn y={12}>
-            <header className="mb-8">
+            <div className="mb-8">
               <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{copy("pet.page.title")}</h1>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-oai-gray-500 dark:text-oai-gray-400">
                 {copy("pet.page.subtitle")}
               </p>
-            </header>
+            </div>
           </FadeIn>
 
           <FadeIn y={12} delay={0.04}>

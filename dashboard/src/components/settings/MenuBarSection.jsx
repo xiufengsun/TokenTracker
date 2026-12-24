@@ -364,7 +364,7 @@ export function NativeAppFooter() {
   const modalCancel = copy("settings.menubar.updates.modalCancel");
 
   return (
-    <div className="mt-6 flex flex-col items-center justify-center gap-4 text-xs text-oai-gray-500 dark:text-oai-gray-500">
+    <div className="mt-6 flex flex-col items-center justify-center gap-4 text-xs text-oai-gray-500 dark:text-oai-gray-400">
       <div className="flex flex-wrap items-center justify-center gap-2">
         {showNativeInfo ? (
           <>

@@ -448,8 +448,15 @@ html[data-appearance="glass"] .tt-period-actions > [role="toolbar"] { flex-shrin
     gap: 0;
   }
   .tt-period-tabs.tt-glass-tabs > [role="tab"] {
-    padding-inline: 5px;
+    position: relative;
+    padding-inline: 8px;
     font-size: 11px;
+  }
+  /* 44px tall to a finger, still 28px to the eye. */
+  .tt-period-tabs.tt-glass-tabs > [role="tab"]::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
   }
 }
 

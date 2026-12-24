@@ -261,6 +261,7 @@
   "limits.status.not_connected": "未連線",
   "limits.status.no_data": "未返回即時限額資料",
   "limits.opencodeGo.status.inactive": "OpenCode Go 訂閱已失效",
+  "limits.group.not_connected": "未連線 · {{count}}",
   "limits.status.all_hidden": "所有限額提供商都已隱藏。請開啟顯示設定重新顯示。",
   "nav.usage": "用量",
   "nav.limits": "限額",

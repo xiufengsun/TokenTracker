@@ -245,6 +245,7 @@
   "limits.opencodeGo.setupHint.note_app": "macOS アプリ：launchctl setenv の行を使って、アプリを開き直してください。",
   "limits.opencodeGo.setupHint.copy": "コピー",
   "limits.opencodeGo.setupHint.copied": "コピーしました",
+  "limits.group.not_connected": "未接続 · {{count}}",
   "limits.status.all_hidden": "すべての制限プロバイダーが非表示になっています。表示設定を開いて再表示してください。",
   "nav.usage": "使用状況",
   "nav.limits": "制限",

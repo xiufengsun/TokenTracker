@@ -304,7 +304,7 @@ export default function IpCheckPage() {
       return tag(t.unknown, "neutral");
     }
     function displayIP(ip) {
-      if (!ip) return `<span class="text-oai-gray-400 dark:text-oai-gray-500">${esc(t.failed)}</span>`;
+      if (!ip) return `<span class="text-oai-gray-500 dark:text-oai-gray-400">${esc(t.failed)}</span>`;
       const safeIp = esc(ip);
       if (isIPv6(ip)) return `<span class="ip-mask-target truncate" title="${safeIp}">${esc(truncateIP(ip))}</span>`;
       return `<span class="ip-mask-target">${safeIp}</span>`;
@@ -314,14 +314,14 @@ export default function IpCheckPage() {
       // wired into our app, and a clickable link surprises users who expect
       // read-only metrics. Keep .ip-link class so the mask toggle observer
       // still picks these nodes up for the Hide IP feature.
-      if (!ip) return `<span class="text-oai-gray-400 dark:text-oai-gray-500">${esc(t.failed)}</span>`;
+      if (!ip) return `<span class="text-oai-gray-500 dark:text-oai-gray-400">${esc(t.failed)}</span>`;
       return `<span class="ip-link">${displayIP(ip)}</span>`;
     }
     function row(label, valueHtml, isChecking = false) {
       let value = valueHtml;
       if (valueHtml === undefined) {
         if (isChecking) {
-          value = `<div class="inline-flex items-center gap-1.5 text-xs text-oai-gray-400">
+          value = `<div class="inline-flex items-center gap-1.5 text-xs text-oai-gray-500 dark:text-oai-gray-400">
             <svg class="animate-spin-subtle h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -387,7 +387,7 @@ export default function IpCheckPage() {
       dnsLeakContent: row(t.dnsStatus, undefined, true) + row(t.dnsOutletIp, undefined, true),
       udpLeakContent: row(t.udpStatus, undefined, true) + row(t.udpOutletIp, undefined, true),
       deviceContent: loadingRows([t.devTz, t.devLang, t.devOs, t.devTouch, t.devNet, t.devDnt, t.devWebglRender, t.devCanvasFp]),
-      ipHistoryContent: `<span class="text-sm text-oai-gray-400 dark:text-oai-gray-500">${t.histLoading}</span>`,
+      ipHistoryContent: `<span class="text-sm text-oai-gray-500 dark:text-oai-gray-400">${t.histLoading}</span>`,
     };
     Object.entries(skeletons).forEach(([id, html]) => { const el = $(id); if (el) el.innerHTML = html; });
 
@@ -446,7 +446,7 @@ export default function IpCheckPage() {
       const geoEl = $(geoId);
       if (!ipEl || !geoEl) return;
       if (!ip) {
-        ipEl.innerHTML = `<span class="text-oai-gray-400 dark:text-oai-gray-500">${t.failed}</span>`;
+        ipEl.innerHTML = `<span class="text-oai-gray-500 dark:text-oai-gray-400">${t.failed}</span>`;
         geoEl.textContent = "";
         return;
       }
@@ -490,7 +490,7 @@ export default function IpCheckPage() {
       const gaugeScoreEl = $("gaugeScore");
       const gaugeTextEl = $("gaugeText");
       if (trustScore === null) {
-        gaugeScoreEl.innerHTML = `<span class="text-4xl font-bold tracking-tight tabular-nums text-oai-gray-400 dark:text-oai-gray-500">—</span> ${tag(t.noData, "neutral")}`;
+        gaugeScoreEl.innerHTML = `<span class="text-4xl font-bold tracking-tight tabular-nums text-oai-gray-500 dark:text-oai-gray-400">—</span> ${tag(t.noData, "neutral")}`;
         gaugePointer.style.left = "0%";
         gaugePointer.style.opacity = "0.3";
         gaugePointer.style.borderColor = "";
@@ -926,7 +926,7 @@ export default function IpCheckPage() {
       $("deviceContent").innerHTML =
         row(t.devTz, tzHtml)
         + row(t.devLang, langHtml)
-        + row(t.devOs, `${esc(os)} <span class="text-oai-gray-400 dark:text-oai-gray-500">/</span> ${esc(browser)}`)
+        + row(t.devOs, `${esc(os)} <span class="text-oai-gray-500 dark:text-oai-gray-400">/</span> ${esc(browser)}`)
         + row(t.devTouch, isTouch ? tag(t.devTouchYes, "info") : tag(t.devTouchNo, "neutral"))
         + row(t.devNet, `<span class="font-mono uppercase">${esc(netType)}</span>`)
         + row(t.devDnt, esc(dnt))
@@ -1006,7 +1006,7 @@ export default function IpCheckPage() {
         const ipAddrEl = $("ipAddr");
         const ipGeoEl = $("ipGeo");
         if (!state.ip) {
-          if (ipAddrEl) ipAddrEl.innerHTML = `<span class="text-oai-gray-400 dark:text-oai-gray-500">${t.failed}</span>`;
+          if (ipAddrEl) ipAddrEl.innerHTML = `<span class="text-oai-gray-500 dark:text-oai-gray-400">${t.failed}</span>`;
           if (ipGeoEl) ipGeoEl.textContent = "";
           return;
         }
@@ -1030,7 +1030,7 @@ export default function IpCheckPage() {
         const ipAddrEl = $("ipAddrClaude");
         const ipGeoEl = $("ipGeoClaude");
         if (!claudeIp) {
-          if (ipAddrEl) ipAddrEl.innerHTML = `<span class="text-oai-gray-400 dark:text-oai-gray-500">${t.failed}</span>`;
+          if (ipAddrEl) ipAddrEl.innerHTML = `<span class="text-oai-gray-500 dark:text-oai-gray-400">${t.failed}</span>`;
           if (ipGeoEl) ipGeoEl.textContent = "";
           return;
         }
@@ -1193,7 +1193,7 @@ export default function IpCheckPage() {
                       style={{ left: "0%" }}
                     />
                   </div>
-                  <div className="mt-2 flex justify-between text-[10px] uppercase tracking-wider text-oai-gray-400 dark:text-oai-gray-500 font-medium">
+                  <div className="mt-2 flex justify-between text-[10px] uppercase tracking-wider text-oai-gray-500 dark:text-oai-gray-400 font-medium">
                     <span>{copy("ipcheck.trust.gauge.low")}</span>
                     <span className="tracking-normal">25</span>
                     <span className="tracking-normal">50</span>
@@ -1290,7 +1290,7 @@ function CardAction({ label, onClick }) {
 function Tooltip({ text }) {
   return (
     <span className="relative inline-flex items-center group">
-      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 text-oai-gray-400 dark:text-oai-gray-500" fill="currentColor" aria-hidden>
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 text-oai-gray-500 dark:text-oai-gray-400" fill="currentColor" aria-hidden>
         <path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM7.25 6.75a.75.75 0 0 1 1.5 0V11a.75.75 0 0 1-1.5 0V6.75zM8 4a.85.85 0 1 1 0 1.7A.85.85 0 0 1 8 4z" />
       </svg>
       <span className="pointer-events-none absolute left-1/2 top-full z-10 mt-1.5 -translate-x-1/2 w-56 rounded-md bg-oai-gray-900 dark:bg-oai-gray-800 px-2.5 py-2 text-[11px] font-normal text-white opacity-0 scale-95 translate-y-1 group-hover:opacity-100 group-hover:scale-100 group-hover:translate-y-0 transition-all duration-200 cubic-bezier(0.16, 1, 0.3, 1) leading-relaxed shadow-lg origin-top">
