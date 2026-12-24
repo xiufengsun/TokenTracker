@@ -13,6 +13,7 @@ test("Windows glass reset targets only the desktop navigation sidebar", () => {
   const sidebar = read("dashboard/src/ui/components/Sidebar.jsx");
   const styles = read("dashboard/src/styles.css");
   const dashboardWindow = read("TokenTrackerWin/DashboardWindow.cs");
+  const appearancePolicy = read("TokenTrackerWin/DashboardAppearancePolicy.cs");
 
   assert.match(sidebar, /<aside\s+data-native-sidebar/);
   assert.equal(
@@ -21,10 +22,12 @@ test("Windows glass reset targets only the desktop navigation sidebar", () => {
     "only the desktop sidebar should receive the native glass reset",
   );
   assert.match(styles, /aside\[data-native-sidebar\]/);
-  assert.match(dashboardWindow, /aside\[data-native-sidebar\]/);
+  assert.match(dashboardWindow, /DashboardAppearancePolicy\.BuildChromeScript/);
+  assert.match(appearancePolicy, /aside\[data-native-sidebar\]/);
 
   assert.doesNotMatch(styles, /aside\[aria-label\]/);
   assert.doesNotMatch(dashboardWindow, /aside\[aria-label\]/);
+  assert.doesNotMatch(appearancePolicy, /aside\[aria-label\]/);
 });
 
 test("Cloud routes keep their theme inside the shared application shell", () => {
