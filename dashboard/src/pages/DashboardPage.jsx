@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
 import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
 import { useDashboardCardOrder } from "../hooks/use-dashboard-card-order.js";
@@ -25,6 +25,8 @@ import { getRangeForPeriod } from "../lib/date-range";
 import {
   DEFAULT_OVERVIEW_PERIOD,
   OVERVIEW_PERIODS,
+  applyOverviewRangeToSearchParams,
+  parseOverviewRangeFromSearch,
   readOverviewPeriod,
   resolveDashboardOpeningPeriods,
 } from "../lib/overview-period-pref.js";
@@ -378,13 +380,20 @@ export function DashboardPage({
   const mockNow = useMemo(() => getMockNow(), []);
   const cacheKey = publicMode ? null : auth?.userId || auth?.email || "default";
   const location = useLocation();
+  const [, setSearchParams] = useSearchParams();
   const navigationType = useNavigationType();
+  const [urlRange] = useState(() => (publicMode ? null : parseOverviewRangeFromSearch(location.search)));
   const [trendReturn] = useState(() => navigationType === "POP" && trendReturnEntry?.key === location.key ? trendReturnEntry : null);
-  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn }));
+  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn, search: location.search }));
+  const initialCustomRange = urlRange?.period === "custom"
+    ? urlRange
+    : !urlRange && trendReturn?.period === "custom"
+      ? trendReturn
+      : null;
   const [selectedPeriod, setSelectedPeriod] = useState(initialPeriods.selectedPeriod);
-  const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
-  const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
-  const [customTimes, setCustomTimes] = useState(trendReturn?.times ?? null);
+  const [customFrom, setCustomFrom] = useState(initialCustomRange?.from ?? null);
+  const [customTo, setCustomTo] = useState(initialCustomRange?.to ?? null);
+  const [customTimes, setCustomTimes] = useState(initialCustomRange?.times ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const period = screenshotMode ? "total" : selectedPeriod;
   const range = useMemo(() => {
@@ -968,6 +977,11 @@ export function DashboardPage({
   }, [signedIn, mockEnabled, heatmap?.active_days, heatmap?.weeks, heatmapDaily]);
 
   const [prevPeriod, setPrevPeriod] = useState(initialPeriods.prevPeriod);
+  const syncPeriodSearchParams = useCallback((nextRange) => {
+    if (publicMode || screenshotMode) return;
+    setSearchParams((prev) => applyOverviewRangeToSearchParams(prev, nextRange), { replace: true });
+  }, [publicMode, screenshotMode, setSearchParams]);
+
   const handlePeriodChange = useCallback((p) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
     if (p === "custom") {
@@ -977,13 +991,17 @@ export function DashboardPage({
         if (customFrom && customTo) return "custom";
         return cur;
       });
+      if (customFrom && customTo) {
+        syncPeriodSearchParams({ period: "custom", from: customFrom, to: customTo, times: customTimes });
+      }
       setCustomRangeOpen(true);
     } else {
       setSelectedPeriod(p);
       setPrevPeriod(p);
       setCustomRangeOpen(false);
+      syncPeriodSearchParams({ period: p });
     }
-  }, [customFrom, customTo, accountView, publicMode, auth?.userId]);
+  }, [customFrom, customTo, customTimes, accountView, publicMode, auth?.userId, syncPeriodSearchParams]);
 
   const handleCustomRangeApply = useCallback((fromDate, toDate, times = null) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
@@ -992,15 +1010,19 @@ export function DashboardPage({
     setCustomTo(toDate);
     setSelectedPeriod("custom");
     setCustomRangeOpen(false);
-  }, [accountView, publicMode, auth?.userId]);
+    if (fromDate && toDate) {
+      syncPeriodSearchParams({ period: "custom", from: fromDate, to: toDate, times });
+    }
+  }, [accountView, publicMode, auth?.userId, syncPeriodSearchParams]);
 
   const handleCustomRangeOpenChange = useCallback((open) => {
     setCustomRangeOpen(open);
     // If popover closed without applying and no custom dates exist, revert
     if (!open && selectedPeriod === "custom" && (!customFrom || !customTo)) {
       setSelectedPeriod(prevPeriod);
+      syncPeriodSearchParams({ period: prevPeriod });
     }
-  }, [selectedPeriod, customFrom, customTo, prevPeriod]);
+  }, [selectedPeriod, customFrom, customTo, prevPeriod, syncPeriodSearchParams]);
 
   // Refreshes can originate from the manual button, a visibility event, and
   // the local queue watcher at nearly the same time.  Keep one in-flight
