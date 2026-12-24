@@ -1342,6 +1342,7 @@ export default defineConfig(({ mode, command }) => {
   if (process.env.TOKENTRACKER_BUILD_PET === "1") {
     rollupInput.pet = path.resolve(ROOT_DIR, "pet.html");
     rollupInput.quota = path.resolve(ROOT_DIR, "quota.html");
+    rollupInput.popover = path.resolve(ROOT_DIR, "popover.html");
   }
 
   return {

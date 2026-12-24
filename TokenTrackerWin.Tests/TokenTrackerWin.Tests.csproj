@@ -41,6 +41,8 @@
     <Compile Include="../TokenTrackerWin/WebViewActivity.cs" Link="WebViewActivity.cs" />
     <Compile Include="../TokenTrackerWin/OAuthLoginWindow.cs" Link="OAuthLoginWindow.cs" />
     <Compile Include="../TokenTrackerWin/DashboardAppearancePolicy.cs" Link="DashboardAppearancePolicy.cs" />
+    <Compile Include="../TokenTrackerWin/TrayPopoverPlacement.cs" Link="TrayPopoverPlacement.cs" />
+    <Compile Include="../TokenTrackerWin/TrayPopoverPreference.cs" Link="TrayPopoverPreference.cs" />
   </ItemGroup>
 
 </Project>

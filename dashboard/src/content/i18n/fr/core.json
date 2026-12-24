@@ -982,5 +982,7 @@
   "whats_new.empty_description": "Les notes de version détaillées sont disponibles sur GitHub Releases.",
   "whats_new.error_title": "Impossible de charger les notes de version",
   "whats_new.error_description": "Vérifiez votre connexion réseau ou ouvrez GitHub Releases directement.",
-  "whats_new.retry": "Réessayer"
+  "whats_new.retry": "Réessayer",
+  "settings.menubar.trayPopover": "Clic gauche sur la zone de notification : popover compact",
+  "settings.menubar.trayPopoverHint": "Désactivez pour ouvrir le tableau de bord complet au clic gauche. Un double-clic sur l'icône de la zone de notification ouvre toujours le tableau de bord."
 }

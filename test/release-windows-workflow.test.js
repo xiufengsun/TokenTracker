@@ -18,8 +18,10 @@ function loadWorkflow() {
 test("Windows release includes and verifies the resident quota entry", () => {
   assert.match(loadWorkflow(), /TOKENTRACKER_BUILD_PET:\s*"1"/);
   assert.ok(loadWorkflow().includes("dashboard/dist/quota.html"));
+  assert.ok(loadWorkflow().includes("dashboard/dist/popover.html"));
   const config = fs.readFileSync(path.join(__dirname, "..", "dashboard", "vite.config.js"), "utf8");
   assert.match(config, /rollupInput\.quota\s*=\s*path\.resolve\(ROOT_DIR, "quota.html"\)/);
+  assert.match(config, /rollupInput\.popover\s*=\s*path\.resolve\(ROOT_DIR, "popover.html"\)/);
 });
 
 test("release-windows workflow file exists", () => {

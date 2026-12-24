@@ -296,6 +296,7 @@ export async function getUsageSummary({
   timeWindow,
   tzOffsetMinutes,
   rolling = false,
+  account = false,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
@@ -304,7 +305,8 @@ export async function getUsageSummary({
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, model, device, profile });
   const rollingParams = rolling ? { rolling: "1" } : {};
-  return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams }, { accessToken });
+  const accountParams = account ? { account: "1" } : {};
+  return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams, ...accountParams }, { accessToken });
 }
 
 export async function getProjectUsageSummary({
@@ -980,6 +982,7 @@ export async function getUsageHeatmap({
   profile,
   timeZone,
   tzOffsetMinutes,
+  account = false,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
@@ -987,12 +990,14 @@ export async function getUsageHeatmap({
   }
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
   const filterParams = buildFilterParams({ source, model, device, profile });
+  const accountParams = account ? { account: "1" } : {};
   return fetchLocalJson(PATHS.usageHeatmap, {
     weeks: String(weeks),
     to,
     week_starts_on: weekStartsOn,
     ...filterParams,
     ...tzParams,
+    ...accountParams,
   }, { accessToken });
 }
 

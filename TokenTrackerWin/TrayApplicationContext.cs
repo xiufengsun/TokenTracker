@@ -25,6 +25,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private DashboardWindow? _dashboard;
     private PetWindow? _petWindow;
     private QuotaWidgetWindow? _quotaWindow;
+    private TrayPopoverWindow? _popoverWindow;
     private readonly ToolStripMenuItem _quotaItem;
 
     private readonly ContextMenuStrip _menu;
@@ -237,10 +238,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Visible = true,
             ContextMenuStrip = _menu,
         };
-        // Left-click toggles the dashboard, matching the macOS popover.
+        // Left-click opens the compact popover by default (issue #1191); the
+        // dashboard Settings toggle restores the old "open dashboard" behavior.
+        // Double-click always opens the full dashboard.
         _trayIcon.MouseClick += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left) ToggleDashboard();
+            if (e.Button != MouseButtons.Left) return;
+            if (TrayPopoverPreference.Enabled) TogglePopover();
+            else ToggleDashboard();
+        };
+        _trayIcon.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _popoverWindow?.HidePopover();
+            OpenDashboard();
         };
 
         _server.StatusChanged += OnServerStatusChanged;
@@ -306,7 +317,31 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void UpdateLimitsPolling() => _poller.IncludeLimits = _petWindow?.IsVisible == true || _quotaWindow?.Enabled == true;
+    private void UpdateLimitsPolling() => _poller.IncludeLimits =
+        _petWindow?.IsVisible == true || _quotaWindow?.Enabled == true || _popoverWindow?.IsOpen == true;
+
+    private void TogglePopover()
+    {
+        if (_popoverWindow?.IsOpen == true)
+        {
+            _popoverWindow.HidePopover();
+            return;
+        }
+        if (_popoverWindow?.DismissedRecently() == true)
+            return;
+        EnsurePopover();
+        var anchor = System.Windows.Forms.Cursor.Position;
+        _popoverWindow!.ShowAt(anchor.X, anchor.Y);
+        UpdateLimitsPolling();
+        _poller.RefreshNow();
+    }
+
+    private void EnsurePopover()
+    {
+        if (_popoverWindow is not null) return;
+        _popoverWindow = new TrayPopoverWindow(_server, OpenDashboard, Quit, _widgetWebViewEnvironment);
+        _popoverWindow.Hidden += () => UpdateLimitsPolling();
+    }
 
     private void ToggleQuota()
     {
@@ -388,6 +423,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _syncItem.Text = _strings.SyncNow;
         _quotaItem.Text = _strings.DesktopQuota;
         _quotaWindow?.ApplyLocale(NativeLocalization.ResolveLocale(_localePreference));
+        _popoverWindow?.ApplyLocale(NativeLocalization.ResolveLocale(_localePreference));
         UpdatePetMenuText();
         _petSizeItem.Text = _strings.PetSize;
         _petSizeSmall.Text = _strings.SizeSmall;
@@ -458,6 +494,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var normalized = NativeTheme.NormalizePreference(preference);
         var isLight = NativeTheme.ResolveIsLight(normalized);
         _quotaWindow?.ApplyTheme(isLight);
+        _popoverWindow?.ApplyTheme(isLight);
         var nextPalette = TrayMenuRenderer.PaletteFor(isLight);
         if (_themePreference == normalized && _menuPalette == nextPalette) return;
 
@@ -813,6 +850,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             launchSilentlySupported = true,
             quitOnClose = _dashboard.ClosePolicy.QuitOnClose,
             quitOnCloseSupported = true,
+            trayPopover = TrayPopoverPreference.Enabled,
+            trayPopoverSupported = true,
             updateStatus,
             updateError = _lastUpdateError,
             updateAvailable = _updateChecker.State == UpdateChecker.UpdateState.UpdateAvailable,
@@ -863,6 +902,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             case "quitOnClose" when value is bool quitOnClose:
                 if (_dashboard is not null && _quitOnClose.Set(quitOnClose))
                     _dashboard.ClosePolicy.QuitOnClose = quitOnClose;
+                break;
+            case "trayPopover" when value is bool trayPopover:
+                if (TrayPopoverPreference.Set(trayPopover) && !trayPopover)
+                    _popoverWindow?.HidePopover();
                 break;
             case TokenUnits.SettingKey when value is string unitSystem:
                 // Display-only preference: persist it, then re-render the tray summary
@@ -1181,6 +1224,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _petWindow?.ApplyLocale(NativeLocalization.ResolveLocale(_localePreference));
         _petWindow?.ApplyTokenUnitSystem(TokenUnits.Current);
         _petWindow?.ApplyLimits(_lastLimitsJson);
+        _popoverWindow?.ApplyCurrency(symbol, rate);
+        _popoverWindow?.ApplyLocale(NativeLocalization.ResolveLocale(_localePreference));
+        _popoverWindow?.ApplyTokenUnitSystem(TokenUnits.Current);
 
         if (_lastStats is not { } s)
         {
@@ -1301,6 +1347,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void Quit()
     {
+        _popoverWindow?.Shutdown();
         _quotaWindow?.Shutdown();
         _refreshTimer.Stop();
         _syncTimer.Stop();
@@ -1328,6 +1375,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _dashboard?.Shutdown();   // WPF Window has no Dispose; really close it
             _petWindow?.Shutdown();
             _quotaWindow?.Shutdown();
+            _popoverWindow?.Shutdown();
         }
         base.Dispose(disposing);
     }

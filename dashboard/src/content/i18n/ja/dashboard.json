@@ -739,5 +739,11 @@
   "usage.analysis.tps": "{{value}} トークン/秒",
   "usage.analysis.empty": "この期間の使用量はありません。",
   "usage.analysis.speed_failed": "計測サンプルを取得できませんでした。",
-  "usage.analysis.cost": "推定料金"
+  "usage.analysis.cost": "推定料金",
+  "popover.close": "閉じる",
+  "popover.quit": "終了",
+  "popover.error": "使用データを読み込めませんでした。",
+  "popover.summary": "使用状況の概要",
+  "popover.activeDays": "{{count}} 日アクティブ",
+  "popover.avgPerDay": "1日あたり ~{{value}}"
 }

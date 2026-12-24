@@ -110,6 +110,7 @@ export function MenuBarSection() {
   const launchAtLogin = Boolean(settings?.launchAtLogin);
   const launchSilently = Boolean(settings?.launchSilently);
   const quitOnClose = settings?.quitOnClose === true;
+  const trayPopover = settings?.trayPopover !== false;
   const toastOnReset = settings?.toastOnReset !== false;
   const confettiOnReset = settings?.confettiOnReset !== false;
   const launchAtLoginSupported = settings?.launchAtLoginSupported !== false;
@@ -202,6 +203,19 @@ export function MenuBarSection() {
               checked={quitOnClose}
               onChange={() => setSetting("quitOnClose", !quitOnClose)}
               ariaLabel={copy("settings.menubar.quitOnClose")}
+            />
+          }
+        />
+      ) : null}
+      {isWindows && settings?.trayPopoverSupported === true ? (
+        <SettingsRow
+          label={copy("settings.menubar.trayPopover")}
+          hint={copy("settings.menubar.trayPopoverHint")}
+          control={
+            <ToggleSwitch
+              checked={trayPopover}
+              onChange={() => setSetting("trayPopover", !trayPopover)}
+              ariaLabel={copy("settings.menubar.trayPopover")}
             />
           }
         />

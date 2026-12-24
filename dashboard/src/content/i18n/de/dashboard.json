@@ -755,5 +755,11 @@
   "usage.analysis.tps": "{{value}} Tokens/s",
   "usage.analysis.empty": "Keine Nutzung für diese Auswahl.",
   "usage.analysis.speed_failed": "Zeitmessungen konnten nicht geladen werden.",
-  "usage.analysis.cost": "Geschätzte Kosten"
+  "usage.analysis.cost": "Geschätzte Kosten",
+  "popover.close": "Schließen",
+  "popover.quit": "Beenden",
+  "popover.error": "Nutzungsdaten konnten nicht geladen werden.",
+  "popover.summary": "Nutzungsübersicht",
+  "popover.activeDays": "{{count}} aktive Tage",
+  "popover.avgPerDay": "~{{value}}/Tag"
 }

@@ -1228,5 +1228,11 @@
   "usage.analysis.tps": "{{value}} token/秒",
   "usage.analysis.empty": "所選範圍暫無用量。",
   "usage.analysis.speed_failed": "暫時無法讀取計時樣本。",
-  "usage.analysis.cost": "估計費用"
+  "usage.analysis.cost": "估計費用",
+  "popover.close": "關閉",
+  "popover.quit": "結束",
+  "popover.error": "無法載入使用資料。",
+  "popover.summary": "使用摘要",
+  "popover.activeDays": "{{count}} 個活躍日",
+  "popover.avgPerDay": "日均 ~{{value}}"
 }

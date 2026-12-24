@@ -1166,5 +1166,11 @@
   "usage.analysis.tps": "{{value}} tokens/s",
   "usage.analysis.empty": "Aucune utilisation pour cette sélection.",
   "usage.analysis.speed_failed": "Impossible de lire les mesures de durée.",
-  "usage.analysis.cost": "Coût estimé"
+  "usage.analysis.cost": "Coût estimé",
+  "popover.close": "Fermer",
+  "popover.quit": "Quitter",
+  "popover.error": "Impossible de charger les données d'utilisation.",
+  "popover.summary": "Résumé d'utilisation",
+  "popover.activeDays": "{{count}} jours actifs",
+  "popover.avgPerDay": "~{{value}}/jour"
 }

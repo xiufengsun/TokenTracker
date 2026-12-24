@@ -749,5 +749,7 @@
   "whats_new.retry": "再試行",
   "shared.github.stars_count": "GitHub スター",
   "shared.github.star_aria": "GitHub でスターを付ける",
-  "shared.github.open_github": "GitHub を開く"
+  "shared.github.open_github": "GitHub を開く",
+  "settings.menubar.trayPopover": "トレイの左クリックでコンパクトポップオーバーを開く",
+  "settings.menubar.trayPopoverHint": "オフにすると、左クリックでダッシュボード全体を開きます。トレイアイコンのダブルクリックは常にダッシュボードを開きます。"
 }
