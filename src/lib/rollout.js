@@ -22631,16 +22631,14 @@ async function parseCopilotIncremental({
     const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
     if (stat.size <= startOffset) continue;
 
-    let stream;
-    try {
-      stream = fssync.createReadStream(filePath, { encoding: "utf8", start: startOffset });
-    } catch (_e) {
-      continue;
-    }
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
+    // Resume after what was actually consumed: claudeLines leaves a half-written
+    // last record for the next sync.
+    let offset = startOffset;
+    for await (const { line: raw, end } of claudeLines(filePath, startOffset, stat.size)) {
+      offset = end;
+      // The v1 migration hashes lines without the CR of a CRLF ending.
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (!line.trim()) continue;
       const skipLineHashes = migrationSkipLineHashes.get(filePath);
       if (skipLineHashes && skipLineHashes.size > 0) {
         const lineHash = copilotLineHash(line);
@@ -22715,15 +22713,7 @@ async function parseCopilotIncremental({
       }
     }
 
-    // Re-stat after readline drains: file may have been appended during the
-    // parse loop. Without this, those new lines would be replayed next run
-    // (dedup catches records with traceId+spanId, but spans missing either
-    // would be double-counted).
-    let postStat = stat;
-    try {
-      postStat = fssync.statSync(filePath);
-    } catch (_e) {}
-    fileOffsets[filePath] = { size: postStat.size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
+    fileOffsets[filePath] = { size: offset, mtimeMs: stat.mtimeMs, ino: stat.ino };
   }
 
   // Cap dedup set to last 10k IDs to bound state size
