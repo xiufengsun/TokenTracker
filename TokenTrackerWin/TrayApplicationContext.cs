@@ -456,14 +456,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ApplyThemePreference(string preference)
     {
         var normalized = NativeTheme.NormalizePreference(preference);
-        _quotaWindow?.ApplyTheme(NativeTheme.ResolveIsLight(normalized));
-        var nextPalette = TrayMenuRenderer.PaletteFor(NativeTheme.ResolveIsLight(normalized));
+        var isLight = NativeTheme.ResolveIsLight(normalized);
+        _quotaWindow?.ApplyTheme(isLight);
+        var nextPalette = TrayMenuRenderer.PaletteFor(isLight);
         if (_themePreference == normalized && _menuPalette == nextPalette) return;
 
         _themePreference = normalized;
         _menuPalette = nextPalette;
         NativeTheme.StorePreference(normalized);
         ApplyThemeToMenu();
+        _dashboard?.ApplyAppearance();
     }
 
     private async void RefreshThemeFromDashboard()
@@ -729,9 +731,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         switch (key)
         {
             case "visible":
-                EnsurePet();
                 if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
                 {
+                    EnsurePet();
                     _petWindow!.ShowPet();
                     _petWindow.StoreVisible(true);
                     _poller.IncludeRichStats = true;
@@ -740,8 +742,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 }
                 else
                 {
-                    _petWindow!.HidePet();
-                    _petWindow.StoreVisible(false);
+                    _petWindow?.HidePet();
+                    PetWindow.PersistVisible(false);
                     _poller.IncludeRichStats = false;
                     UpdateLimitsPolling();
                 }
@@ -836,6 +838,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             case "appearance" when value is string appearance:
                 NativeTheme.StoreAppearance(appearance);
+                _dashboard?.ApplyAppearance();
                 _menu.Invalidate();
                 _petMenu.Invalidate();
                 break;

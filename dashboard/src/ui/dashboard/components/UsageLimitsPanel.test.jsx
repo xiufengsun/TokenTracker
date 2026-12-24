@@ -1878,3 +1878,27 @@ it("keeps the named custom service visible through a gateway outage until it is 
   rerender(panel({ configured: false }));
   expect(screen.queryByText(/Team gateway/)).not.toBeInTheDocument();
 });
+
+it("disables animate-ping on live status badges only inside the native Windows app", () => {
+  setCopyLocale(EN_LOCALE);
+  const antigravity = { configured: true, cached: false, primary_window: { used_percent: 10 } };
+  const prevChrome = window.chrome;
+  window.localStorage.removeItem("tokentracker_native_app");
+  delete window.chrome;
+  try {
+    const { container, rerender } = render(
+      <UsageLimitsPanel antigravity={antigravity} order={["antigravity"]} />,
+    );
+    expect(container.querySelector(".animate-ping")).not.toBeNull();
+
+    window.chrome = { webview: { postMessage: vi.fn() } };
+    window.localStorage.setItem("tokentracker_native_app", "1");
+    rerender(<UsageLimitsPanel antigravity={{ ...antigravity, primary_window: { used_percent: 11 } }} order={["antigravity"]} />);
+    expect(container.querySelector(".animate-ping")).toBeNull();
+    expect(container.querySelector(".bg-emerald-500")).not.toBeNull();
+  } finally {
+    window.localStorage.removeItem("tokentracker_native_app");
+    if (prevChrome === undefined) delete window.chrome;
+    else window.chrome = prevChrome;
+  }
+});

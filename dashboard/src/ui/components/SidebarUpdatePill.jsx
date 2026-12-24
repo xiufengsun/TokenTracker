@@ -76,7 +76,6 @@ export function SidebarUpdatePill({ collapsed = false }) {
               className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5"
               aria-hidden
             >
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500" />
             </span>
           </>
@@ -84,7 +83,6 @@ export function SidebarUpdatePill({ collapsed = false }) {
           <>
             <span className="flex min-w-0 items-center gap-2">
               <span className="relative flex h-2 w-2 shrink-0" aria-hidden>
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
               </span>
               <span className="truncate">{pillText}</span>

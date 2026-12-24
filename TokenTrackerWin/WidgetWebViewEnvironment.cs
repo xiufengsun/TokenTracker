@@ -37,13 +37,42 @@ internal sealed class WidgetWebViewEnvironment
         }
     }
 
-    private Task<CoreWebView2Environment> CreateAsync()
+    public void Invalidate(CoreWebView2Environment? environment = null)
+    {
+        lock (_sync)
+        {
+            if (_environmentTask is null) return;
+            if (environment is null)
+            {
+                _environmentTask = null;
+                return;
+            }
+            if (_environmentTask.IsCompletedSuccessfully
+                && ReferenceEquals(_environmentTask.Result, environment))
+            {
+                _environmentTask = null;
+            }
+        }
+    }
+
+    private async Task<CoreWebView2Environment> CreateAsync()
     {
         var userDataFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "TokenTracker", "WebView2Pet");
         if (_userDataFolderOverride is not null) userDataFolder = _userDataFolderOverride;
         Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "0");
-        return CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
+        var environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
+        // Once every widget WebView (pet + quota) closes and the WebView2Pet browser
+        // process exits, drop the cached COM wrapper so the next open starts cleanly
+        // (and picks up any WebView2 Runtime update) without affecting an active peer.
+        EventHandler<CoreWebView2BrowserProcessExitedEventArgs>? onExited = null;
+        onExited = (_, _) =>
+        {
+            try { environment.BrowserProcessExited -= onExited; } catch { }
+            Invalidate(environment);
+        };
+        environment.BrowserProcessExited += onExited;
+        return environment;
     }
 }

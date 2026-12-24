@@ -18,6 +18,7 @@ import { cycleView, countdownText, remainingLabel } from "../../../lib/subscript
 import { CustomCreditHistory } from "./CustomCreditHistory.jsx";
 import { CursorConnectionControl } from "./CursorConnectionControl.jsx";
 import { saveProviderApiKey } from "../../../lib/api";
+import { isNativeWindowsApp } from "../../../lib/native-bridge.js";
 import { safeWriteClipboard } from "../../../lib/safe-browser";
 
 const LIMITS_PROVIDER_ICON_CLASS = "shrink-0 text-oai-black dark:text-oai-white";
@@ -411,7 +412,7 @@ const REAUTH_CLI_COMMANDS = {
 
 function StatusBadge({ label, age = null, tone = "live", tooltip = null }) {
   const colors = STATUS_BADGE_TONES[tone] || STATUS_BADGE_TONES.live;
-  const shouldPulse = tone === "live";
+  const shouldPulse = tone === "live" && !isNativeWindowsApp();
   return (
     <div className="relative inline-flex items-center group cursor-help ml-1" onClick={(e) => e.stopPropagation()}>
       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider border leading-normal ${colors.surface}`}>
