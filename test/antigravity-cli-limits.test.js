@@ -1745,4 +1745,136 @@ describe("Antigravity quota across polls", () => {
     assert.equal(recovered.antigravity.source, "local-statusline");
     assert.equal(recovered.antigravity.secondary_window.used_percent, 22);
   });
+
+  it("supersedes a later-started fallback poll when an earlier-started poll signs out concurrently", async (t) => {
+    const { home, poll, report } = quotaFixture(t);
+
+    // Seed CLI disk cache so a later failing poll has a pre-sign-out fallback on disk.
+    const initial = await poll(0, report(45));
+    assert.equal(initial.antigravity.secondary_window.used_percent, 45);
+    assert.equal(readAntigravityCliCache({ home })?.secondary_window?.used_percent, 45);
+
+    let cliStarted, finishCli;
+    const cliReady = new Promise((resolve) => { cliStarted = resolve; });
+    const cliDeferred = new Promise((resolve) => { finishCli = resolve; });
+
+    // Poll 1 (earlier startOrder, forceRefresh=true) begins live CLI and will return sign-out.
+    const manual = poll(1_000, () => { cliStarted(); return cliDeferred; }, { forceRefresh: true });
+    await cliReady;
+
+    // Poll 2 (later startOrder, different selection) fails CLI immediately, takes the disk
+    // fallback() path (ownKind === null) reading stale 45%, and waits on DeepSeek while Poll 1 signs out.
+    let otherStarted, releaseOther;
+    const bgReady = new Promise((resolve) => { otherStarted = resolve; });
+    const bgDeferred = new Promise((resolve) => { releaseOther = resolve; });
+    let fallbackHit;
+    const fallbackDone = new Promise((resolve) => { fallbackHit = resolve; });
+    const bgPoll = poll(1_500, () => {
+      fallbackHit();
+      return networkFailure;
+    }, {
+      devinEnabled: true,
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      fetchImpl: async () => {
+        otherStarted();
+        await bgDeferred;
+        return { ok: false, status: 503 };
+      },
+    });
+    await Promise.all([bgReady, fallbackDone]);
+    // Let Poll 2's fetchAntigravityLimits finish reading the pre-sign-out disk fallback.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    finishCli(signedOutResponse);
+    const manualRes = await manual;
+    assert.equal(manualRes.antigravity.limits_status, "unavailable");
+
+    releaseOther();
+    const bgRes = await bgPoll;
+    assert.equal(bgRes.antigravity.configured, false);
+    assert.equal(bgRes.antigravity.limits_status, "unavailable");
+    assert.equal(readAntigravityCliCache({ home }), null);
+
+    // Follow-up poll on Poll 2's selection must NOT get a cached pre-sign-out fallback.
+    const followUp = await poll(2_000, networkFailure, {
+      devinEnabled: true,
+      env: { DEEPSEEK_API_KEY: "test-key" },
+      hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      fetchImpl: async () => ({ ok: false, status: 503 }),
+    });
+    assert.equal(followUp.antigravity.configured, false);
+    assert.equal(followUp.antigravity.limits_status, "unavailable");
+  });
+
+  it("honors a live manual-refresh causal fence over a skipped future-skewed statusLine while keeping genuinely newer statusLines", async (t) => {
+    // Subcase A: skipped future-skewed statusLine (+30s) must not beat the live manual refresh that skipped it.
+    {
+      const { poll, report, statusLine } = quotaFixture(t);
+      let started, finish;
+      const ready = new Promise((resolve) => { started = resolve; });
+      const slow = new Promise((resolve) => { finish = resolve; });
+
+      // Poll 1 starts at t=0 before the future-skewed statusLine exists.
+      const first = poll(0, () => { started(); return slow; });
+      await ready;
+
+      // Future-skewed statusLine (+30s, 70%) arrives and Poll 2 records it.
+      statusLine(30_000, 70);
+      const slPoll = await poll(2_000, report(1), { devinEnabled: true });
+      assert.equal(slPoll.antigravity.source, "local-statusline");
+      assert.equal(slPoll.antigravity.secondary_window.used_percent, 70);
+
+      // Poll 3 runs a manual refresh at t=3s, skipping the +30s statusLine and returning live 90%.
+      const manual = await poll(3_000, report(90), {
+        forceRefresh: true,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      });
+      assert.equal(manual.antigravity.source, "official-cli");
+      assert.equal(manual.antigravity.secondary_window.used_percent, 90);
+
+      // Poll 1 completes late at t=4s: must receive Poll 3's live 90%, not Poll 2's skipped 70% statusLine.
+      await poll(4_000, report(99), { hiddenProviders: USAGE_LIMITS_PROVIDER_IDS });
+      finish(report(10));
+      const late = await first;
+      assert.equal(late.antigravity.source, "official-cli");
+      assert.equal(late.antigravity.secondary_window.used_percent, 90);
+      assert.equal(late.antigravity.stale, false);
+      assert.equal(late.antigravity.provenance.captured_at, manual.antigravity.provenance.captured_at);
+    }
+
+    // Subcase B: a genuinely newer statusLine (+35s > +30s skipped fence) still beats the manual refresh.
+    {
+      const { poll, report, statusLine } = quotaFixture(t);
+      let started, finish;
+      const ready = new Promise((resolve) => { started = resolve; });
+      const slow = new Promise((resolve) => { finish = resolve; });
+
+      const first = poll(0, () => { started(); return slow; });
+      await ready;
+
+      statusLine(30_000, 70);
+      const slOld = await poll(2_000, report(1), { devinEnabled: true });
+      assert.equal(slOld.antigravity.secondary_window.used_percent, 70);
+
+      const manual = await poll(3_000, report(90), {
+        forceRefresh: true,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => !["antigravity", "deepseek"].includes(id)),
+      });
+      assert.equal(manual.antigravity.secondary_window.used_percent, 90);
+
+      // Genuinely newer statusLine (+35s, 95%) arrives after the manual refresh and is recorded.
+      statusLine(35_000, 95);
+      resetUsageLimitsCache();
+      const slNew = await poll(3_500, report(1), { devinEnabled: true });
+      assert.equal(slNew.antigravity.source, "local-statusline");
+      assert.equal(slNew.antigravity.secondary_window.used_percent, 95);
+
+      await poll(4_000, report(99), { hiddenProviders: USAGE_LIMITS_PROVIDER_IDS });
+      finish(report(10));
+      const late = await first;
+      assert.equal(late.antigravity.source, "local-statusline");
+      assert.equal(late.antigravity.secondary_window.used_percent, 95);
+    }
+  });
 });
