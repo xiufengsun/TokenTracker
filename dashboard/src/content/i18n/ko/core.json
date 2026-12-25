@@ -750,5 +750,7 @@
   "whats_new.retry": "다시 시도",
   "shared.github.stars_count": "GitHub 스타",
   "shared.github.star_aria": "GitHub에서 스타 추가",
-  "shared.github.open_github": "GitHub 열기"
+  "shared.github.open_github": "GitHub 열기",
+  "settings.menubar.trayPopover": "트레이 왼쪽 클릭 시 컴팩트 팝오버 열기",
+  "settings.menubar.trayPopoverHint": "끄면 왼쪽 클릭 시 전체 대시보드가 열립니다. 트레이 아이콘을 두 번 클릭하면 항상 대시보드가 열립니다."
 }

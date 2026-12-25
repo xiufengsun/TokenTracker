@@ -1051,5 +1051,7 @@
   "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登录（推荐）：在下方运行登录命令。TokenTracker 会直接复用该登录，无需重启。",
   "limits.openkodo.setupHint.step2": "或在此保存 API 密钥 — TokenTracker 仅将其用于查询用量。",
   "limits.openkodo.setupHint.snippet_login": "ok auth login",
-  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}"
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}",
+  "settings.menubar.trayPopover": "托盘左键打开紧凑弹窗",
+  "settings.menubar.trayPopoverHint": "关闭后左键将打开完整仪表盘。双击托盘图标始终打开仪表盘。"
 }

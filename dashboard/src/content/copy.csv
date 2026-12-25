@@ -764,6 +764,8 @@ settings.menubar.silentStart,ui,SettingsPage,SettingsPage,mb_silent_start,"Silen
 settings.menubar.silentStartHint,ui,SettingsPage,SettingsPage,mb_silent_start_hint,"Stay in the menu bar/tray on next launch — no dashboard or pet.",,active
 settings.menubar.quitOnClose,ui,SettingsPage,SettingsPage,mb_quit_on_close,"Quit when closing the dashboard",,active
 settings.menubar.quitOnCloseHint,ui,SettingsPage,SettingsPage,mb_quit_on_close_hint,"Quit TokenTracker instead of keeping it in the system tray. This also stops the built-in server.",,active
+settings.menubar.trayPopover,ui,SettingsPage,SettingsPage,mb_tray_popover,"Tray left-click opens compact popover",,active
+settings.menubar.trayPopoverHint,ui,SettingsPage,SettingsPage,mb_tray_popover_hint,"Turn off to open the full dashboard on left-click instead. Double-clicking the tray icon always opens the dashboard.",,active
 settings.menubar.syncNow,ui,SettingsPage,SettingsPage,mb_sync_now,"Sync now",,active
 settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Trigger an immediate parse and upload of local AI tool logs.",,active
 settings.menubar.syncing,ui,SettingsPage,SettingsPage,mb_syncing,"Syncing…",,active
@@ -1916,6 +1918,13 @@ quota.percent,ui,QuotaWidget,QuotaWidget,percent,"%",,active
 quota.reset_in,ui,QuotaWidget,QuotaWidget,reset_in,"Resets in {{time}}",,active
 quota.close,ui,QuotaWidget,QuotaWidget,close,"Close widget",,active
 quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen from the tray menu",,active
+popover.close,ui,TrayPopover,TrayPopover,close,"Close",,active
+popover.quit,ui,TrayPopover,TrayPopover,quit,"Quit",,active
+popover.summary,ui,TrayPopover,TrayPopover,summary,"Usage summary",,active
+popover.activeDays,ui,TrayPopover,TrayPopover,active_days,"{{count}} active days",,active
+popover.avgPerDay,ui,TrayPopover,TrayPopover,avg_per_day,"~{{value}}/day",,active
+popover.unavailable,ui,TrayPopover,TrayPopover,unavailable,"Unavailable",,active
+popover.loading,ui,TrayPopover,TrayPopover,loading,"Loading…",,active
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
 trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click to pin details",,active

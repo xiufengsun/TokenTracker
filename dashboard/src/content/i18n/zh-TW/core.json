@@ -992,5 +992,7 @@
   "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登入（建議）：在下方執行登入指令。TokenTracker 會直接沿用該登入，無需重新啟動。",
   "limits.openkodo.setupHint.step2": "或在此儲存 API 金鑰 — TokenTracker 僅將其用於查詢用量。",
   "limits.openkodo.setupHint.snippet_login": "ok auth login",
-  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩餘 ${{remaining}}"
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩餘 ${{remaining}}",
+  "settings.menubar.trayPopover": "托盤左鍵開啟精簡彈窗",
+  "settings.menubar.trayPopoverHint": "關閉後左鍵將開啟完整儀表板。雙擊托盤圖示一律開啟儀表板。"
 }

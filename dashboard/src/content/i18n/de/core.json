@@ -748,5 +748,7 @@
   "whats_new.retry": "Erneut versuchen",
   "shared.github.stars_count": "GitHub-Sterne",
   "shared.github.star_aria": "Auf GitHub mit Stern markieren",
-  "shared.github.open_github": "GitHub öffnen"
+  "shared.github.open_github": "GitHub öffnen",
+  "settings.menubar.trayPopover": "Tray-Linksklick öffnet kompaktes Popover",
+  "settings.menubar.trayPopoverHint": "Ausschalten, um beim Linksklick stattdessen das vollständige Dashboard zu öffnen. Ein Doppelklick auf das Tray-Symbol öffnet immer das Dashboard."
 }
