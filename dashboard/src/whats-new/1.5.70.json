@@ -1,0 +1,45 @@
+{
+  "version": "1.5.70",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Kimi, Copilot and CodeBuddy usage is no longer missed when a sync runs while a record is still being written.",
+      "zh": "修复同步时恰好有记录还没写完，Kimi、Copilot 和 CodeBuddy 的这条用量被漏计的问题。",
+      "zh-TW": "修復同步時恰好有記錄還沒寫完，Kimi、Copilot 和 CodeBuddy 的這筆用量被漏計的問題。",
+      "ja": "記録の書き込み途中に同期が走ると、Kimi、Copilot、CodeBuddy の使用量が漏れることがある問題を修正しました。",
+      "ko": "기록이 저장되는 도중에 동기화가 실행되면 Kimi, Copilot, CodeBuddy 사용량이 누락되던 문제를 수정했습니다.",
+      "de": "Die Nutzung von Kimi, Copilot und CodeBuddy geht nicht mehr verloren, wenn die Synchronisierung läuft, während ein Eintrag noch geschrieben wird.",
+      "fr": "L’utilisation de Kimi, Copilot et CodeBuddy n’est plus oubliée lorsqu’une synchronisation a lieu pendant l’écriture d’un enregistrement."
+    },
+    {
+      "type": "fix",
+      "en": "On macOS, the Doubao keychain prompt stays open until you answer it instead of coming back again and again.",
+      "zh": "修复 macOS 上豆包的钥匙串授权窗口反复弹出的问题，现在会等你处理完再关闭。",
+      "zh-TW": "修復 macOS 上豆包的鑰匙圈授權視窗反覆彈出的問題，現在會等你處理完再關閉。",
+      "ja": "macOS で Doubao のキーチェーン確認が何度も表示される問題を修正しました。応答するまで 1 つの確認画面が開いたままになります。",
+      "ko": "macOS에서 Doubao 키체인 확인 창이 반복해서 뜨던 문제를 수정했습니다. 이제 응답할 때까지 창 하나가 열려 있습니다.",
+      "de": "Unter macOS bleibt die Schlüsselbundabfrage für Doubao offen, bis du sie beantwortest, statt immer wieder zu erscheinen.",
+      "fr": "Sous macOS, la demande d’accès au trousseau pour Doubao reste ouverte jusqu’à votre réponse au lieu de réapparaître sans cesse."
+    },
+    {
+      "type": "improve",
+      "en": "The dashboard keeps the period you picked after a refresh, and leaderboard badges show what each achievement is for.",
+      "zh": "仪表盘刷新后保留所选周期，排行榜徽章悬停时显示成就说明。",
+      "zh-TW": "儀表板重新整理後保留所選週期，排行榜徽章懸停時顯示成就說明。",
+      "ja": "ダッシュボードを再読み込みしても選択した期間が保持され、リーダーボードのバッジにカーソルを合わせると実績の説明が表示されます。",
+      "ko": "대시보드를 새로고침해도 선택한 기간이 유지되고, 리더보드 배지에 마우스를 올리면 업적 설명이 표시됩니다.",
+      "de": "Das Dashboard behält den gewählten Zeitraum nach dem Neuladen, und Abzeichen in der Rangliste zeigen, wofür es sie gibt.",
+      "fr": "Le tableau de bord conserve la période choisie après actualisation, et les badges du classement expliquent chaque succès."
+    },
+    {
+      "type": "improve",
+      "en": "Sign-in errors now show the network reason, such as DNS or a refused proxy connection. Self-hosted sites open on their own dashboard.",
+      "zh": "登录失败时会显示具体网络原因，例如 DNS 或代理拒绝连接。自托管站点打开后直接进入自己的仪表盘。",
+      "zh-TW": "登入失敗時會顯示具體網路原因，例如 DNS 或代理拒絕連線。自架站點開啟後直接進入自己的儀表板。",
+      "ja": "サインインに失敗したとき、DNS やプロキシの接続拒否など具体的なネットワークの原因を表示します。セルフホストのサイトは自分のダッシュボードから始まります。",
+      "ko": "로그인에 실패하면 DNS나 프록시 연결 거부 같은 구체적인 네트워크 원인을 보여 줍니다. 셀프 호스팅 사이트는 자체 대시보드로 바로 열립니다.",
+      "de": "Anmeldefehler nennen jetzt die Netzwerkursache, etwa DNS oder eine abgelehnte Proxy-Verbindung. Selbst gehostete Seiten öffnen direkt ihr eigenes Dashboard.",
+      "fr": "Les erreurs de connexion indiquent désormais la cause réseau, comme le DNS ou un proxy qui refuse la connexion. Les sites auto-hébergés s’ouvrent sur leur propre tableau de bord."
+    }
+  ]
+}
