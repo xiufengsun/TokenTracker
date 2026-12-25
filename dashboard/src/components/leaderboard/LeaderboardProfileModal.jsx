@@ -758,6 +758,13 @@ export function LeaderboardProfileModal({ isOpen, onClose, userId, period, acces
         <Dialog.Backdrop className="cost-modal-backdrop" />
         <Dialog.Viewport className="fixed inset-0 z-[101] flex items-center justify-center p-4">
           <Dialog.Popup
+            onKeyDown={(event) => {
+              // Hover can open a tooltip while focus stays on another control.
+              // Let Base UI's document handler dismiss the top layer first.
+              if (event.key === "Escape" && event.currentTarget.querySelector("[data-badge-tooltip][data-popup-open]")) {
+                event.preventBaseUIHandler();
+              }
+            }}
             className={cn(
               "cost-modal-popup",
               "relative w-full max-w-[540px] max-h-[calc(100vh-2rem)] flex flex-col",

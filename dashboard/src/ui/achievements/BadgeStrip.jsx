@@ -1,8 +1,7 @@
 import React from "react";
-import { copy } from "../../lib/copy";
 import { AchievementBadge } from "./AchievementBadge";
-import { badgeCopyKey, BADGE_BY_ID, sortBadges } from "./badge-catalog";
-import { tierName } from "./tier-palette";
+import { BadgeTooltip } from "./BadgeTooltip";
+import { BADGE_BY_ID, sortBadges } from "./badge-catalog";
 
 /**
  * Compact overlapping badge row for space-constrained surfaces (the profile
@@ -20,32 +19,25 @@ export function BadgeStrip({ badges, isOwn = false, onSelect, className = "" }) 
 
   return (
     <div className={`flex flex-wrap items-center pr-2.5 ${className}`}>
-      {list.map((b, index) => {
-        const earned = (b.tier || 0) >= 1;
-        const name = copy(badgeCopyKey(b.id, "name"));
-        const tierLabel = earned
-          ? copy(`achievements.tier.${tierName(b.tier)}`)
-          : copy("achievements.modal.locked");
-        return (
+      {list.map((b, index) => (
+        <BadgeTooltip key={b.id} badge={b}>
           <button
-            key={b.id}
             type="button"
+            data-badge-tooltip=""
             onClick={onSelect ? () => onSelect(b) : undefined}
-            title={`${name} · ${tierLabel}`}
-            aria-label={copy("achievements.badge.aria", { name, tier: tierLabel })}
             style={{ zIndex: list.length - index }}
             className="group relative shrink-0 -mr-2.5 rounded-full transition-transform duration-200 ease-out hover:z-30 hover:-translate-y-1 active:scale-95 focus-visible:z-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand/60"
           >
             <AchievementBadge
               badgeId={b.id}
               tier={b.tier}
-              locked={!earned}
+              locked={!(b.tier >= 1)}
               size="md"
               className="rounded-full ring-2 ring-white transition-shadow duration-200 group-hover:shadow-md dark:ring-oai-gray-950"
             />
           </button>
-        );
-      })}
+        </BadgeTooltip>
+      ))}
     </div>
   );
 }

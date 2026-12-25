@@ -1,9 +1,12 @@
 import React from "react";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getLeaderboardProfile } from "../../lib/api";
 import { resolveAuthAccessTokenWithRetry } from "../../lib/auth-token";
-import { ProfileSkeleton, useLeaderboardProfileData } from "./LeaderboardProfileModal.jsx";
+import { copy } from "../../lib/copy";
+import { LeaderboardProfileModal, ProfileSkeleton, useLeaderboardProfileData } from "./LeaderboardProfileModal.jsx";
 
 const auth = vi.hoisted(() => ({ user: { id: "viewer" } }));
 vi.mock("../../contexts/InsforgeAuthContext.jsx", () => ({ useInsforgeAuth: () => auth }));
@@ -21,6 +24,35 @@ function deferred() {
 const initial = { enabled: true, userId: "viewer", period: "week", accessToken: null };
 const own = { user: { user_id: "viewer" }, badges_include_unearned: true };
 const publicProfile = { user: { user_id: "second" }, badges_include_unearned: false };
+
+it("dismisses a hovered badge before the profile when focus is on the close button", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  vi.mocked(getLeaderboardProfile).mockResolvedValueOnce({
+    ...publicProfile,
+    badges: [{ id: "streak", tier: 3 }],
+  });
+  render(
+    <MemoryRouter>
+      <LeaderboardProfileModal isOpen userId="second" onClose={onClose} />
+    </MemoryRouter>,
+  );
+  const close = await screen.findByRole("button", { name: copy("leaderboard.profile_modal.close") });
+  close.focus();
+  const name = copy("achievements.badge.streak.name");
+  const tier = copy("achievements.tier.gold");
+  await user.hover(screen.getByRole("button", { name: copy("achievements.badge.aria", { name, tier }) }));
+  expect(await screen.findByRole("tooltip")).toBeVisible();
+  expect(close).toHaveFocus();
+
+  await user.keyboard("{Escape}");
+  expect(onClose).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  expect(close).toHaveFocus();
+
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
 
 describe("profile request lifetime", () => {
   beforeEach(() => {

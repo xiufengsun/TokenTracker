@@ -1,8 +1,7 @@
 import React from "react";
-import { copy } from "../../lib/copy";
 import { AchievementBadge } from "./AchievementBadge";
-import { badgeCopyKey, sortBadges, BADGE_BY_ID } from "./badge-catalog";
-import { tierName } from "./tier-palette";
+import { BadgeTooltip } from "./BadgeTooltip";
+import { sortBadges, BADGE_BY_ID } from "./badge-catalog";
 
 /**
  * Overlapping stack of up to `max` mini badge coins for leaderboard rows —
@@ -18,22 +17,23 @@ export const BadgeMini = React.memo(function BadgeMini({ badges, max = 3, classN
   return (
     <span className={`pointer-events-none inline-flex shrink-0 items-center ${className}`}>
       {list.map((b, index) => (
-        <span
-          key={b.id}
-          title={copy("achievements.mini.tooltip", {
-            name: copy(badgeCopyKey(b.id, "name")),
-            tier: copy(`achievements.tier.${tierName(b.tier)}`),
-          })}
-          style={{ zIndex: list.length - index }}
-          className={`pointer-events-auto relative inline-flex ${index > 0 ? "-ml-1.5" : ""}`}
-        >
-          <AchievementBadge
-            badgeId={b.id}
-            tier={b.tier}
-            size="xs"
-            className="rounded-full ring-[1.5px] ring-white dark:ring-oai-gray-950"
-          />
-        </span>
+        <BadgeTooltip key={b.id} badge={b}>
+          <span
+            role="img"
+            tabIndex={0}
+            style={{ zIndex: list.length - index }}
+            className={`pointer-events-auto relative inline-flex rounded-full
+              focus-visible:!z-30 focus-visible:!outline focus-visible:!outline-2
+              focus-visible:!outline-oai-brand focus-visible:outline-offset-2 ${index > 0 ? "-ml-1.5" : ""}`}
+          >
+            <AchievementBadge
+              badgeId={b.id}
+              tier={b.tier}
+              size="xs"
+              className="rounded-full ring-[1.5px] ring-white dark:ring-oai-gray-950"
+            />
+          </span>
+        </BadgeTooltip>
       ))}
     </span>
   );
