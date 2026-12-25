@@ -3183,7 +3183,7 @@ function readPlaintextCopilotOauthToken({ home }) {
   return readPlaintextCopilotAuth({ home })?.token || null;
 }
 
-function readMacosKeychainGenericPassword({ service, account, securityRunner } = {}) {
+function readMacosKeychainGenericPassword({ service, account, securityRunner, timeoutMs = 2000 } = {}) {
   const runner = typeof securityRunner === "function" ? securityRunner : cp.spawnSync;
   if (runner === cp.spawnSync && !fs.existsSync(MACOS_SECURITY_BIN)) return null;
   const args = ["find-generic-password", "-s", service];
@@ -3191,7 +3191,7 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
   args.push("-w");
   const result = runner(MACOS_SECURITY_BIN, args, {
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: 2000,
+    timeout: timeoutMs,
     encoding: "utf8",
   });
   if (!result || result.error || result.status !== 0) return null;
@@ -3205,9 +3205,9 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
   return trimmed.length > 0 ? trimmed : null;
 }
 
-async function readMacosKeychainGenericPasswordAsync({ service, account, securityRunner } = {}) {
+async function readMacosKeychainGenericPasswordAsync({ service, account, securityRunner, timeoutMs = 2000 } = {}) {
   if (typeof securityRunner === "function") {
-    return readMacosKeychainGenericPassword({ service, account, securityRunner });
+    return readMacosKeychainGenericPassword({ service, account, securityRunner, timeoutMs });
   }
   if (!fs.existsSync(MACOS_SECURITY_BIN)) return null;
   const args = ["find-generic-password", "-s", service];
@@ -3215,7 +3215,7 @@ async function readMacosKeychainGenericPasswordAsync({ service, account, securit
   args.push("-w");
   try {
     const result = await execFileAsync(MACOS_SECURITY_BIN, args, {
-      timeout: 2000,
+      timeout: timeoutMs,
       encoding: "utf8",
     });
     const stdout =
