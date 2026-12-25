@@ -2513,3 +2513,22 @@ limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_ste
 limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
 limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active
+dashboard.codex_compare.title,dashboard,DashboardPage,CodexReconciliation,title,"Codex tokens · UTC",,active
+dashboard.codex_compare.load,dashboard,DashboardPage,CodexReconciliation,load,"Read account usage",,active
+dashboard.codex_compare.loading,dashboard,DashboardPage,CodexReconciliation,loading,"Loading…",,active
+dashboard.codex_compare.note,dashboard,DashboardPage,CodexReconciliation,note,"All dates on this device. Differences do not identify a device or client. Counts stay local.",,active
+dashboard.codex_compare.confirm,dashboard,DashboardPage,CodexReconciliation,confirm,"I confirm all local Codex records shown belong to the current CLI account.",,active
+dashboard.codex_compare.missing,dashboard,DashboardPage,CodexReconciliation,missing,"Install the Codex CLI to compare usage.",,active
+dashboard.codex_compare.timeout,dashboard,DashboardPage,CodexReconciliation,timeout,"Codex timed out. Try again.",,active
+dashboard.codex_compare.unavailable,dashboard,DashboardPage,CodexReconciliation,unavailable,"No daily data available. Check the Codex CLI version and sign-in.",,active
+dashboard.codex_compare.date,dashboard,DashboardPage,CodexReconciliation,date,"Date",,active
+dashboard.codex_compare.official,dashboard,DashboardPage,CodexReconciliation,official,"Account",,active
+dashboard.codex_compare.local,dashboard,DashboardPage,CodexReconciliation,local,"This device",,active
+dashboard.codex_compare.diff,dashboard,DashboardPage,CodexReconciliation,diff,"Account − local",,active
+dashboard.codex_compare.status,dashboard,DashboardPage,CodexReconciliation,status,"Status",,active
+dashboard.codex_compare.incomplete,dashboard,DashboardPage,CodexReconciliation,incomplete,"Day in progress",,active
+dashboard.codex_compare.noOfficial,dashboard,DashboardPage,CodexReconciliation,noOfficial,"Account missing or zero",,active
+dashboard.codex_compare.noLocal,dashboard,DashboardPage,CodexReconciliation,noLocal,"No local records",,active
+dashboard.codex_compare.unverified,dashboard,DashboardPage,CodexReconciliation,unverified,"Account unverified",,active
+dashboard.codex_compare.aligned,dashboard,DashboardPage,CodexReconciliation,aligned,"Within 1%",,active
+dashboard.codex_compare.mismatch,dashboard,DashboardPage,CodexReconciliation,mismatch,"Over 1%",,active
