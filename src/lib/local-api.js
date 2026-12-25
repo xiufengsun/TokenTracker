@@ -18,7 +18,7 @@ const {
   normalizeUsageScope,
 } = require("./source-metadata");
 const { filterRowsByProfile } = require("./profile-source");
-const { accountSlugFor, fetchAccountUsage, mintAccessToken, invalidateCloudAccountPayloadCache, getCloudAccountSessionGeneration } = require("./cloud-account");
+const { accountSlugFor, fetchAccountUsage, mintAccessToken, invalidateCloudAccountPayloadCache, getCloudAccountSessionGeneration, describeFetchError } = require("./cloud-account");
 const { resetCloudDeviceUsage, readCloudUsageReset } = require("./cloud-usage-reset");
 const { createPendingUploadReader, mergeAccountPayload, readUploadStateSync } = require("./account-pending-overlay");
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
@@ -3153,7 +3153,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, {
           code: proxyCode,
           error: "AUTH_PROXY_ERROR",
-          message: `Auth proxy error: ${e?.message || e}`,
+          message: `Auth proxy error: ${describeFetchError(e)}`,
         }, 502);
       }
       return true;

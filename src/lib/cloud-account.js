@@ -199,6 +199,16 @@ function __resetCloudAccountCacheForTests() {
 
 // Failure classes surfaced to local-api so it can tell an intentional local
 // view ("signed out", "cloud sync off") apart from a temporary cloud outage.
+// Node reports every connection failure as a bare "fetch failed" and keeps the
+// reason (DNS, refused proxy, TLS) on `cause`. Without it the reconnect notice
+// tells the user nothing they can act on (issue #1293).
+function describeFetchError(error) {
+  const message = error?.message || String(error || "");
+  const cause = error?.cause?.errors?.[0] || error?.cause;
+  const detail = cause?.message || cause?.code || "";
+  return detail && !message.includes(detail) ? `${message}: ${detail}` : message;
+}
+
 class AccountAuthError extends Error {
   constructor(code, message) {
     super(message || code);
@@ -270,7 +280,7 @@ async function performMint({ root, anonKey, refreshToken, fetchImpl, now, timeou
     const aborted = e && (e.name === "AbortError" || e.name === "TimeoutError");
     throw new AccountAuthError(
       aborted ? "auth_timeout" : "auth_network",
-      e?.message || "token refresh failed",
+      describeFetchError(e) || "token refresh failed",
     );
   } finally {
     if (timeoutId) {
@@ -561,6 +571,7 @@ async function fetchAccountUsage({
 
 module.exports = {
   AccountAuthError,
+  describeFetchError,
   USAGE_TO_ACCOUNT_SLUG,
   PAYLOAD_TTL_MS,
   SUMMARY_PAYLOAD_TTL_MS,
