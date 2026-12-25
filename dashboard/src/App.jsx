@@ -345,6 +345,8 @@ export default function App() {
     !isCheckoutPath &&
     !isSelfHostPath &&
     !profileUserId &&
+    // DevicePage signs visitors in itself and keeps the approval code.
+    normalizedPath !== "/device" &&
     normalizedPath !== "/login" &&
     normalizedPath !== "/reset-password" &&
     normalizedPath !== "/landing" &&
