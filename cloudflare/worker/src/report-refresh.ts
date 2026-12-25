@@ -5,7 +5,12 @@ import {
   COST_TOKEN_FIELDS,
 } from "./report-cost-provenance";
 import { publicRowCost as computeRowCost } from "./report-public-pricing";
-import { archiveRange, reportClusterKey, shiftDay } from "./report-usage";
+import {
+  archiveRange,
+  pricingTierSql,
+  reportClusterKey,
+  shiftDay,
+} from "./report-usage";
 import {
   publishBoardTotals,
   snapshotBounds,
@@ -57,11 +62,6 @@ const rollupColumns =
   "user_id,source,model,day,pricing_tier," + rollupValues.join(",");
 const eligibleHourly =
   "(h.source='cursor' OR (h.source NOT IN ('cursor','trae-cn') AND d.id IS NOT NULL AND d.revoked_at IS NULL))";
-const rollupTier = (
-  model: string,
-  time: string,
-) => `CASE WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
-      AND substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09') THEN 'off_peak' ELSE 'peak' END`;
 export function rollupInsertSql(
   fromExpr: string,
   toExpr: string,
@@ -104,7 +104,7 @@ function rollupSelect(
       UNION ALL SELECT user_id,source,model,bucket_start,${tokenFields.join(",")},0,NULL,0 FROM tokentracker_account_session_states s
         WHERE ${evidenceOnly ? "0 AND" : ""} s.source='trae-cn' AND ${inScope("s", "bucket_start")}
     ), timed AS (
-      SELECT *,substr(hour_start,1,10) AS day, ${rollupTier("model", "hour_start")} AS tier FROM rows
+      SELECT *,substr(hour_start,1,10) AS day, ${pricingTierSql("model", "hour_start")} AS tier FROM rows
     ) SELECT user_id,source,model,day,tier,${sumFields},${costGroupJson()} AS proof FROM timed GROUP BY user_id,source,model,day,tier`;
 }
 const rollupUpdates = rollupValues
@@ -120,7 +120,7 @@ const changedOwners = `SELECT user_id FROM report_changed_accounts WHERE day=?3
 function dailyRollupQueries(owners?: string) {
   const restrict = (column: string) =>
     owners ? ` AND ${column} IN (${owners})` : "";
-  const existing = (archive: boolean) => `SELECT h.user_id,h.source,h.model,${rollupTier("h.model", "h.hour_start")}
+  const existing = (archive: boolean) => `SELECT h.user_id,h.source,h.model,${pricingTierSql("h.model", "h.hour_start")}
     FROM ${archive ? "hourly_points" : "tokentracker_hourly"} h
     LEFT JOIN tokentracker_devices d ON d.id=h.device_id AND d.user_id=h.user_id
     WHERE h.hour_start>=?1 AND h.hour_start<?2 AND ${eligibleHourly}${restrict("h.user_id")}
@@ -133,7 +133,7 @@ function dailyRollupQueries(owners?: string) {
     remove: `DELETE FROM ${reportTable} WHERE day=?3${restrict("user_id")} AND (user_id,source,model,pricing_tier) NOT IN (
   ${existing(false)} UNION ALL ${existing(true)}
   UNION ALL
-  SELECT s.user_id,s.source,s.model,${rollupTier("s.model", "s.bucket_start")}
+  SELECT s.user_id,s.source,s.model,${pricingTierSql("s.model", "s.bucket_start")}
   FROM tokentracker_account_session_states s WHERE s.source='trae-cn' AND s.bucket_start>=?1 AND s.bucket_start<?2${restrict("s.user_id")})`,
   };
 }
