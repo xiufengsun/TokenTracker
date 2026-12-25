@@ -1689,6 +1689,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   // Persisted to disk so cookies survive server restarts.
   const csrfRelayCookieName = "insforge_csrf_token";
   let relayCookies = new Map();
+  let codexUsageInFlight;
   const localAuthToken = crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
   const { createLimitProfiles, ProfileError } = require("./limit-profiles");
@@ -2662,6 +2663,30 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
       json(res, { error: "Method Not Allowed" }, 405);
+      return true;
+    }
+    if (p === "/api/codex-reconciliation") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.method !== "POST") { json(res, { error: "Method Not Allowed" }, 405); return true; }
+      if (!isAuthorizedLocalMutation(req) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, { error: "Unauthorized" }, 401);
+        return true;
+      }
+      const { readCodexDays, dailyTotals } = require("./codex-reconciliation");
+      try {
+        // All callers sharing a read must use its original UTC cutoff, even
+        // when the RPC or subsequent queue read crosses midnight.
+        codexUsageInFlight ??= {
+          cutoff: new Date(),
+          request: readCodexDays().finally(() => { codexUsageInFlight = null; }),
+        };
+        const { cutoff, request } = codexUsageInFlight;
+        const result = await request;
+        if (result.error) json(res, { error: result.error });
+        else json(res, { days: dailyTotals(await readQueueData(qp), result.counts, cutoff) });
+      } catch {
+        json(res, { error: "unavailable" });
+      }
       return true;
     }
     if (p === "/api/local-usage") {

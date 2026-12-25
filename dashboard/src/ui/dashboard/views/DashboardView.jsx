@@ -15,6 +15,7 @@ import {
 } from "@dnd-kit/sortable";
 import { Shell, Card } from "../../components";
 import { CostAnalysisModal } from "../components/CostAnalysisModal.jsx";
+import { CodexReconciliation } from "../components/CodexReconciliation.jsx";
 import { DataDetails } from "../components/DataDetails.jsx";
 import { StatsPanel } from "../components/StatsPanel.jsx";
 import { WrappedBanner } from "../components/WrappedBanner.jsx";
@@ -415,6 +416,10 @@ export function DashboardView(props) {
               detailsPage={detailsPage}
               setDetailsPage={setDetailsPage}
             />
+            {isLocalMode && !accountView && !publicMode && !screenshotMode && !isMockEnabled() &&
+              (!selectedProfile || selectedProfile === "codex") && (
+              <CodexReconciliation copy={copy} />
+            )}
           </FadeIn>
         );
       }
