@@ -78,9 +78,21 @@ beforeEach(() => {
   sessionStorage.clear();
   clearCloudPromptBackendState();
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 
 describe("Cloud public routing", () => {
+  it("opens a self-hosted site on sign-in or its own dashboard, not on the official landing page", async () => {
+    vi.stubEnv("VITE_INSFORGE_BASE_URL", "https://tokens.example.org");
+    vi.stubEnv("VITE_INSFORGE_ANON_KEY", `h.${btoa(JSON.stringify({ role: "anon" }))}.s`);
+    render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "/login?next=%2F" })).toBeInTheDocument();
+    cleanup();
+    auth.signedIn = true;
+    auth.user = { id: "account-1" };
+    render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: labels.dashboard })).toBeInTheDocument();
+  });
+
   it("returns a signed-in visitor to the chosen leaderboard without enrolling them", async () => {
     auth.signedIn = true;
     auth.user = { id: "account-1" };

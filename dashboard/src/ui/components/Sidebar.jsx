@@ -30,6 +30,8 @@ import { useLocale } from "../../hooks/useLocale.js";
 import { githubStarPresentation, useGithubStar } from "../../hooks/useGithubStar.js";
 import { InsforgeUserHeaderControls } from "../../components/InsforgeUserHeaderControls.jsx";
 import { isNativeApp, isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "../../lib/native-bridge.js";
+import { getInsforgeConnectionHost } from "../../lib/insforge-config";
+import { isLocalDashboardHost } from "../../lib/host-mode";
 import { SidebarUpdatePill } from "./SidebarUpdatePill.jsx";
 
 const STORAGE_KEY = "tt.sidebarCollapsed";
@@ -37,6 +39,9 @@ const STORAGE_KEY = "tt.sidebarCollapsed";
 export function getNavGroups() {
   // copy() must be called at render time so locale switches apply.
   // Validator regex picks up these literal calls.
+  // A self-hosted backend has no public leaderboard or cloud achievements
+  // (docs/self-hosting.md); badges earned on this device still work locally.
+  const selfHosted = Boolean(getInsforgeConnectionHost());
   return [
     {
       id: "general",
@@ -45,8 +50,8 @@ export function getNavGroups() {
         { id: "usage", to: "/dashboard", icon: BarChart3, label: copy("nav.usage") },
         { id: "sessions", to: "/sessions", icon: History, label: copy("nav.sessions") },
         { id: "limits", to: "/limits", icon: Gauge, label: copy("nav.limits") },
-        { id: "leaderboard", to: "/leaderboard", icon: Trophy, label: copy("nav.leaderboard") },
-        { id: "achievements", to: "/achievements", icon: Award, label: copy("nav.achievements") },
+        ...(selfHosted ? [] : [{ id: "leaderboard", to: "/leaderboard", icon: Trophy, label: copy("nav.leaderboard") }]),
+        ...(selfHosted && !isLocalDashboardHost() ? [] : [{ id: "achievements", to: "/achievements", icon: Award, label: copy("nav.achievements") }]),
       ],
     },
     {
