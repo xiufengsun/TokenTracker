@@ -421,6 +421,19 @@ test("throwOnFailure classifies why the refresh failed", async () => {
   }
 });
 
+test("a connection failure keeps the reason Node hides behind \"fetch failed\"", async () => {
+  __resetCloudAccountCacheForTests();
+  // A real refused connection, so the shape of `cause` is Node's own.
+  const server = require("node:net").createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  await assert.rejects(
+    mintAccessToken({ baseUrl: `http://127.0.0.1:${port}`, refreshToken: "r1", throwOnFailure: true }),
+    { code: "auth_network", message: `fetch failed: connect ECONNREFUSED 127.0.0.1:${port}` },
+  );
+});
+
 test("fetchAccountUsage throws (not returns null) when a signed-in refresh fails", async () => {
   __resetCloudAccountCacheForTests();
   await assert.rejects(
