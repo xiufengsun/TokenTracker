@@ -51,6 +51,16 @@ describe("applySummaryOutcome", () => {
     expect(state.today.degraded).toBe(true);
   });
 
+  it("treats a first transient fallback as an account pair and holds the card empty", () => {
+    let state = applySummaryOutcome(initialPopoverState(), "today", localTransient);
+    expect(state.pairAuthority).toBe("account");
+    expect(state.today.value).toBeNull();
+    expect(state.today.failed).toBe(true);
+    expect(state.today.degraded).toBe(true);
+    state = applySummaryOutcome(state, "today", account);
+    expect(state.today.value).toEqual(account.value);
+  });
+
   it("marks a failed card without clearing the sibling", () => {
     let state = applySummaryOutcome(initialPopoverState(), "total", account);
     state = applySummaryOutcome(state, "today", { ok: false });

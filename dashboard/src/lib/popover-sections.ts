@@ -114,7 +114,10 @@ export function visibleSection<T>(
  * - An authoritative local response (signed out / cloud sync off) makes the
  *   pair local; a card still holding an account snapshot is withheld.
  * - A transient local fallback leaves an existing account pair account-wide
- *   (its snapshot is retained as stale, or the card stays empty).
+ *   (its snapshot is retained as stale, or the card stays empty). A transient
+ *   fallback with no known pair scope yet also means the requested view was
+ *   account-wide, so the pair starts as account-scoped rather than degrading
+ *   to this-machine figures.
  * - With no scope information at all, the previous pair authority is kept.
  */
 export function applySummaryOutcome(
@@ -127,14 +130,14 @@ export function applySummaryOutcome(
   let pairAuthority: AccountViewKind = state.pairAuthority;
   if (scope?.kind === "account") pairAuthority = "account";
   else if (scope?.kind === "local" && !scope.transient) pairAuthority = "local";
-  else if (isTransientLocal && pairAuthority !== "account") pairAuthority = "local";
+  else if (isTransientLocal && pairAuthority === "unknown") pairAuthority = "account";
 
   const otherCard: SummaryCard = card === "today" ? "total" : "today";
   const section = card === "today" ? state.today : state.total;
   return {
     ...state,
     pairAuthority,
-    [card]: settleSection(section, outcome, state.pairAuthority),
+    [card]: settleSection(section, outcome, pairAuthority),
     // A sibling holding the other scope is withheld until it settles too.
     [otherCard]: visibleSection(state[otherCard], pairAuthority),
     heatmap: visibleSection(state.heatmap, pairAuthority),

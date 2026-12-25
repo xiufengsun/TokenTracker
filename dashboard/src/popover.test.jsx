@@ -125,6 +125,55 @@ describe("tray popover", () => {
     expect(screen.getByRole("img", { name: "Activity Heatmap" })).toBeInTheDocument();
   });
 
+  it("shows empty-state messages for successful responses without rows", async () => {
+    summary.mockResolvedValue({ data: { totals: null }, scope: account });
+    heatmap.mockResolvedValue({ data: { weeks: [] }, scope: account });
+    limits.mockResolvedValue({ fetched_at: new Date().toISOString() });
+    installWebview();
+    render(<TrayPopover />);
+    await waitFor(() => expect(screen.getByText("Connect a provider in the dashboard")).toBeInTheDocument());
+    expect(screen.getByText("No activity data yet.")).toBeInTheDocument();
+  });
+
+  it("drops a today response from a superseded load", async () => {
+    let calls = 0;
+    let resolveOld;
+    summary.mockImplementation(({ rolling }) => {
+      calls++;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          resolveOld = resolve;
+        });
+      }
+      if (rolling) return Promise.resolve({ data: usage(true), scope: account });
+      return Promise.resolve({ data: usage(false), scope: account });
+    });
+    installWebview();
+    const realSetInterval = globalThis.setInterval;
+    const intervals = [];
+    globalThis.setInterval = (callback, delay) => {
+      intervals.push({ callback, delay });
+      return realSetInterval(callback, delay);
+    };
+    try {
+      render(<TrayPopover />);
+      await waitFor(() => expect(screen.getByText("$4.56")).toBeInTheDocument());
+      // A newer load is scheduled on the same timer; the first load's today
+      // request is still pending and resolves later with zeroed data.
+      const refresh = intervals.find((entry) => entry.delay === 60000);
+      await act(async () => {
+        refresh.callback();
+      });
+      await waitFor(() => expect(screen.getByText("$1.23")).toBeInTheDocument());
+      await act(async () => {
+        resolveOld({ data: { totals: null }, scope: account });
+      });
+      expect(screen.getByText("$1.23")).toBeInTheDocument();
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
+  });
+
   it("keeps the previous account snapshot when a refresh falls back to local transiently", async () => {
     let calls = 0;
     summary.mockImplementation(async ({ rolling }) => {

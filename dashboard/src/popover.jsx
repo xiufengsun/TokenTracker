@@ -88,6 +88,7 @@ export function TrayPopover() {
   const [state, setState] = useState(initialPopoverState);
   const [now, setNow] = useState(Date.now());
   const mounted = useRef(true);
+  const generation = useRef(0);
 
   const load = useCallback(() => {
     const current = new Date();
@@ -95,20 +96,29 @@ export function TrayPopover() {
     const tzOffsetMinutes = getBrowserTimeZoneOffsetMinutes(current);
     const today = getRangeForPeriod("day", { timeZone, offsetMinutes: tzOffsetMinutes, now: current });
     const total = getRangeForPeriod("total", { timeZone, offsetMinutes: tzOffsetMinutes, now: current });
+    const loadGeneration = ++generation.current;
 
     // Each request updates its own section as soon as it settles, so a slow
-    // limits call never holds back the summary cards or the heatmap.
+    // limits call never holds back the summary cards or the heatmap. The today
+    // range can change at a day boundary, so a response from an older load is
+    // dropped instead of overwriting the newer one.
     const applyOutcome = (fn, settled) => {
       if (!mounted.current) return;
       setState((prev) => fn(prev, settled));
     };
-    const settle = (request, fn, outcome = settleOutcome) => request.then(
-      (value) => applyOutcome(fn, outcome({ status: "fulfilled", value })),
-      (reason) => applyOutcome(fn, outcome({ status: "rejected", reason })),
+    const settle = (request, fn, outcome = settleOutcome, isLatest = () => true) => request.then(
+      (value) => {
+        if (isLatest()) applyOutcome(fn, outcome({ status: "fulfilled", value }));
+      },
+      (reason) => {
+        if (isLatest()) applyOutcome(fn, outcome({ status: "rejected", reason }));
+      },
     );
     settle(
       getUsageSummaryWithScope({ from: today.from, to: today.to, timeZone, tzOffsetMinutes, rolling: true }),
       (prev, outcome) => applySummaryOutcome(prev, "today", outcome),
+      settleOutcome,
+      () => loadGeneration === generation.current,
     );
     settle(
       getUsageSummaryWithScope({ from: total.from, to: total.to, timeZone, tzOffsetMinutes }),
@@ -261,11 +271,11 @@ export function TrayPopover() {
           ) : (
             <p className="popover-empty">
               {copy(
-                state.limits.failed || state.limits.authority != null
+                state.limits.failed
                   ? "popover.unavailable"
-                  : limits
-                    ? "quota.empty"
-                    : "quota.loading",
+                  : state.limits.authority == null
+                    ? "quota.loading"
+                    : "quota.empty",
               )}
             </p>
           )}
@@ -295,11 +305,13 @@ export function TrayPopover() {
           ) : (
             <p className="popover-empty">
               {copy(
-                heatmapSection.failed || heatmapSection.authority != null
+                heatmapSection.failed
                   ? "popover.unavailable"
-                  : heatmapSection.authority == null
-                    ? "quota.loading"
-                    : "heatmap.empty",
+                  : heatmapSection.value != null
+                    ? "heatmap.empty"
+                    : heatmapSection.authority == null
+                      ? "quota.loading"
+                      : "popover.unavailable",
               )}
             </p>
           )}
