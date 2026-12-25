@@ -7416,6 +7416,52 @@ test("parseCopilotIncremental re-reads from start when file is rotated (inode ch
   }
 });
 
+test("parseCopilotIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-copilot-partial-"));
+  try {
+    const otelPath = path.join(tmp, "copilot-otel.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = { version: 1 };
+    const record = (id) => JSON.stringify(makeCopilotChatSpan({ traceId: id, spanId: id }));
+    const sync = async () =>
+      (await parseCopilotIncremental({ otelPaths: [otelPath], cursors, queuePath })).eventsAggregated;
+
+    await fs.writeFile(otelPath, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(otelPath, record("b").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.copilot.fileOffsets[otelPath].size, (await fs.stat(otelPath)).size);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseCodebuddyIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-codebuddy-partial-"));
+  try {
+    const sessionPath = path.join(tmp, "session.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (id) => JSON.stringify({
+      id,
+      sessionId: "session",
+      timestamp: 1778641563000,
+      providerData: { messageId: id, model: "hy3", rawUsage: { prompt_tokens: 1000, completion_tokens: id.length } },
+    });
+    const sync = async () =>
+      (await parseCodebuddyIncremental({ projectFiles: [sessionPath], cursors, queuePath, defaultModel: "hy3" }))
+        .eventsAggregated;
+
+    await fs.writeFile(sessionPath, record("a") + "\n" + record("bb").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(sessionPath, record("bb").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.codebuddy.fileOffsets[sessionPath].size, (await fs.stat(sessionPath)).size);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 // Chat extension `file` exporter writes OTEL JS SDK LogRecord-shaped entries
 // (no top-level `type:"span"`, no traceId/spanId, uses `hrTime`).
 function makeCopilotChatLogRecord({
