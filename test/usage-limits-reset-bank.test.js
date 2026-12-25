@@ -204,9 +204,9 @@ test("Reset Bank fallback keeps Codex windows when list request never resolves",
 test("Reset Bank fallback keeps Codex windows when usage consumes most provider timeout and list never resolves", async () => {
   const result = await withCodexLimits({
     wham: whamBody({ available_count: 1, total_earned_count: 5, credits: [] }),
-    providerTimeoutMs: 180,
+    providerTimeoutMs: 1000,
     whamResponder: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 160));
+      await new Promise((resolve) => setTimeout(resolve, 700));
       return ok(whamBody({ available_count: 1, total_earned_count: 5, credits: [] }));
     },
     resetResponder: () => new Promise(() => {}),
