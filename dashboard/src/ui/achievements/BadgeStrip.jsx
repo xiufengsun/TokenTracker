@@ -23,6 +23,7 @@ export function BadgeStrip({ badges, isOwn = false, onSelect, className = "" }) 
         <BadgeTooltip key={b.id} badge={b}>
           <button
             type="button"
+            data-badge-tooltip=""
             onClick={onSelect ? () => onSelect(b) : undefined}
             style={{ zIndex: list.length - index }}
             className="group relative shrink-0 -mr-2.5 rounded-full transition-transform duration-200 ease-out hover:z-30 hover:-translate-y-1 active:scale-95 focus-visible:z-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand/60"

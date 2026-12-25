@@ -22,7 +22,9 @@ export const BadgeMini = React.memo(function BadgeMini({ badges, max = 3, classN
             role="img"
             tabIndex={0}
             style={{ zIndex: list.length - index }}
-            className={`pointer-events-auto relative inline-flex rounded-full focus-visible:outline-oai-brand ${index > 0 ? "-ml-1.5" : ""}`}
+            className={`pointer-events-auto relative inline-flex rounded-full
+              focus-visible:!z-30 focus-visible:!outline focus-visible:!outline-2
+              focus-visible:!outline-oai-brand focus-visible:outline-offset-2 ${index > 0 ? "-ml-1.5" : ""}`}
           >
             <AchievementBadge
               badgeId={b.id}

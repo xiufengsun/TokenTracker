@@ -29,14 +29,19 @@ describe("Leaderboard badge tooltips", () => {
     expect(openProfile).toHaveBeenCalledTimes(1);
   });
 
-  it("supports keyboard focus and Escape on a mini badge", async () => {
+  it("keeps a visible keyboard focus indicator above overlapping badges after Escape", async () => {
     const user = userEvent.setup();
-    render(<BadgeMini badges={[streak]} />);
+    render(<BadgeMini badges={[streak, { id: "podium", tier: 1 }]} />);
+    const [, coin] = screen.getAllByRole("img");
     await user.tab();
-    expect(await screen.findByRole("tooltip")).toBeVisible();
+    await user.tab();
+    expect(await screen.findByText(copy("achievements.badge.podium.desc"))).toBeVisible();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    expect(screen.getByRole("img")).toHaveFocus();
+    expect(coin).toHaveFocus();
+    // jsdom doesn't generate Tailwind CSS. These must beat the global
+    // outline: none !important reset and the stack's inline z-index.
+    expect(coin).toHaveClass("focus-visible:!outline", "focus-visible:!outline-2", "focus-visible:!z-30");
   });
 
   it("labels locked profile badges and keeps the existing detail action", async () => {
