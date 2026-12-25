@@ -4,7 +4,7 @@
   "dashboard.codex_compare.load": "Lire la consommation du compte",
   "dashboard.codex_compare.loading": "Chargement…",
   "dashboard.codex_compare.note": "Toutes les dates de cet appareil. Aucun écart ne peut être attribué à un appareil ou client. Les chiffres restent locaux.",
-  "dashboard.codex_compare.confirm": "Je confirme que tous les relevés Codex affichés sur cet appareil concernent le compte CLI actuel.",
+  "dashboard.codex_compare.confirm": "Je confirme que tous les relevés locaux affichés concernent le compte CLI utilisé lors de cette lecture. Si vous avez changé de compte, rechargez les données avant de confirmer.",
   "dashboard.codex_compare.missing": "Installez Codex CLI pour comparer la consommation.",
   "dashboard.codex_compare.timeout": "Délai Codex dépassé. Réessayez.",
   "dashboard.codex_compare.unavailable": "Aucune donnée quotidienne. Vérifiez la version de Codex CLI et la connexion au compte.",

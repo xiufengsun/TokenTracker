@@ -4,7 +4,7 @@
   "dashboard.codex_compare.load": "アカウント使用量を取得",
   "dashboard.codex_compare.loading": "読み込み中…",
   "dashboard.codex_compare.note": "この端末の全日付が対象です。差分の発生元は特定できません。集計値は端末にのみ表示されます。",
-  "dashboard.codex_compare.confirm": "表示されたすべてのローカル記録が現在の CLI アカウントに属することを確認しました。",
+  "dashboard.codex_compare.confirm": "表示されたすべてのローカル記録が今回の取得時に使用した CLI アカウントに属することを確認します。アカウントを切り替えた場合は、確認前に使用量を再取得してください。",
   "dashboard.codex_compare.missing": "比較には Codex CLI をインストールしてください。",
   "dashboard.codex_compare.timeout": "Codex がタイムアウトしました。再試行してください。",
   "dashboard.codex_compare.unavailable": "日次データがありません。Codex CLI のバージョンとログイン状態を確認してください。",
