@@ -99,13 +99,15 @@ export function TrayPopover() {
     const loadGeneration = ++generation.current;
 
     // Each request updates its own section as soon as it settles, so a slow
-    // limits call never holds back the summary cards or the heatmap. The today
-    // range can change at a day boundary, so a response from an older load is
-    // dropped instead of overwriting the newer one.
+    // limits call never holds back the summary cards or the heatmap. The day
+    // range (today, its rolling total, and the heatmap ending at today) can
+    // change at a day boundary, so a response from an older load is dropped
+    // instead of overwriting the newer one. Limits are not range-scoped.
     const applyOutcome = (fn, settled) => {
       if (!mounted.current) return;
       setState((prev) => fn(prev, settled));
     };
+    const isLatestLoad = () => loadGeneration === generation.current;
     const settle = (request, fn, outcome = settleOutcome, isLatest = () => true) => request.then(
       (value) => {
         if (isLatest()) applyOutcome(fn, outcome({ status: "fulfilled", value }));
@@ -118,15 +120,19 @@ export function TrayPopover() {
       getUsageSummaryWithScope({ from: today.from, to: today.to, timeZone, tzOffsetMinutes, rolling: true }),
       (prev, outcome) => applySummaryOutcome(prev, "today", outcome),
       settleOutcome,
-      () => loadGeneration === generation.current,
+      isLatestLoad,
     );
     settle(
       getUsageSummaryWithScope({ from: total.from, to: total.to, timeZone, tzOffsetMinutes }),
       (prev, outcome) => applySummaryOutcome(prev, "total", outcome),
+      settleOutcome,
+      isLatestLoad,
     );
     settle(
       getUsageHeatmapWithScope({ weeks: 26, to: today.to, weekStartsOn: "sun", timeZone, tzOffsetMinutes }),
       (prev, outcome) => applyHeatmapOutcome(prev, outcome, prev.pairAuthority),
+      settleOutcome,
+      isLatestLoad,
     );
     settle(getUsageLimits(), applyLimitsOutcome, settleLimitsOutcome);
   }, []);

@@ -174,6 +174,59 @@ describe("tray popover", () => {
     }
   });
 
+  it("drops superseded total and heatmap responses", async () => {
+    let totalCalls = 0;
+    let heatmapCalls = 0;
+    let resolveOldTotal;
+    let resolveOldHeatmap;
+    summary.mockImplementation(async ({ rolling }) => {
+      if (!rolling) {
+        totalCalls++;
+        if (totalCalls === 1) {
+          return new Promise((resolve) => {
+            resolveOldTotal = resolve;
+          });
+        }
+      }
+      return { data: usage(rolling), scope: account };
+    });
+    const week = Array.from({ length: 7 }, (_, index) => ({ day: `2026-01-0${index + 1}`, level: index % 5, billable_total_tokens: index * 100 }));
+    heatmap.mockImplementation(() => {
+      heatmapCalls++;
+      if (heatmapCalls === 1) {
+        return new Promise((resolve) => {
+          resolveOldHeatmap = resolve;
+        });
+      }
+      return Promise.resolve({ data: { weeks: [week] }, scope: account });
+    });
+    installWebview();
+    const realSetInterval = globalThis.setInterval;
+    const intervals = [];
+    globalThis.setInterval = (callback, delay) => {
+      intervals.push({ callback, delay });
+      return realSetInterval(callback, delay);
+    };
+    try {
+      render(<TrayPopover />);
+      await waitFor(() => expect(screen.getByText("$1.23")).toBeInTheDocument());
+      const refresh = intervals.find((entry) => entry.delay === 60000);
+      await act(async () => {
+        refresh.callback();
+      });
+      await waitFor(() => expect(screen.getByText("$4.56")).toBeInTheDocument());
+      expect(screen.getByRole("img", { name: "Activity Heatmap" })).toBeInTheDocument();
+      await act(async () => {
+        resolveOldTotal({ data: { totals: { billable_total_tokens: 10, total_cost_usd: "9.99" } }, scope: account });
+        resolveOldHeatmap({ data: { weeks: [] }, scope: account });
+      });
+      expect(screen.getByText("$4.56")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Activity Heatmap" })).toBeInTheDocument();
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
+  });
+
   it("keeps the previous account snapshot when a refresh falls back to local transiently", async () => {
     let calls = 0;
     summary.mockImplementation(async ({ rolling }) => {
