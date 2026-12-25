@@ -74,3 +74,12 @@ test("reconciliation requires a local authenticated POST", async () => {
     assert.equal(status, expected);
   }
 });
+
+test("invalid local counts do not appear as missing records or partial totals", () => {
+  const row = { source: "codex", hour_start: "2026-06-18T00:00:00Z" };
+  const [day] = dailyTotals([{ ...row, total_tokens: -1 }, { ...row, total_tokens: 10 }],
+    new Map([["2026-06-18", 20]]), new Date("2026-06-18T23:59:59Z"));
+  assert.equal(day.invalidLocal, true);
+  assert.equal(day.local, null);
+  assert.equal(day.complete, false);
+});

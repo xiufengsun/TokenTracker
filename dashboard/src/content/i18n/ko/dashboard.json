@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "잘못된 로컬 집계",
   "dashboard.codex_compare.title": "Codex 토큰 · UTC",
   "dashboard.codex_compare.load": "계정 사용량 조회",
   "dashboard.codex_compare.loading": "불러오는 중…",

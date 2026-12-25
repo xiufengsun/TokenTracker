@@ -2674,10 +2674,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       }
       const { readCodexDays, dailyTotals } = require("./codex-reconciliation");
       try {
-        codexUsageInFlight ??= readCodexDays().finally(() => { codexUsageInFlight = null; });
-        const result = await codexUsageInFlight;
+        // All callers sharing a read must use its original UTC cutoff, even
+        // when the RPC or subsequent queue read crosses midnight.
+        codexUsageInFlight ??= {
+          cutoff: new Date(),
+          request: readCodexDays().finally(() => { codexUsageInFlight = null; }),
+        };
+        const { cutoff, request } = codexUsageInFlight;
+        const result = await request;
         if (result.error) json(res, { error: result.error });
-        else json(res, { days: dailyTotals(await readQueueData(qp), result.counts) });
+        else json(res, { days: dailyTotals(await readQueueData(qp), result.counts, cutoff) });
       } catch {
         json(res, { error: "unavailable" });
       }

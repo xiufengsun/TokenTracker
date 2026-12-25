@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "本機計數無效",
   "dashboard.codex_compare.title": "Codex 權杖 · UTC",
   "dashboard.codex_compare.load": "讀取帳戶用量",
   "dashboard.codex_compare.loading": "載入中…",
