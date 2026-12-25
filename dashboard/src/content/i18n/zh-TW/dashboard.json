@@ -4,7 +4,7 @@
   "dashboard.codex_compare.load": "讀取帳戶用量",
   "dashboard.codex_compare.loading": "載入中…",
   "dashboard.codex_compare.note": "包含本機所有日期。差額無法歸因到特定裝置或用戶端，資料僅在本機顯示。",
-  "dashboard.codex_compare.confirm": "我確認顯示的所有本機 Codex 紀錄均屬於目前的 CLI 帳戶。",
+  "dashboard.codex_compare.confirm": "我確認顯示的本機紀錄均屬於本次讀取時使用的 CLI 帳戶。切換帳戶後，請重新讀取用量再確認。",
   "dashboard.codex_compare.missing": "請安裝 Codex CLI 以比較用量。",
   "dashboard.codex_compare.timeout": "Codex 要求逾時，請重試。",
   "dashboard.codex_compare.unavailable": "無可用的每日資料。請檢查 Codex CLI 版本和登入狀態。",

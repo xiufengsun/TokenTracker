@@ -4,7 +4,7 @@
   "dashboard.codex_compare.load": "Kontonutzung abrufen",
   "dashboard.codex_compare.loading": "Lädt…",
   "dashboard.codex_compare.note": "Alle Tage auf diesem Gerät. Differenzen lassen sich keinem Gerät oder Client zuordnen. Die Zahlen bleiben lokal.",
-  "dashboard.codex_compare.confirm": "Ich bestätige, dass alle angezeigten lokalen Codex-Daten zum aktuellen CLI-Konto gehören.",
+  "dashboard.codex_compare.confirm": "Ich bestätige, dass alle angezeigten lokalen Daten zum CLI-Konto dieser Abfrage gehören. Bei einem Kontowechsel bitte vor der Bestätigung die Nutzung erneut abrufen.",
   "dashboard.codex_compare.missing": "Zum Vergleich bitte Codex CLI installieren.",
   "dashboard.codex_compare.timeout": "Zeitüberschreitung bei Codex. Bitte erneut versuchen.",
   "dashboard.codex_compare.unavailable": "Keine Tagesdaten. Bitte Codex-CLI-Version und Anmeldung prüfen.",

@@ -2517,7 +2517,7 @@ dashboard.codex_compare.title,dashboard,DashboardPage,CodexReconciliation,title,
 dashboard.codex_compare.load,dashboard,DashboardPage,CodexReconciliation,load,"Read account usage",,active
 dashboard.codex_compare.loading,dashboard,DashboardPage,CodexReconciliation,loading,"Loading…",,active
 dashboard.codex_compare.note,dashboard,DashboardPage,CodexReconciliation,note,"All dates on this device. Differences do not identify a device or client. Counts stay local.",,active
-dashboard.codex_compare.confirm,dashboard,DashboardPage,CodexReconciliation,confirm,"I confirm all local Codex records shown belong to the current CLI account.",,active
+dashboard.codex_compare.confirm,dashboard,DashboardPage,CodexReconciliation,confirm,"I confirm all local records shown belong to the CLI account used for this read. If you switched accounts, reload usage before confirming.",,active
 dashboard.codex_compare.missing,dashboard,DashboardPage,CodexReconciliation,missing,"Install the Codex CLI to compare usage.",,active
 dashboard.codex_compare.timeout,dashboard,DashboardPage,CodexReconciliation,timeout,"Codex timed out. Try again.",,active
 dashboard.codex_compare.unavailable,dashboard,DashboardPage,CodexReconciliation,unavailable,"No daily data available. Check the Codex CLI version and sign-in.",,active

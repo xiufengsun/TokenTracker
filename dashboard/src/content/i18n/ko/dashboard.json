@@ -4,7 +4,7 @@
   "dashboard.codex_compare.load": "계정 사용량 조회",
   "dashboard.codex_compare.loading": "불러오는 중…",
   "dashboard.codex_compare.note": "이 기기의 모든 날짜가 포함됩니다. 차이의 출처를 특정할 수 없습니다. 수치는 기기에만 표시됩니다.",
-  "dashboard.codex_compare.confirm": "표시된 모든 로컬 Codex 기록이 현재 CLI 계정에 속함을 확인합니다.",
+  "dashboard.codex_compare.confirm": "표시된 모든 로컬 기록이 이 데이터를 불러올 때 사용한 CLI 계정에 속함을 확인합니다. 계정을 전환했다면 확인 전에 사용량을 다시 불러오세요.",
   "dashboard.codex_compare.missing": "사용량을 비교하려면 Codex CLI를 설치하세요.",
   "dashboard.codex_compare.timeout": "Codex 요청 시간이 초과되었습니다. 다시 시도하세요.",
   "dashboard.codex_compare.unavailable": "일별 데이터가 없습니다. Codex CLI 버전과 로그인 상태를 확인하세요.",
