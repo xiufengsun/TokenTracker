@@ -15,7 +15,9 @@ bundles or responses), so nothing is added to token ingestion. Issue #826.
   profile with the most recently used session cookie wins.
 - Keychain: the generic-password item **"Doubao Safe Storage"** (account
   `"Doubao"`). The first read on a new machine pops one macOS authorization
-  prompt; choosing "Always Allow" silences later reads.
+  prompt; choosing "Always Allow" silences later reads. The prompt stays open
+  until it is answered, only one is shown at a time, and the answer is kept in
+  memory until TokenTracker quits.
 - Endpoints (POST `https://www.doubao.com`, cookie auth only, no CSRF header).
   All carry the required `?aid=1044603` query: without it Doubao returns a
   degraded shape that has percentages but no credit amounts.

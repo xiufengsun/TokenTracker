@@ -193,12 +193,52 @@ function decryptProfileCookies(rows, key) {
 // Returns { ok:true, cookieHeader, source } or { ok:false, reason } with
 // reason ∈ no-data-dir | no-session | keychain-unavailable | decrypt-failed.
 const DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+// How long one quota read waits for the keychain before reporting it as
+// unavailable. The keychain read itself keeps going: see readDoubaoKeychainSecret.
+const DOUBAO_KEYCHAIN_WAIT_MS = 2000;
 const keychainFailureCooldownUntil = new Map();
-const inFlightKeychainByDataDir = new Map();
+// Pending or successful keychain read per data dir; failures are removed.
+const keychainSecretByDataDir = new Map();
 
+// Lets an explicit refresh ask again after a denial. A prompt that is still on
+// screen stays shared, so refreshing never stacks a second one on top of it.
 function resetDoubaoKeychainCooldown() {
   keychainFailureCooldownUntil.clear();
-  inFlightKeychainByDataDir.clear();
+}
+
+// `security` must live until the user answers: it is the process that saves an
+// "Always Allow" choice, and killing it leaves the dialog on screen while the
+// next poll opens another. So the read has no timeout and callers share it.
+function readDoubaoKeychainSecret({ dataDir, keychainReader, securityRunner, nowMs }) {
+  const existing = keychainSecretByDataDir.get(dataDir);
+  if (existing) return existing;
+  const readSecret = keychainReader || defaultKeychainReader();
+  const startedAtMs = Date.now();
+  const secretPromise = Promise.resolve()
+    .then(() => readSecret({
+      service: DOUBAO_KEYCHAIN_SERVICE,
+      account: DOUBAO_KEYCHAIN_ACCOUNT,
+      securityRunner,
+      timeoutMs: 0,
+    }))
+    .catch(() => null)
+    .then((secret) => {
+      if (secret) return secret;
+      keychainSecretByDataDir.delete(dataDir);
+      const settledAtMs = nowMs + (Date.now() - startedAtMs);
+      keychainFailureCooldownUntil.set(dataDir, settledAtMs + DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS);
+      return null;
+    });
+  keychainSecretByDataDir.set(dataDir, secretPromise);
+  return secretPromise;
+}
+
+function waitForKeychainSecret(secretPromise, waitMs) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  return Promise.race([secretPromise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function isDoubaoKeychainInCooldown(dataDir, nowMs = Date.now()) {
@@ -216,6 +256,7 @@ async function readDoubaoCookieSession({
   nowMs = Date.now(),
   allowKeychain = true,
   forceRefresh = false,
+  keychainWaitMs = DOUBAO_KEYCHAIN_WAIT_MS,
 } = {}) {
   const manualCookie = typeof env.DOUBAO_COOKIE === "string" ? env.DOUBAO_COOKIE.trim() : "";
   if (manualCookie) {
@@ -263,33 +304,17 @@ async function readDoubaoCookieSession({
       }
     }
 
-    const readSecret = keychainReader || defaultKeychainReader();
-    let secretPromise = inFlightKeychainByDataDir.get(dataDir);
-    if (!secretPromise) {
-      secretPromise = Promise.resolve()
-        .then(() => readSecret({
-          service: DOUBAO_KEYCHAIN_SERVICE,
-          account: DOUBAO_KEYCHAIN_ACCOUNT,
-          securityRunner,
-        }))
-        .catch(() => null)
-        .finally(() => {
-          if (inFlightKeychainByDataDir.get(dataDir) === secretPromise) {
-            inFlightKeychainByDataDir.delete(dataDir);
-          }
-        });
-      inFlightKeychainByDataDir.set(dataDir, secretPromise);
-    }
-    const secret = await secretPromise;
+    const secretPromise = readDoubaoKeychainSecret({ dataDir, keychainReader, securityRunner, nowMs });
+    const secret = await waitForKeychainSecret(secretPromise, keychainWaitMs);
     if (!secret) {
-      keychainFailureCooldownUntil.set(dataDir, nowMs + DOUBAO_KEYCHAIN_FAILURE_COOLDOWN_MS);
       return { ok: false, reason: "keychain-unavailable", dataDir };
     }
-    keychainFailureCooldownUntil.delete(dataDir);
 
     const cookies = decryptProfileCookies(best.rows, deriveDoubaoKey(secret));
     const hasSessionCookie = [...DOUBAO_SESSION_COOKIE_NAMES].some((name) => cookies.has(name));
     if (!hasSessionCookie) {
+      // Doubao may have replaced its key since it was read; ask again next time.
+      if (keychainSecretByDataDir.get(dataDir) === secretPromise) keychainSecretByDataDir.delete(dataDir);
       return { ok: false, reason: "decrypt-failed", dataDir };
     }
     const cookieHeader = [...cookies.entries()].map(([name, entry]) => `${name}=${entry.value}`).join("; ");

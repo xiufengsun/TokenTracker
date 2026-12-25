@@ -16,6 +16,7 @@ const {
   deriveDoubaoKey,
   decryptDoubaoCookieValue,
   readDoubaoCookieSession,
+  resetDoubaoKeychainCooldown,
 } = require("../src/lib/doubao-cookies");
 
 // Builds a Doubao-layout v10 blob: "v10" + 16-byte header + IV + AES-128-CBC,
@@ -321,13 +322,15 @@ test("readDoubaoCookieSession cools down keychain failures and honors allowKeych
     assert.equal(calls, 2);
 
     // Concurrent reads for the same dataDir share a single keychain invocation.
+    const sharedHome = path.join(home, "shared");
+    writeDoubaoHome({ home: sharedHome, profileCookies: [[]] });
     let resolveSecret;
     const sharedReader = () => {
       calls += 1;
       return new Promise((resolve) => { resolveSecret = resolve; });
     };
     const p1 = readDoubaoCookieSession({
-      home,
+      home: sharedHome,
       env: {},
       platform: "darwin",
       sqliteReader,
@@ -335,7 +338,7 @@ test("readDoubaoCookieSession cools down keychain failures and honors allowKeych
       keychainReader: sharedReader,
     });
     const p2 = readDoubaoCookieSession({
-      home,
+      home: sharedHome,
       env: {},
       platform: "darwin",
       sqliteReader,
@@ -348,6 +351,113 @@ test("readDoubaoCookieSession cools down keychain failures and honors allowKeych
     assert.equal(r1.ok, true);
     assert.equal(r2.ok, true);
     assert.equal(calls, 3);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("readDoubaoCookieSession keeps one unanswered keychain prompt and remembers the answer", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-prompt-"));
+  try {
+    writeDoubaoHome({ home, profileCookies: [[]] });
+    const prompts = [];
+    const read = (extra = {}) => readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader: {
+        readJsonRowsAsync: async () => [
+          { name: "sessionid", encrypted_value_hex: encryptDoubaoValue("s", "secret-pw"), last_access_utc: 5 },
+        ],
+      },
+      keychainReader: () => new Promise((resolve) => { prompts.push(resolve); }),
+      keychainWaitMs: 5,
+      ...extra,
+    });
+
+    // The user has not answered yet: polls report it without waiting for them,
+    // and neither a poll nor an explicit refresh opens a second prompt.
+    const pending = Symbol("pending");
+    const settle = (promise) => Promise.race([
+      promise,
+      new Promise((resolve) => { setTimeout(() => resolve(pending), 500); }),
+    ]);
+    const first = await settle(read());
+    assert.equal(first.reason, "keychain-unavailable");
+    resetDoubaoKeychainCooldown();
+    await settle(read({ forceRefresh: true }));
+    assert.equal(prompts.length, 1);
+
+    // A late answer still counts, and later polls do not ask again.
+    prompts[0]("secret-pw");
+    assert.equal((await settle(read())).ok, true);
+    assert.equal((await settle(read())).ok, true);
+    assert.equal(prompts.length, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("readDoubaoCookieSession cools down after a late denial and re-asks when the key stops working", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-denied-"));
+  try {
+    writeDoubaoHome({ home, profileCookies: [[]] });
+    let answer = () => null;
+    let calls = 0;
+    let cookieSecret = "old-pw";
+    const read = (extra = {}) => readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader: {
+        readJsonRowsAsync: async () => [
+          { name: "sessionid", encrypted_value_hex: encryptDoubaoValue("s", cookieSecret), last_access_utc: 5 },
+        ],
+      },
+      keychainReader: async () => { calls += 1; return answer(); },
+      ...extra,
+    });
+
+    let deny;
+    answer = () => new Promise((resolve) => { deny = resolve; });
+    assert.equal((await read({ keychainWaitMs: 5 })).cachedCooldown, undefined);
+    deny(null);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal((await read()).cachedCooldown, true);
+    assert.equal(calls, 1);
+
+    answer = () => cookieSecret;
+    assert.equal((await read({ forceRefresh: true })).ok, true);
+    cookieSecret = "new-pw";
+    assert.equal((await read()).reason, "decrypt-failed");
+    assert.equal((await read()).ok, true);
+    assert.equal(calls, 3);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("readDoubaoCookieSession never kills `security` while its prompt may be open", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-doubao-timeout-"));
+  try {
+    writeDoubaoHome({ home, profileCookies: [[]] });
+    let options = null;
+    const session = await readDoubaoCookieSession({
+      home,
+      env: {},
+      platform: "darwin",
+      sqliteReader: {
+        readJsonRowsAsync: async () => [
+          { name: "sessionid", encrypted_value_hex: encryptDoubaoValue("s", "secret-pw"), last_access_utc: 5 },
+        ],
+      },
+      securityRunner: (_bin, _args, opts) => {
+        options = opts;
+        return { status: 0, stdout: "secret-pw\n" };
+      },
+    });
+    assert.equal(session.ok, true);
+    assert.equal(options.timeout, 0);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
