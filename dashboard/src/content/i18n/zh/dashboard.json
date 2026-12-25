@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "本机计数无效",
   "dashboard.codex_compare.title": "Codex 令牌 · UTC",
   "dashboard.codex_compare.load": "读取账户用量",
   "dashboard.codex_compare.loading": "加载中…",

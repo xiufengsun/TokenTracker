@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { getLocalApiAuthHeaders } from "../../../lib/local-api-auth";
 
-export function compareDay({ local, official, complete }, confirmed) {
+export function compareDay({ local, official, complete, invalidLocal }, confirmed) {
   if (!complete) return { state: "incomplete" };
   if (official == null || official === 0) return { state: "noOfficial" };
+  if (invalidLocal) return { state: "invalid" };
   if (local == null) return { state: "noLocal" };
   if (!confirmed) return { state: "unverified" };
   const diff = official - local;
@@ -18,6 +19,7 @@ export function CodexReconciliation({ copy }) {
   const [result, setResult] = useState(null);
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const placeholder = copy("shared.status.unsynced");
   const t = (key) => copy(`dashboard.codex_compare.${key}`);
 
   async function load() {
@@ -73,10 +75,15 @@ export function CodexReconciliation({ copy }) {
                   return (
                     <tr key={row.day} className="border-t border-oai-gray-200 dark:border-oai-gray-800">
                       <th scope="row" className="p-2 text-left font-normal">{row.day}</th>
-                      <td className="p-2">{row.official?.toLocaleString() ?? "—"}</td>
-                      <td className="p-2">{row.local?.toLocaleString() ?? "—"}</td>
-                      <td className="p-2">{diff == null ? "—" : `${signed.format(diff)} (${percent.format(ratio)})`}</td>
-                      <td className="p-2">{t(state)}</td>
+                      <td className="p-2">{row.official?.toLocaleString() ?? placeholder}</td>
+                      <td className="p-2">{row.local?.toLocaleString() ?? t(row.invalidLocal ? "invalid" : "noLocal")}</td>
+                      <td className="p-2">{diff == null ? placeholder : (
+                        <>
+                          {signed.format(diff)}
+                          <span className="ms-2 opacity-75">{percent.format(ratio)}</span>
+                        </>
+                      )}</td>
+                      <td className="p-2">{state === "noLocal" || state === "invalid" ? placeholder : t(state)}</td>
                     </tr>
                   );
                 })}

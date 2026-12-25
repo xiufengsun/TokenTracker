@@ -105,6 +105,7 @@ function dailyTotals(rows, counts, now = new Date()) {
     day,
     complete: day < today,
     official: counts.get(day) ?? null,
+    ...(local.has(day) && !Number.isFinite(local.get(day)) ? { invalidLocal: true } : {}),
     local: Number.isFinite(local.get(day)) ? local.get(day) : null,
   }));
 }

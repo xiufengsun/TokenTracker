@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "端末の集計値が無効です",
   "dashboard.codex_compare.title": "Codex トークン · UTC",
   "dashboard.codex_compare.load": "アカウント使用量を取得",
   "dashboard.codex_compare.loading": "読み込み中…",

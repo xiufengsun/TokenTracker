@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "Ungültiger lokaler Wert",
   "dashboard.codex_compare.title": "Codex-Token · UTC",
   "dashboard.codex_compare.load": "Kontonutzung abrufen",
   "dashboard.codex_compare.loading": "Lädt…",

@@ -2532,3 +2532,4 @@ dashboard.codex_compare.noLocal,dashboard,DashboardPage,CodexReconciliation,noLo
 dashboard.codex_compare.unverified,dashboard,DashboardPage,CodexReconciliation,unverified,"Account unverified",,active
 dashboard.codex_compare.aligned,dashboard,DashboardPage,CodexReconciliation,aligned,"Within 1%",,active
 dashboard.codex_compare.mismatch,dashboard,DashboardPage,CodexReconciliation,mismatch,"Over 1%",,active
+dashboard.codex_compare.invalid,dashboard,DashboardPage,CodexReconciliation,invalid,"Invalid local count",,active

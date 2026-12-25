@@ -1,4 +1,5 @@
 {
+  "dashboard.codex_compare.invalid": "Total local invalide",
   "dashboard.codex_compare.title": "Jetons Codex · UTC",
   "dashboard.codex_compare.load": "Lire la consommation du compte",
   "dashboard.codex_compare.loading": "Chargement…",

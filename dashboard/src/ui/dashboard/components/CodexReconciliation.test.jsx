@@ -19,6 +19,7 @@ it("preserves signed deltas and treats 1% as an inclusive display threshold", ()
 
 it.each([
   [{ complete: false }, true, "incomplete"],
+  [{ local: null, invalidLocal: true }, true, "invalid"],
   [{ local: null }, true, "noLocal"],
   [{ official: null }, true, "noOfficial"],
   [{ official: 0 }, true, "noOfficial"],
@@ -39,4 +40,17 @@ it("loads only on request and forgets account confirmation for every fresh snaps
   fireEvent.click(screen.getByRole("button"));
   expect(await screen.findByText("dashboard.codex_compare.unverified")).toBeTruthy();
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("labels absent local records even when the day is incomplete or the account total is zero", async () => {
+  const days = [
+    { ...day, local: null, official: 0 },
+    { ...day, day: "2026-06-19", local: null, complete: false },
+  ];
+  vi.stubGlobal("fetch", async () => ({ ok: true, json: async () => ({ days }) }));
+  render(<CodexReconciliation copy={(key) => key} />);
+  fireEvent.click(screen.getByRole("button"));
+  expect(await screen.findAllByText("dashboard.codex_compare.noLocal")).toHaveLength(2);
+  expect(screen.getByText("dashboard.codex_compare.incomplete")).toBeTruthy();
+  expect(screen.getByText("dashboard.codex_compare.noOfficial")).toBeTruthy();
 });
