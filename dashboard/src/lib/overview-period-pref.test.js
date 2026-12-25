@@ -4,8 +4,10 @@ import {
   OVERVIEW_PERIODS,
   OVERVIEW_PERIOD_CHANGED_EVENT,
   OVERVIEW_PERIOD_STORAGE_KEY,
+  applyOverviewRangeToSearchParams,
   isOverviewPeriod,
   normalizeOverviewPeriod,
+  parseOverviewRangeFromSearch,
   persistOverviewPeriod,
   readOverviewPeriod,
   resolveDashboardOpeningPeriods,
@@ -178,5 +180,106 @@ describe("overview opening period", () => {
       selectedPeriod: "week",
       prevPeriod: "week",
     });
+
+    expect(
+      resolveDashboardOpeningPeriods({
+        search: "?period=day",
+        trendReturn: { period: "total", from: null, to: null },
+      }),
+    ).toEqual({
+      openingPeriod: "week",
+      selectedPeriod: "day",
+      prevPeriod: "day",
+    });
+
+    expect(
+      resolveDashboardOpeningPeriods({
+        search: "?period=custom&start=2026-04-01&end=2026-04-07",
+      }),
+    ).toEqual({
+      openingPeriod: "week",
+      selectedPeriod: "custom",
+      prevPeriod: "week",
+    });
+
+    expect(
+      resolveDashboardOpeningPeriods({
+        publicMode: true,
+        search: "?period=day",
+      }),
+    ).toEqual({
+      openingPeriod: "month",
+      selectedPeriod: "month",
+      prevPeriod: "month",
+    });
+
+    expect(
+      resolveDashboardOpeningPeriods({
+        search: "?period=custom&start=2026-04-09&end=2026-04-01",
+        trendReturn: { period: "total", from: null, to: null },
+      }),
+    ).toEqual({
+      openingPeriod: "week",
+      selectedPeriod: "total",
+      prevPeriod: "total",
+    });
+  });
+
+  it("parses and validates period and custom range query params", () => {
+    expect(parseOverviewRangeFromSearch("")).toBeNull();
+    expect(parseOverviewRangeFromSearch("?period=invalid")).toBeNull();
+    expect(parseOverviewRangeFromSearch("?period=week")).toEqual({
+      period: "week",
+      from: null,
+      to: null,
+      times: null,
+    });
+    expect(parseOverviewRangeFromSearch("?period=custom&start=2026-04-01&end=2026-04-07")).toEqual({
+      period: "custom",
+      from: "2026-04-01",
+      to: "2026-04-07",
+      times: null,
+    });
+    expect(
+      parseOverviewRangeFromSearch("?period=custom&start=2026-04-01&end=2026-04-07&start_time=09:00&end_time=17:30"),
+    ).toEqual({
+      period: "custom",
+      from: "2026-04-01",
+      to: "2026-04-07",
+      times: { start: "09:00", end: "17:30" },
+    });
+    expect(
+      parseOverviewRangeFromSearch("?period=custom&start=2026-04-01&end=2026-04-07&start_time=9am&end_time=17:30"),
+    ).toEqual({
+      period: "custom",
+      from: "2026-04-01",
+      to: "2026-04-07",
+      times: null,
+    });
+    expect(parseOverviewRangeFromSearch("?period=custom&start=2026-04-07&end=2026-04-01")).toBeNull();
+    expect(parseOverviewRangeFromSearch("?period=custom&start=2026-04-01")).toBeNull();
+  });
+
+  it("applies range updates to URLSearchParams while preserving unrelated params", () => {
+    const initial = new URLSearchParams("app=1&from=menubar");
+    const custom = applyOverviewRangeToSearchParams(initial, {
+      period: "custom",
+      from: "2026-04-01",
+      to: "2026-04-07",
+      times: { start: "09:00", end: "17:30" },
+    });
+    expect(custom.toString()).toBe(
+      "app=1&from=menubar&period=custom&start=2026-04-01&end=2026-04-07&start_time=09%3A00&end_time=17%3A30",
+    );
+
+    const preset = applyOverviewRangeToSearchParams(custom, { period: "week" });
+    expect(preset.toString()).toBe("app=1&from=menubar&period=week");
+
+    const invalidCustom = applyOverviewRangeToSearchParams(preset, {
+      period: "custom",
+      from: "2026-04-07",
+      to: "2026-04-01",
+    });
+    expect(invalidCustom.toString()).toBe("app=1&from=menubar&period=week");
   });
 });
