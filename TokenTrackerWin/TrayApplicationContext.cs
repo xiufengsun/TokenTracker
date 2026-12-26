@@ -598,12 +598,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private static IEnumerable<(string Id, string Name)> InstalledCustomPets()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var root = Path.Combine(home, ".tokentracker", "pets");
-        var legacyRoot = Path.Combine(home, ".codex", "pets");
+        var (root, privateRoot, legacyRoot) = PetCatalogPaths.Resolve(
+            home, Environment.GetEnvironmentVariable);
         var migrationComplete = File.Exists(Path.Combine(root, ".migrated-v1"));
         // The tray can build its menu before the embedded Node server migrates
         // legacy packages. Keep a read-only fallback until Node writes the marker.
-        var privateRoot = Path.Combine(home, ".tokentracker", "pets-avatars");
         var roots = migrationComplete ? new[] { privateRoot, root } : new[] { privateRoot, root, legacyRoot };
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sourceRoot in roots)

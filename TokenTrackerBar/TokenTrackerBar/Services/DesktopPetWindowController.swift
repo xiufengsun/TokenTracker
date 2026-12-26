@@ -684,13 +684,28 @@ final class PetCatalog: ObservableObject {
 
     @Published private(set) var characters: [PetCharacter] = builtins
     private var metadata: [String: Metadata] = [:]
+    private var root = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".tokentracker/pets", isDirectory: true)
+    private var privateRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".tokentracker/pets-avatars", isDirectory: true)
+
+    private static func resolveRoot(envKey: String, defaultRelative: String, home: URL) -> URL {
+        if let custom = ProcessInfo.processInfo.environment[envKey],
+           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return home.appendingPathComponent(defaultRelative, isDirectory: true)
+    }
 
     private init() { refresh() }
 
     func refresh() {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let root = home
-            .appendingPathComponent(".tokentracker/pets", isDirectory: true)
+        // Match Node's resolvePetsDir()/resolveCodexPetsDir() env overrides so the
+        // native catalog never disagrees with the embedded server's pet store.
+        root = Self.resolveRoot(
+            envKey: "TOKENTRACKER_PETS_DIR", defaultRelative: ".tokentracker/pets", home: home)
+        privateRoot = URL(fileURLWithPath: root.path + "-avatars", isDirectory: true)
         let hiddenBuiltinIDs: Set<String> = {
             let url = root.appendingPathComponent(Self.hiddenBuiltinsFilename)
             guard let data = try? Data(contentsOf: url),
@@ -699,15 +714,14 @@ final class PetCatalog: ObservableObject {
             }
             return Set(ids)
         }()
-        let legacyRoot = home
-            .appendingPathComponent(".codex/pets", isDirectory: true)
+        let legacyRoot = Self.resolveRoot(
+            envKey: "TOKENTRACKER_CODEX_PETS_DIR", defaultRelative: ".codex/pets", home: home)
         let migrationComplete = FileManager.default.fileExists(
             atPath: root.appendingPathComponent(".migrated-v1").path
         )
         // The native catalog initializes before the embedded Node server. Until
         // Node has copied legacy packages and written its marker, retain a read-only
         // fallback so an existing selection is not reset during the upgrade.
-        let privateRoot = home.appendingPathComponent(".tokentracker/pets-avatars", isDirectory: true)
         let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
@@ -778,9 +792,7 @@ final class PetCatalog: ObservableObject {
             if FileManager.default.fileExists(atPath: custom.path) { return custom }
             // Node can move a package after the native catalog has been initialized.
             // Resolve the validated ID in its new store until the next catalog refresh.
-            let store = character.rawValue.hasPrefix("avatar-") ? "pets-avatars" : "pets"
-            let moved = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".tokentracker/\(store)", isDirectory: true)
+            let moved = (character.rawValue.hasPrefix("avatar-") ? privateRoot : root)
                 .appendingPathComponent(character.rawValue, isDirectory: true)
                 .appendingPathComponent("spritesheet.webp")
             if FileManager.default.fileExists(atPath: moved.path) { return moved }
