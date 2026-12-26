@@ -218,6 +218,35 @@ it("keeps the source pricing table and matching rules in parity", () => {
   ).toBe(0);
 });
 
+it("prices iFlytek Spark-X2.6 series across Worker account and public pricing", () => {
+  const row = (model: string, source = "acode") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+      reasoning_output_tokens: 500_000,
+    }) as Parameters<typeof computeRowCost>[0];
+
+  for (const model of ["spark-x2.6", "Spark-X2.6"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(0.77, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(0.77, 9);
+    expect(getUsageModelPricing(model, "acode").status, model).toBe("priced");
+  }
+  for (const model of ["spark-x2.6-4b", "spark-x2.6-1.7b"]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(publicRowCost(row(model)), model).toBe(0);
+    expect(getUsageModelPricing(model, "acode").status, model).toBe("free");
+  }
+  expect(computeRowCost(row("spark-x2.6", "cursor"))).toBe(0);
+  expect(publicRowCost(row("spark-x2.6", "cursor"))).toBe(0);
+  expect(getUsageModelPricing("spark-x2.6", "cursor").status).toBe("unpriced");
+});
+
 it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b across Worker account and public pricing", () => {
   const row = (model: string, source = "antigravity") =>
     ({
