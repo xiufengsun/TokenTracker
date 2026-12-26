@@ -12,7 +12,6 @@ const {
   buildEveryCodeNotifyCmd,
 } = require("../lib/codex-config");
 const {
-  removeClaudeHook,
   removeClaudeUsageHooks,
   buildClaudeHookCommand,
   buildHookCommand,
@@ -21,7 +20,7 @@ const {
   resolveGeminiConfigDir,
   resolveGeminiSettingsPath,
   buildGeminiHookCommand,
-  removeGeminiHook,
+  removeGeminiUsageHooks,
 } = require("../lib/gemini-config");
 const { resolveOpencodeConfigDir, removeOpencodePlugin } = require("../lib/opencode-config");
 const { removeOpenclawHookConfig } = require("../lib/openclaw-hook");
@@ -101,25 +100,25 @@ async function cmdUninstall(argv) {
       })
     : { removed: false, skippedReason: "config-missing" };
   const codebuddyRemove = codebuddyConfigExists
-    ? await removeClaudeHook({
+    ? await removeClaudeUsageHooks({
         settingsPath: codebuddySettingsPath,
         hookCommand: codebuddyHookCommand,
       })
     : { removed: false, skippedReason: "config-missing" };
   const workbuddyRemove = workbuddyConfigExists
-    ? await removeClaudeHook({
+    ? await removeClaudeUsageHooks({
         settingsPath: workbuddySettingsPath,
         hookCommand: workbuddyHookCommand,
       })
     : { removed: false, skippedReason: "config-missing" };
   const workbuddyAiRemove = workbuddyAiConfigExists
-    ? await removeClaudeHook({
+    ? await removeClaudeUsageHooks({
         settingsPath: workbuddyAiSettingsPath,
         hookCommand: workbuddyAiHookCommand,
       })
     : { removed: false, skippedReason: "config-missing" };
   const geminiRemove = geminiConfigExists
-    ? await removeGeminiHook({ settingsPath: geminiSettingsPath, hookCommand: geminiHookCommand })
+    ? await removeGeminiUsageHooks({ settingsPath: geminiSettingsPath, hookCommand: geminiHookCommand })
     : { removed: false, skippedReason: "config-missing" };
   const opencodeRemove = opencodeConfigExists
     ? await removeOpencodePlugin({ configDir: opencodeConfigDir })

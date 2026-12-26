@@ -29,7 +29,17 @@ function buildOpencodePlugin({ notifyPath }) {
     `const server = async ({ $ }) => {\n` +
     `  return {\n` +
     `    event: async ({ event }) => {\n` +
-    `      if (!event || event.type !== ${JSON.stringify(DEFAULT_EVENT)}) return;\n` +
+    `      if (!event) return;\n` +
+    `      if (event.type === "session.status" || event.type === "session.idle") {\n` +
+    `        const id = event.properties?.sessionID;\n` +
+    `        const state = event.type === "session.idle" ? "idle" : event.properties?.status?.type;\n` +
+    `        if (typeof id === "string" && id.length > 0 && id.length <= 512 && ["busy", "idle", "retry"].includes(state)) {\n` +
+    `          const data = JSON.stringify({ session_id: id, hook_event_name: state === "retry" ? "busy" : state });\n` +
+    `          try { const proc = $\`node ${"${notifyPath}"} --source=opencode --activity-only ${"${data}"}\`.quiet(); if (proc?.catch) proc.catch(() => {}); } catch (_) {}\n` +
+    `        }\n` +
+    `        return;\n` +
+    `      }\n` +
+    `      if (event.type !== ${JSON.stringify(DEFAULT_EVENT)}) return;\n` +
     `      try {\n` +
     `        if (!notifyPath) return;\n` +
     // `node` (not `/usr/bin/env node`): /usr/bin/env does not exist on Windows, so the Bun

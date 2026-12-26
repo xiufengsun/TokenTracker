@@ -369,9 +369,10 @@ final class StatusBarController: NSObject {
         agentActivityRecheck?.cancel()
         agentActivityRecheck = nil
         // A missing Stop hook must not keep the pet busy forever: re-read so stale sessions expire.
-        guard count > 0 else { return }
+        guard count > 0 || summary.completedSource != nil else { return }
+        let delay: UInt64 = summary.completedSource != nil ? 5_000_000_000 : 60_000_000_000
         agentActivityRecheck = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
             self?.refreshAgentActivity()
         }

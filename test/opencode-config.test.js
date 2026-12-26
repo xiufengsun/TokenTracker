@@ -96,3 +96,26 @@ test("upsert regenerates a stale plugin when the builder output changes", async 
   const again = await upsertOpencodePlugin({ configDir, notifyPath: NOTIFY_PATH });
   assert.equal(again.changed, false);
 });
+
+test("v1 activity plugin forwards only session metadata, not tool output or messages", async (t) => {
+  const dir = tmpDir("tt-opencode-pet-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "pet.mjs");
+  fs.writeFileSync(file, buildOpencodePlugin({ notifyPath: NOTIFY_PATH }));
+  const { TokenTrackerPlugin } = await import(require("node:url").pathToFileURL(file).href);
+  const calls = [];
+  const plugin = await TokenTrackerPlugin({
+    $: (strings, ...values) => {
+      calls.push({ strings: [...strings], values });
+      return { quiet: () => Promise.resolve() };
+    },
+  });
+  await plugin.event({ event: { type: "session.status", properties: { sessionID: "synthetic", status: { type: "busy" }, body: "private-message" } } });
+  const data = JSON.parse(calls[0].values[1]);
+  assert.deepEqual(data, { session_id: "synthetic", hook_event_name: "busy" });
+  assert.ok(!JSON.stringify(calls).includes("private-message"));
+  await plugin.event({ event: { type: "session.idle", properties: { sessionID: "synthetic" } } });
+  assert.equal(JSON.parse(calls[1].values[1]).hook_event_name, "idle");
+  await plugin.event({ event: { type: "message.part.updated", properties: { text: "secret" } } });
+  assert.equal(calls.length, 2);
+});

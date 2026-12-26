@@ -86,6 +86,30 @@ async function removeGeminiHook({
   return { removed: true, skippedReason: null, backupPath };
 }
 
+// Gemini documents these lifecycle and tool events. SessionEnd remains the
+// usage-sync hook; the other events update only the local pet state.
+const GEMINI_ACTIVITY_EVENTS = ["BeforeAgent", "BeforeTool", "AfterTool", "AfterAgent"];
+
+async function upsertGeminiUsageHooks(options) {
+  const initial = await upsertGeminiHook(options);
+  let changed = initial.changed;
+  for (const event of GEMINI_ACTIVITY_EVENTS) {
+    const result = await upsertGeminiHook({ ...options, event, matcher: event.endsWith("Tool") ? ".*" : "" });
+    changed = changed || result.changed;
+  }
+  return { ...initial, changed };
+}
+
+async function removeGeminiUsageHooks(options) {
+  const initial = await removeGeminiHook(options);
+  let removed = initial.removed;
+  for (const event of GEMINI_ACTIVITY_EVENTS) {
+    const result = await removeGeminiHook({ ...options, event });
+    removed = removed || result.removed;
+  }
+  return { ...initial, removed, skippedReason: removed ? null : initial.skippedReason };
+}
+
 async function isGeminiHookConfigured({
   settingsPath,
   hookCommand,
@@ -287,5 +311,7 @@ module.exports = {
   buildGeminiHookCommand,
   upsertGeminiHook,
   removeGeminiHook,
+  upsertGeminiUsageHooks,
+  removeGeminiUsageHooks,
   isGeminiHookConfigured,
 };

@@ -460,3 +460,15 @@ test("reclaims a directory whose id became a reserved built-in", () => {
   pets.removeInstalledPet("bot-imported");
   assert.ok(!fs.existsSync(moved));
 });
+
+test("imports user-provided avatars through the existing local atlas validator", () => {
+  const atlas = webpHeader(1536, 1872);
+  const pet = pets.importAvatarAtlas(atlas, "Dot");
+  assert.match(pet.id, /^avatar-[0-9a-f]{24}$/);
+  assert.equal(pet.displayName, "Dot");
+  assert.equal(pet.spriteVersionNumber, 1);
+  assert.equal(pets.importAvatarAtlas(atlas, "Dot").id, pet.id);
+  assert.equal(pets.listInstalledPets().find((p) => p.id === pet.id).displayName, "Dot");
+  assert.throws(() => pets.importAvatarAtlas(webpHeader(1, 1), "Dot"), /1536x1872/);
+  assert.throws(() => pets.importAvatarAtlas(atlas, "bad\nname"), /Invalid avatar name/);
+});

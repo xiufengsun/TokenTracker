@@ -401,6 +401,21 @@ function installValidatedPackage(manifestBuffer, spritesheetBuffer) {
   return publicPet(manifest, { assetVersion: installed.assetVersion });
 }
 
+// Custom avatars reuse the existing atlas installer/validator and never touch
+// the cloud, Codex's directory, or the usage ledger.
+function importAvatarAtlas(buffer, displayName) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_SPRITESHEET_BYTES) {
+    throw new Error("Avatar atlas is missing or too large");
+  }
+  const name = typeof displayName === "string" ? displayName.trim() : "";
+  if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) throw new Error("Invalid avatar name");
+  const id = "avatar-" + crypto.createHash("sha256").update(name).update(buffer).digest("hex").slice(0, 24);
+  const manifest = Buffer.from(JSON.stringify({
+    id, displayName: name, description: "User-provided local avatar.", spritesheetPath: PET_SPRITESHEET,
+  }));
+  return installValidatedPackage(manifest, buffer);
+}
+
 async function importPetZip(zipBuffer) {
   const entries = await readZipEntries(zipBuffer);
   return installValidatedPackage(entries.get(PET_MANIFEST), entries.get(PET_SPRITESHEET));
@@ -701,6 +716,8 @@ function importFromCodex(ids) {
 
 module.exports = {
   MAX_PACKAGE_BYTES,
+  MAX_SPRITESHEET_BYTES,
+  importAvatarAtlas,
   importFromCodex,
   importPetZip,
   installFromCodexPets,
