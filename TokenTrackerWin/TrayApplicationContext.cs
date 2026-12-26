@@ -609,7 +609,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         foreach (var sourceRoot in roots)
         {
             if (!Directory.Exists(sourceRoot)) continue;
-            foreach (var directory in Directory.EnumerateDirectories(sourceRoot))
+            foreach (var directory in CustomPetCatalog.EnumerateRoot(sourceRoot, Directory.EnumerateDirectories))
             {
                 var id = Path.GetFileName(directory).ToLowerInvariant();
                 // Windows renders through the server catalog, not a direct

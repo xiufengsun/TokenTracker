@@ -525,3 +525,31 @@ test("a broken private store does not interrupt ordinary catalog, asset, or remo
     assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
   });
 });
+
+test("deleted migrated ordinary pet is not re-imported while a private avatar blocks the marker", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "ordinary-migrated");
+    seedCodexPet(codexDir, "avatar-blocked-codex");
+    // A non-directory avatar-* entry in the ordinary root blocks private
+    // migration (migratePrivateAvatars only moves directories) and withholds
+    // the global .migrated-v1 marker while ordinary pets still migrate.
+    fs.mkdirSync(ttDir, { recursive: true });
+    fs.writeFileSync(path.join(ttDir, "avatar-blocked-codex"), "blocked");
+
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["ordinary-migrated"]);
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1-ids.json")));
+
+    // User deletes the already-migrated ordinary pet.
+    assert.equal(pets.removeInstalledPet("ordinary-migrated").id, "ordinary-migrated");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), []);
+    assert.ok(!fs.existsSync(path.join(ttDir, "ordinary-migrated")));
+
+    // Once the private blocker is removed, migration completes privately
+    // without resurrecting the deleted ordinary pet.
+    fs.rmSync(path.join(ttDir, "avatar-blocked-codex"), { force: true });
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["avatar-blocked-codex"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    assert.ok(!fs.existsSync(path.join(ttDir, "ordinary-migrated")));
+  });
+});

@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../TokenTrackerWin/CustomPetCatalog.cs" Link="CustomPetCatalog.cs" />
     <Compile Include="../TokenTrackerWin/SilentStart.cs" Link="SilentStart.cs" />
     <Compile Include="../TokenTrackerWin/NativeBooleanPreference.cs" Link="NativeBooleanPreference.cs" />
     <Compile Include="../TokenTrackerWin/DashboardClosePolicy.cs" Link="DashboardClosePolicy.cs" />
