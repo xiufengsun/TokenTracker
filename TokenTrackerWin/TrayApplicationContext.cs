@@ -612,9 +612,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             foreach (var directory in Directory.EnumerateDirectories(sourceRoot))
             {
                 var id = Path.GetFileName(directory).ToLowerInvariant();
-                // Native-only fallback for previews saved before Node moves them.
+                // Windows renders through the server catalog, not a direct
+                // atlas path. An unmigrated private avatar cannot be displayed
+                // until Node moves it into the private store. Match its namespace
+                // split while retaining the ordinary legacy-pet fallback.
                 var privateAvatar = id.StartsWith("avatar-", StringComparison.Ordinal);
-                if (sourceRoot == privateRoot && !privateAvatar) continue;
+                if ((sourceRoot == privateRoot) != privateAvatar) continue;
                 if (seen.Contains(id) || PetWindow.NormalizeCharacter(id) != id || id is PetWindow.CharacterClawd or PetWindow.CharacterBot or PetWindow.CharacterSprout or PetWindow.CharacterByte or PetWindow.CharacterEmber) continue;
                 var manifestPath = Path.Combine(directory, "pet.json");
                 var spritesheetPath = Path.Combine(directory, "spritesheet.webp");
