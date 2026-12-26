@@ -271,6 +271,121 @@ test("retention pruning removes only expired canonical events and is rate limite
   assert.ok(!fs.existsSync(late));
 });
 
+test("expired-bucket prune keeps foreign and malformed files and removes only empty buckets", (t) => {
+  const dir = trackerDir(t);
+  const now = Date.now();
+  const oldTime = now - 2 * 60 * 60_000;
+  const oldBucket = path.join(dir, "agent-activity.d", bucketOf(oldTime));
+  fs.mkdirSync(oldBucket, { recursive: true });
+  const stamp = String(oldTime).padStart(15, "0");
+  const validEntry = { v: 3, k: keyOf("claude", "owned"), src: "claude", kind: "Stop", s: "completed", t: new Date(oldTime).toISOString() };
+  const owned = path.join(oldBucket, stamp + "-1-abcdef.json");
+  fs.writeFileSync(owned, JSON.stringify(validEntry));
+  const foreign = path.join(oldBucket, "foreign-note.txt");
+  fs.writeFileSync(foreign, "keep");
+  const extraField = path.join(oldBucket, stamp + "-2-abcdef.json");
+  fs.writeFileSync(extraField, JSON.stringify({ ...validEntry, k: keyOf("claude", "extra"), note: "foreign" }));
+  const badJson = path.join(oldBucket, stamp + "-3-abcdef.json");
+  fs.writeFileSync(badJson, "{broken");
+  const badTool = path.join(oldBucket, stamp + "-4-abcdef.json");
+  fs.writeFileSync(badTool, JSON.stringify({ ...validEntry, k: keyOf("claude", "badtool"), tool: "private-tool" }));
+  const staleTmp = path.join(oldBucket, "." + stamp + "-5-abcdef.json.tmp");
+  fs.writeFileSync(staleTmp, "partial");
+  const oldDate = new Date(oldTime);
+  fs.utimesSync(staleTmp, oldDate, oldDate);
+  const emptyBucket = path.join(dir, "agent-activity.d", bucketOf(now - 3 * 60 * 60_000));
+  fs.mkdirSync(emptyBucket, { recursive: true });
+  const rmdirCalls = [];
+  const originalRmdir = fs.rmdirSync;
+  t.mock.method(fs, "rmdirSync", (...args) => {
+    rmdirCalls.push(path.resolve(String(args[0])));
+    return originalRmdir.apply(fs, args);
+  });
+  pruneActivityEvents(dir, now);
+  assert.ok(!fs.existsSync(owned), "owned expired event removed");
+  assert.ok(!fs.existsSync(staleTmp), "stale owned temp removed");
+  assert.ok(fs.existsSync(foreign), "foreign file preserved");
+  assert.ok(fs.existsSync(extraField), "event with extra fields is uncertain and preserved");
+  assert.ok(fs.existsSync(badJson), "malformed record preserved");
+  assert.ok(fs.existsSync(badTool), "invalid tool record preserved");
+  assert.ok(fs.existsSync(oldBucket), "non-empty bucket preserved");
+  assert.ok(rmdirCalls.includes(path.resolve(emptyBucket)), "empty expired bucket uses non-recursive rmdir");
+  assert.ok(!rmdirCalls.includes(path.resolve(oldBucket)), "non-empty bucket is never removed recursively");
+  if (fs.existsSync(emptyBucket)) t.diagnostic("host denied rmdirSync; non-recursive rmdir call verified via spy");
+});
+
+test("symlink/junction buckets, entries and root are not followed", (t) => {
+  const base = Date.now();
+  const eventName = String(base - 1000).padStart(15, "0") + "-1-abcdef.json";
+  const eventBody = (id) => JSON.stringify({
+    v: 3, k: keyOf("claude", id), src: "claude", kind: "UserPromptSubmit", s: "working", t: new Date(base - 1000).toISOString(),
+  });
+  const linkDir = (target, link) => {
+    for (const type of ["junction", "dir"]) {
+      try { fs.symlinkSync(target, link, type); return true; } catch (_) {}
+    }
+    return false;
+  };
+  const countFiles = (root) => {
+    let count = 0;
+    const walk = (current) => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        const full = path.join(current, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else count += 1;
+      }
+    };
+    walk(root);
+    return count;
+  };
+
+  const dir = trackerDir(t);
+  const outside = trackerDir(t);
+  const outsideBucket = path.join(outside, "bucket");
+  fs.mkdirSync(outsideBucket, { recursive: true });
+  const outsideEvent = path.join(outsideBucket, eventName);
+  fs.writeFileSync(outsideEvent, eventBody("outside"));
+  const root = path.join(dir, "agent-activity.d");
+  fs.mkdirSync(root, { recursive: true });
+  const bucketLink = path.join(root, bucketOf(base - 1000));
+  if (!linkDir(outsideBucket, bucketLink)) {
+    t.diagnostic("symlink/junction not permitted on this host; bucket-link check skipped");
+    return;
+  }
+  assert.equal(readAgentActivitySummary(dir, base).activeSessions, 0, "junction bucket ignored by reader");
+  pruneActivityEvents(dir, base + 2 * 60 * 60_000);
+  assert.ok(fs.existsSync(outsideEvent), "prune must not follow junction bucket");
+  try { fs.rmdirSync(bucketLink); } catch (_) { try { fs.unlinkSync(bucketLink); } catch (_) {} }
+
+  // Junction entry inside a real bucket named like a canonical event.
+  const realBucket = path.join(root, bucketOf(base - 1000));
+  fs.mkdirSync(realBucket, { recursive: true });
+  const entryLink = path.join(realBucket, eventName);
+  if (linkDir(outsideBucket, entryLink)) {
+    assert.equal(readAgentActivitySummary(dir, base).activeSessions, 0, "junction entry ignored");
+    pruneActivityEvents(dir, base + 2 * 60 * 60_000 + 61_000);
+    assert.ok(fs.existsSync(outsideEvent), "prune must not follow junction entry");
+    assert.ok(fs.existsSync(entryLink), "junction entry preserved as uncertain");
+  }
+
+  // Root junction: neither reader, writer nor prune may follow it.
+  const rootTracker = trackerDir(t);
+  const rootOutside = trackerDir(t);
+  const rootOutsideBucket = path.join(rootOutside, bucketOf(base - 1000));
+  fs.mkdirSync(rootOutsideBucket, { recursive: true });
+  const rootOutsideEvent = path.join(rootOutsideBucket, eventName);
+  fs.writeFileSync(rootOutsideEvent, eventBody("rootoutside"));
+  const rootLink = path.join(rootTracker, "agent-activity.d");
+  if (linkDir(rootOutside, rootLink)) {
+    assert.equal(readAgentActivitySummary(rootTracker, base).activeSessions, 0, "junction root ignored");
+    const beforeFiles = countFiles(rootOutside);
+    recordAgentActivity(rootTracker, "claude", "UserPromptSubmit", { session_id: "should-not-write" });
+    assert.equal(countFiles(rootOutside), beforeFiles, "writer must not follow junction root");
+    pruneActivityEvents(rootTracker, base + 2 * 60 * 60_000);
+    assert.ok(fs.existsSync(rootOutsideEvent), "prune must not follow junction root");
+  }
+});
+
 test("reader cache reuses immutable events, sees new files, and never extends retention", (t) => {
   const dir = trackerDir(t);
   const now = Date.now();

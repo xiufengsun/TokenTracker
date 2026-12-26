@@ -92,6 +92,7 @@ enum AgentActivity {
     static func loadSummary(at trackerDirectory: URL = AgentActivity.trackerDirectoryURL, now: Date = Date()) -> Summary {
         let directory = trackerDirectory.appendingPathComponent("agent-activity.d")
         if FileManager.default.fileExists(atPath: directory.path) {
+            guard isRealDirectory(directory) else { return Summary() }
             return summary(events: events(in: directory, now: now), now: now)
         }
         let legacy = trackerDirectory.appendingPathComponent("agent-activity.json")
@@ -152,21 +153,25 @@ enum AgentActivity {
     }
 
     /// Reads canonical event files from hourly buckets inside the retention
-    /// window. Malformed, non-canonical and future records are ignored.
+    /// window. Malformed, non-canonical and future records are ignored, and
+    /// symlink/junction buckets or entries are never followed.
     static func events(in directory: URL, now: Date) -> [Event] {
         let cutoff = bucket(for: now.addingTimeInterval(-retention))
-        guard let buckets = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        guard isRealDirectory(directory),
+              let buckets = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         var result: [Event] = []
         for bucketName in buckets {
             guard bucketName.count == 10,
                   bucketName.allSatisfy({ $0.isASCII && $0.isNumber }),
                   bucketName >= cutoff else { continue }
             let bucketURL = directory.appendingPathComponent(bucketName)
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: bucketURL.path) else { continue }
+            guard isRealDirectory(bucketURL),
+                  let names = try? FileManager.default.contentsOfDirectory(atPath: bucketURL.path) else { continue }
             for name in names {
                 guard isCanonicalEventName(name) else { continue }
                 let fileURL = bucketURL.appendingPathComponent(name)
-                guard let data = try? Data(contentsOf: fileURL),
+                guard isRegularFile(fileURL),
+                      let data = try? Data(contentsOf: fileURL),
                       let event = parseEvent(data: data, name: name),
                       event.at <= now else { continue }
                 result.append(event)
@@ -194,6 +199,17 @@ enum AgentActivity {
     private static func isCanonicalEventName(_ name: String) -> Bool {
         let range = NSRange(name.startIndex..<name.endIndex, in: name)
         return eventNamePattern.firstMatch(in: name, options: [], range: range) != nil
+    }
+
+    /// Avoid following symlink/junction entries when reading activity files.
+    private static func isRealDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    private static func isRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
     private static func isLowercaseHex64(_ value: String) -> Bool {

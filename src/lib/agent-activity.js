@@ -110,6 +110,70 @@ function canonicalEventName(name) {
   return typeof name === "string" && EVENT_NAME_RE.test(name);
 }
 
+// Windows junctions are reported as directories by lstat; directory entries
+// from readdir (or the parent's Dirent) identify both symlinks and junctions.
+function isRealDirectory(target) {
+  try {
+    const stat = fs.lstatSync(target);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  } catch (_) {
+    return false;
+  }
+  try {
+    const parent = path.dirname(target);
+    const name = path.basename(target);
+    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (entry.name === name) return !entry.isSymbolicLink();
+    }
+  } catch (_) {
+    return false;
+  }
+  return true;
+}
+
+function isRealDirectoryEntry(entry, target) {
+  if (entry) {
+    if (entry.isSymbolicLink()) return false;
+    if (entry.isDirectory()) return true;
+    if (entry.isFile()) return false;
+  }
+  return isRealDirectory(target);
+}
+
+function isRegularFileEntry(entry, target) {
+  if (entry) {
+    if (entry.isSymbolicLink()) return false;
+    if (entry.isFile()) return true;
+    if (entry.isDirectory()) return false;
+  }
+  try {
+    const stat = fs.lstatSync(target);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch (_) {
+    return false;
+  }
+}
+
+// Only a fully schema-valid v3 event with closed fields is recognized as ours
+// for deletion. Anything uncertain is preserved.
+function ownedActivityTimestamp(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  if (entry.v !== 3) return null;
+  if (typeof entry.src !== "string" || !SOURCES.includes(entry.src)) return null;
+  if (typeof entry.k !== "string" || !entry.k.startsWith(entry.src + ":")) return null;
+  if (!/^[0-9a-f]{64}$/.test(entry.k.slice(entry.src.length + 1))) return null;
+  if (typeof entry.kind !== "string" || !KINDS.includes(entry.kind)) return null;
+  if (typeof entry.s !== "string" || !STATES.includes(entry.s)) return null;
+  if (typeof entry.t !== "string") return null;
+  const at = Date.parse(entry.t);
+  if (!Number.isFinite(at)) return null;
+  if (entry.tool !== undefined && (typeof entry.tool !== "string" || !TOOLS.includes(entry.tool))) return null;
+  for (const key of Object.keys(entry)) {
+    if (key !== "v" && key !== "k" && key !== "src" && key !== "kind" && key !== "s" && key !== "t" && key !== "tool") return null;
+  }
+  return at;
+}
+
 // Publish an immutable event without ever replacing an existing one: hard-link
 // the complete temp file to its unique destination (fails with EEXIST instead
 // of overwriting), then unlink the temp name. Filesystems without hard links
@@ -130,45 +194,61 @@ function publishActivityEvent(tmp, dest) {
   }
 }
 
-// Delete whole hourly buckets past retention, and inside the boundary bucket
-// only the canonical event files past the exact cutoff, so storage stays at
-// ~1h. Runs at most once a minute per machine: the marker stat is cheap, the
-// scan is not. Foreign/non-canonical files are never touched.
+// Delete only recognizable expired v3 events and abandoned canonical temp
+// files, including in hourly buckets past retention. Empty buckets are removed
+// with non-recursive rmdir; buckets holding foreign, malformed or uncertain
+// files stay in place. Symlink/junction buckets and entries are never followed.
+// Runs at most once a minute per machine: the marker stat is cheap, the scan is
+// not.
 function pruneActivityEvents(trackerDir, nowMs) {
   const dir = activityDir(trackerDir);
+  if (!isRealDirectory(dir)) return;
   const marker = path.join(dir, ".pruned");
-  try { if (nowMs - fs.statSync(marker).mtimeMs < 60_000) return; } catch (_) {}
+  try {
+    const markerStat = fs.lstatSync(marker);
+    if (markerStat.isFile() && !markerStat.isSymbolicLink() && nowMs - markerStat.mtimeMs < 60_000) return;
+  } catch (_) {}
   let buckets = [];
-  try { buckets = fs.readdirSync(dir); } catch (_) { return; }
+  try { buckets = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
   const cutoff = activityBucket(nowMs - RETENTION_MS);
-  for (const bucket of buckets) {
+  for (const bucketEntry of buckets) {
+    const bucket = bucketEntry.name;
     if (!BUCKET_NAME_RE.test(bucket)) continue;
     const bucketPath = path.join(dir, bucket);
-    if (bucket < cutoff) {
-      try { fs.rmSync(bucketPath, { recursive: true, force: true }); } catch (_) {}
-      continue;
-    }
+    if (!isRealDirectoryEntry(bucketEntry, bucketPath)) continue;
     if (bucket > cutoff) continue;
     let names = [];
-    try { names = fs.readdirSync(bucketPath); } catch (_) { continue; }
-    for (const name of names) {
+    try { names = fs.readdirSync(bucketPath, { withFileTypes: true }); } catch (_) { continue; }
+    for (const item of names) {
+      const name = item.name;
       const file = path.join(bucketPath, name);
-      // Clean up our own abandoned temp files once they are past retention;
-      // foreign/non-canonical files are never touched.
       if (/^\.\d{15}-\d+-[0-9a-f]+\.json\.tmp$/.test(name)) {
-        try { if (nowMs - fs.statSync(file).mtimeMs >= RETENTION_MS) fs.unlinkSync(file); } catch (_) {}
+        try {
+          const stat = fs.lstatSync(file);
+          if (stat.isFile() && !stat.isSymbolicLink() && nowMs - stat.mtimeMs >= RETENTION_MS) fs.unlinkSync(file);
+        } catch (_) {}
         continue;
       }
       if (!canonicalEventName(name)) continue;
+      if (!isRegularFileEntry(item, file)) continue;
       try {
         const entry = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (!entry || entry.v !== 3) continue;
-        const at = Date.parse(entry.t);
-        if (Number.isFinite(at) && at <= nowMs && nowMs - at >= RETENTION_MS) fs.unlinkSync(file);
+        const at = ownedActivityTimestamp(entry);
+        if (at !== null && at <= nowMs && nowMs - at >= RETENTION_MS) fs.unlinkSync(file);
       } catch (_) {}
     }
+    try {
+      if (fs.readdirSync(bucketPath).length === 0) fs.rmdirSync(bucketPath);
+    } catch (_) {}
   }
-  try { fs.writeFileSync(marker, ""); } catch (_) {}
+  try {
+    let writable = true;
+    try {
+      const markerStat = fs.lstatSync(marker);
+      if (!markerStat.isFile() || markerStat.isSymbolicLink()) writable = false;
+    } catch (_) {}
+    if (writable) fs.writeFileSync(marker, "");
+  } catch (_) {}
   if (typeof invalidateActivityCache === "function") invalidateActivityCache(trackerDir);
 }
 
@@ -190,12 +270,21 @@ function recordAgentActivity(trackerDir, source, event, payload) {
     t: new Date(now).toISOString(),
   };
   if (update.tool) entry.tool = update.tool;
-  const bucket = path.join(activityDir(trackerDir), activityBucket(now));
+  const root = activityDir(trackerDir);
+  let rootPresent = false;
+  try { fs.lstatSync(root); rootPresent = true; } catch (_) {}
+  if (rootPresent && !isRealDirectory(root)) return;
+  const bucket = path.join(root, activityBucket(now));
   const name = String(now).padStart(15, "0") + "-" + process.pid + "-" + crypto.randomBytes(6).toString("hex") + ".json";
   const tmp = path.join(bucket, "." + name + ".tmp");
   const dest = path.join(bucket, name);
   try {
     fs.mkdirSync(bucket, { recursive: true });
+  } catch (_) {
+    return;
+  }
+  if (!isRealDirectory(bucket)) return;
+  try {
     fs.writeFileSync(tmp, JSON.stringify(entry), { encoding: "utf8", mode: 0o600 });
     if (publishActivityEvent(tmp, dest) && typeof invalidateActivityCache === "function") invalidateActivityCache(trackerDir);
   } catch (_) {
@@ -240,25 +329,31 @@ function parseActivityEvent(entry) {
 function readActivityEvents(trackerDir, nowMs) {
   const dir = activityDir(trackerDir);
   const events = [];
+  if (!isRealDirectory(dir)) return events;
   const cutoff = activityBucket(nowMs - RETENTION_MS);
   let buckets = [];
-  try { buckets = fs.readdirSync(dir); } catch (_) { return events; }
+  try { buckets = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return events; }
   let cache = activityCache.get(trackerDir);
   if (!cache) { cache = new Map(); activityCache.set(trackerDir, cache); }
   const seen = new Set();
-  for (const bucket of buckets) {
+  for (const bucketEntry of buckets) {
+    const bucket = bucketEntry.name;
     if (!BUCKET_NAME_RE.test(bucket) || bucket < cutoff) continue;
-    let names = [];
-    try { names = fs.readdirSync(path.join(dir, bucket)); } catch (_) { continue; }
-    for (const name of names) {
+    const bucketPath = path.join(dir, bucket);
+    if (!isRealDirectoryEntry(bucketEntry, bucketPath)) continue;
+    let items = [];
+    try { items = fs.readdirSync(bucketPath, { withFileTypes: true }); } catch (_) { continue; }
+    for (const item of items) {
+      const name = item.name;
       if (!canonicalEventName(name)) continue;
+      const file = path.join(bucketPath, name);
+      if (!isRegularFileEntry(item, file)) continue;
       const cacheKey = bucket + "/" + name;
       seen.add(cacheKey);
       let parsed;
       if (cache.has(cacheKey)) {
         parsed = cache.get(cacheKey);
       } else {
-        const file = path.join(dir, bucket, name);
         let text;
         try { text = fs.readFileSync(file, "utf8"); } catch (_) { continue; }
         try {
@@ -358,7 +453,10 @@ function summarizeAgentActivity(raw, now = Date.now()) {
 // every event expired) old snapshot data can never come back.
 function readAgentActivitySummary(trackerDir, now = Date.now()) {
   const dir = activityDir(trackerDir);
-  if (fs.existsSync(dir)) {
+  let exists = false;
+  try { fs.lstatSync(dir); exists = true; } catch (_) {}
+  if (exists) {
+    if (!isRealDirectory(dir)) return summarizeAgentActivity(null, now);
     return summarizeAgentActivity({ sessions: foldActivitySessions(trackerDir, now) }, now);
   }
   try {
@@ -380,6 +478,8 @@ function buildAgentActivityRuntime() {
     "const BUCKET_NAME_RE = " + BUCKET_NAME_RE.toString() + ";",
     activityTool.toString(), activityEvent.toString(),
     activityBucket.toString(), activityDir.toString(), canonicalEventName.toString(),
+    isRealDirectory.toString(), isRealDirectoryEntry.toString(), isRegularFileEntry.toString(),
+    ownedActivityTimestamp.toString(),
     publishActivityEvent.toString(), pruneActivityEvents.toString(),
     recordAgentActivity.toString(),
   ].join("\n");
