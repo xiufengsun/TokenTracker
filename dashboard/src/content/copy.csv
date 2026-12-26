@@ -1812,6 +1812,8 @@ limits.profiles.title,ui,LimitsPage,LocalLimitProfiles,title,"Accounts on this d
 limits.profiles.add,ui,LimitsPage,LocalLimitProfiles,add,"Add account",,active
 limits.profiles.name,ui,LimitsPage,LocalLimitProfiles,name,"Nickname",,active
 limits.profiles.directory,ui,LimitsPage,LocalLimitProfiles,directory,"CLI configuration folder",,active
+limits.profiles.antigravity_consent,ui,LimitsPage,LocalLimitProfiles,antigravity_consent,"Enter a separate home folder containing .gemini/antigravity-cli with a file-based login. While Limits is open, TokenTracker runs agy usage --json for that folder. The system keyring is skipped. Quotas stay on this device.",,active
+limits.profiles.rate_limited,ui,LimitsPage,LocalLimitProfiles,rate_limited,"This account has reached the request limit. Try again later.",,active
 limits.profiles.consent,ui,LimitsPage,LocalLimitProfiles,consent,"Choose a signed-in CLI folder. While Limits is open, the app checks that login’s quota with its provider. Qoder credit history stays on this device. Removing a profile clears its history and keeps your CLI signed in.",,active
 limits.profiles.signin,ui,LimitsPage,LocalLimitProfiles,signin,"Sign in again using the CLI or app for this account, then refresh.",,active
 limits.profiles.error,ui,LimitsPage,LocalLimitProfiles,error,"Check the folder and nickname, then try again.",,active

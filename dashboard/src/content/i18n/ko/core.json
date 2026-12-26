@@ -709,6 +709,8 @@
   "limits.profiles.add": "계정 추가",
   "limits.profiles.name": "별명",
   "limits.profiles.directory": "CLI 설정 폴더",
+  "limits.profiles.antigravity_consent": "로그인 정보가 파일로 저장된 .gemini/antigravity-cli 폴더가 있는 별도의 홈 디렉터리를 입력하세요. 한도 페이지가 열려 있는 동안 TokenTracker는 이 홈 디렉터리에서 agy usage --json을 실행합니다. 시스템 키링은 사용하지 않으며 한도 데이터는 이 기기에만 보관됩니다.",
+  "limits.profiles.rate_limited": "이 계정의 요청 한도에 도달했습니다. 나중에 다시 시도하세요.",
   "limits.profiles.consent": "로그인한 CLI 폴더를 선택하세요. 한도 화면에서 해당 제공업체에 한도를 조회합니다. Qoder 기록은 기기에만 저장되며 프로필을 삭제해도 CLI 로그인은 유지됩니다.",
   "limits.profiles.signin": "해당 CLI 또는 앱에서 다시 로그인한 뒤 새로고침하세요.",
   "limits.profiles.error": "폴더와 별명을 확인하고 다시 시도하세요.",

@@ -709,6 +709,8 @@
   "limits.profiles.add": "アカウントを追加",
   "limits.profiles.name": "ニックネーム",
   "limits.profiles.directory": "CLI 設定フォルダ",
+  "limits.profiles.antigravity_consent": "ログイン情報をファイルに保存した .gemini/antigravity-cli を含む別のホームディレクトリを指定してください。上限ページが開いている間、TokenTracker はこのディレクトリをホームとして agy usage --json を実行します。システムのキーリングは使わず、上限データはこの端末にのみ保存します。",
+  "limits.profiles.rate_limited": "このアカウントのリクエスト数が上限に達しました。しばらくしてから再試行してください。",
   "limits.profiles.consent": "ログイン済みの CLI フォルダを選択します。上限ページの表示中に提供元へ残量を照会します。Qoder の履歴は端末内に保存され、削除しても CLI はログインしたままです。",
   "limits.profiles.signin": "このアカウントの CLI またはアプリに再ログインし、更新してください。",
   "limits.profiles.error": "フォルダと名前を確認し、再試行してください。",

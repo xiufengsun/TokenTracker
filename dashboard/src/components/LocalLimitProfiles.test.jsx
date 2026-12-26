@@ -46,3 +46,65 @@ it("displays scoped Qoder history with both credit pools and TRAE grant expirati
   fireEvent.click(await screen.findByText(copy("limits.profiles.grants")));
   expect(screen.getByText("Bonus")).toBeVisible();
 });
+
+it("shows all four Antigravity windows beside a signed-out profile and skips hidden accounts", async () => {
+  const profiles = [
+    { id: "work", provider: "antigravity", name: "Work" },
+    { id: "other", provider: "antigravity", name: "Other" },
+  ];
+  const quota = used_percent => ({ used_percent, reset_at: new Date(Date.now() + 9_000_000).toISOString() });
+  vi.mocked(limitProfiles).mockClear().mockImplementation(async input => {
+    if (!input) return { profiles };
+    if (input.id === "other") return { status: "signin" };
+    return { status: "ok", fetched_at: "2026-12-03T10:00:00.000Z",
+      primary_window: quota(10), secondary_window: quota(20),
+      tertiary_window: quota(30), quaternary_window: quota(40) };
+  });
+  const panel = visible => <LocalLimitProfiles mode="remaining" visibility={{ antigravity: visible }} />;
+  const { rerender } = render(panel(false));
+  await waitFor(() => expect(limitProfiles).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText("Work")).toBeNull();
+  rerender(panel(true));
+  await screen.findByText(copy("limits.profiles.signin"));
+  expect(screen.getByText(/Antigravity · Limits updated/)).toBeVisible();
+  for (const [label, percent] of [["Cl 5h", "80%"], ["Cl 7d", "90%"], ["Gm 5h", "60%"], ["Gm 7d", "70%"]]) {
+    const row = screen.getByText(label).parentElement;
+    expect(row).toHaveTextContent(percent);
+    expect(row).toHaveTextContent("2h");
+  }
+  const refresh = screen.getAllByRole("button", { name: copy("usage.button.refresh") })[0];
+  fireEvent.click(refresh);
+  expect(limitProfiles).toHaveBeenLastCalledWith({ action: "refresh", id: "work", force: true });
+  await waitFor(() => expect(refresh).toBeEnabled());
+});
+
+it("adds, renames and removes an Antigravity home without asking to delete credit history", async () => {
+  const profile = { id: "work", provider: "antigravity", name: "Office" };
+  vi.mocked(limitProfiles).mockImplementation(async input => {
+    if (!input || input.action === "remove") return { profiles: [] };
+    if (input.action === "refresh") return { status: "rate_limited" };
+    return { profiles: [{ ...profile, name: input.name }] };
+  });
+  render(<LocalLimitProfiles adding />);
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "antigravity" } });
+  expect(screen.getByText(copy("limits.profiles.antigravity_consent"))).toBeVisible();
+  const root = "~/agy-work";
+  fireEvent.change(screen.getByLabelText(/· HOME/), { target: { value: root } });
+  const save = name => {
+    fireEvent.change(screen.getByLabelText(copy("limits.profiles.name")), { target: { value: name } });
+    fireEvent.click(screen.getByRole("button", { name: copy("subscriptions.save") }));
+  };
+  save(profile.name);
+  await screen.findByText(copy("limits.profiles.rate_limited"));
+  expect(limitProfiles).toHaveBeenCalledWith({ action: "add", provider: profile.provider, name: profile.name, root });
+  fireEvent.click(screen.getByRole("button", { name: copy("subscriptions.edit") }));
+  save("Team");
+  await screen.findByText("Team");
+  expect(limitProfiles).toHaveBeenCalledWith({ action: "rename", ...profile, name: "Team" });
+  const remove = { name: copy("skills.select.bulk_remove") };
+  fireEvent.click(screen.getByRole("button", remove));
+  expect(screen.getByText(copy("limits.profiles.remove"))).toBeVisible();
+  fireEvent.click(screen.getAllByRole("button", remove)[1]);
+  await waitFor(() => expect(screen.queryByText("Team")).toBeNull());
+  expect(limitProfiles).toHaveBeenLastCalledWith({ action: "remove", id: profile.id });
+});

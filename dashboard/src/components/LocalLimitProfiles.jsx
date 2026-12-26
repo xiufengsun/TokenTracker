@@ -9,7 +9,19 @@ import { GlassTextField } from "../ui/components/GlassControls.jsx";
 import { LimitProfileWindows } from "../ui/dashboard/components/UsageLimitsPanel.jsx";
 import { SectionCard, SETTINGS_INPUT_CLASS } from "./settings/Controls.jsx";
 
-const roots = { codex: "CODEX_HOME", qoder: "QODER_CONFIG_DIR", qoderCn: "QODERCN_CONFIG_DIR" };
+const roots = { codex: "CODEX_HOME", qoder: "QODER_CONFIG_DIR", qoderCn: "QODERCN_CONFIG_DIR", antigravity: "HOME" };
+export function visibleProfileProviders(visibility) {
+  return Object.keys(roots).filter(id => visibility?.[id] !== false);
+}
+
+const profileErrors = {
+  signin: "limits.profiles.signin",
+  invalid_response: "limits.profiles.invalid_response",
+  disabled: "limits.antigravity.status.disabled",
+  not_installed: "limits.antigravity.status.not_installed",
+  unsupported: "limits.antigravity.status.unavailable",
+  rate_limited: "limits.profiles.rate_limited",
+};
 const formatTime = (value) => new Date(value).toLocaleString(getCopyLocale(), { dateStyle: "short", timeStyle: "short" });
 const count = (n) => n.toLocaleString(getCopyLocale(), { maximumFractionDigits: 3 });
 
@@ -71,8 +83,7 @@ function LimitProfile({ profile, mode, refreshTick, onEdit, onRemove, disabled }
     }, 120000);
     return () => { ++version.current; clearInterval(timer); };
   }, [reload, refreshTick]);
-  const problem = data?.status === "signin" ? "limits.profiles.signin" :
-    data?.status === "invalid_response" ? "limits.profiles.invalid_response" : "limits.page.refresh_failed";
+  const problem = profileErrors[data?.status] || "limits.page.refresh_failed";
 
   return (
     <div className="space-y-2 py-3">
@@ -96,7 +107,7 @@ function LimitProfile({ profile, mode, refreshTick, onEdit, onRemove, disabled }
         </div>
       </div>
       {confirm && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-oai-gray-50 p-2 text-xs dark:bg-oai-gray-800">
-        <span className="flex-1">{copy(provider === "codex" ? "limits.profiles.remove" : "limits.profiles.remove_history")}</span>
+        <span className="flex-1">{copy(provider === "qoder" || provider === "qoderCn" ? "limits.profiles.remove_history" : "limits.profiles.remove")}</span>
         <Button size="sm" variant="secondary" disabled={disabled} onClick={() => setConfirm(false)}>{copy("settings.local_data.cancel")}</Button>
         <Button size="sm" disabled={disabled} onClick={onRemove}>{copy("skills.select.bulk_remove")}</Button>
       </div>}
@@ -134,7 +145,7 @@ export function LocalLimitProfiles({ mode, visibility, refreshTick = 0, adding =
       .catch(() => { if (current) setError("limits.profiles.load_failed"); });
     return () => { current = false; };
   }, [retry]);
-  const providers = Object.keys(roots).filter(id => visibility?.[id] !== false);
+  const providers = visibleProfileProviders(visibility);
   const rows = (list?.profiles || []).filter(row => providers.includes(row.provider));
   const first = providers[0];
   useEffect(() => {
@@ -179,7 +190,9 @@ export function LocalLimitProfiles({ mode, visibility, refreshTick = 0, adding =
                 value={draft.root} onValueChange={root => setDraft({ ...draft, root })} />
             </label>}
           </fieldset>
-          <p className="text-xs text-oai-gray-500">{copy("limits.profiles.consent")}</p>
+          {!draft.id && <p className="text-xs text-oai-gray-500">
+            {copy(draft.provider === "antigravity" ? "limits.profiles.antigravity_consent" : "limits.profiles.consent")}
+          </p>}
           <div className="flex gap-2">
             <Button type="submit" size="sm" disabled={busy}>{copy("subscriptions.save")}</Button>
             <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => begin(null)}>{copy("settings.local_data.cancel")}</Button>

@@ -707,6 +707,8 @@
   "limits.profiles.add": "Konto hinzufügen",
   "limits.profiles.name": "Kurzname",
   "limits.profiles.directory": "CLI-Konfigurationsordner",
+  "limits.profiles.antigravity_consent": "Gib ein separates Home-Verzeichnis mit einer dateibasierten Anmeldung unter .gemini/antigravity-cli an. Solange die Limitseite geöffnet ist, führt TokenTracker dafür agy usage --json aus. Der Systemschlüsselbund wird übersprungen. Die Kontingente bleiben auf diesem Gerät.",
+  "limits.profiles.rate_limited": "Dieses Konto hat das Anfragelimit erreicht. Versuche es später erneut.",
   "limits.profiles.consent": "Wählen Sie den Ordner einer angemeldeten CLI. Bei geöffneter Limits-Seite wird das Kontingent beim Anbieter abgefragt. Der lokale Qoder-Verlauf wird beim Entfernen gelöscht. Die CLI bleibt angemeldet.",
   "limits.profiles.signin": "Melden Sie sich in der zugehörigen CLI oder App erneut an und aktualisieren Sie die Anzeige.",
   "limits.profiles.error": "Prüfen Sie Ordner und Kurzname und versuchen Sie es erneut.",
