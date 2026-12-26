@@ -945,6 +945,8 @@
   "limits.profiles.add": "Ajouter un compte",
   "limits.profiles.name": "Surnom",
   "limits.profiles.directory": "Dossier de configuration CLI",
+  "limits.profiles.antigravity_consent": "Indiquez un dossier personnel distinct où les données de connexion sont enregistrées dans un fichier sous .gemini/antigravity-cli. Tant que la page des limites est ouverte, TokenTracker exécute agy usage --json pour ce dossier sans utiliser le trousseau du système. Les quotas restent sur cet appareil.",
+  "limits.profiles.rate_limited": "Ce compte a atteint la limite de requêtes. Réessayez plus tard.",
   "limits.profiles.consent": "Choisissez un dossier CLI connecté. La page des limites interroge le fournisseur. L’historique Qoder reste local et disparaît au retrait du profil. La CLI reste connectée.",
   "limits.profiles.signin": "Reconnectez-vous dans la CLI ou l’application, puis actualisez.",
   "limits.profiles.error": "Vérifiez le dossier et le surnom, puis réessayez.",

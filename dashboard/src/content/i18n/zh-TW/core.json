@@ -943,6 +943,8 @@
   "limits.profiles.add": "新增帳號",
   "limits.profiles.name": "暱稱",
   "limits.profiles.directory": "CLI 設定目錄",
+  "limits.profiles.antigravity_consent": "請輸入獨立的家目錄，其中的 .gemini/antigravity-cli 已透過檔案儲存登入狀態。開啟限額頁時，TokenTracker 會在該家目錄下執行 agy usage --json，略過系統鑰匙圈。額度資料僅保留在本機。",
+  "limits.profiles.rate_limited": "此帳號已達到請求頻率上限，請稍後再試。",
   "limits.profiles.consent": "選擇已登入的 CLI 目錄。開啟額度頁面時，應用程式會向服務商查詢該帳號的額度。Qoder 點數記錄僅存於本機。移除帳號會清除對應記錄，CLI 仍保持登入。",
   "limits.profiles.signin": "請在此帳號對應的 CLI 或應用程式重新登入，再重新整理。",
   "limits.profiles.error": "請檢查目錄與暱稱後重試。",

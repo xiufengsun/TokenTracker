@@ -1002,6 +1002,8 @@
   "limits.profiles.add": "添加账号",
   "limits.profiles.name": "昵称",
   "limits.profiles.directory": "CLI 配置目录",
+  "limits.profiles.antigravity_consent": "请输入一个独立的主目录，其中的 .gemini/antigravity-cli 已通过文件保存登录状态。打开限额页时，TokenTracker 会在该主目录下运行 agy usage --json，跳过系统钥匙串。额度数据仅保留在本机。",
+  "limits.profiles.rate_limited": "此账号已达到请求频率上限，请稍后重试。",
   "limits.profiles.consent": "选择已登录的 CLI 目录。打开限额页时，应用会用该登录向对应服务商查询额度。Qoder 积分历史仅保存在本机。移除账号会清除对应历史，CLI 仍保持登录。",
   "limits.profiles.signin": "请在该账号对应的 CLI 或应用里重新登录，再刷新。",
   "limits.profiles.error": "请检查目录和昵称后重试。",
