@@ -37,14 +37,45 @@ public sealed class PetCatalogPathsTests
         Assert.Equal(Path.GetFullPath(@"D:\data\codex-pets"), legacyRoot);
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void BlankOverridesFallBackToHomeDefaults(string blank)
+    [Fact]
+    public void EmptyOverrideFallsBackToHomeDefault()
     {
-        var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => blank);
+        var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => "");
 
         Assert.Equal(Path.Combine(Home, ".tokentracker", "pets"), root);
         Assert.Equal(root + "-avatars", privateRoot);
+    }
+
+    [Fact]
+    public void NonEmptyOverrideIsNotTrimmed()
+    {
+        // Node uses `env || default`: only empty falls back, never trim user paths.
+        const string custom = "  D:\\data\\pets  ";
+        var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => custom);
+
+        Assert.Equal(Path.GetFullPath(custom), root);
+        Assert.Equal(root + "-avatars", privateRoot);
+    }
+
+    [Fact]
+    public void WhitespaceOnlyOverrideDoesNotThrow()
+    {
+        // Windows Path.GetFullPath rejects whitespace-only paths; the menu must
+        // fall back safely instead of throwing.
+        var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => "   ");
+
+        Assert.False(string.IsNullOrEmpty(root));
+        Assert.Equal(root + "-avatars", privateRoot);
+    }
+
+    [Fact]
+    public void InvalidPathFallsBackWithoutThrowingIntoMenu()
+    {
+        var (root, privateRoot, legacyRoot) = PetCatalogPaths.Resolve(
+            Home, key => key == "TOKENTRACKER_PETS_DIR" ? "D:\\bad\0path" : null);
+
+        Assert.Equal(Path.Combine(Home, ".tokentracker", "pets"), root);
+        Assert.Equal(root + "-avatars", privateRoot);
+        Assert.Equal(Path.Combine(Home, ".codex", "pets"), legacyRoot);
     }
 }

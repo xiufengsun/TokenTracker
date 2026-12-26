@@ -690,8 +690,9 @@ final class PetCatalog: ObservableObject {
         .appendingPathComponent(".tokentracker/pets-avatars", isDirectory: true)
 
     private static func resolveRoot(envKey: String, defaultRelative: String, home: URL) -> URL {
-        if let custom = ProcessInfo.processInfo.environment[envKey],
-           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Match Node's `env || default`: only an empty value falls back; never
+        // trim a user-supplied path.
+        if let custom = ProcessInfo.processInfo.environment[envKey], !custom.isEmpty {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
         return home.appendingPathComponent(defaultRelative, isDirectory: true)

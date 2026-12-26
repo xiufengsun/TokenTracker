@@ -625,3 +625,17 @@ test("ledger atomic rename failure cleans up its stage file without breaking cat
     assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
   });
 });
+
+test("custom pets dir env override only falls back on empty string (no trimming)", () => {
+  const previous = process.env.TOKENTRACKER_PETS_DIR;
+  try {
+    process.env.TOKENTRACKER_PETS_DIR = "";
+    assert.equal(pets.resolvePetsDir(), path.resolve(path.join(os.homedir(), ".tokentracker", "pets")));
+    process.env.TOKENTRACKER_PETS_DIR = "   ";
+    assert.equal(pets.resolvePetsDir(), path.resolve("   "));
+    assert.equal(pets.resolvePrivateAvatarsDir(), path.resolve("   ") + "-avatars");
+  } finally {
+    if (previous === undefined) delete process.env.TOKENTRACKER_PETS_DIR;
+    else process.env.TOKENTRACKER_PETS_DIR = previous;
+  }
+});
