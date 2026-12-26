@@ -544,10 +544,11 @@ internal sealed class DashboardWindow : Window
             }
         };
 
-        core.NavigationCompleted += async (_, _) =>
+        core.NavigationCompleted += async (_, e) =>
         {
             try
             {
+                if (e.IsSuccess) _pendingNavigationDelivered = true;
                 Log($"nav completed uriPresent={!string.IsNullOrEmpty(_webView.CoreWebView2.Source)} uriLen={_webView.CoreWebView2.Source?.Length ?? 0}");
                 if (_oauthInFlight
                     && Uri.TryCreate(_webView.CoreWebView2.Source, UriKind.Absolute, out var completedUri)
