@@ -4,7 +4,7 @@ export const CURRENCY_USD = "USD";
 // Back-compat alias — some legacy callers still reference this constant by name.
 export const CURRENCY_CNY = "CNY";
 
-export const SUPPORTED_CURRENCY_CODES = ["USD", "EUR", "GBP", "CNY", "JPY", "HKD"] as const;
+export const SUPPORTED_CURRENCY_CODES = ["USD", "EUR", "GBP", "CNY", "JPY", "HKD", "SGD", "TWD", "AUD", "CAD"] as const;
 export type CurrencyCode = (typeof SUPPORTED_CURRENCY_CODES)[number];
 
 interface CurrencyMeta {
@@ -19,6 +19,10 @@ const CURRENCY_META: Record<CurrencyCode, CurrencyMeta> = {
   CNY: { symbol: "¥", labelKey: "settings.appearance.currency.opt.cny" },
   JPY: { symbol: "¥", labelKey: "settings.appearance.currency.opt.jpy" },
   HKD: { symbol: "HK$", labelKey: "settings.appearance.currency.opt.hkd" },
+  SGD: { symbol: "S$", labelKey: "settings.appearance.currency.opt.sgd" },
+  TWD: { symbol: "NT$", labelKey: "settings.appearance.currency.opt.twd" },
+  AUD: { symbol: "A$", labelKey: "settings.appearance.currency.opt.aud" },
+  CAD: { symbol: "CA$", labelKey: "settings.appearance.currency.opt.cad" },
 };
 
 // Bundled defaults — last known good snapshot, used until the live fetch lands.
@@ -30,6 +34,11 @@ export const DEFAULT_RATES: Record<CurrencyCode, number> = {
   CNY: 7.2,
   JPY: 155,
   HKD: 7.8,
+  // Rounded USD snapshot from open.er-api.com/v6/latest/USD, 2026-12-26.
+  SGD: 1.30,
+  TWD: 33.03,
+  AUD: 1.53,
+  CAD: 1.43,
 };
 
 export const CURRENCY_STORAGE_KEY = "tokentracker-currency";

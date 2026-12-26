@@ -69,6 +69,10 @@ describe("getCurrencySymbol", () => {
     expect(getCurrencySymbol("CNY")).toBe("¥");
     expect(getCurrencySymbol("JPY")).toBe("¥");
     expect(getCurrencySymbol("HKD")).toBe("HK$");
+    expect(getCurrencySymbol("SGD")).toBe("S$");
+    expect(getCurrencySymbol("TWD")).toBe("NT$");
+    expect(getCurrencySymbol("AUD")).toBe("A$");
+    expect(getCurrencySymbol("CAD")).toBe("CA$");
   });
 
   it("falls back to $ for unknown / invalid codes", () => {
@@ -80,9 +84,10 @@ describe("getCurrencySymbol", () => {
 });
 
 describe("getSupportedCurrencies", () => {
-  it("returns 6 entries with code/symbol/labelKey", () => {
+  it("returns a complete, unique list of codes with symbol and label key", () => {
     const list = getSupportedCurrencies();
-    expect(list).toHaveLength(6);
+    expect(list).toHaveLength(10);
+    expect(new Set(list.map((item) => item.code)).size).toBe(list.length);
     for (const item of list) {
       expect(typeof item.code).toBe("string");
       expect(typeof item.symbol).toBe("string");
@@ -127,8 +132,11 @@ describe("applyCurrency", () => {
 
 describe("persist/getInitial currency", () => {
   it("round-trips supported codes", () => {
-    persistCurrency("EUR");
-    expect(getInitialCurrency()).toBe("EUR");
+    for (const code of SUPPORTED_CURRENCY_CODES) {
+      persistCurrency(code);
+      expect(getInitialCurrency()).toBe(code);
+      expect(getRateFor(null, code)).toBe(DEFAULT_RATES[code]);
+    }
     persistCurrency("usd");
     expect(getInitialCurrency()).toBe("USD");
   });

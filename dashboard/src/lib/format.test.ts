@@ -65,6 +65,10 @@ describe("formatUsdCurrency — non-USD conversion", () => {
     expect(formatUsdCurrency(1, { currency: "HKD", rate: 7.8 })).toBe("HK$7.80");
   });
 
+  it.each([["SGD", 1.3, "S$13.00"], ["TWD", 33.03, "NT$330.30"], ["AUD", 1.53, "A$15.30"], ["CAD", 1.43, "CA$14.30"]])("formats the %s converted cost with an unambiguous symbol", (currency, rate, expected) => {
+    expect(formatUsdCurrency(10, { currency: currency as string, rate: rate as number })).toBe(expected);
+  });
+
   it("falls back to no conversion for invalid rate", () => {
     expect(formatUsdCurrency(1.5, { currency: "CNY", rate: 0 })).toBe("¥1.50");
     expect(formatUsdCurrency(1.5, { currency: "EUR", rate: -1 })).toBe("€1.50");
