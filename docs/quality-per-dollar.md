@@ -44,8 +44,9 @@ See [`outcomes.sample.jsonl`](../outcomes.sample.jsonl).
 
 Commits made around a local session (from 10 minutes before it starts to 60
 minutes after it ends, and only when a single session matches) are recorded
-without any setup in a separate file, `auto-outcomes.jsonl`. A commit counts as
-accepted, a revert commit as not accepted.
+without any setup in a separate file, `auto-outcomes.jsonl`. For the earliest
+session in a repository the window opens when the session starts. A commit counts
+as accepted, a revert commit as not accepted.
 
 - **Stashes and merge commits are not counted.** The commits a merge brings in
   are counted themselves.
