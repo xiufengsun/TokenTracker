@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Shell;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -62,6 +63,8 @@ internal sealed class DashboardWindow : Window
     private bool _tiltForwardLogged;
     private nint _hwnd;
     private string _pendingPathAndQuery = "/?app=1";
+    private readonly System.Windows.Threading.DispatcherTimer _displayRecoveryTimer =
+        new() { Interval = TimeSpan.FromSeconds(2) };
 
     /// <summary>Raised (on the UI thread) when the dashboard's currency/rate localStorage changes.</summary>
     public event Action? CurrencyChanged;
@@ -159,6 +162,19 @@ internal sealed class DashboardWindow : Window
         IsVisibleChanged += (_, _) => UpdateWebViewActivity();
         KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) CloseOrHideForOAuth(); };
         _server.StatusChanged += OnServerStatusChanged;
+
+        _displayRecoveryTimer.Tick += (_, _) =>
+        {
+            _displayRecoveryTimer.Stop();
+            if (_initializationTask is { IsCompleted: false }) return;
+            _ = RecoverWebViewAsync("display change");
+        };
+        // WebView2CompositionControl can lose its D3DImage back buffer after a
+        // display topology change (monitor plug/unplug, DPI change, sleep resume)
+        // and never repaint on its own. Rebuild the control once the topology
+        // settles; the dashboard reloads at the current route.
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
     private static WebView2CompositionControl CreateWebViewControl() =>
@@ -785,6 +801,53 @@ internal sealed class DashboardWindow : Window
         catch { /* window is closing */ }
     }
 
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => ScheduleDisplayRecovery();
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume) ScheduleDisplayRecovery();
+    }
+
+    private void ScheduleDisplayRecovery()
+    {
+        if (_exiting) return;
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_exiting) return;
+                // Display changes arrive in bursts (monitor re-enumeration, DPI
+                // updates, resume); wait for the topology to settle before
+                // rebuilding the composition surface.
+                _displayRecoveryTimer.Stop();
+                _displayRecoveryTimer.Start();
+            }));
+        }
+        catch
+        {
+            // The dispatcher may already be shutting down.
+        }
+    }
+
+    /// <summary>
+    /// Keep the current dashboard route across a WebView2 rebuild so a display-change
+    /// recovery does not drop the user back on the home page.
+    /// </summary>
+    private void PreserveCurrentPathForRecovery()
+    {
+        if (!_coreReady) return;
+        try
+        {
+            var path = DashboardRecoveryPolicy.ResolveReloadPath(
+                _webView.CoreWebView2.Source, _server.BaseUrl);
+            if (path != null) _pendingPathAndQuery = path;
+        }
+        catch
+        {
+            // Keep the last pending path when the page is navigating or gone.
+        }
+    }
+
     private void ReplaceWebViewControl()
     {
         if (_exiting) return;
@@ -801,13 +864,14 @@ internal sealed class DashboardWindow : Window
             : Visibility.Visible;
     }
 
-    private async Task RecoverWebViewAsync()
+    private async Task RecoverWebViewAsync(string reason = "process failure")
     {
         if (_exiting || _recoveryInFlight) return;
         _recoveryInFlight = true;
         try
         {
-            Log("recovering WebView2 after process failure");
+            Log($"recovering WebView2 after {reason}");
+            PreserveCurrentPathForRecovery();
             ReplaceWebViewControl();
             await InitializeWebViewAsync();
             Log("WebView2 recovery completed");
@@ -1171,6 +1235,9 @@ internal sealed class DashboardWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        _displayRecoveryTimer.Stop();
         _activity?.Dispose();
         _activity = null;
         try { HwndSource.FromHwnd(_hwnd)?.RemoveHook(DashboardWndProc); }

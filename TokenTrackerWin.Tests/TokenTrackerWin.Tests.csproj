@@ -41,6 +41,7 @@
     <Compile Include="../TokenTrackerWin/WebViewActivity.cs" Link="WebViewActivity.cs" />
     <Compile Include="../TokenTrackerWin/OAuthLoginWindow.cs" Link="OAuthLoginWindow.cs" />
     <Compile Include="../TokenTrackerWin/DashboardAppearancePolicy.cs" Link="DashboardAppearancePolicy.cs" />
+    <Compile Include="../TokenTrackerWin/DashboardRecoveryPolicy.cs" Link="DashboardRecoveryPolicy.cs" />
   </ItemGroup>
 
 </Project>
