@@ -63,6 +63,8 @@ internal sealed class DashboardWindow : Window
     private bool _tiltForwardLogged;
     private nint _hwnd;
     private string _pendingPathAndQuery = "/?app=1";
+    private bool _pendingNavigationDelivered;
+    private bool _displayRecoveryPending;
     private readonly System.Windows.Threading.DispatcherTimer _displayRecoveryTimer =
         new() { Interval = TimeSpan.FromSeconds(2) };
 
@@ -166,7 +168,15 @@ internal sealed class DashboardWindow : Window
         _displayRecoveryTimer.Tick += (_, _) =>
         {
             _displayRecoveryTimer.Stop();
-            if (_initializationTask is { IsCompleted: false }) return;
+            if (_exiting) return;
+            // Initialization or an active native sign-in owns the current control;
+            // keep the repair request pending until that work settles.
+            if (_initializationTask is { IsCompleted: false } || _oauthInFlight)
+            {
+                _displayRecoveryPending = true;
+                return;
+            }
+            _displayRecoveryPending = false;
             _ = RecoverWebViewAsync("display change");
         };
         // WebView2CompositionControl can lose its D3DImage back buffer after a
@@ -456,6 +466,7 @@ internal sealed class DashboardWindow : Window
             // never clear the replacement task by identity accident.
             if (ReferenceEquals(_initializationTask, identity))
                 _initializationTask = null;
+            TryRunPendingDisplayRecovery();
         }
     }
 
@@ -830,12 +841,32 @@ internal sealed class DashboardWindow : Window
     }
 
     /// <summary>
+    /// Run a display-change repair that was deferred while initialization or a
+    /// native sign-in owned the current WebView2 control.
+    /// </summary>
+    private void TryRunPendingDisplayRecovery()
+    {
+        if (!_displayRecoveryPending || _exiting) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            try { Dispatcher.BeginInvoke(new Action(TryRunPendingDisplayRecovery)); }
+            catch { /* the dispatcher may already be shutting down */ }
+            return;
+        }
+        if (_oauthInFlight || _initializationTask is { IsCompleted: false }) return;
+        _displayRecoveryPending = false;
+        ScheduleDisplayRecovery();
+    }
+
+    /// <summary>
     /// Keep the current dashboard route across a WebView2 rebuild so a display-change
-    /// recovery does not drop the user back on the home page.
+    /// recovery does not drop the user back on the home page. An undelivered native
+    /// destination (billing return, OAuth callback) takes precedence over the route
+    /// that happens to be displayed in the outgoing view.
     /// </summary>
     private void PreserveCurrentPathForRecovery()
     {
-        if (!_coreReady) return;
+        if (!_coreReady || !_pendingNavigationDelivered) return;
         try
         {
             var path = DashboardRecoveryPolicy.ResolveReloadPath(
@@ -910,11 +941,13 @@ internal sealed class DashboardWindow : Window
     private void NavigateWhenServerReady(string pathAndQuery)
     {
         _pendingPathAndQuery = pathAndQuery;
+        _pendingNavigationDelivered = false;
         if (!_coreReady || _server.Status != ServerManager.ServerStatus.Running) return;
         // Recovery must never replay a one-time code or retain it as the home page.
         if (pathAndQuery.StartsWith("/auth/callback?", StringComparison.Ordinal))
             _pendingPathAndQuery = "/?app=1";
         _webView.CoreWebView2.Navigate(_server.BaseUrl + pathAndQuery);
+        _pendingNavigationDelivered = true;
     }
 
     /// <summary>
@@ -1053,6 +1086,7 @@ internal sealed class DashboardWindow : Window
         _oauthTimeout?.Dispose();
         _oauthTimeout = null;
         UpdateWebViewActivity();
+        TryRunPendingDisplayRecovery();
     }
 
     private void ExpireNativeOAuth(long attempt)
