@@ -533,7 +533,7 @@ test("native pet catalogs preserve ordinary legacy selections; Windows lists onl
   assert.match(macControllerSource, /\.migrated-v1/);
   assert.match(macControllerSource, /migrationComplete[\s\S]*\[privateRoot, root\][\s\S]*\[privateRoot, root, legacyRoot\]/);
   assert.match(macControllerSource, /DesktopPetPrivateAvatarCharacter/);
-  assert.match(macControllerSource, /let moved = FileManager.default.homeDirectoryForCurrentUser/);
+  assert.match(macControllerSource, /let moved = \(character\.rawValue\.hasPrefix\("avatar-"\) \? privateRoot : root\)/);
   assert.doesNotMatch(macControllerSource, /sourceRoot != legacyRoot \|\| !character.rawValue.hasPrefix/);
   assert.match(windowsTraySource, /legacyRoot/);
   assert.match(windowsTraySource, /if \(\(sourceRoot == privateRoot\) != privateAvatar\) continue;/);
@@ -589,4 +589,11 @@ test("macOS catalog keeps last known-good entries on transient root read failure
   assert.match(macControllerSource, /readFailed = true/);
   assert.match(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
   assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
+});
+
+test("native pet catalogs honor Node's custom pets dir env overrides", () => {
+  assert.match(macControllerSource, /TOKENTRACKER_PETS_DIR/);
+  assert.match(macControllerSource, /TOKENTRACKER_CODEX_PETS_DIR/);
+  assert.match(macControllerSource, /root\.path \+ "-avatars"/);
+  assert.match(windowsTraySource, /PetCatalogPaths\.Resolve/);
 });
