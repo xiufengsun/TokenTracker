@@ -88,3 +88,10 @@ sync. No third-party brand image is bundled by this feature.
 
 The desktop avatar and live harness status are separate: importing a ChatGPT
 Dot image does not provide independent Dot task telemetry.
+
+
+## Upgrades and downgrades
+
+The local-image importer uses a separate `~/.tokentracker/pets-avatars` directory (or the sibling of the configured pets directory). Older runtimes scanning only `pets` cannot enumerate these avatars. Preview-version `avatar-*` directories are moved into the private store on catalog/asset access; conflicts are preserved as hidden private directories. The `avatar-` namespace is reserved for local image imports, including after migration. Ordinary ZIP, URL and Codex reverse-import paths cannot overwrite private avatars. To use a personal image, choose **Import local avatar** rather than ZIP import.
+
+Before downgrading to a release that does not support the expanded lifecycle hooks, run the current release's `tokentracker uninstall` first, which removes the managed registrations without removing the user's foreign hooks. Then install the older version and rerun its init. If already downgraded, remove the additional TokenTracker-managed lifecycle callbacks from Gemini/CodeBuddy/WorkBuddy/WorkBuddy AI settings (preserve other commands), or reinstall the newer runtime and run its uninstall before downgrading. Do not replace the managed notify handler while those callbacks remain registered.

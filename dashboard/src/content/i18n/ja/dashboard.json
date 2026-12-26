@@ -773,5 +773,15 @@
   "usage.analysis.tps": "{{value}} トークン/秒",
   "usage.analysis.empty": "この期間の使用量はありません。",
   "usage.analysis.speed_failed": "計測サンプルを取得できませんでした。",
-  "usage.analysis.cost": "推定料金"
+  "usage.analysis.cost": "推定料金",
+  "pet.activity.completed": "{{agent}} の応答が完了 ✓",
+  "pet.activity.waiting": "{{agent}} があなたを待っています 👋",
+  "pet.activity.thinking": "{{agent}} が考え中…",
+  "pet.activity.command": "コマンド実行中 💻",
+  "pet.activity.code": "コードを書いています ✍️",
+  "pet.activity.read": "ファイルを読んでいます 📖",
+  "pet.activity.web": "ウェブ検索中 🌐",
+  "pet.activity.agent": "サブエージェントに委任中 🤝",
+  "pet.activity.tool": "ツールを使用中 🔧",
+  "pet.import.avatar_name": "アバター"
 }

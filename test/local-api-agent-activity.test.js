@@ -16,7 +16,7 @@ test("pet metadata and avatar uploads stay on authenticated loopback, not the us
   const original = '{"source":"codex","total_tokens":1}\n';
   fs.writeFileSync(queuePath, original);
   recordAgentActivity(sandbox, "workbuddy", "UserPromptSubmit", { session_id: "private", prompt: "secret" });
-  const handler = createLocalApiHandler({ queuePath, trackerDataDir: sandbox });
+  const handler = createLocalApiHandler({ queuePath, trackerDataDir: sandbox, localHosts: ["tt.local"] });
   const server = http.createServer(async (req, res) => {
     if (!await handler(req, res, new URL(req.url, "http://localhost"))) res.writeHead(404).end();
   });
@@ -57,5 +57,13 @@ test("pet metadata and avatar uploads stay on authenticated loopback, not the us
   assert.equal(pet.displayName, "Local Avatar");
   assert.equal((await get(pet.assetUrl)).status, 200);
   assert.equal((await get(pet.assetUrl, { headers: { origin: "https://example.com" } })).status, 403);
+  const remove = (id, origin) => get("/functions/tokentracker-pets", {
+    method: "POST", headers: { ...auth, "content-type": "application/json", origin },
+    body: JSON.stringify({ action: "remove", id }),
+  });
+  assert.equal((await remove("  " + pet.id.toUpperCase() + "  ", "http://tt.local")).status, 403);
+  assert.equal((await get(pet.assetUrl)).status, 200);
+  assert.equal((await remove(pet.id, base)).status, 200);
+  assert.equal((await get(pet.assetUrl)).status, 404);
   assert.equal(fs.readFileSync(queuePath, "utf8"), original);
 });

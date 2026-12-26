@@ -705,7 +705,8 @@ final class PetCatalog: ObservableObject {
         // The native catalog initializes before the embedded Node server. Until
         // Node has copied legacy packages and written its marker, retain a read-only
         // fallback so an existing selection is not reset during the upgrade.
-        let roots = migrationComplete ? [root] : [root, legacyRoot]
+        let privateRoot = home.appendingPathComponent(".tokentracker/pets-avatars", isDirectory: true)
+        let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
         for sourceRoot in roots {
@@ -719,6 +720,9 @@ final class PetCatalog: ObservableObject {
                 guard values?.isDirectory == true, values?.isSymbolicLink != true,
                       let character = PetCharacter(rawValue: directory.lastPathComponent),
                       !Self.builtins.contains(character),
+                      // Native-only fallback for previews saved before Node moves them.
+                      (sourceRoot != privateRoot || character.rawValue.hasPrefix("avatar-")),
+                      (sourceRoot != legacyRoot || !character.rawValue.hasPrefix("avatar-")),
                       !seen.contains(character.rawValue) else { continue }
                 let manifestURL = directory.appendingPathComponent("pet.json")
                 let atlasURL = directory.appendingPathComponent("spritesheet.webp")

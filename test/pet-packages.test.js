@@ -20,6 +20,7 @@ after(() => {
   delete process.env.TOKENTRACKER_CODEX_PETS_DIR;
   delete process.env.TOKENTRACKER_CODEX_ASAR;
   fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root + "-avatars", { recursive: true, force: true });
 });
 
 function webpHeader(width, height) {
@@ -469,6 +470,25 @@ test("imports user-provided avatars through the existing local atlas validator",
   assert.equal(pet.spriteVersionNumber, 1);
   assert.equal(pets.importAvatarAtlas(atlas, "Dot").id, pet.id);
   assert.equal(pets.listInstalledPets().find((p) => p.id === pet.id).displayName, "Dot");
+  assert.ok(!fs.existsSync(path.join(root, pet.id)), "older catalog cannot find private avatar");
+  assert.ok(fs.existsSync(path.join(pets.resolvePrivateAvatarsDir(), pet.id, "spritesheet.webp")));
+  assert.equal(pets.resolvePetAsset(pet.id).manifest.id, pet.id);
   assert.throws(() => pets.importAvatarAtlas(webpHeader(1, 1), "Dot"), /1536x1872/);
   assert.throws(() => pets.importAvatarAtlas(atlas, "bad\nname"), /Invalid avatar name/);
+});
+
+test("reserve private avatar IDs for local image imports and move preview avatars out of the older store", async () => {
+  const id = "avatar-legacy";
+  const atlas = webpHeader(1536, 1872);
+  const zip = storeZip({ "pet.json": manifest(id), "spritesheet.webp": atlas });
+  await assert.rejects(pets.importPetZip(zip), /reserved for local image imports/);
+  const oldDir = path.join(root, id);
+  fs.mkdirSync(oldDir);
+  fs.writeFileSync(path.join(oldDir, "pet.json"), manifest(id));
+  fs.writeFileSync(path.join(oldDir, "spritesheet.webp"), atlas);
+  assert.ok(pets.listInstalledPets().some(p => p.id === id));
+  assert.ok(!fs.existsSync(oldDir));
+  assert.ok(fs.existsSync(path.join(pets.resolvePrivateAvatarsDir(), id, "pet.json")));
+  assert.equal(pets.removeInstalledPet(" AVATAR-LEGACY ").id, id);
+  assert.equal(pets.resolvePetAsset(id), null);
 });

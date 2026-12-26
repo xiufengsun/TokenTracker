@@ -5044,11 +5044,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             return true;
           }
           if (body?.action === "remove") {
-            if (typeof body.id === "string" && body.id.startsWith("avatar-") && !isPrivatePetOrigin(req)) {
+            const id = pets.normalizePetId(body.id);
+            if (pets.isPrivateAvatarId(id) && !isPrivatePetOrigin(req)) {
               json(res, { ok: false, error: "Forbidden" }, 403);
               return true;
             }
-            json(res, { ok: true, ...pets.removeInstalledPet(body.id) });
+            json(res, { ok: true, ...pets.removeInstalledPet(id) });
             return true;
           }
           if (body?.action === "import_codex") {

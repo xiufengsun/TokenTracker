@@ -2519,3 +2519,13 @@ pet.import.avatar_hint,dashboard,PetPage,PetPage,import_avatar_hint,"Choose a PN
 pet.import.avatar_invalid,dashboard,PetPage,PetPage,import_avatar_invalid,"Choose a PNG, JPEG or WebP image under 5 MB, up to 4096 × 4096 pixels.",,active
 pet.import.avatar_failed,dashboard,PetPage,PetPage,import_avatar_failed,"Could not create the avatar. Try a different image or a standard pet package.",,active
 pet.import.avatar_local,dashboard,PetPage,PetPage,import_avatar_local,"Avatars can only be imported from the local dashboard.",,active
+pet.activity.completed,dashboard,PetPage,PetActivity,completed,{{agent}} finished a turn ✓,,active
+pet.activity.waiting,dashboard,PetPage,PetActivity,waiting,{{agent}} is waiting for you 👋,,active
+pet.activity.thinking,dashboard,PetPage,PetActivity,thinking,{{agent}} is thinking…,,active
+pet.activity.command,dashboard,PetPage,PetActivity,command,Running a command 💻,,active
+pet.activity.code,dashboard,PetPage,PetActivity,code,Writing code ✍️,,active
+pet.activity.read,dashboard,PetPage,PetActivity,read,Reading files 📖,,active
+pet.activity.web,dashboard,PetPage,PetActivity,web,Searching the web 🌐,,active
+pet.activity.agent,dashboard,PetPage,PetActivity,agent,Delegating to a sub-agent 🤝,,active
+pet.activity.tool,dashboard,PetPage,PetActivity,tool,Using a tool 🔧,,active
+pet.import.avatar_name,dashboard,PetPage,PetPage,avatar_name,Avatar,,active

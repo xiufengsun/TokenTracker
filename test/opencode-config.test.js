@@ -115,7 +115,31 @@ test("v1 activity plugin forwards only session metadata, not tool output or mess
   assert.deepEqual(data, { session_id: "synthetic", hook_event_name: "busy" });
   assert.ok(!JSON.stringify(calls).includes("private-message"));
   await plugin.event({ event: { type: "session.idle", properties: { sessionID: "synthetic" } } });
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(JSON.parse(calls[1].values[1]).hook_event_name, "idle");
   await plugin.event({ event: { type: "message.part.updated", properties: { text: "secret" } } });
   assert.equal(calls.length, 2);
+});
+
+test("v1 activity callbacks keep emission order even if the first notification is slow", async (t) => {
+  const dir = tmpDir("tt-opencode-order-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "pet.mjs");
+  fs.writeFileSync(file, buildOpencodePlugin({ notifyPath: NOTIFY_PATH }));
+  const { TokenTrackerPlugin } = await import(require("node:url").pathToFileURL(file).href);
+  const calls = [];
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const plugin = await TokenTrackerPlugin({
+    $: (_strings, ...values) => {
+      calls.push(JSON.parse(values[1]).hook_event_name);
+      return { quiet: () => calls.length === 1 ? slow : Promise.resolve() };
+    }
+  });
+  await plugin.event({ event: { type: "session.status", properties: { sessionID: "a", status: { type: "busy" } } } });
+  await plugin.event({ event: { type: "session.idle", properties: { sessionID: "a" } } });
+  assert.deepEqual(calls, ["busy"]);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["busy", "idle"]);
 });

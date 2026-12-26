@@ -1200,5 +1200,15 @@
   "usage.analysis.tps": "{{value}} tokens/s",
   "usage.analysis.empty": "Aucune utilisation pour cette sélection.",
   "usage.analysis.speed_failed": "Impossible de lire les mesures de durée.",
-  "usage.analysis.cost": "Coût estimé"
+  "usage.analysis.cost": "Coût estimé",
+  "pet.activity.completed": "{{agent}} a terminé son tour ✓",
+  "pet.activity.waiting": "{{agent}} t'attend 👋",
+  "pet.activity.thinking": "{{agent}} réfléchit…",
+  "pet.activity.command": "Exécution d'une commande 💻",
+  "pet.activity.code": "Écriture de code ✍️",
+  "pet.activity.read": "Lecture de fichiers 📖",
+  "pet.activity.web": "Recherche sur le web 🌐",
+  "pet.activity.agent": "Délégation à un sous-agent 🤝",
+  "pet.activity.tool": "Utilisation d'un outil 🔧",
+  "pet.import.avatar_name": "Avatar"
 }

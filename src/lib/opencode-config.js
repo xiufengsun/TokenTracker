@@ -27,15 +27,16 @@ function buildOpencodePlugin({ notifyPath }) {
     `// ${PLUGIN_MARKER}\n` +
     `const notifyPath = ${JSON.stringify(safeNotifyPath)};\n` +
     `const server = async ({ $ }) => {\n` +
+    `  let activityQueue = Promise.resolve();\n` +
     `  return {\n` +
     `    event: async ({ event }) => {\n` +
     `      if (!event) return;\n` +
     `      if (event.type === "session.status" || event.type === "session.idle") {\n` +
     `        const id = event.properties?.sessionID;\n` +
     `        const state = event.type === "session.idle" ? "idle" : event.properties?.status?.type;\n` +
-    `        if (typeof id === "string" && id.length > 0 && id.length <= 512 && ["busy", "idle", "retry"].includes(state)) {\n` +
+    `        if (notifyPath && typeof id === "string" && id.length > 0 && id.length <= 512 && ["busy", "idle", "retry"].includes(state)) {\n` +
     `          const data = JSON.stringify({ session_id: id, hook_event_name: state === "retry" ? "busy" : state });\n` +
-    `          try { const proc = $\`node ${"${notifyPath}"} --source=opencode --activity-only ${"${data}"}\`.quiet(); if (proc?.catch) proc.catch(() => {}); } catch (_) {}\n` +
+    `          activityQueue = activityQueue.then(async () => { await $\`node ${"${notifyPath}"} --source=opencode --activity-only ${"${data}"}\`.quiet(); }).catch(() => {});\n` +
     `        }\n` +
     `        return;\n` +
     `      }\n` +

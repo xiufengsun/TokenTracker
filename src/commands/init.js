@@ -42,7 +42,7 @@ const {
   resolveGeminiSettingsPath,
   buildGeminiHookCommand,
   upsertGeminiUsageHooks,
-  isGeminiHookConfigured,
+  areGeminiUsageHooksConfigured,
 } = require("../lib/gemini-config");
 const {
   resolveOpencodeConfigDir,
@@ -1325,7 +1325,7 @@ async function previewIntegrations({ context }) {
 
   const geminiConfigExists = await isDir(context.geminiConfigDir);
   if (geminiConfigExists) {
-    const configured = await isGeminiHookConfigured({
+    const configured = await areGeminiUsageHooksConfigured({
       settingsPath: context.geminiSettingsPath,
       hookCommand: context.geminiHookCommand,
     });
@@ -1581,6 +1581,26 @@ const debugMaxBytes = Number.isFinite(debugMaxBytesRaw) && debugMaxBytesRaw > 0
   ? debugMaxBytesRaw
   : 1_000_000;
 
+${buildAgentActivityRuntime()}
+// Capture before the throttle. Only allowlisted metadata reaches the pet file.
+let hookEvent = null;
+let payload = null;
+if (['claude', 'gemini', 'codebuddy', 'workbuddy', 'workbuddy-ai'].includes(source) || activityOnly) {
+  try {
+    payload = JSON.parse(payloadArgs[0] || fs.readFileSync(0, 'utf8'));
+  } catch (_) {}
+} else if (['codex', 'acode', 'every-code'].includes(source)) {
+  try { payload = JSON.parse(payloadArgs[payloadArgs.length - 1]); } catch (_) {}
+}
+if (payload && typeof payload === 'object') {
+  hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
+}
+// Also recognize activity events installed by the first preview, before any
+// shared notify signal, debug log or accounting operation can be touched.
+if (source === 'gemini' && ['BeforeAgent', 'BeforeTool', 'AfterTool', 'AfterAgent'].includes(hookEvent)) activityOnly = true;
+if (['codebuddy', 'workbuddy', 'workbuddy-ai'].includes(source)
+    && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'Stop'].includes(hookEvent)) activityOnly = true;
+
 try {
   fs.mkdirSync(trackerDir, { recursive: true });
   if (!activityOnly) fs.writeFileSync(signalPath, new Date().toISOString(), { encoding: 'utf8' });
@@ -1605,19 +1625,7 @@ if (debugEnabled && !activityOnly) {
   } catch (_) {}
 }
 
-${buildAgentActivityRuntime()}
-// Capture before the throttle. Only allowlisted metadata reaches the pet file.
-let hookEvent = null;
-let payload = null;
-if (['claude', 'gemini', 'codebuddy', 'workbuddy', 'workbuddy-ai'].includes(source) || activityOnly) {
-  try {
-    payload = JSON.parse(payloadArgs[0] || fs.readFileSync(0, 'utf8'));
-  } catch (_) {}
-} else if (['codex', 'acode', 'every-code'].includes(source)) {
-  try { payload = JSON.parse(payloadArgs[payloadArgs.length - 1]); } catch (_) {}
-}
 if (payload && typeof payload === 'object') {
-  hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
   if (source === 'claude' && !activityOnly) {
     try { captureClaudeBackend(trackerDir, payload); } catch (_) {}
   }

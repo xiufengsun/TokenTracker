@@ -1262,5 +1262,15 @@
   "usage.analysis.tps": "{{value}} token/秒",
   "usage.analysis.empty": "所選範圍暫無用量。",
   "usage.analysis.speed_failed": "暫時無法讀取計時樣本。",
-  "usage.analysis.cost": "估計費用"
+  "usage.analysis.cost": "估計費用",
+  "pet.activity.completed": "{{agent}} 已完成一輪回覆 ✓",
+  "pet.activity.waiting": "{{agent}} 在等你回覆 👋",
+  "pet.activity.thinking": "{{agent}} 正在思考…",
+  "pet.activity.command": "正在執行指令 💻",
+  "pet.activity.code": "正在寫程式 ✍️",
+  "pet.activity.read": "正在閱讀檔案 📖",
+  "pet.activity.web": "正在搜尋網路 🌐",
+  "pet.activity.agent": "正在委派子代理 🤝",
+  "pet.activity.tool": "正在使用工具 🔧",
+  "pet.import.avatar_name": "頭像"
 }

@@ -531,10 +531,10 @@ test("desktop dragging selects directional running rows for imported pets", () =
 test("native pet catalogs preserve legacy selections until the Node migration runs", () => {
   assert.match(macControllerSource, /legacyRoot/);
   assert.match(macControllerSource, /\.migrated-v1/);
-  assert.match(macControllerSource, /migrationComplete[\s\S]*\[root\][\s\S]*\[root, legacyRoot\]/);
+  assert.match(macControllerSource, /migrationComplete[\s\S]*\[privateRoot, root\][\s\S]*\[privateRoot, root, legacyRoot\]/);
   assert.match(windowsTraySource, /legacyRoot/);
   assert.match(windowsTraySource, /\.migrated-v1/);
-  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ root \}[\s\S]*new\[\] \{ root, legacyRoot \}/);
+  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ privateRoot, root \}[\s\S]*new\[\] \{ privateRoot, root, legacyRoot \}/);
 });
 
 test("desktop pet tooltips stay readable and use native macOS glass when available", () => {

@@ -603,7 +603,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var migrationComplete = File.Exists(Path.Combine(root, ".migrated-v1"));
         // The tray can build its menu before the embedded Node server migrates
         // legacy packages. Keep a read-only fallback until Node writes the marker.
-        var roots = migrationComplete ? new[] { root } : new[] { root, legacyRoot };
+        var privateRoot = Path.Combine(home, ".tokentracker", "pets-avatars");
+        var roots = migrationComplete ? new[] { privateRoot, root } : new[] { privateRoot, root, legacyRoot };
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sourceRoot in roots)
         {
@@ -611,6 +612,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
             foreach (var directory in Directory.EnumerateDirectories(sourceRoot))
             {
                 var id = Path.GetFileName(directory).ToLowerInvariant();
+                // Native-only fallback for previews saved before Node moves them.
+                var privateAvatar = id.StartsWith("avatar-", StringComparison.Ordinal);
+                if ((sourceRoot == privateRoot && !privateAvatar) || (sourceRoot == legacyRoot && privateAvatar)) continue;
                 if (seen.Contains(id) || PetWindow.NormalizeCharacter(id) != id || id is PetWindow.CharacterClawd or PetWindow.CharacterBot or PetWindow.CharacterSprout or PetWindow.CharacterByte or PetWindow.CharacterEmber) continue;
                 var manifestPath = Path.Combine(directory, "pet.json");
                 var spritesheetPath = Path.Combine(directory, "spritesheet.webp");

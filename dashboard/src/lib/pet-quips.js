@@ -289,15 +289,6 @@ export function petLabels(locale) {
 
 // Bubble while an AI agent works (local hooks → agent-activity.json): the
 // kind of tool in use, never its input. Mirrors macOS Strings.agentActivity.
-const AGENT_LABELS = {
-  "en": { completed: "{agent} finished a turn ✓", waiting: "{agent} is waiting for you 👋", thinking: "{agent} is thinking…", command: "Running a command 💻", code: "Writing code ✍️", read: "Reading files 📖", web: "Searching the web 🌐", agent: "Delegating to a sub-agent 🤝", tool: "Using a tool 🔧" },
-  "zh-CN": { completed: "{agent} 已完成一轮回复 ✓", waiting: "{agent} 在等你回复 👋", thinking: "{agent} 正在思考…", command: "正在运行命令 💻", code: "正在写代码 ✍️", read: "正在阅读文件 📖", web: "正在搜索网络 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
-  "zh-TW": { completed: "{agent} 已完成一輪回覆 ✓", waiting: "{agent} 在等你回覆 👋", thinking: "{agent} 正在思考…", command: "正在執行指令 💻", code: "正在寫程式 ✍️", read: "正在閱讀檔案 📖", web: "正在搜尋網路 🌐", agent: "正在委派子代理 🤝", tool: "正在使用工具 🔧" },
-  "ja": { completed: "{agent} の応答が完了 ✓", waiting: "{agent} があなたを待っています 👋", thinking: "{agent} が考え中…", command: "コマンド実行中 💻", code: "コードを書いています ✍️", read: "ファイルを読んでいます 📖", web: "ウェブ検索中 🌐", agent: "サブエージェントに委任中 🤝", tool: "ツールを使用中 🔧" },
-  "ko": { completed: "{agent} 응답 완료 ✓", waiting: "{agent}가 답을 기다려요 👋", thinking: "{agent}가 생각 중…", command: "명령 실행 중 💻", code: "코드 작성 중 ✍️", read: "파일 읽는 중 📖", web: "웹 검색 중 🌐", agent: "하위 에이전트에 위임 중 🤝", tool: "도구 사용 중 🔧" },
-  "de": { completed: "{agent} hat einen Durchlauf beendet ✓", waiting: "{agent} wartet auf dich 👋", thinking: "{agent} denkt nach…", command: "Befehl wird ausgeführt 💻", code: "Code wird geschrieben ✍️", read: "Dateien werden gelesen 📖", web: "Im Web wird gesucht 🌐", agent: "An einen Unteragenten delegiert 🤝", tool: "Werkzeug wird genutzt 🔧" },
-  "fr": { completed: "{agent} a terminé son tour ✓", waiting: "{agent} t'attend 👋", thinking: "{agent} réfléchit…", command: "Exécution d'une commande 💻", code: "Écriture de code ✍️", read: "Lecture de fichiers 📖", web: "Recherche sur le web 🌐", agent: "Délégation à un sous-agent 🤝", tool: "Utilisation d'un outil 🔧" },
-};
 const AGENT_TOOL_KINDS = {
   Bash: "command",
   Edit: "code", Write: "code", MultiEdit: "code", NotebookEdit: "code",
@@ -319,17 +310,22 @@ function agentName(source) {
 /** Content-free metadata only; never interpolate incoming tool strings or message bodies. */
 export function agentActivityLabel(locale, activity) {
   const sessions = Number(activity?.activeSessions) || 0;
-  const labels = AGENT_LABELS[normalizePetLocale(locale)] || AGENT_LABELS.en;
+  const loc = normalizePetLocale(locale);
   if (sessions <= 0) {
-    return activity?.completedSource ? labels.completed.replace("{agent}", agentName(activity.completedSource)) : null;
+    return activity?.completedSource ? copy("pet.activity.completed", { agent: agentName(activity.completedSource) }, loc) : null;
   }
   if ((Number(activity?.waitingSessions) || 0) > 0) {
-    return labels.waiting.replace("{agent}", agentName(activity.waitingSource || activity.latestSource || "claude"));
+    return copy("pet.activity.waiting", { agent: agentName(activity.waitingSource || activity.latestSource || "claude") }, loc);
   }
   const name = agentName(activity.latestSource || "claude");
   const tool = activity?.latestTool;
   const kind = Object.prototype.hasOwnProperty.call(AGENT_TOOL_KINDS, tool) ? AGENT_TOOL_KINDS[tool] : "tool";
-  const label = tool ? `${name} · ${labels[kind]}` : labels.thinking.replace("{agent}", name);
+  const labels = {
+    command: copy("pet.activity.command", undefined, loc), code: copy("pet.activity.code", undefined, loc),
+    read: copy("pet.activity.read", undefined, loc), web: copy("pet.activity.web", undefined, loc),
+    agent: copy("pet.activity.agent", undefined, loc), tool: copy("pet.activity.tool", undefined, loc),
+  };
+  const label = tool ? `${name} · ${labels[kind]}` : copy("pet.activity.thinking", { agent: name }, loc);
   return sessions > 1 ? `×${sessions} · ${label}` : label;
 }
 

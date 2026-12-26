@@ -773,5 +773,15 @@
   "usage.analysis.tps": "{{value}} 토큰/초",
   "usage.analysis.empty": "선택한 기간에 사용량이 없습니다.",
   "usage.analysis.speed_failed": "측정 표본을 읽지 못했습니다.",
-  "usage.analysis.cost": "예상 비용"
+  "usage.analysis.cost": "예상 비용",
+  "pet.activity.completed": "{{agent}} 응답 완료 ✓",
+  "pet.activity.waiting": "{{agent}}가 답을 기다려요 👋",
+  "pet.activity.thinking": "{{agent}}가 생각 중…",
+  "pet.activity.command": "명령 실행 중 💻",
+  "pet.activity.code": "코드 작성 중 ✍️",
+  "pet.activity.read": "파일 읽는 중 📖",
+  "pet.activity.web": "웹 검색 중 🌐",
+  "pet.activity.agent": "하위 에이전트에 위임 중 🤝",
+  "pet.activity.tool": "도구 사용 중 🔧",
+  "pet.import.avatar_name": "아바타"
 }

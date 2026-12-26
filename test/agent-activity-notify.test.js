@@ -151,3 +151,40 @@ test("unknown provider and ineligible future events cannot become a bubble", () 
   assert.equal(summary.latestTool, "tool");
   assert.ok(!JSON.stringify(summary).includes("private-"));
 });
+
+test("pet-only callbacks never write shared notify or debug diagnostics", (t) => {
+  const trackerDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-activity-only-"));
+  t.after(() => fs.rmSync(trackerDir, { recursive: true, force: true }));
+  const notifyPath = path.join(trackerDir, "notify.cjs");
+  fs.writeFileSync(notifyPath, buildNotifyHandler({ trackerDir }), "utf8");
+  for (const [source, event] of [["gemini", "BeforeAgent"], ["gemini", "AfterAgent"], ["workbuddy", "Stop"]]) {
+    cp.execFileSync(process.execPath, [notifyPath, "--source=" + source], {
+      input: JSON.stringify({hook_event_name:event, session_id:"synthetic"}),
+      env: {...process.env, TOKENTRACKER_NOTIFY_DEBUG:"1"}, timeout:5000
+    });
+  }
+  assert.ok(fs.existsSync(path.join(trackerDir, "agent-activity.json")));
+  assert.ok(!fs.existsSync(path.join(trackerDir, "notify.signal")));
+  assert.ok(!fs.existsSync(path.join(trackerDir, "notify.debug.jsonl")));
+  assert.ok(!fs.existsSync(path.join(trackerDir, "sync.throttle")));
+});
+
+test("event that was committed while waiting for the lock is not pruned as future", (t) => {
+  const trackerDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-activity-clock-"));
+  t.after(() => fs.rmSync(trackerDir, { recursive: true, force: true }));
+  const { recordAgentActivity, readAgentActivitySummary } = require("../src/lib/agent-activity");
+  const base = Date.now();
+  let now = base;
+  const origOpen = fs.openSync;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(fs, "openSync", (...args) => {
+    const result = origOpen(...args);
+    if (String(args[0]).endsWith(".lock")) now += 20;
+    return result;
+  });
+  fs.writeFileSync(path.join(trackerDir, "agent-activity.json"), JSON.stringify({
+    sessions: { prior: {source:"claude",active:true,at:new Date(base+10).toISOString()} }
+  }));
+  recordAgentActivity(trackerDir, "gemini", "BeforeAgent", {session_id:"new"});
+  assert.equal(readAgentActivitySummary(trackerDir).activeSessions, 2);
+});

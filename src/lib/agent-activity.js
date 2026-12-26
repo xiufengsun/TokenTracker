@@ -68,7 +68,6 @@ function recordAgentActivity(trackerDir, source, event, payload) {
   const activityPath = path.join(trackerDir, "agent-activity.json");
   const lockPath = activityPath + ".lock";
   const tmpPath = activityPath + "." + process.pid + ".tmp";
-  const now = Date.now();
   const hashedKey = (provider, id) => provider + ":" + require("node:crypto").createHash("sha256").update(id).digest("hex");
   let lock;
   // Multiple hooks can run in parallel. Serialize only this tiny local file
@@ -87,6 +86,7 @@ function recordAgentActivity(trackerDir, source, event, payload) {
   }
   if (lock === undefined) return;
   try {
+    const now = Date.now();
     const sessions = Object.create(null);
     try {
       const parsed = JSON.parse(fs.readFileSync(activityPath, "utf8"));

@@ -90,11 +90,19 @@ async function removeGeminiHook({
 // usage-sync hook; the other events update only the local pet state.
 const GEMINI_ACTIVITY_EVENTS = ["BeforeAgent", "BeforeTool", "AfterTool", "AfterAgent"];
 
+function geminiActivityCommand(hookCommand) {
+  // The Windows command builder may wrap a quoted inner PowerShell invocation.
+  // Add the flag inside that invocation, not as an argument to powershell.exe.
+  return /^powershell\.exe -NoProfile -Command "/i.test(hookCommand) && hookCommand.endsWith('"')
+    ? hookCommand.slice(0, -1) + ' --activity-only"'
+    : hookCommand + " --activity-only";
+}
+
 async function upsertGeminiUsageHooks(options) {
   const initial = await upsertGeminiHook(options);
   let changed = initial.changed;
   for (const event of GEMINI_ACTIVITY_EVENTS) {
-    const result = await upsertGeminiHook({ ...options, event, matcher: event.endsWith("Tool") ? ".*" : "" });
+    const result = await upsertGeminiHook({ ...options, hookCommand: geminiActivityCommand(options.hookCommand), event, matcher: event.endsWith("Tool") ? ".*" : "" });
     changed = changed || result.changed;
   }
   return { ...initial, changed };
@@ -104,8 +112,9 @@ async function removeGeminiUsageHooks(options) {
   const initial = await removeGeminiHook(options);
   let removed = initial.removed;
   for (const event of GEMINI_ACTIVITY_EVENTS) {
-    const result = await removeGeminiHook({ ...options, event });
-    removed = removed || result.removed;
+    const result = await removeGeminiHook({ ...options, hookCommand: geminiActivityCommand(options.hookCommand), event });
+    const legacy = await removeGeminiHook({ ...options, event });
+    removed = removed || result.removed || legacy.removed;
   }
   return { ...initial, removed, skippedReason: removed ? null : initial.skippedReason };
 }
@@ -122,6 +131,15 @@ async function isGeminiHookConfigured({
   if (!hooks || typeof hooks !== "object") return false;
   const entries = normalizeEntries(hooks[event]);
   return hasHook(entries, { hookCommand, hookName });
+}
+
+async function areGeminiUsageHooksConfigured(options) {
+  const settings = await readJson(options.settingsPath);
+  const hooks = normalizeHooks(settings?.hooks);
+  const required = (event, command) => normalizeEntries(hooks[event]).some(entry =>
+    entryMatches(entry, { hookCommand: command, hookName: options.hookName || DEFAULT_HOOK_NAME, requireCommand: true }));
+  return required("SessionEnd", options.hookCommand)
+    && GEMINI_ACTIVITY_EVENTS.every(event => required(event, geminiActivityCommand(options.hookCommand)));
 }
 
 function buildGeminiHookCommand(notifyPath, options) {
@@ -314,4 +332,6 @@ module.exports = {
   upsertGeminiUsageHooks,
   removeGeminiUsageHooks,
   isGeminiHookConfigured,
+  areGeminiUsageHooksConfigured,
+  geminiActivityCommand,
 };
