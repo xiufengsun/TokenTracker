@@ -13,6 +13,7 @@ const crypto = require("node:crypto");
 const { ensureDir, writeJson, chmod600IfPossible } = require("./fs");
 const { physicalJsonlRecords } = require("./jsonl-lines");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
+const { trackQoderCnRequestSet, qoderCnTurnTokens, applyQoderCnTurnTotals } = require("./qoder-cn-turns");
 const { findAntigravityProtoFields, extractAntigravityGenInfo, antigravityGenerationIdentity } = require("./antigravity-usage");
 const wsl = require("./wsl-probe");
 const { resolveInstallPaths } = require("./install-resolver");
@@ -7885,6 +7886,7 @@ async function parseQoderNewIncremental({
   onProgress,
   sourceKey = "qoder",
   cursorKey = "qoderNew",
+  cnTurnTotals = null,
   publicRepoResolver,
   listingUnreadable = null,
 } = {}) {
@@ -7929,6 +7931,7 @@ async function parseQoderNewIncremental({
     // Separator-agnostic: WSL installs are walked over \\wsl$ UNC paths where
     // path.join emits backslashes (#307).
     const isMainSession = !/[\\/]subagents[\\/]/.test(filePath);
+    const requestSets = sourceKey === "qoder-cn" ? new Map() : null;
     const lines = raw.split("\n");
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
@@ -7939,6 +7942,7 @@ async function parseQoderNewIncremental({
       } catch (_e) {
         continue;
       }
+      const requestSetId = requestSets && trackQoderCnRequestSet(requestSets, record);
       if (record?.type !== "assistant") continue;
       const msg = record?.message;
       if (!msg || msg.role !== "assistant") continue;
@@ -7954,17 +7958,20 @@ async function parseQoderNewIncremental({
       //                   reports billable=false for its free model while still
       //                   reporting real credits, and gate-on-billable alone
       //                   discarded every row so the whole source vanished.
-      // Rows that are not billable AND carry no credits stay dropped: that is
-      // the synthetic / cancelled / empty-call case we must not count.
+      // Empty, non-billable fragments are only candidates when a matching
+      // CN turn has actual tokens in main.sqlite (#1285).
       const isBillable = usage.billable !== false;
       const nominalCredits = readQoderNominalCredits(usage);
-      if (!base && !isBillable && nominalCredits <= 0) continue;
+      const messageKey = qoderNewMessageKey(record, filePath, lineIdx);
+      const turnTokens = requestSetId && isMainSession
+        ? qoderCnTurnTokens(cnTurnTotals, requestSetId, qoderState.messages[messageKey])
+        : 0;
+      const turnOnly = !base && !isBillable && nominalCredits <= 0;
+      if (turnOnly && !turnTokens) continue;
       const timestampMs = qoderNewTimestampMs(record);
       if (!timestampMs) continue;
       const bucketStart = toUtcHalfHourStart(new Date(timestampMs).toISOString());
       if (!bucketStart) continue;
-      const messageKey = qoderNewMessageKey(record, filePath, lineIdx);
-      if (!messageKey) continue;
       const model = resolveQoderRuntimeModel(record, runtimeModels, qoderNewModelFromRecord(record));
       const totals = base ? {
         input_tokens: base.input_tokens,
@@ -8020,7 +8027,9 @@ async function parseQoderNewIncremental({
       // gets booked — first-wins here would under-count subagent tokens.
       const existing = currentByKey.get(messageKey);
       if (existing?.isMainSession && !isMainSession) continue;
+      if (turnOnly && existing && !existing.turnOnly) continue;
       currentByKey.set(messageKey, {
+        ...(requestSetId ? { requestSetId, requestId: normalizeMessageKeyPart(usage.request_id), turnTokens, turnOnly } : {}),
         totals,
         bucketStart,
         model,
@@ -8041,6 +8050,9 @@ async function parseQoderNewIncremental({
     }
   }
 
+  if (sourceKey === "qoder-cn") {
+    applyQoderCnTurnTotals(currentByKey);
+  }
   let messagesProcessed = currentByKey.size;
   let eventsAggregated = 0;
 

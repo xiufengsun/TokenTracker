@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const fssync = require("node:fs");
 const pkg = require("../../package.json");
 const { resolveDumateDbPaths } = require("../lib/dumate");
+const { resolveQoderCnMainDbPath } = require("../lib/qoder-cn-turns");
 
 const { readJson } = require("../lib/fs");
 const { readCursorStateSummary } = require("../lib/cursor-store");
@@ -174,11 +175,9 @@ function formatResolvedPaths(paths, filename) {
   return active;
 }
 
-// Combine a legacy DB path with its new-JSONL projects-dir path for the
-// machine-readable summary. Either side may be "" (absent); both absent
-// yields "" so callers can fall back to "not found".
-function summarizeQoderDetail(dbPath, newPath) {
-  return [dbPath, newPath].filter(Boolean).join(" + ") || "";
+// A modern installation can pair its JSONL transcripts with main.sqlite.
+function summarizeQoderDetail(dbPath, newPath, mainDbPath) {
+  return [dbPath, newPath, mainDbPath].filter(Boolean).join(" + ");
 }
 
 // The Trae SOLO entitlement snapshot is read directly from the Trae Local
@@ -730,9 +729,12 @@ async function cmdStatus(argv = []) {
   const qoderCnNewInstalled = qoderCnNewFiles.length > 0;
   const qoderCnInstalled = qoderCnActive.length > 0 || qoderCnNewInstalled;
   const qoderCnDbPath = qoderCnActive.join(" | ");
+  const cnMainDb = resolveQoderCnMainDbPath({ home, projectsDir: qoderCnProjectsDirResolved });
   const qoderCnNewPath = qoderCnNewFiles.length > 0
     ? `${qoderCnProjectsDirResolved} (${qoderCnNewFiles.length} sessions)`
     : "";
+  const qoderCnMainPath = qoderCnNewInstalled && fssync.existsSync(cnMainDb) ? cnMainDb : "";
+  const qoderCnDetail = summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath, qoderCnMainPath);
 
   // Claude Science — token usage lives on the `frames` table of operon-cli.db.
   // Unlike the native/WSL pair other providers resolve to, this is an open-ended
@@ -1320,7 +1322,7 @@ async function cmdStatus(argv = []) {
         "qoder-cn": qoderCnInstalled
           ? {
               installed: true,
-              detail: summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath),
+              detail: qoderCnDetail,
               ...(qoderCnDiscoveryError ? { error: qoderCnDiscoveryError } : {}),
             }
           : qoderCnDiscoveryError
@@ -1557,7 +1559,7 @@ async function cmdStatus(argv = []) {
           ? `- Qoder: unavailable (${qoderDiscoveryError})`
           : null,
       qoderCnInstalled
-        ? `- Qoder CN: passive reader (${summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) || "not found"}${qoderCnNewInstalled && qoderCnActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderCnNewInstalled && qoderCnActive.length === 0 ? " [new JSONL only]" : ""}${qoderCnDiscoveryError ? ` [${qoderCnDiscoveryError}]` : ""})`
+        ? `- Qoder CN: passive reader (${qoderCnDetail}${qoderCnNewInstalled && !qoderCnMainPath ? (qoderCnActive.length ? " [legacy DB + new JSONL (both tracked)]" : " [new JSONL only]") : ""}${qoderCnDiscoveryError ? ` [${qoderCnDiscoveryError}]` : ""})`
         : qoderCnDiscoveryError
           ? `- Qoder CN: unavailable (${qoderCnDiscoveryError})`
           : null,

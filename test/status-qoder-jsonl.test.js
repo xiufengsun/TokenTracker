@@ -21,6 +21,7 @@ const ENV_KEYS = [
   "QODER_HOME",
   "QODER_CN_DB_PATH",
   "QODER_CN_HOME",
+  "TOKENTRACKER_QODER_CN_MAIN_DB_PATH",
 ];
 
 function saveEnv() {
@@ -106,6 +107,26 @@ test("status JSON reports JSONL-only Qoder install with projects-dir detail", as
     restoreEnv(saved);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("#1285 status shows main.sqlite only with a matching Qoder CN projects directory", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-status-qoder-cn-"));
+  const saved = saveEnv();
+  t.after(() => {
+    restoreEnv(saved);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  process.env.HOME = process.env.USERPROFILE = tmp;
+  process.env.QODER_PROJECTS_DIR = path.join(tmp, "intl");
+  process.env.QODER_CN_DB_PATH = path.join(tmp, "local.db");
+  const projects = process.env.QODER_CN_PROJECTS_DIR = path.join(tmp, "projects");
+  const db = process.env.TOKENTRACKER_QODER_CN_MAIN_DB_PATH = path.join(tmp, "main.sqlite");
+  fs.writeFileSync(db, "");
+  assert.equal((await captureJsonStatus()).providers["qoder-cn"].installed, false);
+  fs.mkdirSync(projects);
+  fs.writeFileSync(path.join(projects, "s.jsonl"), "{}\n");
+  const { providers } = await captureJsonStatus();
+  assert.equal(providers["qoder-cn"].detail, `${projects} (1 sessions) + ${db}`);
 });
 
 test("status JSON joins legacy DB and JSONL paths with ' + '", async () => {
