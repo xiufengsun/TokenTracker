@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CURRENCY_USD,
-  DEFAULT_RATES,
   getCurrencySymbol,
   getInitialCurrency,
   getInitialExchangeRates,
@@ -44,8 +43,9 @@ export function CurrencyProvider({ children }) {
     fetchingRef.current = true;
     try {
       const { rates: fetched, fetchedAt } = await fetchUsdRates();
-      // Merge with bundled defaults so unsupported codes still have a fallback.
-      applyRates({ ...DEFAULT_RATES, ...fetched }, "fetched", fetchedAt);
+      // Store only observed rates: getRateFor handles bundled fallbacks.
+      // Merging defaults here would falsely label a missing rate as live.
+      applyRates(fetched, "fetched", fetchedAt);
     } catch (_e) {
       // graceful degrade — keep existing cached/default rates
     } finally {
@@ -70,10 +70,11 @@ export function CurrencyProvider({ children }) {
   useEffect(() => {
     if (triedFetchRef.current) return;
     if (currency === CURRENCY_USD) return;
-    if (!shouldRefetch(rateFetchedAt)) return;
+    // Upgrading to a new currency can leave a fresh cache with no rate for it.
+    if (isValidRate(rates[currency]) && !shouldRefetch(rateFetchedAt)) return;
     triedFetchRef.current = true;
     refreshRates();
-  }, [currency, rateFetchedAt, refreshRates]);
+  }, [currency, rates, rateFetchedAt, refreshRates]);
 
   // Keep Swift side in sync with current selection + rate + symbol after
   // app relaunch (UserDefaults may diverge from localStorage).
@@ -86,17 +87,21 @@ export function CurrencyProvider({ children }) {
   const rate = useMemo(() => getRateFor(rates, currency), [rates, currency]);
   const symbol = useMemo(() => getCurrencySymbol(currency), [currency]);
 
+  const selectedRateSource = rateSource === "fetched" && isValidRate(rates[currency])
+    ? "fetched" : "default";
+  const selectedRateFetchedAt = selectedRateSource === "fetched" ? rateFetchedAt : null;
+
   const value = useMemo(
     () => ({
       currency,
       rate,
       symbol,
       rates,
-      rateSource,
-      rateFetchedAt,
+      rateSource: selectedRateSource,
+      rateFetchedAt: selectedRateFetchedAt,
       setCurrency,
     }),
-    [currency, rate, symbol, rates, rateSource, rateFetchedAt, setCurrency],
+    [currency, rate, symbol, rates, selectedRateSource, selectedRateFetchedAt, setCurrency],
   );
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
