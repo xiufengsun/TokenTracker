@@ -553,3 +553,75 @@ test("deleted migrated ordinary pet is not re-imported while a private avatar bl
     assert.ok(!fs.existsSync(path.join(ttDir, "ordinary-migrated")));
   });
 });
+
+test("private avatar ids stay out of the ordinary migration ledger and ledger dotfiles are not pets", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "ordinary-keep");
+    seedCodexPet(codexDir, "avatar-private");
+    seedCodexPet(codexDir, "avatar-blocker");
+    // Block a different private avatar so the global marker stays absent.
+    fs.mkdirSync(ttDir, { recursive: true });
+    fs.writeFileSync(path.join(ttDir, "avatar-blocker"), "blocked");
+
+    const ids = pets.listInstalledPets().map(p => p.id).sort();
+    assert.deepEqual(ids, ["avatar-private", "ordinary-keep"]);
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+
+    const ordinaryLedger = JSON.parse(fs.readFileSync(path.join(ttDir, ".migrated-v1-ids.json"), "utf8"));
+    const privateLedger = JSON.parse(fs.readFileSync(path.join(ttDir + "-avatars", ".migrated-v1-ids.json"), "utf8"));
+    assert.deepEqual(ordinaryLedger, ["ordinary-keep"]);
+    assert.deepEqual(privateLedger, ["avatar-private"]);
+
+    // Hidden ledger files must never be exposed as ordinary pets or removable.
+    assert.equal(pets.resolvePetAsset(".migrated-v1-ids.json"), null);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1-ids.json")));
+    assert.ok(fs.existsSync(path.join(ttDir + "-avatars", ".migrated-v1-ids.json")));
+  });
+});
+
+test("pre-existing ordinary pet is recorded as handled and not re-imported after deletion", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "already-here");
+    seedCodexPet(codexDir, "avatar-blocker");
+    fs.mkdirSync(ttDir, { recursive: true });
+    // Simulate a pet migrated by an older build or a same-name local import.
+    fs.cpSync(path.join(codexDir, "already-here"), path.join(ttDir, "already-here"), { recursive: true });
+    fs.writeFileSync(path.join(ttDir, "avatar-blocker"), "blocked");
+
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["already-here"]);
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ttDir, ".migrated-v1-ids.json"), "utf8")), ["already-here"]);
+
+    assert.equal(pets.removeInstalledPet("already-here").id, "already-here");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), []);
+    assert.ok(!fs.existsSync(path.join(ttDir, "already-here")));
+
+    fs.rmSync(path.join(ttDir, "avatar-blocker"), { force: true });
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["avatar-blocker"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    assert.ok(!fs.existsSync(path.join(ttDir, "already-here")));
+  });
+});
+
+test("ledger atomic rename failure cleans up its stage file without breaking catalog", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "ordinary-ledger");
+    const originalRenameSync = fs.renameSync;
+    fs.renameSync = function failingLedgerRename(source, destination, ...args) {
+      if (String(source).includes(".migrated-v1-ids.json.tmp-")) {
+        const error = new Error("injected ledger rename failure");
+        error.code = "EPERM";
+        throw error;
+      }
+      return originalRenameSync.call(this, source, destination, ...args);
+    };
+    try {
+      assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["ordinary-ledger"]);
+    } finally {
+      fs.renameSync = originalRenameSync;
+    }
+    assert.deepEqual(fs.readdirSync(ttDir).filter(name => name.includes(".tmp-")), []);
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["ordinary-ledger"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
+});

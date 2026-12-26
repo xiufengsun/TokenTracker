@@ -28,9 +28,11 @@ let codexAsarCache = null;
 // Codex app: URL/zip imports stay here, and Codex is only ever read from (reverse
 // import). `~/.codex/pets` is reachable purely as an import source.
 const MIGRATION_MARKER = ".migrated-v1";
-// Per-pet migration ledger so deleting an already-migrated ordinary pet does not
+// Per-pet migration ledgers so deleting an already-migrated ordinary pet does not
 // re-import it while the global marker is still withheld by a failed private
-// avatar migration. Hidden/dot-prefixed, so older runtimes ignore this file.
+// avatar migration. Ordinary ids live in the ordinary root; private avatar ids
+// live ONLY in the private store, keeping private identities out of the ordinary
+// namespace. Hidden/dot-prefixed, so older runtimes ignore these files.
 const MIGRATION_IDS_FILE = ".migrated-v1-ids.json";
 
 function resolvePetsDir() {
@@ -545,21 +547,31 @@ function resolvePetAsset(id) {
 
 // --- One-time migration: copy legacy pets out of the shared Codex dir into our own ---
 
-function readMigratedIds(root) {
+function ledgerPath(root, privateAvatar) {
+  return path.join(privateAvatar ? resolvePrivateAvatarsDir() : root, MIGRATION_IDS_FILE);
+}
+
+function readMigratedIds(root, privateAvatar) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(root, MIGRATION_IDS_FILE), "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(ledgerPath(root, privateAvatar), "utf8"));
     if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter(id => typeof id === "string" && PET_ID_RE.test(id)));
+    return new Set(parsed.filter(id =>
+      typeof id === "string" && PET_ID_RE.test(id) && isPrivateAvatarId(id) === privateAvatar));
   } catch { return new Set(); }
 }
 
-function writeMigratedIds(root, ids) {
+function writeMigratedIds(root, privateAvatar, ids) {
+  const file = ledgerPath(root, privateAvatar);
+  const stage = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
   try {
-    const file = path.join(root, MIGRATION_IDS_FILE);
-    const stage = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
     fs.writeFileSync(stage, JSON.stringify([...ids].sort(), null, 2) + "\n", { mode: 0o600 });
     fs.renameSync(stage, file);
-  } catch { /* best-effort: next launch can still use the global marker */ }
+  } catch {
+    // Atomic rename failed (e.g. read-only store): clean up the stage file.
+    // If cleanup is also denied, the dot-prefixed temp file is ignored by the
+    // catalogs; never abort ordinary pet discovery for a ledger failure.
+    try { fs.rmSync(stage, { force: true }); } catch {}
+  }
 }
 
 function migrateLegacyCodexPets() {
@@ -567,7 +579,8 @@ function migrateLegacyCodexPets() {
   const marker = path.join(root, MIGRATION_MARKER);
   try { if (fs.existsSync(marker)) return { migrated: 0 }; } catch { return { migrated: 0 }; }
   try { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); } catch { return { migrated: 0 }; }
-  const migratedIds = readMigratedIds(root);
+  const ordinaryIds = readMigratedIds(root, false);
+  const privateIds = readMigratedIds(root, true);
   let migrated = 0;
   let names = [];
   let scanComplete = false;
@@ -584,11 +597,20 @@ function migrateLegacyCodexPets() {
     if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name)) continue;
     const privateAvatar = isPrivateAvatarId(name);
     const destinationRoot = privateAvatar ? resolvePrivateAvatarsDir() : root;
+    const ledger = privateAvatar ? privateIds : ordinaryIds;
     // If a preview avatar could not be moved, retry rather than overwriting it.
     if (privateAvatar && fs.existsSync(path.join(root, name))) { copyFailed = true; continue; }
     // Once an id has been migrated successfully, a later deletion by the user is
     // intentional and must not be undone by retrying an incomplete migration.
-    if (migratedIds.has(name) || fs.existsSync(path.join(destinationRoot, name))) continue; // never clobber an existing local pet
+    if (ledger.has(name)) continue;
+    if (fs.existsSync(path.join(destinationRoot, name))) {
+      // Already present (old-version migration or user's same-name import):
+      // record as handled without touching the local pet, so deleting it later
+      // does not cause a re-import from Codex.
+      ledger.add(name);
+      writeMigratedIds(root, privateAvatar, ledger);
+      continue;
+    }
     let loaded;
     try {
       loaded = loadPetDirectory(path.join(resolveCodexPetsDir(), name), name);
@@ -599,8 +621,8 @@ function migrateLegacyCodexPets() {
     try {
       writePetIntoDir(destinationRoot, loaded.manifest, fs.readFileSync(loaded.spritesheetPath));
       migrated += 1;
-      migratedIds.add(name);
-      writeMigratedIds(root, migratedIds);
+      ledger.add(name);
+      writeMigratedIds(root, privateAvatar, ledger);
     } catch {
       copyFailed = true;
     }
