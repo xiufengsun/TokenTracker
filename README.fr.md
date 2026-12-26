@@ -265,7 +265,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 | **OmO** | ✅ Auto | Lecteur passif (`~/.omo/agent/sessions/**/*.jsonl`, transcriptions des sous-agents comprises). Même format de session qu'oh-my-pi, mais avec une racine d'installation, un espace de curseurs et une étiquette de source distincts : les deux outils peuvent donc être suivis côte à côte. Les tokens de raisonnement sont comptés comme un sous-ensemble de la sortie (convention Codex) et ne sont jamais facturés deux fois |
 | **pi** (`@mariozechner/pi-coding-agent`) | ✅ Auto | Lecteur passif (`~/.pi/agent/sessions/**/*.jsonl`, transcriptions des forks pi-subagents intégrées) + navigateur de sessions (reprise via `pi --session <id>`) |
 | **free-pi** (`npx free-pi-cli`) | ✅ Auto | Lecteur passif des sessions au format pi (`~/.free-pi/agent/sessions/<projet>/*.jsonl`) ; les tokens sont attribués à la source distincte `free-pi`. |
-| **Dots** | ✅ Auto | Pris en charge via la séparation par fournisseur de pi (source `pi-dots`, même lecteur passif), sans hook distinct |
+| **Dots** | ✅ Auto | Pris en charge via la séparation par fournisseur de pi (source `pi-dots`, même lecteur passif), sans hook distinct ; uniquement Dots Studio via pi, pas l'utilisation des dots personnels de ChatGPT |
 | **Prime Agent** | ✅ Auto | Lecteur passif limité aux métadonnées d'utilisation (`~/.prime/agent/sessions/*.jsonl` ; lit l'utilisation, le modèle, le fournisseur et l'horodatage, jamais les prompts ni les réponses) |
 | **Craft Agents** | ✅ Auto | Lecteur passif de sessions (`~/.craft-agent` + journaux de session de l'espace de travail) |
 | **Reasonix** | ✅ Auto | Lecteur passif de télémétrie (`~/.reasonix/**/*.jsonl.telemetry.json`) |
