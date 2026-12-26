@@ -8,6 +8,7 @@ const { functionUrlFor, fetchFunctionResponse } = require("../lib/function-url")
 const { cloudUsageResetBlocksUpload, finishCloudDeviceUsageReset, readCloudUsageReset } = require("../lib/cloud-usage-reset");
 const { KIMI_MODEL_REPAIR_KEY, repairKimiModelAttribution } = require("../lib/kimi-model-repair");
 const { readSqliteJsonRows } = require("../lib/sqlite-reader");
+const { resolveQoderCnMainDbPath, readQoderCnTurnTotals } = require("../lib/qoder-cn-turns");
 
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath, ensureFlatCursor } = require("../lib/install-resolver");
 const { multiInstallParse, mergeBothFileSources } = require("../lib/multi-install-parser");
@@ -2203,6 +2204,7 @@ async function cmdSync(argv, context = {}) {
               onProgress: makeProviderProgress("Qoder CN (new)"),
               sourceKey: "qoder-cn",
               cursorKey: "qoderCnNew",
+              cnTurnTotals: await readQoderCnTurnTotals(resolveQoderCnMainDbPath({ home, projectsDir: cnProjectsDir })),
               listingUnreadable,
             });
             warnQoderUnreadable("Qoder CN (new)", parsed);
