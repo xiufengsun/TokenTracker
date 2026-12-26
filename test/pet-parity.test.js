@@ -586,11 +586,47 @@ test("desktop pet tooltips stay readable and use native macOS glass when availab
 });
 
 test("macOS catalog retains per-root last-known-good only on real read failures", () => {
-  assert.match(macControllerSource, /guard FileManager\.default\.fileExists\(atPath: sourceRoot\.path, isDirectory: &isDirectory\)/);
+  assert.match(macControllerSource, /NSFileReadNoSuchFileError/);
+  assert.match(macControllerSource, /NSFileReadInvalidFileNameError/);
   assert.match(macControllerSource, /failedRoots\.insert\(sourceRoot\.path\)/);
-  assert.match(macControllerSource, /for \(id, existing\) in metadata/);
+  assert.match(macControllerSource, /func isWithinRoot\(_ atlasPath: String, _ rootPath: String\)/);
+  assert.match(macControllerSource, /for failedRoot in roots where failedRoots\.contains\(failedRoot\.path\)/);
+  assert.doesNotMatch(macControllerSource, /existing\.atlasURL\.path\.hasPrefix\(\$0\)/);
+  assert.doesNotMatch(macControllerSource, /guard FileManager\.default\.fileExists\(atPath: sourceRoot\.path/);
   assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
   assert.doesNotMatch(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
+});
+
+test("macOS private avatar fallback contract preserves private selection on cold start", () => {
+  // Model of PetCharacterStore.init() for static contract verification only,
+  // NOT a macOS runtime test.
+  function coldStart(defaults, catalog) {
+    const raw = defaults.DesktopPetCharacter;
+    const savedAvatar = defaults.DesktopPetPrivateAvatarCharacter;
+    const next = { ...defaults };
+    const candidate = raw ?? savedAvatar;
+    if (catalog.includes(candidate)) {
+      next.DesktopPetCharacter = candidate;
+      if (candidate.startsWith("avatar-")) next.DesktopPetPrivateAvatarCharacter = candidate;
+      else delete next.DesktopPetPrivateAvatarCharacter;
+      return { character: candidate, defaults: next };
+    }
+    if (raw && raw.startsWith("avatar-")) next.DesktopPetPrivateAvatarCharacter = raw;
+    if (raw !== undefined) delete next.DesktopPetCharacter;
+    return { character: "clawd", defaults: next };
+  }
+  const first = coldStart(
+    { DesktopPetCharacter: "avatar-secret", DesktopPetPrivateAvatarCharacter: "avatar-secret" },
+    [],
+  );
+  assert.equal(first.character, "clawd");
+  assert.equal(first.defaults.DesktopPetPrivateAvatarCharacter, "avatar-secret");
+  assert.equal(first.defaults.DesktopPetCharacter, undefined);
+  const recovered = coldStart(first.defaults, ["avatar-secret"]);
+  assert.equal(recovered.character, "avatar-secret");
+  assert.equal(recovered.defaults.DesktopPetCharacter, "avatar-secret");
+  assert.match(macControllerSource, /if let raw, raw\.hasPrefix\("avatar-"\)/);
+  assert.match(macControllerSource, /defaults\.set\(raw, forKey: Self\.privateAvatarDefaultsKey\)/);
 });
 
 test("native pet catalogs honor Node's custom pets dir env overrides", () => {

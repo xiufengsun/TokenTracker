@@ -728,12 +728,10 @@ final class PetCatalog: ObservableObject {
         var seen = Set<String>()
         var failedRoots = Set<String>()
         for sourceRoot in roots {
-            // A missing private-avatar or legacy root is normal for most users,
-            // not a read failure: skip it so the catalog keeps following healthy
-            // roots (new/deleted ordinary pets still take effect).
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: sourceRoot.path, isDirectory: &isDirectory),
-                  isDirectory.boolValue else { continue }
+            // Read directly instead of pre-checking fileExists: a false result can
+            // also mean the parent directory denied access, which is a real failure.
+            // Only explicit missing / not-a-directory errors are a normal absent
+            // private-avatar or legacy root; permission/IO errors are retained.
             let directories: [URL]
             do {
                 directories = try FileManager.default.contentsOfDirectory(
@@ -742,9 +740,11 @@ final class PetCatalog: ObservableObject {
                     options: [.skipsHiddenFiles]
                 )
             } catch {
-                if let cocoa = error as? CocoaError, cocoa.code == .fileReadNoSuchFile { continue }
-                // Genuine read error of an existing root: retain that root's
-                // last-known-good entries below, while healthy roots refresh.
+                let ns = error as NSError
+                let missing = ns.domain == NSCocoaErrorDomain
+                    && (ns.code == NSFileReadNoSuchFileError
+                        || ns.code == NSFileReadInvalidFileNameError)
+                if missing { continue }
                 failedRoots.insert(sourceRoot.path)
                 continue
             }
@@ -780,12 +780,23 @@ final class PetCatalog: ObservableObject {
         }
         // Per-root last-known-good: keep entries whose root failed to read,
         // without freezing the entire catalog when a single root is unreadable.
-        for (id, existing) in metadata {
-            guard !seen.contains(id),
-                  let character = PetCharacter(rawValue: id),
-                  failedRoots.contains(where: { existing.atlasURL.path.hasPrefix($0) }) else { continue }
-            seen.insert(id)
-            discovered.append((character, existing))
+        // Match on standardized path components with a trailing separator so
+        // sibling `pets` / `pets-avatars` roots never match each other, and walk
+        // roots in priority order (private > ordinary > legacy) for same-name ids.
+        func isWithinRoot(_ atlasPath: String, _ rootPath: String) -> Bool {
+            let standardizedRoot = URL(fileURLWithPath: rootPath).standardizedFileURL.path
+            let standardizedAtlas = URL(fileURLWithPath: atlasPath).standardizedFileURL.path
+            let boundary = standardizedRoot.hasSuffix("/") ? standardizedRoot : standardizedRoot + "/"
+            return standardizedAtlas.hasPrefix(boundary)
+        }
+        for failedRoot in roots where failedRoots.contains(failedRoot.path) {
+            for (id, existing) in metadata {
+                guard !seen.contains(id),
+                      let character = PetCharacter(rawValue: id),
+                      isWithinRoot(existing.atlasURL.path, failedRoot.path) else { continue }
+                seen.insert(id)
+                discovered.append((character, existing))
+            }
         }
         discovered.sort { $0.1.displayName.localizedCaseInsensitiveCompare($1.1.displayName) == .orderedAscending }
         metadata = Dictionary(uniqueKeysWithValues: discovered.map { ($0.0.rawValue, $0.1) })
