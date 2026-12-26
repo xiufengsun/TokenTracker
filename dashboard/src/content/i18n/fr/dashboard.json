@@ -1194,5 +1194,8 @@
   "usage.analysis.tps": "{{value}} tokens/s",
   "usage.analysis.empty": "Aucune utilisation pour cette sélection.",
   "usage.analysis.speed_failed": "Impossible de lire les mesures de durée.",
-  "usage.analysis.cost": "Coût estimé"
+  "usage.analysis.cost": "Coût estimé",
+  "dashboard.profile_filter.all": "Tous les profils",
+  "dashboard.profile_filter.aria": "Filtrer par profil",
+  "dashboard.profile_filter.default": "{{provider}} (par défaut)"
 }
