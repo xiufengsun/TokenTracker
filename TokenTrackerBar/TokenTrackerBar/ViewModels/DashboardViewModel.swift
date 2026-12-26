@@ -57,7 +57,8 @@ class DashboardViewModel: ObservableObject {
     @Published var isSyncing = false
     @Published private(set) var syncWarnings: Set<String> = []
     @Published private(set) var cloudUploadPausedUntil: Date?
-    /// Claude Code sessions mid-turn (agent-activity.json), drives the pet's working state.
+    /// Local agent sessions mid-turn (agent-activity.d events, legacy snapshot
+    /// fallback), drives the pet's working state.
     @Published private(set) var activeAgentSessions = 0
     /// Tool the most recent active agent session is using (nil while it thinks).
     @Published private(set) var agentTool: String?

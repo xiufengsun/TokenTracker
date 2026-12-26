@@ -36,4 +36,53 @@ final class AgentActivityTests: XCTestCase {
     func testMalformedFileMeansIdle() {
         XCTAssertEqual(AgentActivity.summary(data: Data("nope".utf8), now: now), AgentActivity.Summary())
     }
+
+    private var fixturesRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("test/fixtures/agent-activity")
+    }
+
+    func testSharedFixturesMatchEventContract() throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixturesRoot.path).sorted()
+        XCTAssertGreaterThanOrEqual(names.count, 5)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        for name in names {
+            let caseURL = fixturesRoot.appendingPathComponent(name)
+            let expectedData = try Data(contentsOf: caseURL.appendingPathComponent("expected.json"))
+            let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: expectedData) as? [String: Any])
+            let nowString = try XCTUnwrap(expected["now"] as? String)
+            let fixtureNow = try XCTUnwrap(formatter.date(from: nowString))
+            let summaryObject = try XCTUnwrap(expected["summary"] as? [String: Any])
+            let expectedSummary = AgentActivity.Summary(
+                activeSessions: summaryObject["activeSessions"] as? Int ?? 0,
+                latestTool: summaryObject["latestTool"] as? String,
+                waitingSessions: summaryObject["waitingSessions"] as? Int ?? 0,
+                latestSource: summaryObject["latestSource"] as? String,
+                waitingSource: summaryObject["waitingSource"] as? String,
+                completedSource: summaryObject["completedSource"] as? String
+            )
+            let tracker = caseURL.appendingPathComponent("tracker")
+            let actual = AgentActivity.loadSummary(at: tracker, now: fixtureNow)
+            XCTAssertEqual(actual, expectedSummary, "fixture mismatch: \(name)")
+        }
+    }
+
+    func testEventDirectoryWinsOverLegacySnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentActivityTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacy = #"{"version":1,"sessions":{"a":{"active":true,"at":"2026-11-29T20:59:00.000Z"}}}"#
+        try Data(legacy.utf8).write(to: directory.appendingPathComponent("agent-activity.json"))
+        XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 1)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("agent-activity.d"),
+            withIntermediateDirectories: true
+        )
+        XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 0)
+    }
 }
