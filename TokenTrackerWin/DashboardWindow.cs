@@ -948,7 +948,6 @@ internal sealed class DashboardWindow : Window
         if (pathAndQuery.StartsWith("/auth/callback?", StringComparison.Ordinal))
             _pendingPathAndQuery = "/?app=1";
         _webView.CoreWebView2.Navigate(_server.BaseUrl + pathAndQuery);
-        _pendingNavigationDelivered = true;
     }
 
     /// <summary>
