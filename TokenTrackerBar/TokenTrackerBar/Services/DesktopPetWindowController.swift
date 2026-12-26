@@ -711,12 +711,23 @@ final class PetCatalog: ObservableObject {
         let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
+        var readFailed = false
         for sourceRoot in roots {
-            let directories = (try? FileManager.default.contentsOfDirectory(
-                at: sourceRoot,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
+            let directories: [URL]
+            do {
+                directories = try FileManager.default.contentsOfDirectory(
+                    at: sourceRoot,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                // A transient read failure of the private avatar root or any other
+                // root must not replace the catalog with a partial list: doing so
+                // would make a valid private avatar look missing and clear the
+                // persisted fallback selection. Keep the last known-good catalog.
+                readFailed = true
+                continue
+            }
             for directory in directories {
                 let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 guard values?.isDirectory == true, values?.isSymbolicLink != true,
@@ -747,6 +758,7 @@ final class PetCatalog: ObservableObject {
                 )))
             }
         }
+        if readFailed && !metadata.isEmpty { return }
         discovered.sort { $0.1.displayName.localizedCaseInsensitiveCompare($1.1.displayName) == .orderedAscending }
         metadata = Dictionary(uniqueKeysWithValues: discovered.map { ($0.0.rawValue, $0.1) })
         // Only atlas-backed builtins are hideable — that list exists to reclaim the

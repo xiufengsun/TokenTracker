@@ -584,3 +584,9 @@ test("desktop pet tooltips stay readable and use native macOS glass when availab
   assert.match(windowsPetSource, /PetCenterX/);
   assert.match(windowsPetSource, /ClampXToVirtualScreen/);
 });
+
+test("macOS catalog keeps last known-good entries on transient root read failure", () => {
+  assert.match(macControllerSource, /readFailed = true/);
+  assert.match(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
+  assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
+});
