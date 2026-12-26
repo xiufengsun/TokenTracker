@@ -14,7 +14,7 @@ import { copy, getCopyLocale } from "../lib/copy";
 import { LimitsPageSkeleton } from "../components/LimitsPageSkeleton.jsx";
 import { UsageLimitsPanel } from "../ui/dashboard/components/UsageLimitsPanel.jsx";
 import { SubscriptionSettingsCard } from "../ui/dashboard/components/SubscriptionSettingsCard.jsx";
-import { LocalLimitProfiles } from "../components/LocalLimitProfiles.jsx";
+import { LocalLimitProfiles, visibleProfileProviders } from "../components/LocalLimitProfiles.jsx";
 import { LocalOnlyNotice } from "../components/LocalOnlyNotice.jsx";
 import { isMockEnabled } from "../lib/mock-data";
 import { readUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
@@ -138,7 +138,7 @@ export function LimitsPage() {
   );
   const alerts = useLimitAlertPrefs();
   const localProfiles = isLocalDashboardHost() && !isMockEnabled();
-  const showAddAccount = localProfiles && ["codex", "qoder", "qoderCn"].some(id => prefs.visibility?.[id] !== false);
+  const showAddAccount = localProfiles && visibleProfileProviders(prefs.visibility).length > 0;
   const [subscriptions, setSubscriptions] = React.useState([]);
   const [subscriptionsError, setSubscriptionsError] = React.useState(false);
   const [subscriptionsOpen, setSubscriptionsOpen] = React.useState(false);

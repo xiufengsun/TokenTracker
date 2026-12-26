@@ -6,6 +6,8 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const { createLimitProfiles, ProfileError } = require("../src/lib/limit-profiles");
+const { fetchAntigravityLimits, CLI_CACHE_FILE } = require("../src/lib/antigravity-cli-limits");
+const { recordAntigravityStatusline } = require("../src/lib/antigravity-statusline");
 const { fetchTraeCnLimits, normalizeEntitlements } = require("../src/lib/trae-cn-limits");
 const { createLocalApiHandler } = require("../src/lib/local-api");
 
@@ -14,6 +16,91 @@ function temp(t) {
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
   return dir;
 }
+
+test("Antigravity homes isolate four windows, CLI environments, refreshes and sign-out from the main card", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work profile");
+  const other = path.join(home, "other");
+  for (const root of [home, work, other]) {
+    fs.mkdirSync(path.join(root, ".gemini", "antigravity-cli"), { recursive: true });
+  }
+  const binary = path.join(home, process.platform === "win32" ? "antigravity.exe" : "antigravity");
+  fs.writeFileSync(binary, "", { mode: 0o755 });
+  const env = { HOME: home, USERPROFILE: home, GEMINI_HOME: path.join(home, ".gemini"),
+    AGY_ADC_AUTH: "true", GOOGLE_APPLICATION_CREDENTIALS: "private", GEMINI_API_KEY: "private",
+    TOKENTRACKER_ANTIGRAVITY_CLI_PATH: binary };
+  const calls = [];
+  let time = Date.parse("2026-12-20T10:00:00Z");
+  let error = "";
+  const commandRunner = (command, args, options) => {
+    calls.push({ command, args, options });
+    if (args.includes("--help")) return { status: 0, stderr: "Usage: antigravity usage [flags]" };
+    const root = options.env.HOME;
+    if (root === work && error) return { status: 1, stderr: error };
+    const remaining = root === home ? 0.1 : root === work ? 0.5 : 0.9;
+    const buckets = ["3p-weekly", "3p-5h", "gemini-weekly", "gemini-5h"].map((id, i) => ({
+      id, remaining_fraction: remaining - i / 100, private: "secret",
+      reset_time: new Date(time + (root === work && i === 3 ? 30000 : 600000)).toISOString(),
+    }));
+    return { status: 0, stdout: JSON.stringify({ status: "SUCCESS", response: "private",
+      command: { name: "usage", data: { groups: [{ buckets }] } } }) };
+  };
+  const options = { home, env, trackerDir: home, commandRunner, now: () => time };
+  const main = await fetchAntigravityLimits({ ...options, nowMs: time });
+  assert.equal(main.primary_window.used_percent, 90);
+  recordAntigravityStatusline({ product: "antigravity", quota: {
+    "3p-weekly": { remaining_fraction: 0.2 },
+  } }, { trackerDir: home, nowMs: time + 1 });
+  const snapshots = () => [CLI_CACHE_FILE, "antigravity-statusline-quota.json"].map(file =>
+    fs.readFileSync(path.join(home, file), "utf8"));
+  const before = snapshots();
+  calls.length = 0;
+  const profiles = createLimitProfiles(options);
+  const add = root => profiles.change("add", { provider: "antigravity", root, name: "Team" });
+  assert.throws(() => add(home), ProfileError);
+  assert.throws(() => add(path.join(home, ".gemini")), ProfileError);
+  add("~/work profile");
+  assert.throws(() => add(work), /duplicate/);
+  const [a, b] = add(other);
+  const [row, same, second] = await Promise.all([profiles.refresh(a.id), profiles.refresh(a.id), profiles.refresh(b.id)]);
+  assert.deepEqual(row, same);
+  assert.deepEqual([row.primary_window, row.secondary_window, row.tertiary_window, row.quaternary_window]
+    .map(w => w.used_percent), [50, 51, 52, 53]);
+  assert.equal(row.quaternary_window.reset_at, new Date(time + 30000).toISOString());
+  assert.equal(row.fetched_at, new Date(time).toISOString());
+  assert.equal(second.primary_window.used_percent, 10);
+  assert.doesNotMatch(JSON.stringify([a, b, row, second]), /private|secret|work profile|\.gemini/);
+  assert.equal(calls.length, 2);
+  for (const [i, { command, args, options }] of calls.entries()) {
+    const root = [work, other][i];
+    assert.equal(command, binary);
+    assert.deepEqual(args, ["usage", "--json"]);
+    assert.equal(options.useShell, false);
+    assert.equal(options.env.HOME, root);
+    assert.equal(options.env.USERPROFILE, root);
+    assert.equal(options.env.GEMINI_HOME, path.join(root, ".gemini"));
+    assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
+    assert.equal(options.env.AGY_ADC_AUTH, undefined);
+    assert.doesNotMatch(JSON.stringify(options.env), /private/);
+  }
+  time += 30000;
+  profiles.change("rename", { id: a.id, name: "Work" });
+  assert.equal((await profiles.refresh(a.id)).fetched_at, new Date(time).toISOString());
+  assert.equal(calls.length, 3, "the fourth window alone can expire a cached profile");
+  error = "Not signed in: private";
+  assert.deepEqual(await profiles.refresh(a.id, true), { status: "signin" });
+  error = "429 Too many requests";
+  assert.deepEqual(await profiles.refresh(a.id), { status: "rate_limited" });
+  assert.deepEqual(await profiles.refresh(b.id), second);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(snapshots(), before);
+  assert.equal(env.HOME, home);
+  assert.equal(fs.existsSync(path.join(home, "limit-history")), false);
+  assert.equal(createLimitProfiles(options).list()[0].name, "Work");
+  profiles.change("remove", { id: a.id });
+  await assert.rejects(profiles.refresh(a.id), /not_found/);
+  assert.ok(fs.existsSync(path.join(work, ".gemini", "antigravity-cli")));
+});
 
 test("three opt-in Codex profiles use independent read-only sessions, caches and error states", async t => {
   const home = temp(t);

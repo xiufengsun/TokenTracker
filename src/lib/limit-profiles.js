@@ -9,12 +9,13 @@ const os = require("node:os");
 const { writeJsonAtomicSync } = require("./atomic-json");
 const { readCodexAuthBundle } = require("./subscriptions");
 const { fetchCodexUsageLimits } = require("./usage-limits");
+const { queryAntigravityUsage } = require("./antigravity-cli-limits");
 const { fetchQoderCliLimits, readQoderCliCredentials } = require("./qoder-cli-limits");
 const { fetchQoderCnCliLimits, readQoderCnCliCredentials } = require("./qoder-cn-cli-limits");
 const { normalizeQoderRpcUsage } = require("./qoder-limits");
 
-const PROVIDERS = new Set(["codex", "qoder", "qoderCn"]);
-const WINDOWS = ["primary_window", "secondary_window", "tertiary_window", "credit_window", "spark_primary_window", "spark_secondary_window"];
+const PROVIDERS = new Set(["codex", "qoder", "qoderCn", "antigravity"]);
+const WINDOWS = ["primary_window", "secondary_window", "tertiary_window", "quaternary_window", "credit_window", "spark_primary_window", "spark_secondary_window"];
 const CACHE_MS = 120000;
 const TIMEOUT_MS = 15000;
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
@@ -40,6 +41,15 @@ function directory(value, home) {
   throw new ProfileError("invalid_root");
 }
 
+// Require an existing, separate CLI home. Recheck before a cached read too:
+// a removed profile or a symlink back to the main login must fail closed.
+function checkAntigravityHome(root, home) {
+  const cli = path.join(root, ".gemini", "antigravity-cli");
+  if (root === fs.realpathSync(home) || directory(cli, home) !== cli) {
+    throw new ProfileError("invalid_root");
+  }
+}
+
 function publicWindow(raw) {
   if (!raw || !Number.isFinite(raw.used_percent)) return null;
   const result = {};
@@ -55,6 +65,7 @@ function publicWindow(raw) {
 }
 
 function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetch, now = Date.now,
+  env: hostEnv = process.env, commandRunner,
   readCodex = readCodexAuthBundle, readQoder = readQoderCliCredentials, readQoderCn = readQoderCnCliCredentials } = {}) {
   const file = path.join(trackerDir, "limit-profiles.json");
   const cache = new Map();
@@ -79,6 +90,7 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
     if (action === "add") {
       if (!PROVIDERS.has(input.provider) || list.length >= 20) throw new ProfileError("invalid_provider");
       const root = directory(input.root, home);
+      if (input.provider === "antigravity") checkAntigravityHome(root, home);
       if (list.some(p => p.root === root && p.provider === input.provider)) throw new ProfileError("duplicate");
       list.push({ id: crypto.randomUUID(), provider: input.provider, name: label(input.name), root });
     } else {
@@ -114,6 +126,19 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
 
   async function read(profile, force) {
     const { id, provider, root } = profile;
+    if (provider === "antigravity") {
+      if (hostEnv.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1") return { status: "disabled" };
+      checkAntigravityHome(root, home);
+      return cachedRead(id, root, force, async () => {
+        const result = await queryAntigravityUsage({
+          home, profileHome: root, env: hostEnv, commandRunner, forceRefresh: force, now,
+        });
+        if (result.status === "empty") return { status: "invalid_response" };
+        if (result.status !== "ok") return { status: result.status };
+        return { status: "ok", fetched_at: new Date(result.observedAtMs).toISOString(), ...result.windows };
+      });
+    }
+
     const codex = provider === "codex";
     const cn = provider === "qoderCn";
     const readAuth = codex ? readCodex : cn ? readQoderCn : readQoder;
@@ -122,12 +147,7 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
     if (!auth) return { status: "signin" };
     const key = hash(JSON.stringify([root, auth.accountId || auth.userId, auth.organizationId,
       auth.accessToken || auth.token]));
-    const cached = cache.get(id);
-    if (!force && cached?.key === key && now() < cached.until) return cached.data;
-    if (inFlight.get(id)?.key === key) return inFlight.get(id).promise;
-    const request = { key };
-    inFlight.set(id, request);
-    request.promise = (async () => {
+    return cachedRead(id, key, force, async isCurrent => {
       // Only the selected CLI's existing access token is used. Do not invoke
       // refresh, write auth.json, or inherit a PAT from the host environment.
       const raw = codex ? await fetchCodexUsageLimits(auth.accessToken, {
@@ -138,7 +158,6 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
         timeoutMs: TIMEOUT_MS, fetchImpl,
       });
       if ([401, 403].includes(raw?.upstream_status)) return { status: "signin" };
-      if (inFlight.get(id) !== request || !load().some(p => p.id === id)) return { status: "unavailable" };
       const plan = raw?.plan_type || raw?.plan_label || auth.planType;
       const data = { status: "ok", fetched_at: new Date(now()).toISOString(),
         plan_label: typeof plan === "string" && /^[\w .+-]{1,48}$/.test(plan) ? plan : null };
@@ -152,10 +171,25 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
         const org = raw.organization_id || auth.organizationId;
         if (raw.user_id && auth.userId && raw.user_id !== auth.userId) return { status: "signin" };
         // Never combine unidentifiable logins, plans, or organization pools.
-        if (user && (!raw.organization_quota || org)) {
+        if (user && (!raw.organization_quota || org) && isCurrent()) {
           data.history = recordHistory(id, hash(JSON.stringify([root, user, org, raw.organization_quota])), data);
         }
       }
+      return data;
+    });
+  }
+
+  function cachedRead(id, key, force, fetchData) {
+    const cached = cache.get(id);
+    if (!force && cached?.key === key && now() < cached.until) return cached.data;
+    if (inFlight.get(id)?.key === key) return inFlight.get(id).promise;
+    const request = { key };
+    inFlight.set(id, request);
+    const isCurrent = () => inFlight.get(id) === request && load().some(p => p.id === id);
+    request.promise = (async () => {
+      const data = await fetchData(isCurrent);
+      if (data.status !== "ok") return data;
+      if (!isCurrent()) return { status: "unavailable" };
       const resets = WINDOWS.map(field => data[field]?.reset_at)
         .map(value => typeof value === "number" ? value * 1000 : Date.parse(value)).filter(Number.isFinite);
       cache.set(id, { key, data, until: Math.min(now() + CACHE_MS, ...resets) });
