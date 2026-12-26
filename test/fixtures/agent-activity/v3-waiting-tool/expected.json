@@ -1,0 +1,11 @@
+{
+  "now": "2026-11-29T21:00:00.000Z",
+  "summary": {
+    "activeSessions": 3,
+    "latestTool": "Bash",
+    "waitingSessions": 3,
+    "latestSource": "claude",
+    "waitingSource": "claude",
+    "completedSource": null
+  }
+}

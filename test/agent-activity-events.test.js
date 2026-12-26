@@ -1,0 +1,346 @@
+"use strict";
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const cp = require("node:child_process");
+const { test } = require("node:test");
+const {
+  readAgentActivitySummary,
+  foldActivitySessions,
+  recordAgentActivity,
+  pruneActivityEvents,
+} = require("../src/lib/agent-activity");
+const { buildNotifyHandler } = require("../src/commands/init");
+
+const FIXTURES = path.join(__dirname, "fixtures", "agent-activity");
+const FIXED_NOW = Date.parse("2026-11-29T21:00:00.000Z");
+
+function trackerDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-events-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function bucketOf(ms) {
+  const d = new Date(ms);
+  return String(d.getUTCFullYear()) + String(d.getUTCMonth() + 1).padStart(2, "0")
+    + String(d.getUTCDate()).padStart(2, "0") + String(d.getUTCHours()).padStart(2, "0");
+}
+
+function keyOf(src, id) {
+  return src + ":" + crypto.createHash("sha256").update(id).digest("hex");
+}
+
+let seq = 0;
+function writeEvent(dir, { id = "s1", src = "claude", kind = "Stop", state = "completed", t, tool = null, name = null, raw = null } = {}) {
+  const bucket = path.join(dir, "agent-activity.d", bucketOf(t));
+  fs.mkdirSync(bucket, { recursive: true });
+  seq += 1;
+  const fileName = name || (String(t).padStart(15, "0") + "-4242-" + String(seq).padStart(8, "0") + "a.json");
+  const entry = raw || { v: 3, k: keyOf(src, id), src, kind, s: state, t: new Date(t).toISOString() };
+  if (tool) entry.tool = tool;
+  fs.writeFileSync(path.join(bucket, fileName), JSON.stringify(entry));
+  return path.join(bucket, fileName);
+}
+
+function eventFiles(dir) {
+  const root = path.join(dir, "agent-activity.d");
+  if (!fs.existsSync(root)) return [];
+  const out = [];
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out.push(full);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+test("shared cross-language fixtures match the Node reader contract", () => {
+  const cases = fs.readdirSync(FIXTURES, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  assert.ok(cases.length >= 5);
+  for (const name of cases) {
+    const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, name, "expected.json"), "utf8"));
+    const tracker = path.join(FIXTURES, name, "tracker");
+    const summary = readAgentActivitySummary(tracker, Date.parse(expected.now));
+    assert.deepEqual(summary, expected.summary, "fixture mismatch: " + name);
+    assert.ok(!JSON.stringify(summary).includes("private-"), "fixture leaked a private label: " + name);
+  }
+});
+
+test("writer normalizes legacy completion kind and rejects arbitrary event names", (t) => {
+  const dir = trackerDir(t);
+  const notify = path.join(dir, "notify.cjs");
+  fs.writeFileSync(notify, buildNotifyHandler({ trackerDir: dir }), "utf8");
+  fs.writeFileSync(path.join(dir, "sync.throttle"), String(Date.now() + 60_000), "utf8");
+  // The generated script must run its own embedded prune helpers without
+  // throwing: an expired file in the boundary bucket is removed on the next hook.
+  const now = Date.now();
+  const boundaryBucket = path.join(dir, "agent-activity.d", bucketOf(now - 60 * 60_000));
+  fs.mkdirSync(boundaryBucket, { recursive: true });
+  const expiredFile = path.join(boundaryBucket, String(now - 2 * 60 * 60_000).padStart(15, "0") + "-1-abcdef.json");
+  fs.writeFileSync(expiredFile, JSON.stringify({
+    v: 3, k: keyOf("claude", "stale"), src: "claude", kind: "Stop", s: "completed", t: new Date(now - 2 * 60 * 60_000).toISOString(),
+  }));
+  cp.execFileSync(process.execPath, [notify, JSON.stringify({
+    type: "agent-turn-complete",
+    "thread-id": "legacy-thread",
+    hook_event_name: "private-event-name",
+    event: "private-event-name",
+  })], { timeout: 5000 });
+  assert.ok(!fs.existsSync(expiredFile), "generated notify runtime pruned the expired event");
+  assert.ok(fs.existsSync(path.join(dir, "agent-activity.d", ".pruned")));
+  let events = eventFiles(dir).filter((file) => !path.basename(file).startsWith("."));
+  assert.equal(events.length, 1);
+  let entry = JSON.parse(fs.readFileSync(events[0], "utf8"));
+  assert.equal(entry.kind, "Stop");
+  assert.equal(entry.s, "completed");
+  assert.equal(entry.v, 3);
+  assert.ok(!fs.readFileSync(events[0], "utf8").includes("private-event-name"));
+
+  // Unknown hook events must not create files at all.
+  cp.execFileSync(process.execPath, [notify, "--source=claude"], {
+    input: JSON.stringify({ hook_event_name: "private-unknown-event", session_id: "s", prompt: "private-prompt" }),
+    timeout: 5000,
+  });
+  events = eventFiles(dir).filter((file) => !path.basename(file).startsWith("."));
+  assert.equal(events.length, 1);
+  assert.ok(!eventFiles(dir).map((file) => fs.readFileSync(file, "utf8")).join("\n").includes("private-"));
+});
+
+test("SessionEnd inherits completed only from an immediately preceding completed turn", (t) => {
+  const base = FIXED_NOW;
+  const cases = [
+    { name: "Stop -> SessionEnd", events: [["Stop", "completed", -5000], ["SessionEnd", "idle", -1000]], completed: "claude" },
+    { name: "Stop -> SessionEnd -> SessionEnd", events: [["Stop", "completed", -5000], ["SessionEnd", "idle", -2000], ["SessionEnd", "idle", -1000]], completed: "claude" },
+    { name: "Stop -> new work -> SessionEnd", events: [["Stop", "completed", -5000], ["UserPromptSubmit", "working", -3000], ["SessionEnd", "idle", -1000]], completed: null },
+    { name: "Stop -> SessionStart -> SessionEnd", events: [["Stop", "completed", -5000], ["SessionStart", "idle", -3000], ["SessionEnd", "idle", -1000]], completed: null },
+    { name: "Stop -> Interrupt -> SessionEnd", events: [["Stop", "completed", -5000], ["Interrupt", "idle", -3000], ["SessionEnd", "idle", -1000]], completed: null },
+    { name: "Stop -> SessionEnd after 30s", events: [["Stop", "completed", -40000], ["SessionEnd", "idle", -1000]], completed: null },
+  ];
+  for (const c of cases) {
+    const dir = trackerDir(t);
+    for (const [kind, state, offset] of c.events) writeEvent(dir, { id: "same-session", kind, state, t: base + offset });
+    const summary = readAgentActivitySummary(dir, base);
+    assert.equal(summary.completedSource, c.completed, c.name);
+    assert.equal(summary.activeSessions, 0, c.name);
+  }
+
+  // Gemini AfterAgent is a completed turn and follows the same rule as Stop.
+  const gemini = trackerDir(t);
+  writeEvent(gemini, { id: "g", src: "gemini", kind: "AfterAgent", state: "completed", t: base - 5000 });
+  writeEvent(gemini, { id: "g", src: "gemini", kind: "SessionEnd", state: "idle", t: base - 1000 });
+  assert.equal(readAgentActivitySummary(gemini, base).completedSource, "gemini");
+});
+
+test("waiting tool is inherited only from the immediately previous active event", (t) => {
+  const base = FIXED_NOW;
+  const sameTurn = trackerDir(t);
+  writeEvent(sameTurn, { id: "a", kind: "PreToolUse", state: "working", tool: "Bash", t: base - 9000 });
+  writeEvent(sameTurn, { id: "a", kind: "Notification", state: "waiting", t: base - 8000 });
+  let summary = readAgentActivitySummary(sameTurn, base);
+  assert.equal(summary.waitingSessions, 1);
+  assert.equal(summary.latestTool, "Bash");
+
+  const afterStop = trackerDir(t);
+  writeEvent(afterStop, { id: "b", kind: "PreToolUse", state: "working", tool: "Bash", t: base - 9000 });
+  writeEvent(afterStop, { id: "b", kind: "Stop", state: "completed", t: base - 8000 });
+  writeEvent(afterStop, { id: "b", kind: "Notification", state: "waiting", t: base - 7000 });
+  summary = readAgentActivitySummary(afterStop, base);
+  assert.equal(summary.waitingSessions, 1);
+  assert.equal(summary.latestTool, null);
+
+  const afterIdle = trackerDir(t);
+  writeEvent(afterIdle, { id: "c", kind: "PreToolUse", state: "working", tool: "Edit", t: base - 9000 });
+  writeEvent(afterIdle, { id: "c", kind: "SessionEnd", state: "idle", t: base - 8000 });
+  writeEvent(afterIdle, { id: "c", kind: "Notification", state: "waiting", t: base - 7000 });
+  summary = readAgentActivitySummary(afterIdle, base);
+  assert.equal(summary.waitingSessions, 1);
+  assert.equal(summary.latestTool, null);
+});
+
+test("same-millisecond ordering is deterministic by kind rank then filename", (t) => {
+  const base = FIXED_NOW;
+  const t0 = base - 1000;
+  const d1 = trackerDir(t);
+  writeEvent(d1, { id: "a", kind: "Stop", state: "completed", t: t0 });
+  writeEvent(d1, { id: "a", kind: "UserPromptSubmit", state: "working", t: t0 });
+  assert.equal(readAgentActivitySummary(d1, base).activeSessions, 1);
+
+  const d2 = trackerDir(t);
+  writeEvent(d2, { id: "a", kind: "SessionEnd", state: "idle", t: t0 });
+  writeEvent(d2, { id: "a", kind: "Stop", state: "completed", t: t0 });
+  assert.equal(readAgentActivitySummary(d2, base).completedSource, "claude");
+
+  const d3 = trackerDir(t);
+  const prefix = String(t0).padStart(15, "0") + "-4242-";
+  // Write the lexicographically greater filename first so readdir order cannot
+  // accidentally decide the winner.
+  writeEvent(d3, { id: "a", kind: "PreToolUse", state: "working", tool: "Edit", t: t0, name: prefix + "bbbbbbbbbbbb.json" });
+  writeEvent(d3, { id: "a", kind: "PreToolUse", state: "working", tool: "Bash", t: t0, name: prefix + "aaaaaaaaaaaa.json" });
+  assert.equal(readAgentActivitySummary(d3, base).latestTool, "Edit");
+});
+
+test("strict reader ignores malformed, non-canonical and future records", (t) => {
+  const dir = trackerDir(t);
+  const base = FIXED_NOW;
+  const bucket = path.join(dir, "agent-activity.d", bucketOf(base - 1000));
+  fs.mkdirSync(bucket, { recursive: true });
+  const good = { v: 3, k: keyOf("claude", "ok"), src: "claude", kind: "Stop", s: "completed", t: new Date(base - 1000).toISOString() };
+  fs.writeFileSync(path.join(bucket, "001795985990000-4242-aaaa.json"), JSON.stringify(good));
+  const variants = [
+    { ...good, v: 2 },
+    { ...good, src: "private", k: keyOf("private", "x") },
+    { ...good, k: "claude:short" },
+    { ...good, k: "claude:" + "F".repeat(64) },
+    { ...good, kind: "agent-turn-complete" },
+    { ...good, s: "private-state" },
+    { ...good, t: "nope" },
+    { ...good, k: keyOf("claude", "future"), t: new Date(base + 1000).toISOString() },
+    [good],
+  ];
+  variants.forEach((entry, index) => {
+    fs.writeFileSync(path.join(bucket, "00179598599" + String(index).padStart(4, "0") + "-4242-" + String(index).padStart(12, "0") + ".json"), JSON.stringify(entry));
+  });
+  fs.writeFileSync(path.join(bucket, "not-canonical.json"), JSON.stringify({ ...good, k: keyOf("claude", "junk") }));
+  fs.writeFileSync(path.join(bucket, ".hidden.json"), JSON.stringify({ ...good, k: keyOf("claude", "hidden") }));
+  fs.writeFileSync(path.join(bucket, "001795985990000-4242-broken.json"), "{\"v\":3");
+  const summary = readAgentActivitySummary(dir, base);
+  assert.equal(summary.completedSource, "claude");
+  assert.equal(summary.activeSessions, 0);
+  const badTool = trackerDir(t);
+  writeEvent(badTool, { id: "w", kind: "PreToolUse", state: "working", tool: "private-tool", t: base - 1000 });
+  const toolSummary = readAgentActivitySummary(badTool, base);
+  assert.equal(toolSummary.activeSessions, 1);
+  assert.equal(toolSummary.latestTool, null);
+  assert.ok(!JSON.stringify(toolSummary).includes("private-"));
+});
+
+test("legacy v2 snapshot is read only while the event directory does not exist", (t) => {
+  const dir = trackerDir(t);
+  const base = FIXED_NOW;
+  fs.writeFileSync(path.join(dir, "agent-activity.json"), JSON.stringify({
+    version: 2,
+    sessions: { [keyOf("claude", "legacy")]: { source: "claude", active: true, tool: "Read", at: new Date(base - 60_000).toISOString() } },
+  }));
+  assert.equal(readAgentActivitySummary(dir, base).activeSessions, 1);
+  fs.mkdirSync(path.join(dir, "agent-activity.d"), { recursive: true });
+  assert.equal(readAgentActivitySummary(dir, base).activeSessions, 0);
+  // An expired event directory still prevents the old snapshot from reviving.
+  writeEvent(dir, { id: "old", kind: "UserPromptSubmit", state: "working", t: base - 61 * 60_000 });
+  assert.equal(readAgentActivitySummary(dir, base).activeSessions, 0);
+});
+
+test("retention pruning removes only expired canonical events and is rate limited", (t) => {
+  const dir = trackerDir(t);
+  const now = Date.now();
+  const fresh = writeEvent(dir, { id: "fresh", kind: "UserPromptSubmit", state: "working", t: now - 59 * 60_000 });
+  const boundaryExpired = writeEvent(dir, { id: "expired", kind: "UserPromptSubmit", state: "working", t: now - 60 * 60_000 });
+  const oldBucket = writeEvent(dir, { id: "older", kind: "UserPromptSubmit", state: "working", t: now - 2 * 60 * 60_000 });
+  const foreign = path.join(dir, "agent-activity.d", bucketOf(now - 60 * 60_000), "keep.json");
+  fs.writeFileSync(foreign, "{}");
+  const staleTmp = path.join(dir, "agent-activity.d", bucketOf(now - 60 * 60_000), ".001795985990000-1-abcdef.json.tmp");
+  fs.writeFileSync(staleTmp, "partial");
+  const old = new Date(now - 2 * 60 * 60_000);
+  fs.utimesSync(staleTmp, old, old);
+  const freshTmp = path.join(dir, "agent-activity.d", bucketOf(now - 60 * 60_000), ".001795985990001-1-abcdef.json.tmp");
+  fs.writeFileSync(freshTmp, "partial");
+  const v2 = writeEvent(dir, {
+    id: "v2", kind: "Stop", state: "completed", t: now - 60 * 60_000,
+    raw: { v: 2, k: keyOf("claude", "v2"), src: "claude", kind: "Stop", s: "completed", t: new Date(now - 60 * 60_000).toISOString() },
+  });
+  const folded = Object.keys(foldActivitySessions(dir, now));
+  assert.equal(folded.length, 1);
+  pruneActivityEvents(dir, now);
+  assert.ok(fs.existsSync(fresh));
+  assert.ok(!fs.existsSync(boundaryExpired));
+  assert.ok(!fs.existsSync(oldBucket));
+  assert.ok(fs.existsSync(foreign), "foreign file must not be deleted");
+  assert.ok(fs.existsSync(v2), "non-v3 file must not be deleted");
+  assert.ok(!fs.existsSync(staleTmp), "abandoned canonical temp past retention is cleaned");
+  assert.ok(fs.existsSync(freshTmp), "recent temp file is left alone");
+  // A second prune within 60 s is skipped by the marker.
+  const late = writeEvent(dir, { id: "late", kind: "UserPromptSubmit", state: "working", t: now - 60 * 60_000 });
+  pruneActivityEvents(dir, now + 1000);
+  assert.ok(fs.existsSync(late));
+  pruneActivityEvents(dir, now + 61_000);
+  assert.ok(!fs.existsSync(late));
+});
+
+test("reader cache reuses immutable events, sees new files, and never extends retention", (t) => {
+  const dir = trackerDir(t);
+  const now = Date.now();
+  for (let i = 0; i < 20; i += 1) {
+    writeEvent(dir, { id: "s" + i, kind: "UserPromptSubmit", state: "working", t: now - 5000 + i });
+  }
+  const originalRead = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    if (String(args[0]).includes("agent-activity.d")) reads += 1;
+    return originalRead.apply(fs, args);
+  });
+  assert.equal(readAgentActivitySummary(dir, now).activeSessions, 20);
+  assert.equal(reads, 20);
+  assert.equal(readAgentActivitySummary(dir, now).activeSessions, 20);
+  assert.equal(reads, 20, "second fold must reuse cached events");
+
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "new-one" });
+  const afterWrite = readAgentActivitySummary(dir, Date.now());
+  assert.equal(afterWrite.activeSessions, 21);
+  assert.ok(reads > 20, "new event file must be read once");
+  const readsAfterNewEvent = reads;
+  assert.equal(readAgentActivitySummary(dir, Date.now()).activeSessions, 21);
+  assert.equal(reads, readsAfterNewEvent, "new event is cached too");
+
+  const later = Date.now() + 61 * 60_000;
+  assert.equal(readAgentActivitySummary(dir, later).activeSessions, 0);
+});
+
+test("5000 events: cached fold avoids repeated file reads", (t) => {
+  const dir = trackerDir(t);
+  const now = Date.now();
+  for (let i = 0; i < 5000; i += 1) {
+    const at = now - (i % 3500) * 1000;
+    writeEvent(dir, { id: "stress-" + (i % 50), kind: i % 3 === 0 ? "PostToolUse" : "PreToolUse", state: "working", tool: "Bash", t: at });
+  }
+  const startedFirst = process.hrtime.bigint();
+  const first = readAgentActivitySummary(dir, now);
+  const firstMs = Number(process.hrtime.bigint() - startedFirst) / 1e6;
+  assert.ok(first.activeSessions > 0);
+  const startedCached = process.hrtime.bigint();
+  const second = readAgentActivitySummary(dir, now);
+  const cachedMs = Number(process.hrtime.bigint() - startedCached) / 1e6;
+  assert.deepEqual(second, first);
+  t.diagnostic("5000 files: first fold " + firstMs.toFixed(1) + " ms, cached fold " + cachedMs.toFixed(1) + " ms");
+  assert.ok(cachedMs < 500, "cached fold should stay cheap, got " + cachedMs.toFixed(1) + " ms");
+});
+
+test("cross-process writers all land as immutable files", async (t) => {
+  const dir = trackerDir(t);
+  const child = path.join(dir, "writer.js");
+  fs.writeFileSync(child, [
+    "\"use strict\";",
+    "const { recordAgentActivity } = require(" + JSON.stringify(path.join(__dirname, "..", "src", "lib", "agent-activity.js")) + ");",
+    "recordAgentActivity(process.argv[2], 'claude', 'UserPromptSubmit', { session_id: process.argv[3] });",
+  ].join("\n"));
+  const children = [];
+  for (let i = 0; i < 8; i += 1) {
+    children.push(new Promise((resolve, reject) => {
+      const proc = cp.spawn(process.execPath, [child, dir, "sess-" + i], { stdio: "ignore", windowsHide: true, env: process.env });
+      proc.on("error", reject);
+      proc.on("close", (code) => (code === 0 ? resolve() : reject(new Error("writer exit " + code))));
+    }));
+  }
+  await Promise.all(children);
+  assert.equal(readAgentActivitySummary(dir).activeSessions, 8);
+  const files = eventFiles(dir).filter((file) => !path.basename(file).startsWith("."));
+  assert.equal(files.length, 8);
+  assert.deepEqual(files.filter((file) => file.endsWith(".tmp")), []);
+  for (const file of files) {
+    assert.match(path.basename(file), /^\d{15}-\d+-[0-9a-f]+\.json$/);
+  }
+});

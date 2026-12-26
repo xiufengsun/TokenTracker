@@ -63,17 +63,46 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
 
 - Hooks receive the harness's normal event envelope but extract only allowlisted
   source, event, session identifier and generic tool category. Session IDs are
-  hashed with source namespace in the local activity file. Prompt text, replies,
+  hashed with source namespace in local activity metadata. Prompt text, replies,
   reasoning text, tool parameters/results and working directories are never
-  copied into this file or returned by the activity endpoint.
+  copied into activity files or returned by the activity endpoint.
+- Activity metadata is stored locally as immutable v3 events:
+  `<trackerDir>/agent-activity.d/<YYYYMMDDHH>/<epochms>-<pid>-<random>.json`.
+  Each closed-schema record contains only `v` (3), `k` (`<source>:<sha256>`),
+  `src`, a whitelisted `kind`, state `s` (`working|waiting|completed|idle`),
+  ISO time `t`, and an optional whitelisted `tool`. A unique temp file is
+  written in the same bucket and published atomically without replacing an
+  existing event; legacy completion payloads are normalized to `kind: "Stop"`.
+  Prompt text, paths, raw session IDs and arbitrary event/tool names are never
+  written.
+- Readers fold events by session: newest `(t, kind rank, filename)` wins;
+  `SessionEnd` keeps a completed turn only when the immediately preceding
+  non-`SessionEnd` event is `Stop`/`AfterAgent` within 30 s (consecutive
+  `SessionEnd` records allowed, never across new work, `SessionStart` or
+  `Interrupt`); a waiting event inherits a tool only from the immediately
+  previous active event. Same-millisecond ordering is deterministic, but the
+  protocol cannot know true causal order when hook timestamps tie.
 - The local endpoint is GET-only, authenticated, actual loopback-only and
-  no-store. The native macOS pet reads the local file directly. Nothing is added
-  to the usage queue, pricing, account/cloud sync, rankings or exported usage.
+  no-store. The native macOS pet folds the same local event directory directly.
+  Nothing is added to the usage queue, pricing, account/cloud sync, rankings or
+  exported usage; there is no upload or leaderboard path for activity metadata.
 - Active state expires after 15 minutes without an event; finished-turn bubbles
   expire after 30 seconds. Waiting takes precedence over unrelated working
   sessions. The labels are observational, not a monitor for every AI operation.
+  Event files are retained for one hour and pruned at most once per minute.
 - Legacy notify and modern Codex hooks can both report a completion. They
-  overwrite the same namespaced session state instead of accumulating usage.
+  update the same namespaced session instead of accumulating usage.
+
+### Legacy snapshot and upgrade boundary
+
+The v3 event directory is the only source once it exists. The old
+`agent-activity.json` snapshot is read **only** while `agent-activity.d` is
+absent, so old state cannot reappear after new events expire. New hooks write
+only v3 events; an older app that still reads the v2 snapshot stays at its last
+snapshot during this upgrade window. Upgrade the app and hooks together (or
+rerun `tokentracker init` to refresh managed hooks) before relying on pet
+activity; downgrading the app without downgrading hooks leaves the older reader
+unable to see new activity.
 
 ## Import your own avatar
 
