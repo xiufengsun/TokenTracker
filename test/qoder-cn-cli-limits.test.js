@@ -26614,6 +26614,7 @@ test("a fingerprint-less same-org member userQuota row does not evict A's error 
   const hidden = USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "qoder");
   let providerAttempts = 0;
   const failingProviders = {
+    providerTimeoutMs: 1000,
     home, platform: "darwin",
     hiddenProviders: hidden,
     securityRunner() { return { status: 1, stdout: "" }; },
