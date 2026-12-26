@@ -53,6 +53,9 @@ as accepted, a revert commit as not accepted.
 - **Authors are not compared.** A teammate's commit that you fetched counts if it
   was written during one of your sessions. Filtering by your address would drop
   squash merges made on GitHub, which often carry a different one.
+- **On macOS, repositories in protected folders are skipped** (`~/Documents`,
+  `~/Desktop`, `~/Downloads` and others), because macOS asks for access to each.
+  Set `TOKENTRACKER_GIT_ATTRIBUTION_PROTECTED_DIRS=1` to include them.
 - Set `TOKENTRACKER_DISABLE_GIT_ATTRIBUTION=1` to turn this off.
 
 ### Privacy invariant — metadata only
