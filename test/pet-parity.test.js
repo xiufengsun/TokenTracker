@@ -528,13 +528,17 @@ test("desktop dragging selects directional running rows for imported pets", () =
   assert.match(atlasSwiftSource, /row: dragDirection == \.left \? 2 : 1/);
 });
 
-test("native pet catalogs preserve legacy selections until the Node migration runs", () => {
+test("native pet catalogs preserve ordinary legacy selections; Windows lists only server-visible private avatars", () => {
   assert.match(macControllerSource, /legacyRoot/);
   assert.match(macControllerSource, /\.migrated-v1/);
-  assert.match(macControllerSource, /migrationComplete[\s\S]*\[root\][\s\S]*\[root, legacyRoot\]/);
+  assert.match(macControllerSource, /migrationComplete[\s\S]*\[privateRoot, root\][\s\S]*\[privateRoot, root, legacyRoot\]/);
+  assert.match(macControllerSource, /DesktopPetPrivateAvatarCharacter/);
+  assert.match(macControllerSource, /let moved = FileManager.default.homeDirectoryForCurrentUser/);
+  assert.doesNotMatch(macControllerSource, /sourceRoot != legacyRoot \|\| !character.rawValue.hasPrefix/);
   assert.match(windowsTraySource, /legacyRoot/);
+  assert.match(windowsTraySource, /if \(\(sourceRoot == privateRoot\) != privateAvatar\) continue;/);
   assert.match(windowsTraySource, /\.migrated-v1/);
-  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ root \}[\s\S]*new\[\] \{ root, legacyRoot \}/);
+  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ privateRoot, root \}[\s\S]*new\[\] \{ privateRoot, root, legacyRoot \}/);
 });
 
 test("desktop pet tooltips stay readable and use native macOS glass when available", () => {

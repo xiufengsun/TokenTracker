@@ -1,0 +1,99 @@
+# Local desktop pet activity and custom avatars
+
+The existing desktop pet can display provider-aware status bubbles without
+collecting conversation content. The pet reports coarse lifecycle events:
+working, tool category, waiting for a permission/question, and a recently
+finished turn. A completed turn is **not** a transcript or a promise that a
+particular response is visible in the original app.
+
+## Supported event sources
+
+| Harness | Installation | States |
+| --- | --- | --- |
+| Claude Code | Existing managed hooks, repaired by TokenTracker | Working, tool, waiting, completed |
+| CodeBuddy Code, WorkBuddy Code / WorkBuddy AI | Existing managed settings hooks, upgraded on init/repair | Working, tool, waiting when the harness emits those events, completed |
+| Gemini CLI | Managed BeforeAgent/BeforeTool/AfterTool/AfterAgent and SessionEnd hooks | Working, tool, completed |
+| Codex (legacy notify), AStudio and Every Code | Existing notify integration; only recognized completion payloads | Completed turn only |
+| Codex lifecycle hooks | User opts in using the example below | Working, tool, permission request, completed, interrupt |
+| OpenCode v1 | Existing plugin receives session.status/session.idle | Busy/retry and idle; no inferred completion |
+| OpenCode v2, ChatGPT personal Dot, other providers without exposed events | No live lifecycle adapter | Existing usage-based animation only; no invented state |
+
+The source names are independent of the chosen pet. The same bubble works on
+built-in characters and imported atlases. Hook availability depends on the
+installed harness/version; the table describes the adapter protocol, not a claim
+that every version has been run on all three native operating systems.
+
+Reference event protocols:
+- [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+- [CodeBuddy hooks](https://www.codebuddy.ai/docs/cli/hooks)
+- [WorkBuddy hooks](https://www.workbuddy.cn/docs/cli/hooks)
+- [Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/)
+- [Codex hooks](https://learn.chatgpt.com/docs/hooks)
+
+### Optional modern Codex hooks
+
+The legacy notify command is left intact. If your Codex supports lifecycle
+hooks, add these events to your **user-level** `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). Preserve existing hooks and review the
+new commands in Codex's `/hooks` screen. Use the absolute path to the
+TokenTracker-installed `notify.cjs` and the Node executable used by your
+installation. The following is a template for the event structure, not a
+script to overwrite your configuration.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "PreToolUse": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "PermissionRequest": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "PostToolUse": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "Interrupt": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}],
+    "SessionEnd": [{"hooks":[{"type":"command","command":"node \"/absolute/path/to/.tokentracker/bin/notify.cjs\" --source=codex --activity-only"}]}]
+  }
+}
+```
+
+On Windows, replace the path and Node command with the quoted absolute Windows
+paths (escape JSON backslashes); use Codex's `commandWindows` field if needed.
+The hook exits with no output and cannot approve or deny a tool. These optional
+entries are user-managed; remove them yourself when uninstalling TokenTracker.
+
+## Privacy and lifetime
+
+- Hooks receive the harness's normal event envelope but extract only allowlisted
+  source, event, session identifier and generic tool category. Session IDs are
+  hashed with source namespace in the local activity file. Prompt text, replies,
+  reasoning text, tool parameters/results and working directories are never
+  copied into this file or returned by the activity endpoint.
+- The local endpoint is GET-only, authenticated, actual loopback-only and
+  no-store. The native macOS pet reads the local file directly. Nothing is added
+  to the usage queue, pricing, account/cloud sync, rankings or exported usage.
+- Active state expires after 15 minutes without an event; finished-turn bubbles
+  expire after 30 seconds. Waiting takes precedence over unrelated working
+  sessions. The labels are observational, not a monitor for every AI operation.
+- Legacy notify and modern Codex hooks can both report a completion. They
+  overwrite the same namespaced session state instead of accumulating usage.
+
+## Import your own avatar
+
+In **Desktop Pet → Import local avatar**, select a PNG, JPEG or WebP that you
+have permission to use. The file name becomes the local pet name. The app keeps
+the original visual design, creates a small animated V1 atlas in the browser,
+and installs it via the existing local pet validator. The atlas is stored
+alongside other local pets and works with the same animations on native desktop
+hosts. The importer is unavailable on hosted dashboards. Local avatar assets
+and catalog entries are restricted to loopback, and are not included in usage
+sync. No third-party brand image is bundled by this feature.
+
+The desktop avatar and live harness status are separate: importing a ChatGPT
+Dot image does not provide independent Dot task telemetry.
+
+
+## Upgrades and downgrades
+
+The local-image importer uses a separate `~/.tokentracker/pets-avatars` directory (or the sibling of the configured pets directory). Older runtimes scanning only `pets` cannot enumerate these avatars. Preview-version `avatar-*` directories are moved into the private store on catalog/asset access; conflicts are preserved as hidden private directories. Existing avatar-prefixed Codex packages are copied into the private store during legacy migration, while ordinary native pet discovery retains its pre-migration fallback. The Windows tray uses the server catalog and does not offer private avatars until they have migrated; macOS can read its native atlas directly. A failed private-store migration is retried without preventing access to unrelated ordinary pets; the new server does not expose unmigrated private avatars through ordinary routes. Repair inaccessible private storage before downgrading. The `avatar-` namespace is reserved for local image imports, including after migration. Ordinary ZIP, URL and Codex reverse-import paths cannot overwrite private avatars. To use a personal image, choose **Import local avatar** rather than ZIP import.
+
+Before downgrading to a release that does not support the expanded lifecycle hooks, run the current release's `tokentracker uninstall` first, which removes the managed registrations without removing the user's foreign hooks. If a managed settings file cannot be read or parsed, uninstall stops without deleting the shared notify handler; repair the file, retry uninstall successfully, and only then install the older version and rerun its init. A hook display name is not ownership: user commands with the same name are preserved. If already downgraded, remove the additional TokenTracker-managed lifecycle callbacks from Gemini/CodeBuddy/WorkBuddy/WorkBuddy AI settings (preserve other commands), or reinstall the newer runtime and run its uninstall before downgrading. Do not replace the managed notify handler while those callbacks remain registered.
+
+On macOS, the newer release also remembers a private avatar selection in a separate preference. When an older release clears the unavailable selection, upgrading can restore it if the package still exists and no other selection was explicitly saved. The older release cannot display private atlases; reselect the avatar after upgrading if necessary.

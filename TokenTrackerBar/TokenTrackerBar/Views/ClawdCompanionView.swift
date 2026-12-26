@@ -1355,6 +1355,7 @@ struct ClawdCompanionView: View {
             if viewModel.agentWaitingSessions > 0 { return .attention }
             if viewModel.activeAgentSessions > 1 { return .workingJuggling }
             if viewModel.isAgentWorking { return .workingTyping }
+            if viewModel.agentCompletedSource != nil { return .happy }
             if viewModel.isLoading { return .workingThinking }
             if viewModel.todayTokens == 0 { return .sleeping }
             return idleVariant
@@ -1490,11 +1491,14 @@ struct ClawdCompanionView: View {
         return currentQuip
     }
 
-    /// What the working agent is doing, from Claude Code hooks (tool kind only).
+    /// What the working agent is doing, from local hooks (tool kind only).
     private var agentStatusText: String? {
-        guard viewModel.activeAgentSessions > 0 else { return nil }
-        if viewModel.agentWaitingSessions > 0 { return Strings.agentWaiting }
-        return Strings.agentActivity(tool: viewModel.agentTool, sessions: viewModel.activeAgentSessions)
+        if viewModel.agentWaitingSessions > 0 { return Strings.agentWaitingFor(source: viewModel.agentWaitingSource) }
+        if viewModel.activeAgentSessions > 0 {
+            return Strings.agentActivity(tool: viewModel.agentTool, sessions: viewModel.activeAgentSessions, source: viewModel.agentLatestSource)
+        }
+        if let source = viewModel.agentCompletedSource { return Strings.agentCompleted(source: source) }
+        return nil
     }
 
     private struct PetLimitReading {

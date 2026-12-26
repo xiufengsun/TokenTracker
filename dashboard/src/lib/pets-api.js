@@ -1,4 +1,6 @@
 import { getLocalApiAuthHeaders } from "./local-api-auth";
+import { copy } from "./copy";
+import { buildAvatarAtlas, isLocalAvatarOrigin } from "./pet-avatar.js";
 
 export const BUILTIN_PETS = [
   { id: "clawd", displayName: "Clawd", nameKey: "pet.character.clawd", spriteVersionNumber: 1, custom: false },
@@ -55,6 +57,34 @@ export async function importPetPackage(file) {
     headers: { Accept: "application/json", "Content-Type": "application/zip", ...auth },
     cache: "no-store",
     body: file,
+  }));
+}
+
+export function avatarDisplayName(filename) {
+  const stem = String(filename || "").replace(/\.[^.]+$/, "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+  let name = "";
+  // JS spreads a valid surrogate pair into one code point; do not split it or
+  // preserve malformed isolated surrogate code units when encoding a header.
+  for (const character of stem) {
+    if (/^[\uD800-\uDFFF]$/.test(character)) continue;
+    if (name.length + character.length > 80) break;
+    name += character;
+  }
+  return name.trim() || copy("pet.import.avatar_name");
+}
+
+export async function importAvatarImage(file) {
+  // Fail closed on the hosted dashboard; the image is never sent to a remote URL.
+  if (!isLocalAvatarOrigin()) throw new Error("avatar_local_only");
+  const blob = await buildAvatarAtlas(file);
+  const name = avatarDisplayName(file.name);
+  const auth = await getLocalApiAuthHeaders();
+  return payload(await fetch("/api/pets/import-avatar", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "image/webp", "x-tokentracker-pet-name": encodeURIComponent(name), ...auth },
+    cache: "no-store",
+    redirect: "error",
+    body: blob,
   }));
 }
 

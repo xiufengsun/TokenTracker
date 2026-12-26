@@ -63,6 +63,9 @@ class DashboardViewModel: ObservableObject {
     @Published private(set) var agentTool: String?
     /// Sessions blocked on the user (permission prompt, question, plan approval).
     @Published private(set) var agentWaitingSessions = 0
+    @Published private(set) var agentLatestSource: String?
+    @Published private(set) var agentWaitingSource: String?
+    @Published private(set) var agentCompletedSource: String?
     /// Short working burst after any queue write, for agents without start hooks.
     @Published private(set) var isAgentBursting = false
     private var agentBurstTask: Task<Void, Never>?
@@ -575,6 +578,9 @@ class DashboardViewModel: ObservableObject {
         if activeAgentSessions != summary.activeSessions { activeAgentSessions = summary.activeSessions }
         if agentTool != summary.latestTool { agentTool = summary.latestTool }
         if agentWaitingSessions != summary.waitingSessions { agentWaitingSessions = summary.waitingSessions }
+        if agentLatestSource != summary.latestSource { agentLatestSource = summary.latestSource }
+        if agentWaitingSource != summary.waitingSource { agentWaitingSource = summary.waitingSource }
+        if agentCompletedSource != summary.completedSource { agentCompletedSource = summary.completedSource }
     }
 
     func noteAgentBurst() {

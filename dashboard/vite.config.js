@@ -1262,6 +1262,7 @@ function localDataApiPlugin() {
           // :7680 would 404 the Limits-page subscription UI in dev mode.
           || url.pathname === "/functions/tokentracker-subscription-manager"
           || url.pathname === "/api/pets/import"
+          || url.pathname === "/api/pets/import-avatar"
           || url.pathname.startsWith("/api/pets/local/")
           || url.pathname.startsWith("/api/pets/codex/");
         // Project usage also runs against the current checkout (not :7680):

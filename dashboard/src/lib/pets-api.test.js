@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listPets } from "./pets-api.js";
+import { listPets, avatarDisplayName } from "./pets-api.js";
 
 describe("pets api catalog", () => {
   afterEach(() => {
@@ -30,4 +30,12 @@ describe("pets api catalog", () => {
       "community-pet",
     ]);
   });
+});
+
+it("avatar names truncate at valid UTF-16 boundaries and have localized fallbacks", () => {
+  const name = avatarDisplayName("a".repeat(79) + "😀.png");
+  expect(name.length).toBe(79);
+  expect(() => encodeURIComponent(name)).not.toThrow();
+  expect(avatarDisplayName("a".repeat(78) + "😀.png").length).toBe(80);
+  expect(avatarDisplayName(".png")).toBeTruthy();
 });

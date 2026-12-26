@@ -20,6 +20,7 @@ after(() => {
   delete process.env.TOKENTRACKER_CODEX_PETS_DIR;
   delete process.env.TOKENTRACKER_CODEX_ASAR;
   fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root + "-avatars", { recursive: true, force: true });
 });
 
 function webpHeader(width, height) {
@@ -459,4 +460,68 @@ test("reclaims a directory whose id became a reserved built-in", () => {
   // And it is removable now, which it was not before.
   pets.removeInstalledPet("bot-imported");
   assert.ok(!fs.existsSync(moved));
+});
+
+test("imports user-provided avatars through the existing local atlas validator", () => {
+  const atlas = webpHeader(1536, 1872);
+  const pet = pets.importAvatarAtlas(atlas, "Dot");
+  assert.match(pet.id, /^avatar-[0-9a-f]{24}$/);
+  assert.equal(pet.displayName, "Dot");
+  assert.equal(pet.spriteVersionNumber, 1);
+  assert.equal(pets.importAvatarAtlas(atlas, "Dot").id, pet.id);
+  assert.equal(pets.listInstalledPets().find((p) => p.id === pet.id).displayName, "Dot");
+  assert.ok(!fs.existsSync(path.join(root, pet.id)), "older catalog cannot find private avatar");
+  assert.ok(fs.existsSync(path.join(pets.resolvePrivateAvatarsDir(), pet.id, "spritesheet.webp")));
+  assert.equal(pets.resolvePetAsset(pet.id).manifest.id, pet.id);
+  assert.throws(() => pets.importAvatarAtlas(webpHeader(1, 1), "Dot"), /1536x1872/);
+  assert.throws(() => pets.importAvatarAtlas(atlas, "bad\nname"), /Invalid avatar name/);
+});
+
+test("reserve private avatar IDs for local image imports and move preview avatars out of the older store", async () => {
+  const id = "avatar-legacy";
+  const atlas = webpHeader(1536, 1872);
+  const zip = storeZip({ "pet.json": manifest(id), "spritesheet.webp": atlas });
+  await assert.rejects(pets.importPetZip(zip), /reserved for local image imports/);
+  const oldDir = path.join(root, id);
+  fs.mkdirSync(oldDir);
+  fs.writeFileSync(path.join(oldDir, "pet.json"), manifest(id));
+  fs.writeFileSync(path.join(oldDir, "spritesheet.webp"), atlas);
+  assert.ok(pets.listInstalledPets().some(p => p.id === id));
+  assert.ok(!fs.existsSync(oldDir));
+  assert.ok(fs.existsSync(path.join(pets.resolvePrivateAvatarsDir(), id, "pet.json")));
+  assert.equal(pets.removeInstalledPet(" AVATAR-LEGACY ").id, id);
+  assert.equal(pets.resolvePetAsset(id), null);
+});
+
+test("legacy avatar-prefixed Codex packages migrate privately without mutating Codex", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "avatar-from-codex", { version: 2 });
+    const pet = pets.resolvePetAsset("avatar-from-codex");
+    assert.equal(pet.manifest.spriteVersionNumber, 2);
+    assert.ok(pets.listInstalledPets().some(p => p.id === "avatar-from-codex"));
+    assert.ok(fs.existsSync(path.join(ttDir + "-avatars", "avatar-from-codex", "pet.json")));
+    assert.ok(!fs.existsSync(path.join(ttDir, "avatar-from-codex")));
+    assert.ok(fs.existsSync(path.join(codexDir, "avatar-from-codex", "pet.json")));
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
+});
+
+test("a broken private store does not interrupt ordinary catalog, asset, or removal; migration retries", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(ttDir, "avatar-preview", { version: 1 });
+    seedCodexPet(ttDir, "ordinary-keep", { version: 1 });
+    seedCodexPet(ttDir, "ordinary-remove", { version: 1 });
+    seedCodexPet(codexDir, "avatar-codex-retry", { version: 1 });
+    fs.writeFileSync(ttDir + "-avatars", "destination blocked");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id).sort(), ["ordinary-keep", "ordinary-remove"]);
+    assert.equal(pets.resolvePetAsset("ordinary-keep").manifest.id, "ordinary-keep");
+    assert.equal(pets.resolvePetAsset("avatar-preview"), null);
+    assert.equal(pets.removeInstalledPet("ordinary-remove").id, "ordinary-remove");
+    assert.throws(() => pets.removeInstalledPet("avatar-preview"), /migration incomplete/);
+    assert.ok(fs.existsSync(path.join(ttDir, "avatar-preview", "pet.json")));
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    fs.rmSync(ttDir + "-avatars");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id).sort(), ["avatar-codex-retry", "avatar-preview", "ordinary-keep"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
 });

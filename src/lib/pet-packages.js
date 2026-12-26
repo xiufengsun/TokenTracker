@@ -35,6 +35,47 @@ function resolvePetsDir() {
   );
 }
 
+// A sibling directory is invisible to older runtimes scanning the ordinary
+// pet store. Keep private avatars outside that store even on downgrade.
+function resolvePrivateAvatarsDir() {
+  return resolvePetsDir() + "-avatars";
+}
+
+function normalizePetId(id) {
+  return String(id || "").trim().toLowerCase();
+}
+
+function isPrivateAvatarId(id) {
+  return normalizePetId(id).startsWith("avatar-");
+}
+
+function migratePrivateAvatars() {
+  const root = resolvePetsDir();
+  const privateRoot = resolvePrivateAvatarsDir();
+  let names;
+  try { names = fs.readdirSync(root); } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!PET_ID_RE.test(name) || !isPrivateAvatarId(name)) continue;
+    const source = path.join(root, name);
+    try {
+      if (!fs.lstatSync(source).isDirectory()) continue;
+      fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+      // Preserve any conflicting older package without exposing either copy.
+      const destination = fs.existsSync(path.join(privateRoot, name))
+        ? path.join(privateRoot, ".conflict-" + name + "-" + crypto.randomBytes(6).toString("hex"))
+        : path.join(privateRoot, name);
+      fs.renameSync(source, destination);
+      petDirectoryCache.delete(source);
+    } catch {
+      // Retry on the next access. A private-store failure must not break unrelated
+      // pets; the ordinary catalog/asset routes still exclude avatar-prefixed IDs.
+    }
+  }
+}
+
 function resolveCodexPetsDir() {
   return path.resolve(
     process.env.TOKENTRACKER_CODEX_PETS_DIR || path.join(os.homedir(), ".codex", "pets"),
@@ -340,22 +381,25 @@ function reclaimReservedPetDirectories(root) {
 }
 
 function listInstalledPets() {
+  migratePrivateAvatars();
   migrateLegacyCodexPets();
   const root = resolvePetsDir();
   reclaimReservedPetDirectories(root);
-  let names = [];
-  try { names = fs.readdirSync(root); } catch (error) {
-    if (error?.code === "ENOENT") return [];
-    throw error;
-  }
   const pets = [];
-  for (const name of names) {
-    if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name)) continue;
-    try {
-      const loaded = loadPetDirectory(path.join(root, name), name);
-      pets.push(publicPet(loaded.manifest, { assetVersion: loaded.assetVersion }));
-    } catch {
-      // Invalid or partially copied directories are ignored until they become valid.
+  for (const [directory, privateStore] of [[root, false], [resolvePrivateAvatarsDir(), true]]) {
+    let names = [];
+    try { names = fs.readdirSync(directory); } catch (error) {
+      if (privateStore || error?.code === "ENOENT") continue;
+      throw error;
+    }
+    for (const name of names) {
+      if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name) || isPrivateAvatarId(name) !== privateStore) continue;
+      try {
+        const loaded = loadPetDirectory(path.join(directory, name), name);
+        pets.push(publicPet(loaded.manifest, { assetVersion: loaded.assetVersion }));
+      } catch {
+        // Invalid or partially copied directories are ignored until valid.
+      }
     }
   }
   return pets.sort((a, b) => a.displayName.localeCompare(b.displayName));
@@ -395,10 +439,27 @@ function writePetIntoDir(root, manifest, spritesheetBuffer, markerName = null) {
   return loadPetDirectory(destination, manifest.id);
 }
 
-function installValidatedPackage(manifestBuffer, spritesheetBuffer) {
+function installValidatedPackage(manifestBuffer, spritesheetBuffer, privateAvatar = false) {
   const { manifest } = validatePackageFiles(manifestBuffer, spritesheetBuffer);
-  const installed = writePetIntoDir(resolvePetsDir(), manifest, spritesheetBuffer);
+  if (isPrivateAvatarId(manifest.id) !== privateAvatar) throw new Error("The avatar- id namespace is reserved for local image imports");
+  if (privateAvatar) migratePrivateAvatars();
+  const installed = writePetIntoDir(privateAvatar ? resolvePrivateAvatarsDir() : resolvePetsDir(), manifest, spritesheetBuffer);
   return publicPet(manifest, { assetVersion: installed.assetVersion });
+}
+
+// Custom avatars reuse the existing atlas installer/validator and never touch
+// the cloud, Codex's directory, or the usage ledger.
+function importAvatarAtlas(buffer, displayName) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_SPRITESHEET_BYTES) {
+    throw new Error("Avatar atlas is missing or too large");
+  }
+  const name = typeof displayName === "string" ? displayName.trim() : "";
+  if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) throw new Error("Invalid avatar name");
+  const id = "avatar-" + crypto.createHash("sha256").update(name).update(buffer).digest("hex").slice(0, 24);
+  const manifest = Buffer.from(JSON.stringify({
+    id, displayName: name, description: "User-provided local avatar.", spritesheetPath: PET_SPRITESHEET,
+  }));
+  return installValidatedPackage(manifest, buffer, true);
 }
 
 async function importPetZip(zipBuffer) {
@@ -450,10 +511,16 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
 }
 
 function removeInstalledPet(id) {
-  const normalized = String(id || "").trim().toLowerCase();
+  const normalized = normalizePetId(id);
   if (!PET_ID_RE.test(normalized)) throw new Error("Invalid pet id");
   if (BUILTIN_IDS.has(normalized)) return hideBuiltinPet(normalized);
-  const root = resolvePetsDir();
+  if (isPrivateAvatarId(normalized)) {
+    migratePrivateAvatars();
+    if (fs.existsSync(path.join(resolvePetsDir(), normalized))) {
+      throw new Error("Private avatar migration incomplete; retry after repairing the private store");
+    }
+  }
+  const root = isPrivateAvatarId(normalized) ? resolvePrivateAvatarsDir() : resolvePetsDir();
   const destination = path.join(root, normalized);
   if (!destination.startsWith(`${root}${path.sep}`)) throw new Error("Invalid pet path");
   fs.rmSync(destination, { recursive: true, force: true });
@@ -465,10 +532,11 @@ function resolvePetAsset(id) {
   // Native hosts can ask for the persisted custom pet before the dashboard has
   // listed the catalog. Migrate first so an upgrade does not turn that first
   // request into a 404 and reset the user's selection.
+  migratePrivateAvatars();
   migrateLegacyCodexPets();
-  const normalized = String(id || "").trim().toLowerCase();
+  const normalized = normalizePetId(id);
   if (!PET_ID_RE.test(normalized) || BUILTIN_IDS.has(normalized)) return null;
-  try { return loadPetDirectory(path.join(resolvePetsDir(), normalized), normalized); } catch { return null; }
+  try { return loadPetDirectory(path.join(isPrivateAvatarId(normalized) ? resolvePrivateAvatarsDir() : resolvePetsDir(), normalized), normalized); } catch { return null; }
 }
 
 // --- One-time migration: copy legacy pets out of the shared Codex dir into our own ---
@@ -492,7 +560,11 @@ function migrateLegacyCodexPets() {
   let copyFailed = false;
   for (const name of names) {
     if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name)) continue;
-    if (fs.existsSync(path.join(root, name))) continue; // never clobber an existing local pet
+    const privateAvatar = isPrivateAvatarId(name);
+    const destinationRoot = privateAvatar ? resolvePrivateAvatarsDir() : root;
+    // If a preview avatar could not be moved, retry rather than overwriting it.
+    if (privateAvatar && fs.existsSync(path.join(root, name))) { copyFailed = true; continue; }
+    if (fs.existsSync(path.join(destinationRoot, name))) continue; // never clobber an existing local pet
     let loaded;
     try {
       loaded = loadPetDirectory(path.join(resolveCodexPetsDir(), name), name);
@@ -501,7 +573,7 @@ function migrateLegacyCodexPets() {
       continue;
     }
     try {
-      writePetIntoDir(root, loaded.manifest, fs.readFileSync(loaded.spritesheetPath));
+      writePetIntoDir(destinationRoot, loaded.manifest, fs.readFileSync(loaded.spritesheetPath));
       migrated += 1;
     } catch {
       copyFailed = true;
@@ -609,7 +681,7 @@ function listCodexImportablePets() {
   let names = [];
   try { names = fs.readdirSync(codexRoot); } catch { names = []; }
   for (const name of names) {
-    if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name) || alreadyHere.has(name)) continue;
+    if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name) || isPrivateAvatarId(name) || alreadyHere.has(name)) continue;
     try {
       const loaded = loadPetDirectory(path.join(codexRoot, name), name);
       result.set(name, {
@@ -622,7 +694,7 @@ function listCodexImportablePets() {
     } catch {}
   }
   for (const pet of readCodexBuiltinPets()) {
-    if (alreadyHere.has(pet.id) || result.has(pet.id)) continue;
+    if (isPrivateAvatarId(pet.id) || alreadyHere.has(pet.id) || result.has(pet.id)) continue;
     result.set(pet.id, {
       id: pet.id,
       displayName: pet.displayName,
@@ -641,7 +713,7 @@ function listCodexImportablePets() {
 // ~/.codex/pets first, then the app bundle. Powers the picker preview route.
 function readCodexImportableAsset(id) {
   const normalized = String(id || "").trim().toLowerCase();
-  if (!PET_ID_RE.test(normalized) || BUILTIN_IDS.has(normalized)) return null;
+  if (!PET_ID_RE.test(normalized) || BUILTIN_IDS.has(normalized) || isPrivateAvatarId(normalized)) return null;
   const codexDir = path.join(resolveCodexPetsDir(), normalized);
   try {
     const loaded = loadPetDirectory(codexDir, normalized);
@@ -657,7 +729,7 @@ function importFromCodex(ids) {
   const requested = new Set(
     (Array.isArray(ids) ? ids : [])
       .map((id) => String(id || "").trim().toLowerCase())
-      .filter((id) => PET_ID_RE.test(id) && !BUILTIN_IDS.has(id)),
+      .filter((id) => PET_ID_RE.test(id) && !BUILTIN_IDS.has(id) && !isPrivateAvatarId(id)),
   );
   if (requested.size === 0) throw new Error("No valid Codex pet ids to import");
   const root = resolvePetsDir();
@@ -701,6 +773,11 @@ function importFromCodex(ids) {
 
 module.exports = {
   MAX_PACKAGE_BYTES,
+  MAX_SPRITESHEET_BYTES,
+  importAvatarAtlas,
+  normalizePetId,
+  isPrivateAvatarId,
+  resolvePrivateAvatarsDir,
   importFromCodex,
   importPetZip,
   installFromCodexPets,

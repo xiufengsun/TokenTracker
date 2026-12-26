@@ -84,6 +84,10 @@ test("Vite dev server handles the current repo pet API instead of an installed C
     assert.equal(upload.nextCalled, false);
     assert.equal(upload.statusCode, 401);
     assert.equal(JSON.parse(upload.body).error, "Unauthorized");
+    const avatar = await request(middleware, "/api/pets/import-avatar", { method: "POST" });
+    assert.equal(avatar.nextCalled, false);
+    assert.equal(avatar.statusCode, 401);
+    assert.equal(JSON.parse(avatar.body).error, "Unauthorized");
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }

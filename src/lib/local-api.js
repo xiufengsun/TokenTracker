@@ -2604,6 +2604,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return hasAllowedLoopbackOrigin(req?.headers || {}, { localHosts: getEffectiveLocalHostsSafe() });
   }
 
+  function isPrivatePetOrigin(req) {
+    return req.headers?.["sec-fetch-site"] !== "cross-site"
+      && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress)
+      && hasAllowedLoopbackOrigin(req.headers || {}) && isAllowedHostHeader(req.headers || {});
+  }
+
+  function isPrivatePetRequest(req) {
+    return isPrivatePetOrigin(req) && isAuthorizedLocalMutation(req);
+  }
+
   // status.deepseek.com (no public JSON API) and status.opencode.ai (official
   // API but no CORS headers) are both unreadable from the browser, so the
   // dashboard probes them through these same-origin relays instead. The
@@ -2772,6 +2782,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // --- local Codex-compatible pet assets and package import ---
     const localPetAssetMatch = p.match(/^\/api\/pets\/local\/([a-z0-9-]+)\/spritesheet\.webp$/);
     if (localPetAssetMatch) {
+      if (localPetAssetMatch[1].startsWith("avatar-") && !isPrivatePetOrigin(req)) {
+        json(res, { error: "Forbidden" }, 403);
+        return true;
+      }
       const method = String(req.method || "GET").toUpperCase();
       if (method !== "GET" && method !== "HEAD") {
         json(res, { error: "Method Not Allowed" }, 405);
@@ -2821,6 +2835,21 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       });
       if (method === "HEAD") res.end();
       else res.end(asset.buffer);
+      return true;
+    }
+
+    if (p === "/api/pets/import-avatar") {
+      if (req.method !== "POST") { json(res, { ok: false, error: "Method Not Allowed" }, 405); return true; }
+      if (!isPrivatePetRequest(req)) { json(res, { ok: false, error: "Unauthorized" }, 401); return true; }
+      if (req.headers?.["content-type"] !== "image/webp") { json(res, { ok: false, error: "Expected WebP atlas" }, 415); return true; }
+      const pets = require("./pet-packages");
+      try {
+        const name = decodeURIComponent(String(req.headers?.["x-tokentracker-pet-name"] || ""));
+        const body = await readBodyLimited(req, pets.MAX_SPRITESHEET_BYTES);
+        json(res, { ok: true, pet: pets.importAvatarAtlas(body, name) });
+      } catch (_error) {
+        if (!res.headersSent) json(res, { ok: false, error: "avatar_encoding_failed" }, 400);
+      }
       return true;
     }
 
@@ -4169,6 +4198,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // --- user-status (stub) ---
     // Live "agent is working" state for the web pet (Windows/Linux hosts).
     if (p === "/functions/tokentracker-agent-activity") {
+      if (req.method !== "GET") { json(res, { error: "Method Not Allowed" }, 405); return true; }
+      if (!isPrivatePetRequest(req)) {
+        json(res, { error: "Unauthorized" }, 401);
+        return true;
+      }
       json(res, require("./agent-activity").readAgentActivitySummary(trackerDataDir));
       return true;
     }
@@ -4994,7 +5028,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             return true;
           }
           json(res, {
-            pets: pets.listInstalledPets(),
+            pets: pets.listInstalledPets().filter((pet) => !pet.id.startsWith("avatar-") || isPrivatePetOrigin(req)),
             hiddenBuiltinIds: pets.readHiddenBuiltinIds(),
           });
           return true;
@@ -5010,7 +5044,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             return true;
           }
           if (body?.action === "remove") {
-            json(res, { ok: true, ...pets.removeInstalledPet(body.id) });
+            const id = pets.normalizePetId(body.id);
+            if (pets.isPrivateAvatarId(id) && !isPrivatePetOrigin(req)) {
+              json(res, { ok: false, error: "Forbidden" }, 403);
+              return true;
+            }
+            json(res, { ok: true, ...pets.removeInstalledPet(id) });
             return true;
           }
           if (body?.action === "import_codex") {
