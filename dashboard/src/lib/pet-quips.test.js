@@ -276,6 +276,7 @@ describe("agent activity bubble", () => {
     expect(agentActivityLabel("ja", { activeSessions: 1, latestTool: "Bash", latestSource: "gemini" })).toBe("Gemini · コマンド実行中 💻");
     expect(agentActivityLabel("zh-CN", { activeSessions: 0, completedSource: "codex" })).toBe("Codex 已完成一轮回复 ✓");
     expect(agentActivityLabel("en", { activeSessions: 1, latestSource: "private-message", latestTool: "__proto__" })).toBe("AI · Using a tool 🔧");
+    expect(agentActivityLabel("fr", { activeSessions: 1, latestSource: "private-message" })).toContain("IA");
   });
   it("names the kind of tool a working agent uses, never more", () => {
     expect(agentActivityLabel("en", { activeSessions: 0, latestTool: "Bash" })).toBeNull();

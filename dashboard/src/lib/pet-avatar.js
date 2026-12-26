@@ -1,10 +1,12 @@
 // Local image -> existing V1 pet atlas. No remote image URLs and no generated
 // artwork: every cell is the user-selected original, with a subtle vertical bob.
+import { isLoopbackHostname } from "./host-mode";
+
 export const AVATAR_TYPES = Object.freeze(["image/png", "image/jpeg", "image/webp"]);
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 export function isLocalAvatarOrigin(hostname = globalThis.location?.hostname) {
-  return ["127.0.0.1", "localhost", "[::1]", "::1"].includes(hostname);
+  return isLoopbackHostname(hostname);
 }
 
 export function avatarFrameRect(width, height, row, column) {

@@ -60,19 +60,19 @@ function migratePrivateAvatars() {
   for (const name of names) {
     if (!PET_ID_RE.test(name) || !isPrivateAvatarId(name)) continue;
     const source = path.join(root, name);
-    try { if (!fs.lstatSync(source).isDirectory()) continue; } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw error;
+    try {
+      if (!fs.lstatSync(source).isDirectory()) continue;
+      fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+      // Preserve any conflicting older package without exposing either copy.
+      const destination = fs.existsSync(path.join(privateRoot, name))
+        ? path.join(privateRoot, ".conflict-" + name + "-" + crypto.randomBytes(6).toString("hex"))
+        : path.join(privateRoot, name);
+      fs.renameSync(source, destination);
+      petDirectoryCache.delete(source);
+    } catch {
+      // Retry on the next access. A private-store failure must not break unrelated
+      // pets; the ordinary catalog/asset routes still exclude avatar-prefixed IDs.
     }
-    fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
-    // Preserve any conflicting older package without exposing either copy.
-    const destination = fs.existsSync(path.join(privateRoot, name))
-      ? path.join(privateRoot, ".conflict-" + name + "-" + crypto.randomBytes(6).toString("hex"))
-      : path.join(privateRoot, name);
-    try { fs.renameSync(source, destination); } catch (error) {
-      if (error?.code !== "ENOENT" || fs.existsSync(source)) throw error;
-    }
-    petDirectoryCache.delete(source);
   }
 }
 
@@ -389,7 +389,7 @@ function listInstalledPets() {
   for (const [directory, privateStore] of [[root, false], [resolvePrivateAvatarsDir(), true]]) {
     let names = [];
     try { names = fs.readdirSync(directory); } catch (error) {
-      if (error?.code === "ENOENT") continue;
+      if (privateStore || error?.code === "ENOENT") continue;
       throw error;
     }
     for (const name of names) {
@@ -514,7 +514,12 @@ function removeInstalledPet(id) {
   const normalized = normalizePetId(id);
   if (!PET_ID_RE.test(normalized)) throw new Error("Invalid pet id");
   if (BUILTIN_IDS.has(normalized)) return hideBuiltinPet(normalized);
-  migratePrivateAvatars();
+  if (isPrivateAvatarId(normalized)) {
+    migratePrivateAvatars();
+    if (fs.existsSync(path.join(resolvePetsDir(), normalized))) {
+      throw new Error("Private avatar migration incomplete; retry after repairing the private store");
+    }
+  }
   const root = isPrivateAvatarId(normalized) ? resolvePrivateAvatarsDir() : resolvePetsDir();
   const destination = path.join(root, normalized);
   if (!destination.startsWith(`${root}${path.sep}`)) throw new Error("Invalid pet path");
@@ -554,8 +559,12 @@ function migrateLegacyCodexPets() {
   }
   let copyFailed = false;
   for (const name of names) {
-    if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name) || isPrivateAvatarId(name)) continue;
-    if (fs.existsSync(path.join(root, name))) continue; // never clobber an existing local pet
+    if (!PET_ID_RE.test(name) || BUILTIN_IDS.has(name)) continue;
+    const privateAvatar = isPrivateAvatarId(name);
+    const destinationRoot = privateAvatar ? resolvePrivateAvatarsDir() : root;
+    // If a preview avatar could not be moved, retry rather than overwriting it.
+    if (privateAvatar && fs.existsSync(path.join(root, name))) { copyFailed = true; continue; }
+    if (fs.existsSync(path.join(destinationRoot, name))) continue; // never clobber an existing local pet
     let loaded;
     try {
       loaded = loadPetDirectory(path.join(resolveCodexPetsDir(), name), name);
@@ -564,7 +573,7 @@ function migrateLegacyCodexPets() {
       continue;
     }
     try {
-      writePetIntoDir(root, loaded.manifest, fs.readFileSync(loaded.spritesheetPath));
+      writePetIntoDir(destinationRoot, loaded.manifest, fs.readFileSync(loaded.spritesheetPath));
       migrated += 1;
     } catch {
       copyFailed = true;

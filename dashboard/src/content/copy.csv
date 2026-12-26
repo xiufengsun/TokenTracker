@@ -2528,4 +2528,14 @@ pet.activity.read,dashboard,PetPage,PetActivity,read,Reading files 📖,,active
 pet.activity.web,dashboard,PetPage,PetActivity,web,Searching the web 🌐,,active
 pet.activity.agent,dashboard,PetPage,PetActivity,agent,Delegating to a sub-agent 🤝,,active
 pet.activity.tool,dashboard,PetPage,PetActivity,tool,Using a tool 🔧,,active
+pet.activity.provider.claude,dashboard,PetPage,PetActivity,provider-claude,Claude,,active
+pet.activity.provider.codex,dashboard,PetPage,PetActivity,provider-codex,Codex,,active
+pet.activity.provider.gemini,dashboard,PetPage,PetActivity,provider-gemini,Gemini,,active
+pet.activity.provider.codebuddy,dashboard,PetPage,PetActivity,provider-codebuddy,CodeBuddy,,active
+pet.activity.provider.workbuddy,dashboard,PetPage,PetActivity,provider-workbuddy,WorkBuddy,,active
+pet.activity.provider.workbuddy-ai,dashboard,PetPage,PetActivity,provider-workbuddy-ai,WorkBuddy AI,,active
+pet.activity.provider.opencode,dashboard,PetPage,PetActivity,provider-opencode,OpenCode,,active
+pet.activity.provider.acode,dashboard,PetPage,PetActivity,provider-acode,AStudio,,active
+pet.activity.provider.every-code,dashboard,PetPage,PetActivity,provider-every-code,Every Code,,active
+pet.activity.provider.unknown,dashboard,PetPage,PetActivity,provider-unknown,AI,,active
 pet.import.avatar_name,dashboard,PetPage,PetPage,avatar_name,Avatar,,active

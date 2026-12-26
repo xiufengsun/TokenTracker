@@ -86,6 +86,7 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        PetCatalog.shared.refresh()
         let panel = panel ?? makePanel()
         self.panel = panel
         uiState.isWindowVisible = true
@@ -508,8 +509,9 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
     func setCharacter(_ character: PetCharacter) {
         PetCatalog.shared.refresh()
         guard PetCatalog.shared.contains(character) else { return }
-        guard character != PetCharacterStore.shared.character else { return }
+        let changed = character != PetCharacterStore.shared.character
         PetCharacterStore.shared.setCharacter(character)
+        guard changed else { return }
         keepActive()
         NativeBridge.shared.pushPetSettings()
     }
@@ -722,7 +724,6 @@ final class PetCatalog: ObservableObject {
                       !Self.builtins.contains(character),
                       // Native-only fallback for previews saved before Node moves them.
                       (sourceRoot != privateRoot || character.rawValue.hasPrefix("avatar-")),
-                      (sourceRoot != legacyRoot || !character.rawValue.hasPrefix("avatar-")),
                       !seen.contains(character.rawValue) else { continue }
                 let manifestURL = directory.appendingPathComponent("pet.json")
                 let atlasURL = directory.appendingPathComponent("spritesheet.webp")
@@ -761,7 +762,18 @@ final class PetCatalog: ObservableObject {
     func displayName(for character: PetCharacter) -> String? { metadata[character.rawValue]?.displayName }
     func spriteVersion(for character: PetCharacter) -> Int { metadata[character.rawValue]?.spriteVersionNumber ?? 1 }
     func atlasURL(for character: PetCharacter) -> URL? {
-        if let custom = metadata[character.rawValue]?.atlasURL { return custom }
+        if let custom = metadata[character.rawValue]?.atlasURL {
+            if FileManager.default.fileExists(atPath: custom.path) { return custom }
+            // Node can move a package after the native catalog has been initialized.
+            // Resolve the validated ID in its new store until the next catalog refresh.
+            let store = character.rawValue.hasPrefix("avatar-") ? "pets-avatars" : "pets"
+            let moved = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".tokentracker/\(store)", isDirectory: true)
+                .appendingPathComponent(character.rawValue, isDirectory: true)
+                .appendingPathComponent("spritesheet.webp")
+            if FileManager.default.fileExists(atPath: moved.path) { return moved }
+            return nil
+        }
         // Only atlas-rendered characters have a sheet to find.
         guard character.renderer == .atlas else { return nil }
         let name = "pet-\(character.rawValue)"
@@ -780,6 +792,9 @@ final class PetCatalog: ObservableObject {
 final class PetCharacterStore: ObservableObject {
     static let shared = PetCharacterStore()
     private static let defaultsKey = "DesktopPetCharacter"
+    // Older apps remove DesktopPetCharacter when a private atlas is invisible.
+    // This companion preference is ignored by old apps and allows recovery.
+    private static let privateAvatarDefaultsKey = "DesktopPetPrivateAvatarCharacter"
     private static let botColorKey = "DesktopPetBotColor"
 
     @Published private(set) var character: PetCharacter
@@ -790,14 +805,25 @@ final class PetCharacterStore: ObservableObject {
 
     private init() {
         botColor = Self.normalizeBotColor(UserDefaults.standard.string(forKey: Self.botColorKey))
-        let raw = UserDefaults.standard.string(forKey: Self.defaultsKey)
+        let defaults = UserDefaults.standard
+        let raw = defaults.string(forKey: Self.defaultsKey)
+        let savedAvatar = defaults.string(forKey: Self.privateAvatarDefaultsKey)
         PetCatalog.shared.refresh()
-        if let candidate = raw.flatMap(PetCharacter.init(rawValue:)),
+        if let candidate = (raw ?? savedAvatar).flatMap(PetCharacter.init(rawValue:)),
            PetCatalog.shared.contains(candidate) {
             character = candidate
+            defaults.set(candidate.rawValue, forKey: Self.defaultsKey)
+            if candidate.rawValue.hasPrefix("avatar-") {
+                defaults.set(candidate.rawValue, forKey: Self.privateAvatarDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: Self.privateAvatarDefaultsKey)
+            }
         } else {
             character = .clawd
-            if raw != nil { UserDefaults.standard.removeObject(forKey: Self.defaultsKey) }
+            if let raw, raw.hasPrefix("avatar-") {
+                defaults.set(raw, forKey: Self.privateAvatarDefaultsKey)
+            }
+            if raw != nil { defaults.removeObject(forKey: Self.defaultsKey) }
         }
     }
 
@@ -821,9 +847,14 @@ final class PetCharacterStore: ObservableObject {
     func setCharacter(_ character: PetCharacter) {
         PetCatalog.shared.refresh()
         guard PetCatalog.shared.contains(character) else { return }
-        guard self.character != character else { return }
-        self.character = character
-        UserDefaults.standard.set(character.rawValue, forKey: Self.defaultsKey)
+        if self.character != character { self.character = character }
+        let defaults = UserDefaults.standard
+        defaults.set(character.rawValue, forKey: Self.defaultsKey)
+        if character.rawValue.hasPrefix("avatar-") {
+            defaults.set(character.rawValue, forKey: Self.privateAvatarDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.privateAvatarDefaultsKey)
+        }
     }
 }
 

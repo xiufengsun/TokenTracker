@@ -492,3 +492,36 @@ test("reserve private avatar IDs for local image imports and move preview avatar
   assert.equal(pets.removeInstalledPet(" AVATAR-LEGACY ").id, id);
   assert.equal(pets.resolvePetAsset(id), null);
 });
+
+test("legacy avatar-prefixed Codex packages migrate privately without mutating Codex", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "avatar-from-codex", { version: 2 });
+    const pet = pets.resolvePetAsset("avatar-from-codex");
+    assert.equal(pet.manifest.spriteVersionNumber, 2);
+    assert.ok(pets.listInstalledPets().some(p => p.id === "avatar-from-codex"));
+    assert.ok(fs.existsSync(path.join(ttDir + "-avatars", "avatar-from-codex", "pet.json")));
+    assert.ok(!fs.existsSync(path.join(ttDir, "avatar-from-codex")));
+    assert.ok(fs.existsSync(path.join(codexDir, "avatar-from-codex", "pet.json")));
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
+});
+
+test("a broken private store does not interrupt ordinary catalog, asset, or removal; migration retries", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(ttDir, "avatar-preview", { version: 1 });
+    seedCodexPet(ttDir, "ordinary-keep", { version: 1 });
+    seedCodexPet(ttDir, "ordinary-remove", { version: 1 });
+    seedCodexPet(codexDir, "avatar-codex-retry", { version: 1 });
+    fs.writeFileSync(ttDir + "-avatars", "destination blocked");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id).sort(), ["ordinary-keep", "ordinary-remove"]);
+    assert.equal(pets.resolvePetAsset("ordinary-keep").manifest.id, "ordinary-keep");
+    assert.equal(pets.resolvePetAsset("avatar-preview"), null);
+    assert.equal(pets.removeInstalledPet("ordinary-remove").id, "ordinary-remove");
+    assert.throws(() => pets.removeInstalledPet("avatar-preview"), /migration incomplete/);
+    assert.ok(fs.existsSync(path.join(ttDir, "avatar-preview", "pet.json")));
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    fs.rmSync(ttDir + "-avatars");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id).sort(), ["avatar-codex-retry", "avatar-preview", "ordinary-keep"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
+});

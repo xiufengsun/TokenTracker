@@ -783,5 +783,15 @@
   "pet.activity.web": "ウェブ検索中 🌐",
   "pet.activity.agent": "サブエージェントに委任中 🤝",
   "pet.activity.tool": "ツールを使用中 🔧",
+  "pet.activity.provider.claude": "Claude",
+  "pet.activity.provider.codex": "Codex",
+  "pet.activity.provider.gemini": "Gemini",
+  "pet.activity.provider.codebuddy": "CodeBuddy",
+  "pet.activity.provider.workbuddy": "WorkBuddy",
+  "pet.activity.provider.workbuddy-ai": "WorkBuddy AI",
+  "pet.activity.provider.opencode": "OpenCode",
+  "pet.activity.provider.acode": "AStudio",
+  "pet.activity.provider.every-code": "Every Code",
+  "pet.activity.provider.unknown": "AI",
   "pet.import.avatar_name": "アバター"
 }

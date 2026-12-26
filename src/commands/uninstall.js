@@ -93,33 +93,25 @@ async function cmdUninstall(argv) {
         notifyCmd: codeNotifyCmd,
       })
     : { restored: false, skippedReason: "config-missing" };
-  const claudeRemove = claudeConfigExists
-    ? await removeClaudeUsageHooks({
-        settingsPath: claudeSettingsPath,
-        hookCommand: claudeHookCommand,
-      })
-    : { removed: false, skippedReason: "config-missing" };
-  const codebuddyRemove = codebuddyConfigExists
-    ? await removeClaudeUsageHooks({
-        settingsPath: codebuddySettingsPath,
-        hookCommand: codebuddyHookCommand,
-      })
-    : { removed: false, skippedReason: "config-missing" };
-  const workbuddyRemove = workbuddyConfigExists
-    ? await removeClaudeUsageHooks({
-        settingsPath: workbuddySettingsPath,
-        hookCommand: workbuddyHookCommand,
-      })
-    : { removed: false, skippedReason: "config-missing" };
-  const workbuddyAiRemove = workbuddyAiConfigExists
-    ? await removeClaudeUsageHooks({
-        settingsPath: workbuddyAiSettingsPath,
-        hookCommand: workbuddyAiHookCommand,
-      })
-    : { removed: false, skippedReason: "config-missing" };
-  const geminiRemove = geminiConfigExists
-    ? await removeGeminiUsageHooks({ settingsPath: geminiSettingsPath, hookCommand: geminiHookCommand })
-    : { removed: false, skippedReason: "config-missing" };
+  const claudeRemove = await removeClaudeUsageHooks({
+    settingsPath: claudeSettingsPath,
+    hookCommand: claudeHookCommand,
+  });
+  const codebuddyRemove = await removeClaudeUsageHooks({
+    settingsPath: codebuddySettingsPath,
+    hookCommand: codebuddyHookCommand,
+  });
+  const workbuddyRemove = await removeClaudeUsageHooks({
+    settingsPath: workbuddySettingsPath,
+    hookCommand: workbuddyHookCommand,
+  });
+  const workbuddyAiRemove = await removeClaudeUsageHooks({
+    settingsPath: workbuddyAiSettingsPath,
+    hookCommand: workbuddyAiHookCommand,
+  });
+  // Read the actual settings even if stat failed. Missing is safe; unreadable
+  // or invalid JSON must abort before removing the shared notify handler.
+  const geminiRemove = await removeGeminiUsageHooks({ settingsPath: geminiSettingsPath, hookCommand: geminiHookCommand });
   const opencodeRemove = opencodeConfigExists
     ? await removeOpencodePlugin({ configDir: opencodeConfigDir })
     : { removed: false, skippedReason: "config-missing" };

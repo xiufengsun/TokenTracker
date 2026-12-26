@@ -1210,5 +1210,15 @@
   "pet.activity.web": "Recherche sur le web 🌐",
   "pet.activity.agent": "Délégation à un sous-agent 🤝",
   "pet.activity.tool": "Utilisation d'un outil 🔧",
+  "pet.activity.provider.claude": "Claude",
+  "pet.activity.provider.codex": "Codex",
+  "pet.activity.provider.gemini": "Gemini",
+  "pet.activity.provider.codebuddy": "CodeBuddy",
+  "pet.activity.provider.workbuddy": "WorkBuddy",
+  "pet.activity.provider.workbuddy-ai": "WorkBuddy AI",
+  "pet.activity.provider.opencode": "OpenCode",
+  "pet.activity.provider.acode": "AStudio",
+  "pet.activity.provider.every-code": "Every Code",
+  "pet.activity.provider.unknown": "IA",
   "pet.import.avatar_name": "Avatar"
 }

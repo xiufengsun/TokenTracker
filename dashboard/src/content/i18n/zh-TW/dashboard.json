@@ -1272,5 +1272,15 @@
   "pet.activity.web": "正在搜尋網路 🌐",
   "pet.activity.agent": "正在委派子代理 🤝",
   "pet.activity.tool": "正在使用工具 🔧",
+  "pet.activity.provider.claude": "Claude",
+  "pet.activity.provider.codex": "Codex",
+  "pet.activity.provider.gemini": "Gemini",
+  "pet.activity.provider.codebuddy": "CodeBuddy",
+  "pet.activity.provider.workbuddy": "WorkBuddy",
+  "pet.activity.provider.workbuddy-ai": "WorkBuddy AI",
+  "pet.activity.provider.opencode": "OpenCode",
+  "pet.activity.provider.acode": "AStudio",
+  "pet.activity.provider.every-code": "Every Code",
+  "pet.activity.provider.unknown": "AI 助手",
   "pet.import.avatar_name": "頭像"
 }

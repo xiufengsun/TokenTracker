@@ -614,7 +614,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 var id = Path.GetFileName(directory).ToLowerInvariant();
                 // Native-only fallback for previews saved before Node moves them.
                 var privateAvatar = id.StartsWith("avatar-", StringComparison.Ordinal);
-                if ((sourceRoot == privateRoot && !privateAvatar) || (sourceRoot == legacyRoot && privateAvatar)) continue;
+                if (sourceRoot == privateRoot && !privateAvatar) continue;
                 if (seen.Contains(id) || PetWindow.NormalizeCharacter(id) != id || id is PetWindow.CharacterClawd or PetWindow.CharacterBot or PetWindow.CharacterSprout or PetWindow.CharacterByte or PetWindow.CharacterEmber) continue;
                 var manifestPath = Path.Combine(directory, "pet.json");
                 var spritesheetPath = Path.Combine(directory, "spritesheet.webp");

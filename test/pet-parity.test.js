@@ -532,7 +532,11 @@ test("native pet catalogs preserve legacy selections until the Node migration ru
   assert.match(macControllerSource, /legacyRoot/);
   assert.match(macControllerSource, /\.migrated-v1/);
   assert.match(macControllerSource, /migrationComplete[\s\S]*\[privateRoot, root\][\s\S]*\[privateRoot, root, legacyRoot\]/);
+  assert.match(macControllerSource, /DesktopPetPrivateAvatarCharacter/);
+  assert.match(macControllerSource, /let moved = FileManager.default.homeDirectoryForCurrentUser/);
+  assert.doesNotMatch(macControllerSource, /sourceRoot != legacyRoot \|\| !character.rawValue.hasPrefix/);
   assert.match(windowsTraySource, /legacyRoot/);
+  assert.doesNotMatch(windowsTraySource, /sourceRoot == legacyRoot && privateAvatar/);
   assert.match(windowsTraySource, /\.migrated-v1/);
   assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ privateRoot, root \}[\s\S]*new\[\] \{ privateRoot, root, legacyRoot \}/);
 });

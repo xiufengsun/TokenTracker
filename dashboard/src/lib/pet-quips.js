@@ -298,13 +298,14 @@ const AGENT_TOOL_KINDS = {
 };
 
 const AGENT_NAMES = Object.freeze({
-  claude: "Claude", codex: "Codex", gemini: "Gemini",
-  codebuddy: "CodeBuddy", workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy AI",
-  opencode: "OpenCode", acode: "AStudio", "every-code": "Every Code",
+  claude: "pet.activity.provider.claude", codex: "pet.activity.provider.codex", gemini: "pet.activity.provider.gemini",
+  codebuddy: "pet.activity.provider.codebuddy", workbuddy: "pet.activity.provider.workbuddy", "workbuddy-ai": "pet.activity.provider.workbuddy-ai",
+  opencode: "pet.activity.provider.opencode", acode: "pet.activity.provider.acode", "every-code": "pet.activity.provider.every-code",
 });
 
-function agentName(source) {
-  return Object.prototype.hasOwnProperty.call(AGENT_NAMES, source) ? AGENT_NAMES[source] : "AI";
+function agentName(source, locale) {
+  const key = Object.prototype.hasOwnProperty.call(AGENT_NAMES, source) ? AGENT_NAMES[source] : "pet.activity.provider.unknown";
+  return copy(key, undefined, locale);
 }
 
 /** Content-free metadata only; never interpolate incoming tool strings or message bodies. */
@@ -312,12 +313,12 @@ export function agentActivityLabel(locale, activity) {
   const sessions = Number(activity?.activeSessions) || 0;
   const loc = normalizePetLocale(locale);
   if (sessions <= 0) {
-    return activity?.completedSource ? copy("pet.activity.completed", { agent: agentName(activity.completedSource) }, loc) : null;
+    return activity?.completedSource ? copy("pet.activity.completed", { agent: agentName(activity.completedSource, loc) }, loc) : null;
   }
   if ((Number(activity?.waitingSessions) || 0) > 0) {
-    return copy("pet.activity.waiting", { agent: agentName(activity.waitingSource || activity.latestSource || "claude") }, loc);
+    return copy("pet.activity.waiting", { agent: agentName(activity.waitingSource || activity.latestSource || "claude", loc) }, loc);
   }
-  const name = agentName(activity.latestSource || "claude");
+  const name = agentName(activity.latestSource || "claude", loc);
   const tool = activity?.latestTool;
   const kind = Object.prototype.hasOwnProperty.call(AGENT_TOOL_KINDS, tool) ? AGENT_TOOL_KINDS[tool] : "tool";
   const labels = {

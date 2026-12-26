@@ -4,8 +4,8 @@ import { importAvatarImage } from "./pets-api.js";
 
 describe("local avatar import", () => {
   it("allows only loopback, not hosted or LAN pages", () => {
-    for (const host of ["localhost", "127.0.0.1", "[::1]"]) expect(isLocalAvatarOrigin(host)).toBe(true);
-    for (const host of ["www.tokentracker.cc", "192.168.1.10", "localhost.example.com"]) expect(isLocalAvatarOrigin(host)).toBe(false);
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "pet.localhost", "nested.pet.localhost."]) expect(isLocalAvatarOrigin(host)).toBe(true);
+    for (const host of ["www.tokentracker.cc", "192.168.1.10", "localhost.example.com", "bad..localhost", "-bad.localhost"]) expect(isLocalAvatarOrigin(host)).toBe(false);
   });
 
   it("preserves the original aspect ratio and keeps every frame in its cell", () => {
