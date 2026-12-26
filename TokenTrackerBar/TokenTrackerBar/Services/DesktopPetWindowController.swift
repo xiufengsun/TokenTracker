@@ -725,8 +725,14 @@ final class PetCatalog: ObservableObject {
         let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
-        var readFailed = false
+        var failedRoots = Set<String>()
         for sourceRoot in roots {
+            // A missing private-avatar or legacy root is normal for most users,
+            // not a read failure: skip it so the catalog keeps following healthy
+            // roots (new/deleted ordinary pets still take effect).
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: sourceRoot.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { continue }
             let directories: [URL]
             do {
                 directories = try FileManager.default.contentsOfDirectory(
@@ -735,11 +741,10 @@ final class PetCatalog: ObservableObject {
                     options: [.skipsHiddenFiles]
                 )
             } catch {
-                // A transient read failure of the private avatar root or any other
-                // root must not replace the catalog with a partial list: doing so
-                // would make a valid private avatar look missing and clear the
-                // persisted fallback selection. Keep the last known-good catalog.
-                readFailed = true
+                if let cocoa = error as? CocoaError, cocoa.code == .fileReadNoSuchFile { continue }
+                // Genuine read error of an existing root: retain that root's
+                // last-known-good entries below, while healthy roots refresh.
+                failedRoots.insert(sourceRoot.path)
                 continue
             }
             for directory in directories {
@@ -772,7 +777,15 @@ final class PetCatalog: ObservableObject {
                 )))
             }
         }
-        if readFailed && !metadata.isEmpty { return }
+        // Per-root last-known-good: keep entries whose root failed to read,
+        // without freezing the entire catalog when a single root is unreadable.
+        for (id, existing) in metadata {
+            guard !seen.contains(id),
+                  let character = PetCharacter(rawValue: id),
+                  failedRoots.contains(where: { existing.atlasURL.path.hasPrefix($0) }) else { continue }
+            seen.insert(id)
+            discovered.append((character, existing))
+        }
         discovered.sort { $0.1.displayName.localizedCaseInsensitiveCompare($1.1.displayName) == .orderedAscending }
         metadata = Dictionary(uniqueKeysWithValues: discovered.map { ($0.0.rawValue, $0.1) })
         // Only atlas-backed builtins are hideable — that list exists to reclaim the

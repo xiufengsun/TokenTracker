@@ -585,10 +585,12 @@ test("desktop pet tooltips stay readable and use native macOS glass when availab
   assert.match(windowsPetSource, /ClampXToVirtualScreen/);
 });
 
-test("macOS catalog keeps last known-good entries on transient root read failure", () => {
-  assert.match(macControllerSource, /readFailed = true/);
-  assert.match(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
+test("macOS catalog retains per-root last-known-good only on real read failures", () => {
+  assert.match(macControllerSource, /guard FileManager\.default\.fileExists\(atPath: sourceRoot\.path, isDirectory: &isDirectory\)/);
+  assert.match(macControllerSource, /failedRoots\.insert\(sourceRoot\.path\)/);
+  assert.match(macControllerSource, /for \(id, existing\) in metadata/);
   assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
+  assert.doesNotMatch(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
 });
 
 test("native pet catalogs honor Node's custom pets dir env overrides", () => {
