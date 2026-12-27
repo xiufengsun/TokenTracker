@@ -1,9 +1,9 @@
-import React, { useState } from "react";
+import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeGlassCanvas, useGlassRenderer } from "../foundation/glass-health.js";
 import { Button } from "./Button.jsx";
-import { Control, ControlledChoice, DownloadAction, GLASS_GROUP_TINT, GlassTextField, useChoiceFocus } from "./GlassControls.jsx";
+import { CheckOption, Control, GLASS_GROUP_TINT, GlassTextField } from "./GlassControls.jsx";
 import { Select } from "./Select.jsx";
 
 const mockUseGlass = vi.fn(() => null);
@@ -11,78 +11,17 @@ vi.mock("../foundation/AppearanceProvider.jsx", () => ({
   useGlass: () => mockUseGlass(),
 }));
 
-vi.mock("@/components/liquid-glass/glass-action-button", () => ({
-  GlassActionButton: ({ material, className, children }) => (
-    <button type="button" data-testid="glass-action" data-material={material} className={className}>
-      {children}
-    </button>
-  ),
-}));
-
 afterEach(() => {
   cleanup();
   mockUseGlass.mockReturnValue(null);
 });
 
-// Match the kit's immediate local update even if the parent rejects a save.
-function OptimisticSwitch({ checked, onChange }) {
-  const [value, setValue] = useState(checked);
-  return <button role="switch" aria-checked={value} onClick={() => {
-    setValue(!value);
-    onChange(!value);
-  }} />;
-}
-
-describe("controlled glass choices", () => {
-  it("keeps the saved visibility after a rejected change and allows a second attempt", () => {
-    const save = vi.fn();
-    render(<ControlledChoice component={OptimisticSwitch} checked onChange={save} />);
-    const control = () => screen.getByRole("switch");
-    control().focus();
-    fireEvent.click(control());
-    expect(control()).toHaveAttribute("aria-checked", "true");
-    expect(control()).toHaveFocus();
-    fireEvent.click(control());
-    expect(save.mock.calls).toEqual([[false], [false]]);
-    expect(control()).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("keeps the same animated control when its change is accepted", () => {
-    function Parent() {
-      const [checked, setChecked] = useState(false);
-      return <ControlledChoice component={OptimisticSwitch} checked={checked} onChange={setChecked} />;
-    }
-    render(<Parent />);
-    const original = screen.getByRole("switch");
-    fireEvent.click(original);
-    expect(screen.getByRole("switch")).toBe(original);
-    expect(original).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("hands focus between the native and canvas versions without taking it from another field", () => {
-    function LateSwitch({ glass }) {
-      const focusRef = useChoiceFocus();
-      return glass
-        ? <ControlledChoice component={OptimisticSwitch} focusRef={focusRef} checked onChange={vi.fn()} />
-        : <button ref={focusRef} role="switch" aria-checked="true" />;
-    }
-    const renderSwitch = glass => <LateSwitch glass={glass} />;
-    const view = render(renderSwitch(false));
-    screen.getByRole("switch").focus();
-    view.rerender(renderSwitch(true));
-    expect(screen.getByRole("switch")).toHaveFocus();
-    view.rerender(renderSwitch(false));
-    expect(screen.getByRole("switch")).toHaveFocus();
-    screen.getByRole("switch").blur();
-    view.rerender(renderSwitch(true));
-    expect(screen.getByRole("switch")).not.toHaveFocus();
-  });
-
-  it.each(["controls", "surface"])("falls back when the detached %s context is lost", renderer => {
+describe("glass renderer health", () => {
+  it("falls back when the detached context is lost", () => {
     const canvas = document.createElement("canvas");
-    observeGlassCanvas(canvas, renderer);
+    observeGlassCanvas(canvas, "surface");
     function Status() {
-      return <output>{useGlassRenderer(renderer) ? "ready" : "fallback"}</output>;
+      return <output>{useGlassRenderer("surface") ? "ready" : "fallback"}</output>;
     }
     render(<Status />);
     expect(screen.getByText("ready")).toBeInTheDocument();
@@ -93,17 +32,9 @@ describe("controlled glass choices", () => {
   });
 });
 
-describe("unified tinted glass controls", () => {
+describe("glass is reserved for floating layers", () => {
   const createMockKit = () => ({
     GlassLayer: ({ material }) => <span data-testid="glass-layer" data-material={material} />,
-    GlassInput: ({ material, className }) => (
-      <div data-testid="glass-input" data-material={material} className={className} />
-    ),
-    GlassButton: ({ material, className, children, ...props }) => (
-      <button type="button" data-testid="glass-button" data-material={material} className={className} {...props}>
-        {children}
-      </button>
-    ),
     useGlassPopup: () => ({}),
     GlassPopupAnchor: () => null,
     GlassPopupSurface: () => null,
@@ -116,68 +47,56 @@ describe("unified tinted glass controls", () => {
     GlassSelectItem: ({ children, ...props }) => <div {...props}>{children}</div>,
   });
 
-  it("defaults neutral Control to tinted surface and keeps onIntent idle until engaged", () => {
+  it("paints a lens only for clear glass over imagery", () => {
     mockUseGlass.mockReturnValue(createMockKit());
     render(
       <>
         <Control type="button">{"Neutral"}</Control>
         <Control type="button" material="tinted" className="bg-emerald-500">{"Custom"}</Control>
+        <Control type="button" quiet>{"Row action"}</Control>
+        <Control type="button" tile>{"Tile"}</Control>
         <Control type="button" material="clear">{"Clear"}</Control>
-        <Control type="button" onIntent>{"Intent"}</Control>
       </>,
     );
-
-    const neutral = screen.getByRole("button", { name: "Neutral" });
-    expect(neutral).toHaveClass("tt-glass-surface");
-    expect(neutral.querySelector('[data-testid="glass-layer"]')).toHaveAttribute("data-material", "tinted");
-
-    const custom = screen.getByRole("button", { name: "Custom" });
-    expect(custom).not.toHaveClass("tt-glass-surface");
-    expect(custom.querySelector('[data-testid="glass-layer"]')).toHaveAttribute("data-material", "tinted");
-
-    const clear = screen.getByRole("button", { name: "Clear" });
-    expect(clear).not.toHaveClass("tt-glass-surface");
-    expect(clear.querySelector('[data-testid="glass-layer"]')).toHaveAttribute("data-material", "clear");
-
-    const intent = screen.getByRole("button", { name: "Intent" });
-    expect(intent).not.toHaveClass("tt-glass-surface");
-    expect(intent.querySelector('[data-testid="glass-layer"]')).toBeNull();
-
-    fireEvent.pointerEnter(intent);
-    expect(intent).toHaveClass("tt-glass-surface");
-    expect(intent.querySelector('[data-testid="glass-layer"]')).toHaveAttribute("data-material", "tinted");
-
-    fireEvent.pointerLeave(intent);
-    expect(intent).not.toHaveClass("tt-glass-surface");
-    fireEvent.focus(intent);
-    expect(intent).toHaveClass("tt-glass-surface");
-    fireEvent.blur(intent);
-    expect(intent).not.toHaveClass("tt-glass-surface");
-  });
-
-  it("applies tinted surface and GLASS_GROUP_TINT to GlassTextField and DownloadAction", async () => {
-    mockUseGlass.mockReturnValue(createMockKit());
-    render(
-      <>
-        <GlassTextField value="" onValueChange={vi.fn()} />
-        <DownloadAction onDownload={async () => true} disabled={false} resetKey="stats">
-          <button type="button">{"Fallback"}</button>
-        </DownloadAction>
-      </>,
-    );
-
-    const input = screen.getByTestId("glass-input");
-    expect(input).toHaveAttribute("data-material", "tinted");
-    expect(input).toHaveClass("tt-glass-surface", "bg-white", "dark:bg-neutral-700");
-
-    const action = await screen.findByTestId("glass-action");
-    expect(action).toHaveAttribute("data-material", "tinted");
-    for (const token of GLASS_GROUP_TINT.split(" ")) {
-      expect(action).toHaveClass(token);
+    const button = name => screen.getByRole("button", { name });
+    expect(button("Neutral")).toHaveClass("tt-glass-surface");
+    expect(button("Custom")).not.toHaveClass("tt-glass-surface");
+    expect(button("Row action")).toHaveClass("tt-quiet-control");
+    expect(button("Row action")).not.toHaveClass("tt-glass-surface");
+    expect(button("Tile")).not.toHaveClass("tt-glass-control");
+    for (const name of ["Neutral", "Custom", "Row action", "Tile"]) {
+      expect(button(name)).not.toHaveAttribute("data-glass-host");
     }
+    expect(screen.getAllByTestId("glass-layer")).toHaveLength(1);
+    expect(button("Clear").querySelector('[data-testid="glass-layer"]')).toHaveAttribute("data-material", "clear");
   });
 
-  it("renders secondary Button with tinted GLASS_GROUP_TINT and Select trigger with data-glass-fill", () => {
+  it("keeps the flat text field clearable, focused and connected to its ref", () => {
+    mockUseGlass.mockReturnValue(createMockKit());
+    const change = vi.fn();
+    const ref = React.createRef();
+    const view = render(<GlassTextField ref={ref} aria-label="Search" value="pdf" clearable onValueChange={change} />);
+    const input = screen.getByRole("textbox", { name: "Search" });
+    expect(ref.current).toBe(input);
+    expect(input.parentElement).toHaveClass("tt-glass-field", "tt-glass-surface");
+    fireEvent.change(input, { target: { value: "pdfs" } });
+    expect(change).toHaveBeenLastCalledWith("pdfs");
+    fireEvent.click(screen.getByRole("button"));
+    expect(change).toHaveBeenLastCalledWith("");
+    expect(input).toHaveFocus();
+    view.rerender(<GlassTextField ref={ref} aria-label="Search" value="" clearable onValueChange={change} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("uses the native checkbox in both appearances", () => {
+    const change = vi.fn();
+    mockUseGlass.mockReturnValue(createMockKit());
+    render(<CheckOption label="Codex" checked={false} onChange={change} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Codex" }));
+    expect(change).toHaveBeenCalledWith(true);
+  });
+
+  it("keeps buttons flat while a select trigger still opens a glass popup", () => {
     mockUseGlass.mockReturnValue(createMockKit());
     const previousShowPopover = HTMLElement.prototype.showPopover;
     HTMLElement.prototype.showPopover = () => {};
@@ -196,14 +115,11 @@ describe("unified tinted glass controls", () => {
       );
 
       const secondary = screen.getByRole("button", { name: "Cancel" });
-      expect(secondary).toHaveAttribute("data-material", "tinted");
-      for (const token of GLASS_GROUP_TINT.split(" ")) {
-        expect(secondary).toHaveClass(token);
-      }
-
+      expect(secondary).toHaveClass("tt-glass-surface");
       const primary = screen.getByRole("button", { name: "Save" });
-      expect(primary).toHaveAttribute("data-material", "tinted");
       expect(primary).toHaveClass("bg-oai-black");
+      expect(primary).not.toHaveClass("tt-glass-surface");
+      for (const button of [secondary, primary]) expect(button).not.toHaveAttribute("data-glass-host");
 
       const trigger = screen.getByRole("button", { name: /Account-wide/ });
       expect(trigger).toHaveAttribute("data-glass-host", "");

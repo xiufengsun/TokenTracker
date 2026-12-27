@@ -1,5 +1,4 @@
 import * as surface from "@/components/liquid-glass/engine";
-import * as controls from "@/components/liquid-glass/controls/glass/runtime";
 
 // The kit checks LINK_STATUS synchronously on first mount. On a cold Windows
 // driver that can block the whole UI for seconds. Let the driver compile the
@@ -15,7 +14,7 @@ export async function warmGlassShaders(isCurrent) {
   try {
     const parallel = gl.getExtension("KHR_parallel_shader_compile");
     if (!parallel) return;
-    for (const [sources, attributes] of [[surface, []], [controls, ["aPos", "aUv"]]]) {
+    for (const [sources, attributes] of [[surface, []]]) {
       const program = gl.createProgram();
       if (!program) return;
       programs.push(program);

@@ -274,7 +274,7 @@ function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
   if (kit && typeof HTMLElement.prototype.showPopover === "function") {
     return (
       <kit.GlassMenu>
-        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm" className={GLASS_GROUP_TINT}>
+        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm" className={`tt-glass-surface ${GLASS_GROUP_TINT}`}>
           <kit.GlassMenuTrigger asChild>
             <kit.GlassButtonGroupItem
               aria-label={copy("settings.appearance.theme.label")}
