@@ -1022,7 +1022,7 @@ function HeatmapActions({ playing, onPlay, onReset, accent }) {
   const play = playing ? copy("heatmap.3d.modal.control.pause") : copy("heatmap.3d.modal.control.play");
   const reset = copy("heatmap.3d.modal.control.reset");
   const PlayIcon = playing ? Pause : Play;
-  const button = "inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
+  const button = "tt-focus-ring inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
   const idle = "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250";
   return (
     <div className="flex items-center gap-1 pr-1">

@@ -14,7 +14,7 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescr
       aria-describedby={ariaDescribedBy}
       onClick={onChange}
       disabled={disabled}
-      className="relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
+      className="tt-focus-ring relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span
         aria-hidden="true"

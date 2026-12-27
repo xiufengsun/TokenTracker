@@ -18,7 +18,7 @@ export function Control({ as: Host = "button", material, quiet = false, tile = f
       className={kit && !tile
         ? cn(props.className, "tt-glass-control rounded-full",
           material === undefined && (quiet ? "tt-quiet-control" : "tt-glass-surface"))
-        : props.className}
+        : cn(props.className, "tt-focus-ring")}
     >
       {clear ? <kit.GlassLayer material="clear" /> : null}
       {children}
@@ -185,7 +185,7 @@ export function NavigationTab({ as: Host = "button", active, children, ...props 
 export function CheckOption({ label, checked, onChange, className, inputClassName, children, onClick }) {
   return (
     <label className={className} onClick={onClick}>
-      <input type="checkbox" className={inputClassName} checked={checked}
+      <input type="checkbox" className={cn(inputClassName, "tt-focus-ring")} checked={checked}
         aria-label={label} onChange={(event) => onChange(event.target.checked)} />
       {children}
     </label>

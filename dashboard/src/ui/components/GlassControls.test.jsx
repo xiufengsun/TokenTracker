@@ -64,6 +64,7 @@ describe("glass is reserved for floating layers", () => {
     expect(button("Row action")).toHaveClass("tt-quiet-control");
     expect(button("Row action")).not.toHaveClass("tt-glass-surface");
     expect(button("Tile")).not.toHaveClass("tt-glass-control");
+    expect(button("Tile")).toHaveClass("tt-focus-ring");
     for (const name of ["Neutral", "Custom", "Row action", "Tile"]) {
       expect(button(name)).not.toHaveAttribute("data-glass-host");
     }
@@ -92,6 +93,7 @@ describe("glass is reserved for floating layers", () => {
     const change = vi.fn();
     mockUseGlass.mockReturnValue(createMockKit());
     render(<CheckOption label="Codex" checked={false} onChange={change} />);
+    expect(screen.getByRole("checkbox", { name: "Codex" })).toHaveClass("tt-focus-ring");
     fireEvent.click(screen.getByRole("checkbox", { name: "Codex" }));
     expect(change).toHaveBeenCalledWith(true);
   });

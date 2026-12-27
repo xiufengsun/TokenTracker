@@ -210,6 +210,14 @@ body {
   --tw-ring-offset-shadow: 0 0 #0000 !important;
 }
 
+/* The reset above also clears Tailwind rings, so plain controls that need a
+   keyboard indicator opt back in here. */
+.tt-focus-ring:focus-visible,
+.peer:focus-visible ~ .tt-focus-ring-peer {
+  outline: 2px solid var(--tt-control-focus, var(--brand-700)) !important;
+  outline-offset: 2px;
+}
+
 /* TokenTrackerBar WKWebView: `native-app` on <html> (inline head script + Swift); NSVisualEffectView under transparent WKWebView. */
 html.native-app,
 html.native-app.dark {
