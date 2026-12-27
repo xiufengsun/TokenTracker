@@ -77,16 +77,19 @@ const GIT_PROBE_TTL_MS = 30 * 60 * 1000;
 
 // Raise this when the rules for what counts as an outcome change, so results
 // saved under the old rules are rebuilt even if sessions and refs did not move.
-const OUTCOMES_VERSION = 3;
+const OUTCOMES_VERSION = 4;
 
 // A data-only fingerprint of the sessions we would attribute. Computing it
 // touches no filesystem and spawns no git, so an unchanged fingerprint lets us
 // serve the cached sidecar without entering a single project directory.
 function sessionsFingerprint(sessions, maxAgeDays) {
   const hash = crypto.createHash("sha256");
-  hash.update(`v1\0${maxAgeDays}\n`);
+  hash.update(`v2\0${maxAgeDays}\n`);
   const rows = sessions.map(
-    (session) => `${session.project_ref}\0${session.session_hash}\0${session.started_at}\0${session.ended_at}`,
+    (session) => JSON.stringify([
+      session.project_ref, session.session_hash, session.started_at, session.ended_at,
+      session.source || "unknown", session.model || "unknown",
+    ]),
   );
   for (const row of rows.sort()) hash.update(`${row}\n`);
   return hash.digest("hex");
@@ -177,9 +180,20 @@ async function buildGitOutcomesInternal(sessions, { home = os.homedir(), force =
   }
 
   const signatureHash = crypto.createHash("sha256");
+  // Both cache gates must include the complete session attribution inputs,
+  // not just end time. Otherwise the second gate can bless stale results
+  // after a session's start, source or model has been corrected.
+  signatureHash.update(sessionSignature);
   for (const [root, repoSessions] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    signatureHash.update(`${root}\0${await runGit(root, ["for-each-ref", "--format=%(objectname)"])}\n`);
-    for (const session of repoSessions) signatureHash.update(`${session.session_hash}\0${session.ended_at}\n`);
+    // Match commitsForWindow's revision set: --all includes detached HEADs
+    // (including linked worktrees), while for-each-ref only lists refs.
+    // No history walk or commit contents are needed for the fingerprint.
+    const tips = await runGit(root, ["rev-list", "--exclude=refs/stash", "--all", "--no-walk=unsorted"]);
+    signatureHash.update(JSON.stringify([
+      root,
+      tips.split(/\r?\n/).sort(),
+      repoSessions.map((session) => session.session_hash).sort(),
+    ]));
   }
   const signature = signatureHash.digest("hex");
   if (!force) {

@@ -178,7 +178,7 @@ function outcomeFixture(name) {
   }];
   const build = (options = {}) => buildGitOutcomes(sessions, { home, maxAgeDays: 100_000, ...options });
   const sidecar = path.join(home, ".tokentracker", "tracker", "auto-outcomes.jsonl");
-  return { git, write, commit, build, sidecar, meta: `${sidecar}.meta.json` };
+  return { git, gitAt, write, commit, build, sessions, repo, sidecar, meta: `${sidecar}.meta.json` };
 }
 
 const hashes = (outcomes) => outcomes.map((row) => row.commit_hash).sort();
@@ -251,6 +251,62 @@ test("results saved under older rules are rebuilt, current ones are served", asy
   // the first cache check, an expired one the second.
   assert.deepEqual(hashes(await reopen({ version: 2, generated_at: now })), [own]);
   assert.deepEqual(hashes(await reopen({ version: 2, generated_at: expired })), [own]);
+  assert.deepEqual(hashes(await reopen({ version: 3, generated_at: now })), [own]);
+  assert.deepEqual(hashes(await reopen({ version: 3, generated_at: expired })), [own]);
   assert.deepEqual(hashes(await reopen({ generated_at: now })), ["saved-earlier"]);
   assert.deepEqual(hashes(await reopen({ generated_at: expired })), ["saved-earlier"]);
+});
+
+test("corrected session start invalidates both levels of cached attribution", async () => {
+  const {git, gitAt, write, sessions, build}=outcomeFixture("correct-start");
+  write("file.txt", "earlier work");
+  git("add","file.txt");
+  gitAt("2026-07-18T00:40:00Z","commit","-m","earlier work");
+  const own=git("rev-parse","HEAD").slice(0,12);
+  assert.deepEqual(hashes(await build({force:true})),[]);
+  sessions[0].started_at="2026-07-18T00:30:00Z";
+  assert.deepEqual(hashes(await build()),[own]);
+});
+
+test("corrected source and model are reflected even within the cheap cache TTL", async () => {
+  const {commit,sessions,build}=outcomeFixture("correct-labels");
+  commit("work");
+  assert.equal((await build({force:true}))[0].model,"gpt-test");
+  sessions[0].model="gpt-corrected";
+  sessions[0].source="claude";
+  const rows=await build();
+  assert.equal(rows[0].model,"gpt-corrected");
+  assert.equal(rows[0].tool,"claude");
+});
+
+test("after the probe TTL, commits on detached HEAD are visible without any ref moving", async () => {
+  const {git,commit,build,meta}=outcomeFixture("detached");
+  const first=commit("first");
+  assert.deepEqual(hashes(await build({force:true})),[first]);
+  const refs=git("for-each-ref","--format=%(objectname)");
+  git("checkout","--detach");
+  const detached=commit("detached work");
+  assert.equal(git("for-each-ref","--format=%(objectname)"),refs);
+  const saved=JSON.parse(fs.readFileSync(meta,"utf8"));
+  fs.writeFileSync(meta,JSON.stringify({...saved,generated_at:"2026-07-18T02:00:00Z"}));
+  assert.deepEqual(hashes(await build()),[first,detached].sort());
+});
+
+test("after the probe TTL, work in another detached linked worktree invalidates cache", async () => {
+  const {git,commit,build,meta,repo}=outcomeFixture("linked-detached");
+  const first=commit("first");
+  assert.deepEqual(hashes(await build({force:true})),[first]);
+  const refs=git("for-each-ref","--format=%(objectname)");
+  const linked=repo+"-linked";
+  git("worktree","add","--detach",linked,"HEAD");
+  const linkedGit=(...args)=>execFileSync("git",args,{cwd:linked,encoding:"utf8",stdio:["ignore","pipe","ignore"],env:{...process.env,GIT_AUTHOR_DATE:"2026-07-18T01:30:00Z",GIT_COMMITTER_DATE:"2026-07-18T01:30:00Z"}}).trim();
+  fs.writeFileSync(path.join(linked,"file.txt"),"linked work");
+  linkedGit("add","file.txt");
+  linkedGit("commit","-m","linked");
+  const detached=linkedGit("rev-parse","HEAD").slice(0,12);
+  assert.equal(git("for-each-ref","--format=%(objectname)"),refs);
+  assert.ok(git("log","--all","--format=%h").includes(detached.slice(0,7)));
+  const saved=JSON.parse(fs.readFileSync(meta,"utf8"));
+  fs.writeFileSync(meta,JSON.stringify({...saved,generated_at:"2026-07-18T02:00:00Z"}));
+  assert.deepEqual(hashes(await build()),[first,detached].sort());
 });
