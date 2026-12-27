@@ -651,8 +651,8 @@ qpd.card.col_rate,ui,DashboardView,QualityPerDollarCard,col_rate,"Rate",,active
 qpd.card.col_qpd,ui,DashboardView,QualityPerDollarCard,col_qpd,"Cost/PR",,active
 qpd.card.qpd_tooltip,ui,DashboardView,QualityPerDollarCard,qpd_tooltip,"Average token cost per accepted outcome (Total Spend ÷ Accepted Outcomes)",,active
 qpd.card.totals,ui,DashboardView,QualityPerDollarCard,totals,"Merged {{accepted}}/{{outcomes}} PRs · Cost {{cost}}",,active
-qpd.card.unmeasured,ui,DashboardView,QualityPerDollarCard,unmeasured,"Not counted above: {{cost}} ({{tokens}} tokens) with no outcomes recorded",,active
-qpd.card.unmatched,ui,DashboardView,QualityPerDollarCard,unmatched,"Not counted above: {{accepted}}/{{outcomes}} PRs with no matching usage",,active
+qpd.card.unmeasured,ui,DashboardView,QualityPerDollarCard,unmeasured,"Not counted: {{cost}} ({{tokens}} tokens) with no outcomes recorded",,active
+qpd.card.unmatched,ui,DashboardView,QualityPerDollarCard,unmatched,"Not counted: {{accepted}}/{{outcomes}} PRs with no matching usage",,active
 qpd.card.et,ui,DashboardView,QualityPerDollarCard,et,"Effective: {{tokens}} ({{rate}})",,active
 qpd.card.et_tooltip,ui,DashboardView,QualityPerDollarCard,et_tooltip,"Effective Tokens — the share of tokens that produced accepted work vs rework",,active
 qpd.card.sparse_notice,ui,DashboardView,QualityPerDollarCard,sparse_notice,"Tip: Sparse outcomes dataset might skew ratios. For precise metrics, select a narrower time window.",,active

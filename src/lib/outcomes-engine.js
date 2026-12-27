@@ -248,7 +248,7 @@ function computeQualityPerDollar(queueRows, outcomes, { from = "", to = "" } = {
     bumpCost(modelCost, model, cost, tokens);
     bumpCost(toolCost, tool, cost, tokens);
     if (cost > 0 || tokens > 0) {
-      const key = `${tool}|${model}`;
+      const key = JSON.stringify([tool, model]);
       bumpCost(usageGroups, key, cost, tokens);
       Object.assign(usageGroups.get(key), { tool, model });
     }
@@ -265,7 +265,7 @@ function computeQualityPerDollar(queueRows, outcomes, { from = "", to = "" } = {
     const accepted = !!(o && o.accepted);
     bumpOutcome(modelOut, model, accepted);
     bumpOutcome(toolOut, tool, accepted);
-    const key = `${tool}|${model}`;
+    const key = JSON.stringify([tool, model]);
     bumpOutcome(outcomeGroups, key, accepted);
     Object.assign(outcomeGroups.get(key), { tool, model });
   }

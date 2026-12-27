@@ -329,3 +329,23 @@ test("totals: an empty usage bucket is not usage to match", () => {
   );
   assertTotals(totals, { cost: 50, tokens: 1_000_000, accepted: 1, outcomes: 2, unmatched: [1, 1] });
 });
+
+test("totals: names that contain a separator do not merge two outcome groups", () => {
+  const { totals } = computeQualityPerDollar(
+    [usage("a|b", "c")],
+    [...results("a|b", "c", 1, 1), ...results("a", "b|c", 0, 1)],
+  );
+  near(totals.total_tokens, 1_000_000, "total_tokens");
+  assert.deepStrictEqual([totals.accepted, totals.outcomes], [1, 1]);
+  assert.deepStrictEqual(totals.unmatched, { accepted: 0, outcomes: 1 });
+});
+
+test("totals: names that contain a separator do not merge two usage groups", () => {
+  const { totals } = computeQualityPerDollar(
+    [usage("a|b", "c"), usage("a", "b|c")],
+    results("a|b", "c", 1, 1),
+  );
+  near(totals.total_tokens, 1_000_000, "total_tokens");
+  near(totals.unmeasured.total_tokens, 1_000_000, "unmeasured.total_tokens");
+  assert.strictEqual(totals.outcomes, 1);
+});

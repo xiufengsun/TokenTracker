@@ -81,7 +81,9 @@ includes them. TokenTracker records token counts only; this keeps that promise.
 2. In the dashboard, open **Settings → Labs → Quality per dollar** and turn it on.
 
 The card appears in the dashboard **only when both** the toggle is on **and**
-outcome data exists. With the toggle on but no data, nothing new renders.
+outcome data exists for the period. With the toggle on but no data, nothing new
+renders. When no outcome has a model, the card has no table, only what was left
+out of the total.
 
 ## How it works (read-time join, never the hot path)
 
