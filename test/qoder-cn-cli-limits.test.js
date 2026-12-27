@@ -16787,25 +16787,30 @@ test("stale lock recovery does not unlink another writer's live lock (#1200)", a
   const stale = Date.now() / 1000 - 30;
   fs.utimesSync(lockPath, stale, stale);
 
+  // Keep a hard link to the stale inode so its identity can be checked on a
+  // separate path; the replacement is created on its own exclusive descriptor
+  // and moved into place, so no checked pathname is reopened afterwards.
+  const heldStalePath = path.join(dir, "held-stale-lock");
+  fs.linkSync(lockPath, heldStalePath);
+  const firstStat = fs.statSync(heldStalePath, { bigint: true });
+
+  const replacementPath = path.join(dir, "replacement.lock");
+  const heldReplacementPath = path.join(dir, "held-replacement.lock");
+  const replacementFd = fs.openSync(replacementPath, "wx", 0o600);
+  fs.writeSync(replacementFd, "replacement");
+  const replacementStat = fs.fstatSync(replacementFd, { bigint: true });
+  fs.closeSync(replacementFd);
+  fs.linkSync(replacementPath, heldReplacementPath);
+
   const released = withQoderCacheLock(cachePath, () => {
-    const firstFd = fs.openSync(lockPath, "r");
-    const firstStat = fs.fstatSync(firstFd, { bigint: true });
-    fs.closeSync(firstFd);
     fs.unlinkSync(lockPath);
-    // Create the replacement atomically on a single descriptor: no path-based
-    // stat/write/read TOCTOU between checking its identity and using its bytes.
-    const replacementFd = fs.openSync(lockPath, "wx", 0o600);
-    fs.writeSync(replacementFd, "replacement");
-    const replacementStat = fs.fstatSync(replacementFd, { bigint: true });
-    fs.closeSync(replacementFd);
+    fs.renameSync(replacementPath, lockPath);
     assert.notEqual(`${replacementStat.dev}:${replacementStat.ino}`, `${firstStat.dev}:${firstStat.ino}`);
     return replacementStat;
   });
-  const afterFd = fs.openSync(lockPath, "r");
-  const after = fs.fstatSync(afterFd, { bigint: true });
+  assert.equal(fs.readFileSync(heldReplacementPath, "utf8"), "replacement");
+  const after = fs.statSync(heldReplacementPath, { bigint: true });
   assert.equal(after.ino, released.ino);
-  assert.equal(fs.readFileSync(afterFd, "utf8"), "replacement");
-  fs.closeSync(afterFd);
 
   fs.utimesSync(lockPath, stale, stale);
   let ran = false;
@@ -19136,22 +19141,24 @@ test("retiring an owner inode does not vacate a replacement at the same path (#1
   fs.mkdirSync(tokenDir);
   const ownerPath = path.join(tokenDir, "owner");
   fs.writeFileSync(ownerPath, "stale-owner\n");
-  const staleOwnerFd = fs.openSync(ownerPath, "r");
-  const rst = fs.fstatSync(staleOwnerFd, { bigint: true });
-  fs.closeSync(staleOwnerFd);
+  const rst = fs.statSync(ownerPath, { bigint: true });
   const tokenStat = fs.statSync(tokenDir, { bigint: true });
   // Keep the stale inode allocated so the replacement cannot reuse it.
   fs.linkSync(ownerPath, path.join(dir, "held-stale-owner"));
-  fs.unlinkSync(ownerPath);
-  const replacementFd = fs.openSync(ownerPath, "wx", 0o600);
+  // Create the replacement under a separate exclusive path, then move it into
+  // place; a hard link keeps its bytes readable without reopening ownerPath.
+  const replacementPath = path.join(tokenDir, "live-replacement");
+  const heldReplacementPath = path.join(dir, "held-live-replacement");
+  const replacementFd = fs.openSync(replacementPath, "wx", 0o600);
   fs.writeSync(replacementFd, "live-replacement\n");
   const replacementStat = fs.fstatSync(replacementFd, { bigint: true });
   fs.closeSync(replacementFd);
+  fs.linkSync(replacementPath, heldReplacementPath);
+  fs.unlinkSync(ownerPath);
+  fs.renameSync(replacementPath, ownerPath);
   assert.notEqual(replacementStat.ino, rst.ino);
   retireFileIfSameInode(ownerPath, rst, dir, tokenStat);
-  const liveFd = fs.openSync(ownerPath, "r");
-  assert.equal(fs.readFileSync(liveFd, "utf8"), "live-replacement\n");
-  fs.closeSync(liveFd);
+  assert.equal(fs.readFileSync(heldReplacementPath, "utf8"), "live-replacement\n");
 });
 
 test("an unreadable live owner is not treated as abandoned (#1200)", (t) => {
