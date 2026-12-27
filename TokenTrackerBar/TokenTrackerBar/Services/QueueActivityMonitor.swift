@@ -171,6 +171,7 @@ final class AgentActivityMonitor {
     private let retryDelay: TimeInterval
     private let publishInitialState: Bool
     private var hasPublishedInitialState = false
+    private var hasScanned = false
 
     init(
         directoryURL: URL,
@@ -194,6 +195,7 @@ final class AgentActivityMonitor {
             source.cancel()
         }
         sources.removeAll()
+        hasScanned = false
         retryTimer?.invalidate()
         retryTimer = nil
         settleTask?.cancel()
@@ -228,6 +230,7 @@ final class AgentActivityMonitor {
         var wanted: [String] = []
         var needsRetry = false
         let rootPath = directoryURL.path
+        let wasWatchingRoot = sources[rootPath] != nil
         switch rootState(rootPath) {
         case .directory:
             wanted.append(rootPath)
@@ -299,7 +302,11 @@ final class AgentActivityMonitor {
         if openFailed {
             scheduleRetry()
         }
-        if publish {
+        // A successful retry can arm the real root without a parent filesystem event.
+        // Publish that transition once, even if initial-state publication was disabled.
+        let recoveredRoot = hasScanned && !wasWatchingRoot && sources[rootPath] != nil
+        hasScanned = true
+        if publish || recoveredRoot {
             noteActivity()
         }
     }
