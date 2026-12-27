@@ -166,7 +166,10 @@ requests, 5xx, scheduled invocations and four account allowances. The
 forecasts use median daily usage over seven and fourteen complete UTC
 days for the remaining time, plus all actual cycle usage including bulk
 writes. An overrun on one horizon produces a warning. Both forecasts over
-budget or an exhausted allowance fail the check. Growth estimates need
+budget or an exhausted allowance fail the check, unless the usual daily
+pace fits a full cycle. In that case an earlier import caused the overrun,
+and it stays a warning until renewal. A day that uses a tenth of a monthly
+allowance and three times the usual volume fails for one day. Growth estimates need
 seven days with comparable storage samples.
 Treat these as estimates and reconcile against Billing before a bulk load.
 The job emits only fixed messages. It does not publish account usage,

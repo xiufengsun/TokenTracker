@@ -60,6 +60,7 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 | **TRAE Work CN usage read** | TRAE's internal API | Transmits the existing sign-in authorization from the locally signed-in TRAE Work CN app to TRAE; reads usage metadata only. TokenTracker never persists or logs the auth token or prompt/response content. | Off unless you set `TOKENTRACKER_TRAE_CN_USAGE=1`; then during eligible non-background sync when local TRAE Work CN auth exists |
 | **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata) | On dashboard load |
 | **Update check** | `api.github.com` | Nothing but the request itself | Windows: once at launch. macOS: only when you click "Check for Updates" |
+| **CLI update check** | `registry.npmjs.org` | Nothing but the request itself. Skipped with the same switches as the anonymous heartbeat | At most once per day, when the CLI starts the dashboard |
 | **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | At most once every 24 hours when the local pricing cache is missing or stale |
 
 Heartbeat, dashboard analytics, and Sentry error reporting are disabled together by a single switch:
