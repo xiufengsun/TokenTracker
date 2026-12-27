@@ -60,6 +60,9 @@ export function QualityPerDollarCard({ from, to, deviceId = null }) {
 
   const top = models.slice(0, 6);
   const totals = data.totals || {};
+  const { unmeasured, unmatched } = totals;
+  const hasUnmeasured = unmeasured?.cost_usd > 0 || unmeasured?.total_tokens > 0;
+  const hasUnmatched = unmatched?.outcomes > 0;
   const subtitle = `${copy("qpd.card.subtitle")}${loading ? ` ${copy("qpd.card.updating")}` : ""}`;
 
   return (
@@ -106,6 +109,20 @@ export function QualityPerDollarCard({ from, to, deviceId = null }) {
           })}
         </span>
       </div>
+
+      {hasUnmeasured && (
+        <p className="mt-1.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+          {copy("qpd.card.unmeasured", {
+            cost: money(unmeasured.cost_usd),
+            tokens: formatTokens(unmeasured.total_tokens),
+          })}
+        </p>
+      )}
+      {hasUnmatched && (
+        <p className="mt-1.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+          {copy("qpd.card.unmatched", { accepted: unmatched.accepted, outcomes: unmatched.outcomes })}
+        </p>
+      )}
 
       {totals.outcomes < 15 && (
         <p className="mt-3 text-[10px] text-oai-gray-400 dark:text-oai-gray-500 italic border-t border-oai-gray-100 dark:border-oai-gray-800/40 pt-2">

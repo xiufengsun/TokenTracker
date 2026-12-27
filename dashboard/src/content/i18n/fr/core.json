@@ -260,6 +260,8 @@
   "qpd.card.col_qpd": "Coût/PR",
   "qpd.card.qpd_tooltip": "Coût moyen en tokens par résultat accepté (dépense totale ÷ résultats acceptés)",
   "qpd.card.totals": "{{accepted}}/{{outcomes}} PR fusionnées · Coût {{cost}}",
+  "qpd.card.unmeasured": "Non compté ci-dessus : {{cost}} ({{tokens}} tokens) sans résultat enregistré",
+  "qpd.card.unmatched": "Non compté ci-dessus : {{accepted}}/{{outcomes}} PR sans utilisation correspondante",
   "qpd.card.et": "Effectifs : {{tokens}} ({{rate}})",
   "qpd.card.et_tooltip": "Tokens effectifs : part des tokens ayant produit du travail accepté plutôt que des reprises",
   "qpd.card.sparse_notice": "Astuce : un jeu de résultats trop clairsemé peut fausser les ratios. Pour des mesures précises, choisissez une période plus courte.",
