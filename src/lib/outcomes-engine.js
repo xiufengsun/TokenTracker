@@ -190,9 +190,11 @@ function combine(costMap, outMap) {
 // An outcome covers the usage of its model in its tool. Automatic outcomes carry
 // the session's label, which is coarser than the queue's: "claude" stands for
 // split profiles ("claude@work") too, and "pi" for its backends ("pi-anthropic").
-// Without a tool, an outcome covers its model everywhere.
+// Without a tool, an outcome covers its model everywhere. A session that used
+// several models is recorded as "mixed" while its spend sits under each of them,
+// so its outcomes cover all of the tool's models.
 function coversUsage(outcome, usage) {
-  if (outcome.model !== usage.model) return false;
+  if (outcome.model !== "mixed" && outcome.model !== usage.model) return false;
   return (
     outcome.tool === "unknown" ||
     outcome.tool === usage.tool ||

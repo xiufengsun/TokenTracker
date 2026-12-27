@@ -272,6 +272,15 @@ test("totals: outcomes with no matching usage stay out of the rate and are count
   assert.strictEqual(by_model.find((r) => r.key === "unknown").accepted, 3);
 });
 
+test("totals: a session with several models counts for all the models of its tool", () => {
+  const { totals } = computeQualityPerDollar(
+    [usage("opencode", FABLE), usage("opencode", ASTRA), usage("cursor", ASTRA)],
+    [...results("opencode", FABLE, 3, 3), ...results("opencode", "mixed", 4, 5)],
+  );
+  assertTotals(totals, { cost: 100, tokens: 2_000_000, accepted: 7, outcomes: 8, unmeasured: [50, 1_000_000] });
+  near(totals.quality_per_dollar, 0.07, "quality_per_dollar"); // 7 / $100
+});
+
 test("totals: an outcome without a tool counts for its model in every tool", () => {
   const { totals } = computeQualityPerDollar(
     [usage("claude", FABLE), usage("cursor", FABLE), usage("cursor", ASTRA)],

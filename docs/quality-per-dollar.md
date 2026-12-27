@@ -19,9 +19,10 @@ nothing about TokenTracker changes.
 endpoint add up the usage of each tool and model that has at least one outcome in
 the period. The rest is shown next to it, not mixed in: usage with no outcomes
 (`totals.unmeasured`) and outcomes with no matching usage (`totals.unmatched`). A
-model's row still adds up all the tools it was used in. Outcomes without a single
-model (`unknown`, or `mixed` for a session that used several) have no usage to
-match.
+model's row still adds up all the tools it was used in. Outcomes from a
+session that used several models are recorded as `mixed` and count for all the
+models of their tool. Outcomes with no model recorded (`unknown`) match only usage
+that has none either.
 
 Costs come entirely from TokenTracker's existing pricing. The sidecar only
 supplies the *accepted/total* counts.
