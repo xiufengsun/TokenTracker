@@ -29,6 +29,8 @@ export function TimeZoneControl() {
   const [search, setSearch] = React.useState("");
   const [failed, setFailed] = React.useState(false);
   const timer = React.useRef(null);
+  const dragging = React.useRef(false);
+  const pendingMinutes = React.useRef(null);
 
   React.useEffect(() => {
     const ctx = getDisplayTimeZoneContext();
@@ -37,6 +39,8 @@ export function TimeZoneControl() {
     // Remember the last automatic region while adjusting a fixed offset.
     // Explicit system selection still resets it. Cancel stale drag commits on external changes.
     clearTimeout(timer.current);
+    dragging.current = false;
+    pendingMinutes.current = null;
     if (ctx.mode !== "fixed") setRegion(ctx.mode === "iana" ? ctx.timeZone : SYSTEM_TIMEZONE);
     setPreviewMinutes(null);
   }, [preference]);
@@ -50,6 +54,9 @@ export function TimeZoneControl() {
   );
   const hasMoreRegions = Boolean(examples.additional);
   const hasExamples = Boolean(examples.examples.length);
+  const regionText = hasExamples ? examples.examples.map((entry) => entry.label).join(" · ") : t("customOffset");
+  const offsetText = t("effective", { offset: formatUtcOffset(effectiveOffset) });
+  const hintText = t(autoDst ? "autoDstHint" : "fixedHint");
   const zones = React.useMemo(() => {
     const all = getSupportedDisplayTimeZones();
     const query = search.trim().toLowerCase();
@@ -65,21 +72,46 @@ export function TimeZoneControl() {
     return limited;
   }, [search, region]);
 
-  function onSliderChange(event) {
-    const value = Number(event.target.value);
-    setSliderMinutes(value);
-    setPreviewMinutes(value);
+  const scheduleCommit = React.useCallback((value) => {
     clearTimeout(timer.current);
-    // Debounce store updates so dragging does not trigger a full dashboard reload.
     timer.current = setTimeout(() => {
+      pendingMinutes.current = null;
       setAutoDst(false);
       setFailed(!setDisplayTimeZonePreference(formatFixedPreference(value)));
       setPreviewMinutes(null);
     }, 300);
+  }, []);
+
+  const finishDrag = React.useCallback(() => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    if (pendingMinutes.current !== null) scheduleCommit(pendingMinutes.current);
+  }, [scheduleCommit]);
+
+  React.useEffect(() => {
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    return () => {
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+    };
+  }, [finishDrag]);
+
+  function onSliderChange(event) {
+    const value = Number(event.target.value);
+    setSliderMinutes(value);
+    setPreviewMinutes(value);
+    pendingMinutes.current = value;
+    clearTimeout(timer.current);
+    // While the pointer is held, preview only, even if movement pauses.
+    // Keyboard changes retain the original 300ms debounce.
+    if (!dragging.current) scheduleCommit(value);
   }
 
   function toggleAutoDst(checked) {
     clearTimeout(timer.current);
+    dragging.current = false;
+    pendingMinutes.current = null;
     setPreviewMinutes(null);
     if (checked) {
       setAutoDst(true);
@@ -97,6 +129,8 @@ export function TimeZoneControl() {
 
   function manualAdjust(deltaMinutes) {
     clearTimeout(timer.current);
+    dragging.current = false;
+    pendingMinutes.current = null;
     // Manual +1h / +30m buttons act on the previewed offset when one exists.
     const current = shownOffset;
     const next = Math.min(MAX_OFFSET_MINUTES, Math.max(MIN_OFFSET_MINUTES, current + deltaMinutes));
@@ -107,46 +141,49 @@ export function TimeZoneControl() {
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-xs">
+    <div className="flex w-full min-w-0 flex-col gap-2">
+      <div className="grid grid-cols-2 items-start gap-2">
+        <label className="flex min-w-0 items-start gap-2 text-xs">
           <input type="checkbox" checked={autoDst} onChange={(event) => toggleAutoDst(event.target.checked)}
             aria-label={t("autoDst")} />
           {t("autoDst")}
         </label>
-        <span className="text-xs opacity-75">
-          {t("effective", { offset: formatUtcOffset(effectiveOffset) })}
-        </span>
+        <span className="h-8 min-w-0 overflow-hidden text-right text-xs leading-4 tabular-nums line-clamp-2 opacity-75" title={offsetText}>{offsetText}</span>
       </div>
-      <p className="text-[11px] opacity-70">{t(autoDst ? "autoDstHint" : "fixedHint")}</p>
+      <p className="h-8 overflow-hidden text-[11px] leading-4 opacity-70 line-clamp-2" title={hintText}>{hintText}</p>
       {/* The UTC offset slider is always visible — it is the primary control.
           Dragging previews the offset and representative regions immediately,
           then commits a fixed offset after 300ms. */}
       <div className="flex flex-col gap-1">
         <input type="range" min={MIN_OFFSET_MINUTES} max={MAX_OFFSET_MINUTES} step={OFFSET_STEP_MINUTES}
           value={shownOffset} onChange={onSliderChange} aria-label={t("slider")}
-          className="w-full max-w-64" />
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <strong className="tabular-nums">{formatUtcOffset(shownOffset)}</strong>
-          {examples.examples.length
-            ? examples.examples.map((example) => <span key={example.zone} className="opacity-75">{example.label}</span>)
-            : <span className="opacity-70">{t("customOffset")}</span>}
-          {hasMoreRegions && (
-            <span className="opacity-70">{t("regionsMore", { count: examples.additional })}</span>
-          )}
+          onPointerDown={() => { dragging.current = true; clearTimeout(timer.current); }}
+          onPointerUp={finishDrag} onPointerCancel={finishDrag} onBlur={finishDrag}
+          className="w-full" />
+        {/* A fixed two-line slot keeps the thumb and every adjacent row in
+            place while a longer or shorter country name is previewed. */}
+        <div className="grid h-8 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 text-xs leading-4">
+          <strong className="whitespace-nowrap tabular-nums">{formatUtcOffset(shownOffset)}</strong>
+          <div className="flex min-w-0 items-start gap-1">
+            <span className="min-w-0 flex-1 line-clamp-2 opacity-75" title={regionText}>{regionText}</span>
+            {hasMoreRegions && <span className="shrink-0 whitespace-nowrap opacity-70">{t("regionsMore", { count: examples.additional })}</span>}
+          </div>
         </div>
-        {hasExamples && <p className="text-[10px] opacity-60">{t("regionsNote")}</p>}
+        <p aria-hidden={!hasExamples} className={`h-8 overflow-hidden text-[10px] leading-4 line-clamp-2 opacity-60 ${hasExamples ? "" : "invisible"}`}
+          title={hasExamples ? t("regionsNote") : undefined}>{t("regionsNote")}</p>
       </div>
       {autoDst && (
         <div className="flex flex-col gap-1">
           <select aria-label={t("region")} value={region}
             onChange={(event) => {
               clearTimeout(timer.current);
+              dragging.current = false;
+              pendingMinutes.current = null;
               setPreviewMinutes(null);
               setRegion(event.target.value);
               setFailed(!setDisplayTimeZonePreference(event.target.value));
             }}
-            className="w-full max-w-64 rounded-lg border border-oai-gray-200 bg-transparent p-2 text-xs dark:border-oai-gray-700">
+            className="w-full min-w-0 rounded-lg border border-oai-gray-200 bg-transparent p-2 text-xs dark:border-oai-gray-700">
             <option value={SYSTEM_TIMEZONE}>
               {copy("settings.appearance.timezone.system", { zone: getSystemTimeZone() || "UTC" })}
             </option>
@@ -154,7 +191,7 @@ export function TimeZoneControl() {
           </select>
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
             placeholder={t("search")} aria-label={t("search")}
-            className="w-full max-w-64 rounded-lg border border-oai-gray-200 bg-transparent p-1.5 text-xs dark:border-oai-gray-700" />
+            className="w-full min-w-0 rounded-lg border border-oai-gray-200 bg-transparent p-1.5 text-xs dark:border-oai-gray-700" />
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 text-xs">

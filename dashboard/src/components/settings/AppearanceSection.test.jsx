@@ -173,3 +173,31 @@ describe("AppearanceSection timezone preference", () => {
     window.localStorage.removeItem("tokentracker.display_timezone");
   });
 });
+
+
+it("previews a paused pointer drag without committing or changing the surrounding layout", async () => {
+  vi.useFakeTimers();
+  try {
+    window.localStorage.setItem("tokentracker.display_timezone", "fixed:0");
+    render(<AppearanceSection />);
+    const slider = screen.getByRole("slider", { name: "settings.appearance.timezone.slider" });
+    const stableRow = slider.closest("[class*=\"sm:items-start\"]");
+    expect(stableRow).toBeTruthy();
+    expect(stableRow.querySelector("[class*=\"sm:w-1/2\"]")).toBeTruthy();
+    const slot = slider.parentElement.querySelector(".h-8");
+    expect(slot).toBeTruthy();
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "480" } });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("fixed:0");
+    expect(screen.getByText("UTC+8")).toBeInTheDocument();
+    fireEvent.change(slider, { target: { value: "-720" } });
+    expect(slider.parentElement.querySelector(".h-8")).toBe(slot);
+    fireEvent.pointerUp(window);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("fixed:-720");
+  } finally {
+    vi.useRealTimers();
+    window.localStorage.removeItem("tokentracker.display_timezone");
+  }
+});

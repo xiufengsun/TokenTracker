@@ -174,6 +174,7 @@ export function AppearanceSection() {
         control={<LanguageDropdown locale={locale} setLocale={setLocale} />}
       />
       <SettingsRow
+        wideControl
         label={copy("settings.appearance.timezone.label")}
         hint={copy("settings.appearance.timezone.hint")}
         control={<TimeZoneControl />}
