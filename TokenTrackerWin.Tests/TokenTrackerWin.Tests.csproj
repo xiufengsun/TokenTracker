@@ -29,6 +29,9 @@
     <Compile Include="../TokenTrackerWin/DispatcherExceptionPolicy.cs" Link="DispatcherExceptionPolicy.cs" />
     <Compile Include="../TokenTrackerWin/TiltWheelScrollForwarder.cs" Link="TiltWheelScrollForwarder.cs" />
     <Compile Include="../TokenTrackerWin/MaximizedWorkArea.cs" Link="MaximizedWorkArea.cs" />
+    <Compile Include="../TokenTrackerWin/DisplayTimeZone.cs" Link="DisplayTimeZone.cs" />
+    <Compile Include="../TokenTrackerWin/NativeSettingsFile.cs" Link="NativeSettingsFile.cs" />
+    <Compile Include="../TokenTrackerWin/QuotaTimeZoneBridge.cs" Link="QuotaTimeZoneBridge.cs" />
     <Compile Include="../TokenTrackerWin/UsagePoller.cs" Link="UsagePoller.cs" />
     <Compile Include="../TokenTrackerWin/TokenUnits.cs" Link="TokenUnits.cs" />
     <Compile Include="../TokenTrackerWin/AutoUpdatePolicy.cs" Link="AutoUpdatePolicy.cs" />

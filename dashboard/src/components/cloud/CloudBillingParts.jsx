@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "../../lib/timezone";
 import React from "react";
 import { AlertCircle, BarChart3, Cloud, History } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -109,23 +110,14 @@ export function CloudPaymentConflictNotice({ showBillingLink = true }) {
 export function formatCloudDate(value) {
   const date = new Date(value);
   return value && Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat(getCopyLocale(), {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      }).format(date)
+    ? formatDisplayInstant(date, { year: "numeric", month: "short", day: "numeric" }, getCopyLocale())
     : copy("cloud.date.unknown");
 }
 
 export function formatCloudDateTime(value) {
   const date = new Date(value);
   return value && Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat(getCopyLocale(), {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(date)
+    ? formatDisplayInstant(date, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }, getCopyLocale())
     : copy("cloud.date.unknown");
 }
 

@@ -44,10 +44,15 @@ internal sealed class UsagePoller : IDisposable
     // tray/pet figures aligned with the dashboard. Joined with an explicit '&'.
     private const string AccountQuery = "account=1";
     private readonly Func<string> _baseUrl;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly Func<string> _preference;
     private CancellationTokenSource? _cts;
     private int _refreshInFlight;
     private int _refreshRequested;
     private int _forceRefreshRequested;
+    // Bumped whenever the display timezone preference changes; a fetch that started
+    // under an older epoch must not publish its day-window results.
+    private int _zoneEpoch;
     /// <summary>
     /// Whether the figures currently on the tray/pet came from the cross-device
     /// account aggregate. Guards against a temporary cloud failure replacing them
@@ -80,7 +85,22 @@ internal sealed class UsagePoller : IDisposable
     public event Action<string>? LimitsUpdated;
     public event Action? LimitsFailed;
 
-    public UsagePoller(Func<string> baseUrl) => _baseUrl = baseUrl;
+    public UsagePoller(Func<string> baseUrl, Func<DateTimeOffset>? utcNow = null, Func<string>? preference = null)
+    {
+        _baseUrl = baseUrl;
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _preference = preference ?? (() => DisplayTimeZone.Current);
+    }
+
+    /// <summary>
+    /// The display timezone preference changed: invalidate any in-flight poll started
+    /// under the old zone and refresh immediately with the new day windows.
+    /// </summary>
+    public void NotifyDisplayTimeZoneChanged()
+    {
+        Interlocked.Increment(ref _zoneEpoch);
+        RefreshNow(forceAccount: true);
+    }
 
     public void Start()
     {
@@ -138,6 +158,7 @@ internal sealed class UsagePoller : IDisposable
             while (!token.IsCancellationRequested &&
                    Interlocked.Exchange(ref _refreshRequested, 0) == 1)
             {
+                var epoch = Volatile.Read(ref _zoneEpoch);
                 // Limits are independent of the usage summary. Start both
                 // requests together so a slow provider quota reader cannot add
                 // another full network round-trip to the visible refresh.
@@ -146,10 +167,22 @@ internal sealed class UsagePoller : IDisposable
                 var statsTask = FetchAsync(token, forceAccount);
                 var limitsTask = includeLimits ? FetchLimitsAsync(token) : null;
                 var stats = await statsTask;
+                if (Volatile.Read(ref _zoneEpoch) != epoch)
+                {
+                    // The display timezone changed while this poll was in flight;
+                    // discard its day windows and fetch again under the new zone.
+                    Interlocked.Exchange(ref _refreshRequested, 1);
+                    continue;
+                }
                 if (stats is { } s && !token.IsCancellationRequested) RaiseStatsUpdated(s);
                 if (includeLimits && limitsTask is not null)
                 {
                     var limits = await limitsTask;
+                    if (Volatile.Read(ref _zoneEpoch) != epoch)
+                    {
+                        Interlocked.Exchange(ref _refreshRequested, 1);
+                        continue;
+                    }
                     if (!token.IsCancellationRequested)
                     {
                         if (limits is not null) RaiseLimitsUpdated(limits);
@@ -227,8 +260,12 @@ internal sealed class UsagePoller : IDisposable
     {
         try
         {
-            var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var tzQuery = TimeZoneQuery();
+            var epoch = Volatile.Read(ref _zoneEpoch);
+            var pref = _preference();
+            var now = _utcNow();
+            var today = DisplayTimeZone.DayKey(now, pref);
+            var from = DisplayTimeZone.DayKeyDaysAgo(29, now, pref);
+            var tzQuery = TimeZoneQuery(now, pref);
             var refreshQuery = forceAccount ? "&refresh=1" : string.Empty;
 
             // account=1 → the server serves the same cross-device aggregate the
@@ -239,6 +276,7 @@ internal sealed class UsagePoller : IDisposable
                              + $"?from={today}&to={today}{tzQuery}&{AccountQuery}{refreshQuery}";
 
             using var resp = await Http.GetAsync(summaryUrl, cancellationToken);
+            if (Volatile.Read(ref _zoneEpoch) != epoch) return null;
             if (!resp.IsSuccessStatusCode) return null;
 
             // A transient cloud failure must not replace an already-visible
@@ -248,6 +286,7 @@ internal sealed class UsagePoller : IDisposable
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (Volatile.Read(ref _zoneEpoch) != epoch) return null;
             var root = doc.RootElement;
             if (!root.TryGetProperty("totals", out var totals)) return null;
 
@@ -288,8 +327,9 @@ internal sealed class UsagePoller : IDisposable
                 // cannot be mixed with transient local rich stats.
                 var retainAccount = summarySource == AccountSource.Account || _showingAccountData;
                 var heatmapTask = FetchHeatmapAsync(tzQuery, retainAccount, refreshQuery, cancellationToken);
-                var modelsTask = FetchTopModelsAsync(today, tzQuery, retainAccount, refreshQuery, cancellationToken);
+                var modelsTask = FetchTopModelsAsync(from, today, tzQuery, retainAccount, refreshQuery, cancellationToken);
                 await Task.WhenAll(heatmapTask, modelsTask);
+                if (Volatile.Read(ref _zoneEpoch) != epoch) return null;
                 var heatmap = await heatmapTask;
                 var topModels = await modelsTask;
                 if (heatmap is null || topModels is null) return null;
@@ -297,6 +337,7 @@ internal sealed class UsagePoller : IDisposable
                 models = topModels;
             }
 
+            if (Volatile.Read(ref _zoneEpoch) != epoch) return null;
             _showingAccountData = summarySource == AccountSource.Account;
             return new UsageStats(
                 tokens, cost, convos,
@@ -338,11 +379,10 @@ internal sealed class UsagePoller : IDisposable
     /// (one decimal), sort by tokens desc then name asc, top 5.
     /// </summary>
     private async Task<IReadOnlyList<TopModelStat>?> FetchTopModelsAsync(
-        string today, string tzQuery, bool retainAccount, string refreshQuery, CancellationToken cancellationToken = default)
+        string from, string today, string tzQuery, bool retainAccount, string refreshQuery, CancellationToken cancellationToken = default)
     {
         try
         {
-            var from = DateTime.Now.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             var url = $"{_baseUrl()}/functions/tokentracker-usage-model-breakdown"
                       + $"?from={from}&to={today}{tzQuery}&{AccountQuery}{refreshQuery}";
             using var resp = await Http.GetAsync(url, cancellationToken);
@@ -463,23 +503,17 @@ internal sealed class UsagePoller : IDisposable
 
     private static void Log(string message) => Diag.Log("poller", message);
 
-    /// <summary>The usage endpoints expect an IANA tz; Windows uses its own ids, so convert.</summary>
-    private static string TimeZoneQuery()
+    /// <summary>
+    /// The usage endpoints expect an IANA tz plus the zone's current UTC offset
+    /// (DST-aware) for the display-timezone preference in effect at <paramref name="now"/>.
+    /// </summary>
+    private static string TimeZoneQuery(DateTimeOffset now, string preference)
     {
-        var offsetMin = (int)DateTimeOffset.Now.Offset.TotalMinutes;
-        var tz = ResolveIanaTimeZone();
-        return $"&tz={Uri.EscapeDataString(tz)}&tz_offset_minutes={offsetMin}";
-    }
-
-    private static string ResolveIanaTimeZone()
-    {
-        try
-        {
-            if (TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out var iana))
-                return iana;
-        }
-        catch { /* fall back below */ }
-        return "UTC";
+        var offsetMin = DisplayTimeZone.OffsetMinutes(now, preference);
+        var tz = DisplayTimeZone.TryIanaId(preference);
+        return tz is null
+            ? $"&tz_offset_minutes={offsetMin}"
+            : $"&tz={Uri.EscapeDataString(tz)}&tz_offset_minutes={offsetMin}";
     }
 
     public void Dispose()

@@ -40,8 +40,8 @@ export function useActivityHeatmap({
   const useCloud = Boolean(accountView && accountAccessToken);
   const scopeKey = useCloud ? "cloud" : "local";
   const range = useMemo(() => {
-    return getHeatmapRangeLocal({ weeks, weekStartsOn, now });
-  }, [now, weeks, weekStartsOn]);
+    return getHeatmapRangeLocal({ weeks, weekStartsOn, now, timeZone, offsetMinutes: tzOffsetMinutes });
+  }, [now, weeks, weekStartsOn, timeZone, tzOffsetMinutes]);
   const [daily, setDaily] = useState<any[]>([]);
   const [heatmap, setHeatmap] = useState<any | null>(null);
   const [source, setSource] = useState("edge");

@@ -1,3 +1,4 @@
+import { displayWallTime, parseDisplayWallTime, formatDisplayInstant } from "../../../lib/timezone";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, Clock, Infinity, Plus } from "lucide-react";
 import { copy, getCopyLocale } from "../../../lib/copy";
@@ -30,13 +31,10 @@ const EMPTY_FORM = {
   startedAt: "",
 };
 
-// datetime-local values are local-time; the stored record is UTC. This is the
-// display side of the round trip (openEdit → input → new Date() on submit).
+// Form values use the chosen display timezone. The stored billing anchor
+// is still an absolute UTC instant, and unchanged input keeps that anchor.
 export function toDatetimeLocalValue(isoString) {
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return displayWallTime(new Date(isoString));
 }
 
 /**
@@ -61,17 +59,13 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
   const formRef = useRef(null);
 
   const copyLocale = getCopyLocale();
-  const dateFormat = useMemo(
-    () =>
-      new Intl.DateTimeFormat(copyLocale, {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    [copyLocale],
-  );
+  const formatInstant = (value) => formatDisplayInstant(value, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }, copyLocale);
 
   // Refresh countdowns/remaining labels once a minute.
   useEffect(() => {
@@ -187,7 +181,9 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
         setProviderTaken(true);
         return;
       }
-      const startMs = new Date(form.startedAt).getTime();
+      const previous = subscriptions?.find(item => item.id === editingId);
+      const startMs = parseDisplayWallTime(form.startedAt, undefined,
+        previous ? cycleStartOf(previous) : undefined);
       if (!Number.isFinite(startMs)) {
         setDateError(true);
         return;
@@ -259,7 +255,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
           <span className="text-oai-gray-400 dark:text-oai-gray-500">
             {editingSub.autoRenew ? copy("subscriptions.label.renews_at") : copy("subscriptions.label.expires_at")}
           </span>{" "}
-          <span className="font-mono tabular-nums">{dateFormat.format(new Date(editingView.endMs))}</span>
+          <span className="font-mono tabular-nums">{formatInstant(editingView.endMs)}</span>
           {" · "}
           <span className={editingView.expired ? "text-oai-error" : undefined}>{countdownText(editingView.endMs, now)}</span>
         </div>
@@ -500,7 +496,7 @@ export function SubscriptionSettingsCard({ subscriptions, onChanged }) {
                           : copy("subscriptions.label.expires_at")}
                       </span>{" "}
                       <span className="font-mono tabular-nums">
-                        {dateFormat.format(new Date(endMs))}
+                        {formatInstant(endMs)}
                       </span>
                       {" · "}
                       <span className={expired ? "text-oai-error" : undefined}>

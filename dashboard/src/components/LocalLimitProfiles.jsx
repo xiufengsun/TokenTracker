@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "../lib/timezone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { copy, getCopyLocale } from "../lib/copy";
 import { limitProfiles } from "../lib/limit-profiles";
@@ -10,7 +11,7 @@ import { LimitProfileWindows } from "../ui/dashboard/components/UsageLimitsPanel
 import { SectionCard, SETTINGS_INPUT_CLASS } from "./settings/Controls.jsx";
 
 const roots = { codex: "CODEX_HOME", qoder: "QODER_CONFIG_DIR", qoderCn: "QODERCN_CONFIG_DIR" };
-const formatTime = (value) => new Date(value).toLocaleString(getCopyLocale(), { dateStyle: "short", timeStyle: "short" });
+const formatTime = (value) => formatDisplayInstant(value, { dateStyle: "short", timeStyle: "short" }, getCopyLocale());
 const count = (n) => n.toLocaleString(getCopyLocale(), { maximumFractionDigits: 3 });
 
 function CreditHistory({ history }) {

@@ -73,6 +73,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _isSyncing;
     private string _localePreference = NativeLocalization.CurrentPreference;
     private string _themePreference = NativeTheme.CurrentPreference;
+    private string _displayTimeZone = DisplayTimeZone.Current;
+    private int _displayTimeZoneApplyRevision;
     private TrayStrings _strings = TrayStrings.For(NativeLocalization.CurrentResolvedLocale);
     private TrayMenuRenderer.Palette _menuPalette =
         TrayMenuRenderer.PaletteFor(NativeTheme.ResolveIsLight(NativeTheme.CurrentPreference));
@@ -287,6 +289,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // only first launches fall back to the show-on-manual-run default.
         // Deferred onto the dispatcher so it shows once the message pump is running.
         _quotaWindow = new QuotaWidgetWindow(_server, OpenDashboard, _widgetWebViewEnvironment);
+        _quotaWindow.ApplyDisplayTimeZone(_displayTimeZone);
         _quotaWindow.EnabledChanged += () => { _quotaItem.Checked = _quotaWindow.Enabled; UpdateLimitsPolling(); };
         _quotaItem.Checked = _quotaWindow.Enabled;
         if (_quotaWindow.Enabled)
@@ -311,6 +314,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ToggleQuota()
     {
         _quotaWindow ??= new QuotaWidgetWindow(_server, OpenDashboard, _widgetWebViewEnvironment);
+        _quotaWindow.ApplyDisplayTimeZone(_displayTimeZone);
         _quotaWindow.SetEnabled(!_quotaWindow.Enabled);
         _quotaItem.Checked = _quotaWindow.Enabled;
         if (_lastLimitsJson is not null) _quotaWindow.ApplyLimits(_lastLimitsJson);
@@ -493,6 +497,31 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _localePreference = preference;
         NativeLocalization.StorePreference(preference);
         ApplyLocaleToMenu();
+    }
+
+    private async void RefreshDisplayTimeZoneFromDashboard(string? value)
+    {
+        var revision = ++_displayTimeZoneApplyRevision;
+        string? preference;
+        if (value is not null)
+        {
+            // The page pushed the new value directly (nativeSetting message); no
+            // read-back, so a slower earlier read can never overwrite it.
+            preference = DisplayTimeZone.Normalize(value);
+        }
+        else
+        {
+            if (_dashboard is null) return;
+            preference = await _dashboard.ReadDisplayTimeZoneAsync();
+            if (preference is null || revision != _displayTimeZoneApplyRevision) return;
+            preference = DisplayTimeZone.Normalize(preference);
+        }
+        if (revision != _displayTimeZoneApplyRevision) return;
+        if (_displayTimeZone == preference) return;
+        _displayTimeZone = preference;
+        DisplayTimeZone.Store(preference);
+        _quotaWindow?.ApplyDisplayTimeZone(preference);
+        _poller.NotifyDisplayTimeZoneChanged();
     }
 
     public void ActivateDashboard() => PostToUi(OpenDashboard);
@@ -707,6 +736,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _dashboard.CurrencyChanged += () => PostToUi(PersistCurrencyFromDashboard);
         _dashboard.LocaleChanged += () => PostToUi(RefreshLocaleFromDashboard);
         _dashboard.ThemeChanged += () => PostToUi(RefreshThemeFromDashboard);
+        _dashboard.DisplayTimeZoneChanged += value => PostToUi(() => RefreshDisplayTimeZoneFromDashboard(value));
         _dashboard.PetSettingsRequested += () => PostToUi(PushDashboardPetSettings);
         _dashboard.PetSettingChanged += (key, value) => PostToUi(() => ApplyDashboardPetSetting(key, value));
         _dashboard.NativeSettingsRequested += () => PostToUi(PushDashboardNativeSettings);

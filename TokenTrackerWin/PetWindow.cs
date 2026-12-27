@@ -1435,24 +1435,8 @@ internal sealed class PetWindow : Window
         return Math.Max(minY, Math.Min(y, Math.Max(minY, maxY)));
     }
 
-    private static void WriteSettings(Action<JsonObject> mutate)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            JsonObject settings;
-            try
-            {
-                settings = File.Exists(SettingsPath)
-                    ? JsonNode.Parse(File.ReadAllText(SettingsPath))?.AsObject() ?? new JsonObject()
-                    : new JsonObject();
-            }
-            catch { settings = new JsonObject(); }
-            mutate(settings);
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch { /* best-effort placement cache */ }
-    }
+    private static void WriteSettings(Action<JsonObject> mutate) =>
+        NativeSettingsFile.TryUpdateAt(SettingsPath, mutate);
 
     // ── P/Invoke + constants ───────────────────────────────────────────
 

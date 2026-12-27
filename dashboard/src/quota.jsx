@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "./lib/timezone";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChevronDown, ChevronUp, GripHorizontal, Settings2, ArrowUpRight, Check, X } from "lucide-react";
@@ -41,9 +42,7 @@ export function QuotaWidget() {
     if (!Number.isFinite(row.resetMs)) return copy("quota.no_reset");
     if (row.resetMs <= now) return copy("quota.awaiting");
     if (!absolute) return copy("quota.reset_in", { time: quotaResetCountdown(row.resetMs, now, context.locale) });
-    const time = new Intl.DateTimeFormat(context.locale || undefined, {
-      hour: "2-digit", minute: "2-digit", month: "short", day: "numeric",
-    }).format(new Date(row.resetMs));
+    const time = formatDisplayInstant(new Date(row.resetMs), {hour: "2-digit", minute: "2-digit", month: "short", day: "numeric",}, context.locale || undefined);
     return copy("quota.resets", { time });
   };
   const toggle = () => { const next = !expanded; setExpanded(next); setSettings(false); send(next ? "quota:expand" : "quota:collapse"); };
@@ -65,7 +64,7 @@ export function QuotaWidget() {
       <button className="quota-close" aria-label={copy("quota.close")} title={copy("quota.close_hint")} onClick={() => send("quota:close")}><X size={14} /></button>
     </header>
     {!expanded ? <button className="quota-summary" onClick={toggle} aria-label={copy("quota.expand")}>
-      {compact.length ? compact.map(row => <span className={`compact-metric ${row.remaining <= 10 ? "low" : ""}`} key={row.id} title={`${limitProviderName(row.provider)} · ${label(row)} · ${copy("quota.remaining")}`}><span className="compact-name">{limitProviderName(row.provider)}</span><span className="compact-reading"><strong>{remaining(row)}<small>{copy("quota.percent")}</small></strong></span><span className="compact-reset" title={Number.isFinite(row.resetMs) ? copy("quota.resets", {time: new Intl.DateTimeFormat(context.locale || undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(new Date(row.resetMs))}) : undefined}>{resetText(row)}</span><span className="compact-track quota-track" aria-hidden="true"><span style={{ width: `${row.remaining}%` }} /></span></span>) : <span className="empty-compact">{copy(context.limits ? rows.length ? "quota.unavailable" : "quota.empty" : "quota.loading")}</span>}
+      {compact.length ? compact.map(row => <span className={`compact-metric ${row.remaining <= 10 ? "low" : ""}`} key={row.id} title={`${limitProviderName(row.provider)} · ${label(row)} · ${copy("quota.remaining")}`}><span className="compact-name">{limitProviderName(row.provider)}</span><span className="compact-reading"><strong>{remaining(row)}<small>{copy("quota.percent")}</small></strong></span><span className="compact-reset" title={Number.isFinite(row.resetMs) ? copy("quota.resets", {time: formatDisplayInstant(new Date(row.resetMs), {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}, context.locale || undefined)}) : undefined}>{resetText(row)}</span><span className="compact-track quota-track" aria-hidden="true"><span style={{ width: `${row.remaining}%` }} /></span></span>) : <span className="empty-compact">{copy(context.limits ? rows.length ? "quota.unavailable" : "quota.empty" : "quota.loading")}</span>}
     </button> : <>
       <div className="quota-content">
         {settings ? rows.map(row => <button className="quota-choice" key={row.id} onClick={() => pick(row.id)} aria-pressed={compact.some(item => { return item.id === row.id; })}><span>{limitProviderName(row.provider)}<small>{label(row)}</small></span>{compact.some(item => { return item.id === row.id; }) && <Check size={14} />}</button>) : compact.map(row => <section className={row.remaining <= 10 ? "low" : ""} key={row.id}>

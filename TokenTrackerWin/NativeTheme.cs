@@ -59,17 +59,8 @@ internal static class NativeTheme
         Store("Theme", NormalizePreference(value));
     }
 
-    private static void Store(string key, string value)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var settings = ReadSettingsObject();
-            settings[key] = value;
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch { /* best-effort native preference cache */ }
-    }
+    private static void Store(string key, string value) =>
+        NativeSettingsFile.TryUpdate(key, value);
 
     private static string? ReadStoredPreference()
     {

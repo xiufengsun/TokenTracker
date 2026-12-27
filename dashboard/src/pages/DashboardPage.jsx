@@ -1,3 +1,4 @@
+import { useDisplayTimeZone } from "../hooks/use-display-timezone";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
@@ -50,8 +51,6 @@ import { isScreenshotModeEnabled } from "../lib/screenshot-mode";
 import {
   formatTimeZoneLabel,
   formatTimeZoneShortLabel,
-  getBrowserTimeZone,
-  getBrowserTimeZoneOffsetMinutes,
   getLocalDayKey,
 } from "../lib/timezone";
 import {
@@ -376,8 +375,9 @@ export function DashboardPage({
     };
   }, [linkCodeExpiresAt]);
 
-  const timeZone = useMemo(() => getBrowserTimeZone(), []);
-  const tzOffsetMinutes = useMemo(() => getBrowserTimeZoneOffsetMinutes(), []);
+  const displayTimeZone = useDisplayTimeZone();
+  const timeZone = displayTimeZone.timeZone;
+  const tzOffsetMinutes = displayTimeZone.tzOffsetMinutes;
   const mockNow = useMemo(() => getMockNow(), []);
   const cacheKey = publicMode ? null : auth?.userId || auth?.email || "default";
   const location = useLocation();

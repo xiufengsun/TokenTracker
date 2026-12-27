@@ -1,3 +1,4 @@
+import { displayDayKey } from "./timezone";
 import { useSyncExternalStore } from "react";
 import { safeGetItem } from "./safe-browser";
 
@@ -88,7 +89,7 @@ function subscribe(listener) {
 // Reuse its account-scoped year without fetching another annual report.
 export function useWrappedYear(source) {
   const key = seenYearKey(source);
-  const current = new Date().getFullYear();
+  const current = Number(displayDayKey().slice(0, 4));
   const seen = useSyncExternalStore(subscribe, () => Number(safeGetItem(key)), () => 0);
   return Number.isInteger(seen) && seen >= 2000 && seen <= current ? seen : current;
 }

@@ -2,6 +2,7 @@ import { Control, GlassTextField } from "../../components/GlassControls.jsx";
 import React, { useMemo, useState } from "react";
 import { Laptop, Monitor, MonitorSmartphone, Pencil, Check, X } from "lucide-react";
 import { Card } from "../../components";
+import { formatDisplayInstant } from "../../../lib/timezone";
 import { copy } from "../../../lib/copy";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { formatDeviceLabel } from "../../../lib/device-label";
@@ -226,7 +227,7 @@ export function DeviceUsageCard({ devices = [], accountSources = [], currentDevi
                           </span>
                         )}
                         {d.imported_at && <span className="shrink-0 whitespace-nowrap text-xs text-oai-gray-500"
-                          title={copy("settings.local_data.snapshot_time", { time: new Date(d.exported_at).toLocaleString() })}>
+                          title={copy("settings.local_data.snapshot_time", { time: formatDisplayInstant(d.exported_at, { dateStyle: "short", timeStyle: "short" }) })}>
                           {copy("settings.local_data.imported_label")}
                         </span>}
                       </div>

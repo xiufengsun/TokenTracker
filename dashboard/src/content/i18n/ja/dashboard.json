@@ -767,5 +767,20 @@
   "usage.analysis.tps": "{{value}} トークン/秒",
   "usage.analysis.empty": "この期間の使用量はありません。",
   "usage.analysis.speed_failed": "計測サンプルを取得できませんでした。",
-  "usage.analysis.cost": "推定料金"
+  "usage.analysis.cost": "推定料金",
+  "settings.appearance.timezone.slider": "UTC オフセットスライダー",
+  "settings.appearance.timezone.autoDst": "夏時間を自動適用",
+  "settings.appearance.timezone.autoDstHint": "選択した地域の履歴上の夏時間規則に従います。1 時間を機械的に加算しません。",
+  "settings.appearance.timezone.fixedHint": "通年固定の UTC オフセットです。地域の夏時間は適用されません。",
+  "settings.appearance.timezone.region": "地域ルール",
+  "settings.appearance.timezone.search": "地域または IANA タイムゾーンを検索",
+  "settings.appearance.timezone.regionsMore": "他 {{count}} 件",
+  "settings.appearance.timezone.customOffset": "カスタムオフセット",
+  "settings.appearance.timezone.effective": "適用中のオフセット：{{offset}}",
+  "settings.appearance.timezone.manualAdjust": "手動調整",
+  "settings.appearance.timezone.plus1h": "+1 時間",
+  "settings.appearance.timezone.plus30m": "+30 分",
+  "settings.appearance.timezone.minus1h": "-1 時間",
+  "settings.appearance.timezone.minus30m": "-30 分",
+  "settings.appearance.timezone.regionsNote": "代表的な地域のみ表示し、同じオフセットを使う全地域を網羅するものではありません。"
 }

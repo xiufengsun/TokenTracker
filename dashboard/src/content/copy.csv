@@ -2513,3 +2513,22 @@ limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_ste
 limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
 limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active
+settings.appearance.timezone.label,dashboard,SettingsPage,AppearanceSection,timezone_label,Display timezone,,active
+settings.appearance.timezone.hint,dashboard,SettingsPage,AppearanceSection,timezone_hint,"Applies to dashboard dates, usage ranges and timestamps. Original UTC data and quota reset instants are unchanged.",,active
+settings.appearance.timezone.system,dashboard,SettingsPage,AppearanceSection,timezone_system,System ({{zone}}),,active
+settings.appearance.timezone.failed,dashboard,SettingsPage,AppearanceSection,timezone_failed,Could not save timezone.,,active
+settings.appearance.timezone.slider,dashboard,DashboardPage,AppearanceSection,slider,"UTC offset slider",,active
+settings.appearance.timezone.autoDst,dashboard,DashboardPage,AppearanceSection,autoDst,"Automatic daylight saving time",,active
+settings.appearance.timezone.autoDstHint,dashboard,DashboardPage,AppearanceSection,autoDstHint,"Follow the selected region's historical DST rules; never blindly add one hour.",,active
+settings.appearance.timezone.fixedHint,dashboard,DashboardPage,AppearanceSection,fixedHint,"Fixed UTC offset all year; no regional DST.",,active
+settings.appearance.timezone.region,dashboard,DashboardPage,AppearanceSection,region,"Region rule",,active
+settings.appearance.timezone.search,dashboard,DashboardPage,AppearanceSection,search,"Search region or IANA zone",,active
+settings.appearance.timezone.regionsMore,dashboard,DashboardPage,AppearanceSection,regionsMore,"+{{count}} more",,active
+settings.appearance.timezone.customOffset,dashboard,DashboardPage,AppearanceSection,customOffset,"Custom offset",,active
+settings.appearance.timezone.effective,dashboard,DashboardPage,AppearanceSection,effective,"Effective offset: {{offset}}",,active
+settings.appearance.timezone.manualAdjust,dashboard,DashboardPage,AppearanceSection,manualAdjust,"Manual adjustment",,active
+settings.appearance.timezone.plus1h,dashboard,DashboardPage,AppearanceSection,plus1h,"+1 hour",,active
+settings.appearance.timezone.plus30m,dashboard,DashboardPage,AppearanceSection,plus30m,"+30 min",,active
+settings.appearance.timezone.minus1h,dashboard,DashboardPage,AppearanceSection,minus1h,"-1 hour",,active
+settings.appearance.timezone.minus30m,dashboard,DashboardPage,AppearanceSection,minus30m,"-30 min",,active
+settings.appearance.timezone.regionsNote,dashboard,DashboardPage,AppearanceSection,regionsNote,"Representative regions only; not an exhaustive list of every region using this offset.",,active

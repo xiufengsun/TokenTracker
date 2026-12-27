@@ -783,5 +783,20 @@
   "usage.analysis.tps": "{{value}} Tokens/s",
   "usage.analysis.empty": "Keine Nutzung für diese Auswahl.",
   "usage.analysis.speed_failed": "Zeitmessungen konnten nicht geladen werden.",
-  "usage.analysis.cost": "Geschätzte Kosten"
+  "usage.analysis.cost": "Geschätzte Kosten",
+  "settings.appearance.timezone.slider": "UTC-Abweichungsregler",
+  "settings.appearance.timezone.autoDst": "Sommerzeit automatisch anwenden",
+  "settings.appearance.timezone.autoDstHint": "Folgt den historischen Sommerzeitregeln der gewählten Region; keine pauschale +1 Stunde.",
+  "settings.appearance.timezone.fixedHint": "Ganzjährig feste UTC-Abweichung ohne regionale Sommerzeit.",
+  "settings.appearance.timezone.region": "Regionsregel",
+  "settings.appearance.timezone.search": "Region oder IANA-Zeitzone suchen",
+  "settings.appearance.timezone.regionsMore": "+{{count}} weitere",
+  "settings.appearance.timezone.customOffset": "Benutzerdefinierte Abweichung",
+  "settings.appearance.timezone.effective": "Wirksame Abweichung: {{offset}}",
+  "settings.appearance.timezone.manualAdjust": "Manuelle Anpassung",
+  "settings.appearance.timezone.plus1h": "+1 Stunde",
+  "settings.appearance.timezone.plus30m": "+30 Minuten",
+  "settings.appearance.timezone.minus1h": "-1 Stunde",
+  "settings.appearance.timezone.minus30m": "-30 Minuten",
+  "settings.appearance.timezone.regionsNote": "Nur repräsentative Regionen; keine vollständige Liste aller Regionen mit diesem Offset."
 }

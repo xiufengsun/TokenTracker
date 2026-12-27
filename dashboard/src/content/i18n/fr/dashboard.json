@@ -1194,5 +1194,20 @@
   "usage.analysis.tps": "{{value}} tokens/s",
   "usage.analysis.empty": "Aucune utilisation pour cette sélection.",
   "usage.analysis.speed_failed": "Impossible de lire les mesures de durée.",
-  "usage.analysis.cost": "Coût estimé"
+  "usage.analysis.cost": "Coût estimé",
+  "settings.appearance.timezone.slider": "Curseur de décalage UTC",
+  "settings.appearance.timezone.autoDst": "Appliquer automatiquement l’heure d’été",
+  "settings.appearance.timezone.autoDstHint": "Suit les règles historiques d’heure d’été de la région choisie ; n’ajoute pas aveuglément une heure.",
+  "settings.appearance.timezone.fixedHint": "Décalage UTC fixe toute l’année, sans heure d’été régionale.",
+  "settings.appearance.timezone.region": "Règle de région",
+  "settings.appearance.timezone.search": "Rechercher une région ou un fuseau IANA",
+  "settings.appearance.timezone.regionsMore": "+{{count}} autres",
+  "settings.appearance.timezone.customOffset": "Décalage personnalisé",
+  "settings.appearance.timezone.effective": "Décalage effectif : {{offset}}",
+  "settings.appearance.timezone.manualAdjust": "Ajustement manuel",
+  "settings.appearance.timezone.plus1h": "+1 heure",
+  "settings.appearance.timezone.plus30m": "+30 min",
+  "settings.appearance.timezone.minus1h": "-1 heure",
+  "settings.appearance.timezone.minus30m": "-30 min",
+  "settings.appearance.timezone.regionsNote": "Régions représentatives uniquement ; liste non exhaustive des régions à ce décalage."
 }

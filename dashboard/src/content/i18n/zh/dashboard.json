@@ -1197,5 +1197,20 @@
   "usage.analysis.tps": "{{value}} token/秒",
   "usage.analysis.empty": "所选范围暂无用量。",
   "usage.analysis.speed_failed": "暂时无法读取计时样本。",
-  "usage.analysis.cost": "估算费用"
+  "usage.analysis.cost": "估算费用",
+  "settings.appearance.timezone.slider": "UTC 偏移量滑块",
+  "settings.appearance.timezone.autoDst": "自动夏令时",
+  "settings.appearance.timezone.autoDstHint": "按所选地区的历史夏令时规则换算，不机械地固定加 1 小时。",
+  "settings.appearance.timezone.fixedHint": "全年固定 UTC 偏移量，不套用地区夏令时。",
+  "settings.appearance.timezone.region": "地区规则",
+  "settings.appearance.timezone.search": "搜索地区或 IANA 时区",
+  "settings.appearance.timezone.regionsMore": "+{{count}} 个",
+  "settings.appearance.timezone.customOffset": "自定义偏移",
+  "settings.appearance.timezone.effective": "生效偏移：{{offset}}",
+  "settings.appearance.timezone.manualAdjust": "手动调整",
+  "settings.appearance.timezone.plus1h": "+1 小时",
+  "settings.appearance.timezone.plus30m": "+30 分钟",
+  "settings.appearance.timezone.minus1h": "-1 小时",
+  "settings.appearance.timezone.minus30m": "-30 分钟",
+  "settings.appearance.timezone.regionsNote": "仅显示代表地区，并非使用该偏移的全部地区。"
 }

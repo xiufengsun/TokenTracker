@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "../../lib/timezone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { copy } from "../../lib/copy";
@@ -109,7 +110,7 @@ export function LocalDataSection({ active = true }) {
         <SectionCard title={copy("settings.local_data.preview")}>
           <div className="space-y-3 py-3 text-sm">
             <p>{pending.preview.machine.name}</p>
-            <p className="text-oai-gray-500">{copy("settings.local_data.snapshot_time", { time: new Date(pending.preview.exported_at).toLocaleString() })}</p>
+            <p className="text-oai-gray-500">{copy("settings.local_data.snapshot_time", { time: formatDisplayInstant(pending.preview.exported_at, { dateStyle: "short", timeStyle: "short" }) })}</p>
             <p>{copy("settings.local_data.change", { before: pending.preview.before.toLocaleString(), after: pending.preview.after.toLocaleString() })}</p>
             {["unchanged", "outdated"].includes(pending.preview.action) && <p>{copy(`settings.local_data.${pending.preview.action}`)}</p>}
             <div className="flex flex-wrap gap-2">
@@ -132,7 +133,7 @@ export function LocalDataSection({ active = true }) {
           <p className="py-3 text-sm text-oai-gray-500">{copy("settings.local_data.empty")}</p>
         )}
         {!unavailable && imports.map((device) => <SettingsRow key={device.id} label={device.device_name}
-          hint={copy("settings.local_data.snapshot_time", { time: new Date(device.exported_at).toLocaleString() })}
+          hint={copy("settings.local_data.snapshot_time", { time: formatDisplayInstant(device.exported_at, { dateStyle: "short", timeStyle: "short" }) })}
           control={removing === device.machine_id ? <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => run(async () => {
               await localUsageAction("remove", { machine_id: device.machine_id });

@@ -767,5 +767,20 @@
   "usage.analysis.tps": "{{value}} 토큰/초",
   "usage.analysis.empty": "선택한 기간에 사용량이 없습니다.",
   "usage.analysis.speed_failed": "측정 표본을 읽지 못했습니다.",
-  "usage.analysis.cost": "예상 비용"
+  "usage.analysis.cost": "예상 비용",
+  "settings.appearance.timezone.slider": "UTC 오프셋 슬라이더",
+  "settings.appearance.timezone.autoDst": "일광 절약 시간제 자동 적용",
+  "settings.appearance.timezone.autoDstHint": "선택한 지역의 과거 서머타임 규칙을 따르며 1시간을 기계적으로 더하지 않습니다.",
+  "settings.appearance.timezone.fixedHint": "연중 고정 UTC 오프셋이며 지역 서머타임을 적용하지 않습니다.",
+  "settings.appearance.timezone.region": "지역 규칙",
+  "settings.appearance.timezone.search": "지역 또는 IANA 시간대 검색",
+  "settings.appearance.timezone.regionsMore": "+{{count}}개",
+  "settings.appearance.timezone.customOffset": "사용자 지정 오프셋",
+  "settings.appearance.timezone.effective": "적용 오프셋: {{offset}}",
+  "settings.appearance.timezone.manualAdjust": "수동 조정",
+  "settings.appearance.timezone.plus1h": "+1시간",
+  "settings.appearance.timezone.plus30m": "+30분",
+  "settings.appearance.timezone.minus1h": "-1시간",
+  "settings.appearance.timezone.minus30m": "-30분",
+  "settings.appearance.timezone.regionsNote": "대표 지역만 표시하며 해당 오프셋을 사용하는 모든 지역을 망라하지 않습니다."
 }

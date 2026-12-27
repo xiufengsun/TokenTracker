@@ -4,6 +4,7 @@ import { DayPicker } from "react-day-picker";
 import { format } from "date-fns";
 import { de, enUS, fr, ja, ko, zhCN, zhTW } from "date-fns/locale";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { displayDayKey } from "../../lib/timezone";
 import { copy, getCopyLocale } from "../../lib/copy";
 import { cn } from "../../lib/cn";
 import { Button } from "./Button.jsx";
@@ -45,7 +46,7 @@ function formatDateFull(key) {
 // The year only appears when it is needed to tell the two ends apart.
 export function formatDateRange(from, to) {
   if (!from && !to) return "";
-  const year = String(new Date().getFullYear());
+  const year = displayDayKey().slice(0,4);
   const short = [from, to].every((key) => !key || key.startsWith(year));
   const locale = getDateFnsLocale(getCopyLocale());
   const text = (key) => (key ? (short ? formatDateShort(key, locale) : formatDateFull(key)) : "…");
@@ -91,7 +92,7 @@ function Calendar({ months = 1, initialMonth, max, ...picker }) {
   const locale = getDateFnsLocale(getCopyLocale());
   const lastMonth = max && new Date(max.getFullYear(), max.getMonth(), 1);
   const [month, setMonth] = useState(() => {
-    const base = initialMonth || max || new Date();
+    const base = initialMonth || max || fromKey(displayDayKey());
     // `initialMonth` lands in the last pane, so a second pane shows the month before it.
     return new Date(base.getFullYear(), base.getMonth() - months + 1, 1);
   });
@@ -183,6 +184,7 @@ function Calendar({ months = 1, initialMonth, max, ...picker }) {
       {/* Six rows tall in every month, so paging never moves the buttons below. */}
       <div className="min-h-[240px]">
         <DayPicker
+          today={fromKey(displayDayKey())}
           {...picker}
           locale={locale}
           month={month}
@@ -216,7 +218,7 @@ const TIMES = Array.from({ length: 49 }, (_, i) => `${pad(Math.floor(i / 2))}:${
   .map((value) => ({ value, label: value }));
 
 /** Range calendar with presets. `max` is the newest selectable day. */
-export function DateRangePanel({ from, to, onApply, onCancel, max = toKey(new Date()), allowTimes = false, times }) {
+export function DateRangePanel({ from, to, onApply, onCancel, max = displayDayKey(), allowTimes = false, times }) {
   const narrow = useNarrow();
   const maxDate = fromKey(max);
   // "This month" and "this week" run past today; the calendar stops at `max`.
@@ -335,10 +337,10 @@ export function DatePanel({ value, onChange, max, withTime = false }) {
       <Calendar mode="single" required max={fromKey(max)} initialMonth={day} selected={day} onSelect={(date) => emit(date)} />
       {withTime && (
         <div className="mt-3 flex items-center gap-2 border-t border-oai-gray-200/70 pt-3 dark:border-oai-gray-800">
-          <TimeSelect label={copy("datepicker.hour")} value={hour} onChange={(h) => emit(day || new Date(), h)}
+          <TimeSelect label={copy("datepicker.hour")} value={hour} onChange={(h) => emit(day || fromKey(displayDayKey()), h)}
             options={options(Array.from({ length: 24 }, (_, i) => pad(i)))} />
           <span className="text-sm text-oai-gray-400" aria-hidden>:</span>
-          <TimeSelect label={copy("datepicker.minute")} value={minute} onChange={(m) => emit(day || new Date(), hour, m)}
+          <TimeSelect label={copy("datepicker.minute")} value={minute} onChange={(m) => emit(day || fromKey(displayDayKey()), hour, m)}
             options={options(minutes)} />
         </div>
       )}

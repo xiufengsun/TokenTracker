@@ -1,3 +1,4 @@
+import { displayDayKey, shiftDayKey, zonedDayStartMs } from "./timezone";
 export function sessionOwnTokens(session) {
   return finiteValue(session?.own_total_tokens ?? session?.total_tokens);
 }
@@ -173,8 +174,7 @@ export function sortSessions(sessions, sort, model = "all") {
 export function sessionDayKey(session) {
   const time = sessionDateMs(session);
   if (!time) return "";
-  const date = new Date(time);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return displayDayKey(new Date(time));
 }
 
 export function groupSessions(sessions, mode) {
@@ -194,8 +194,8 @@ export function parseSessionFilters(search) {
   const dateValue = (key) => {
     const value = params.get(key) || "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
-    const date = new Date(`${value}T00:00:00`);
-    return Number.isFinite(date.getTime()) && sessionDayKey({ ended_at: date.toISOString() }) === value ? value : "";
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0,10) === value ? value : "";
   };
   const from = dateValue("from");
   const to = dateValue("to");
@@ -216,11 +216,11 @@ export function trendSessionsPath(day, model) {
 }
 
 export function overlapsSessionDates(session, from, to) {
-  let startMs = from ? new Date(`${from}T00:00:00`).getTime() : 0;
-  let endMs = to ? new Date(`${to}T23:59:59.999`).getTime() : Infinity;
+  let startMs = from ? zonedDayStartMs(from) : 0;
+  let endMs = to ? zonedDayStartMs(shiftDayKey(to, 1)) - 1 : Infinity;
   if (startMs > endMs) {
-    startMs = new Date(`${to}T00:00:00`).getTime();
-    endMs = new Date(`${from}T23:59:59.999`).getTime();
+    startMs = zonedDayStartMs(to);
+    endMs = zonedDayStartMs(shiftDayKey(from, 1)) - 1;
   }
   const ended = Date.parse(session.ended_at || session.started_at || "");
   const started = Date.parse(session.started_at || session.ended_at || "");

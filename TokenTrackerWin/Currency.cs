@@ -44,15 +44,11 @@ internal static class Currency
     /// matches the app's last-used unit before the dashboard WebView exists.</summary>
     public static void Persist(string symbol, decimal rate)
     {
-        try
+        NativeSettingsFile.TryUpdate(root =>
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var settings = ReadSettingsObject();
-            settings["CurrencySymbol"] = symbol;
-            settings["CurrencyRate"] = JsonValue.Create(rate);
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch { /* best-effort native cache */ }
+            root["CurrencySymbol"] = symbol;
+            root["CurrencyRate"] = rate;
+        });
     }
 
     /// <summary>The last cached (symbol, rate), or null if none has been stored yet.</summary>
@@ -67,15 +63,5 @@ internal static class Currency
             return (symbol, rate > 0 ? rate : 1m);
         }
         catch { return null; }
-    }
-
-    private static JsonObject ReadSettingsObject()
-    {
-        try
-        {
-            if (!File.Exists(SettingsPath)) return new JsonObject();
-            return JsonNode.Parse(File.ReadAllText(SettingsPath))?.AsObject() ?? new JsonObject();
-        }
-        catch { return new JsonObject(); }
     }
 }

@@ -36,6 +36,8 @@ internal sealed class QuotaWidgetWindow : Window
     private int _fullscreenCheckQueued;
     private Task? _initializationTask;
     private string _locale;
+    private readonly QuotaTimeZoneBridge _timeZoneBridge = new(DisplayTimeZone.Current);
+    private readonly QuotaTimeZoneSyncState _tzSync = new();
     private string? _lastContext;
     private nint _hwnd;
     private nint _foregroundHook;
@@ -148,6 +150,36 @@ internal sealed class QuotaWidgetWindow : Window
         PushContext();
     }
 
+    public void ApplyDisplayTimeZone(string preference)
+    {
+        if (!_timeZoneBridge.Apply(preference)) return;
+        var sequence = _tzSync.Next();
+        // Only push context after the localStorage sync script reports success;
+        // older in-flight syncs are discarded by the generation/sequence barrier.
+        if (_view is { } view && view.CoreWebView2 is { } core)
+            _ = SyncDisplayTimeZoneToPageAsync(pushContext: true, view, core, _generation, sequence);
+        else
+        {
+            // WebView not ready: the ready handshake syncs the current value.
+            _lastContext = null;
+            PushContext(); // no-op while _ready is false
+        }
+    }
+
+    private async Task SyncDisplayTimeZoneToPageAsync(
+        bool pushContext, WebView2CompositionControl view, CoreWebView2 core, int generation, int sequence)
+    {
+        try
+        {
+            var result = await core.ExecuteScriptAsync(_timeZoneBridge.BuildSyncScript());
+            if (!IsCurrent(view, generation) || !_tzSync.ShouldPushContext(generation, sequence, result)) return;
+            if (!pushContext) return;
+            _lastContext = null;
+            PushContext();
+        }
+        catch { /* page navigating or core disposed */ }
+    }
+
     public void MarkFailed()
     {
         _failed = true;
@@ -193,9 +225,19 @@ internal sealed class QuotaWidgetWindow : Window
                 if (!IsCurrent(view, generation)) return;
                 if (!AllowedSource(e.Uri)) e.Cancel = true;
                 _ready = false;
+                _tzSync.Invalidate();
             };
             core.WebMessageReceived += ReceiveMessage;
             core.ProcessFailed += (_, e) => OnProcessFailed(core, view, generation, e.ProcessFailedKind);
+            // Sync the CURRENT preference on every successful navigation instead of
+            // relying on a document-created script that captured the value at
+            // initialization (which would re-seed an old zone after reload, widget
+            // recreation, or a server-port/origin change).
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (IsCurrent(view, generation) && e.IsSuccess)
+                    _ = SyncDisplayTimeZoneToPageAsync(false, view, core, generation, _tzSync.Next());
+            };
             Navigate();
         }
         catch (Exception ex)
@@ -213,6 +255,7 @@ internal sealed class QuotaWidgetWindow : Window
     {
         if (!IsCurrent(view, generation)) return;
         _generation++;
+        _tzSync.Invalidate();
         _view = null;
         _initializationTask = null;
         _ready = false;
@@ -241,7 +284,15 @@ internal sealed class QuotaWidgetWindow : Window
         catch (ArgumentException) { return; }
         switch (message)
         {
-            case "quota:ready": _ready = true; ResizeWidget(false); _lastContext = null; PushContext(); break;
+            case "quota:ready":
+                _ready = true;
+                ResizeWidget(false);
+                // Mirror the latest preference first; PushContext only after the
+                // script reports success so the rendered absolute reset labels
+                // refresh from the updated localStorage value.
+                if (_view is { } readyView)
+                    _ = SyncDisplayTimeZoneToPageAsync(true, readyView, core, _generation, _tzSync.Next());
+                break;
             case "quota:expand": ResizeWidget(true); break;
             case "quota:collapse": ResizeWidget(false); break;
             case "quota:close": SetEnabled(false); break;
@@ -357,6 +408,7 @@ internal sealed class QuotaWidgetWindow : Window
     private void ReleaseView()
     {
         _generation++;
+        _tzSync.Invalidate();
         _initializationTask = null;
         _recoveryInFlight = false;
         _ready = false;

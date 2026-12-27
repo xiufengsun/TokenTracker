@@ -62,6 +62,8 @@ internal sealed class DashboardWindow : Window
     private bool _tiltForwardLogged;
     private nint _hwnd;
     private string _pendingPathAndQuery = "/?app=1";
+    private readonly DisplayTimeZoneReadGate _timeZoneGate = new();
+    private readonly DisplayTimeZoneSeedState _seedState = new();
 
     /// <summary>Raised (on the UI thread) when the dashboard's currency/rate localStorage changes.</summary>
     public event Action? CurrencyChanged;
@@ -71,6 +73,14 @@ internal sealed class DashboardWindow : Window
 
     /// <summary>Raised (on the UI thread) when the dashboard's theme localStorage changes.</summary>
     public event Action? ThemeChanged;
+
+    /// <summary>
+    /// Raised (on the UI thread) when the dashboard's display timezone changes.
+    /// A non-null value is the already-normalized preference pushed by the page
+    /// (no read-back needed); null asks the tray to read localStorage after a
+    /// successful navigation.
+    /// </summary>
+    public event Action<string?>? DisplayTimeZoneChanged;
 
     public event Action? PetSettingsRequested;
     public event Action<string, string?>? PetSettingChanged;
@@ -508,6 +518,9 @@ internal sealed class DashboardWindow : Window
         core.NavigationStarting += (_, e) =>
         {
             Log($"nav starting uriPresent={!string.IsNullOrEmpty(e.Uri)} uriLen={e.Uri?.Length ?? 0}");
+            // A new document invalidates any timezone read still in flight for the
+            // previous page; a read may only update native after a successful load.
+            _timeZoneGate.BeginNavigation();
             if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)
                 && uri.Scheme is "http" or "https"
                 && uri.Host is not ("127.0.0.1" or "localhost"))
@@ -517,11 +530,12 @@ internal sealed class DashboardWindow : Window
             }
         };
 
-        core.NavigationCompleted += async (_, _) =>
+        core.NavigationCompleted += async (_, e) =>
         {
             try
             {
                 Log($"nav completed uriPresent={!string.IsNullOrEmpty(_webView.CoreWebView2.Source)} uriLen={_webView.CoreWebView2.Source?.Length ?? 0}");
+                _timeZoneGate.CompleteNavigation(e.IsSuccess);
                 if (_oauthInFlight
                     && Uri.TryCreate(_webView.CoreWebView2.Source, UriKind.Absolute, out var completedUri)
                     && completedUri.AbsolutePath is "/" or "/dashboard")
@@ -656,6 +670,14 @@ internal sealed class DashboardWindow : Window
                         {
                             CurrencyChanged?.Invoke();
                         }
+                        else if (key == DisplayTimeZone.PreferenceKey)
+                        {
+                            var normalized = DisplayTimeZone.Normalize(value);
+                            DisplayTimeZone.Store(normalized);
+                            _timeZoneGate.Invalidate();
+                            _ = SyncTimeZoneSeedScriptAsync();
+                            DisplayTimeZoneChanged?.Invoke(normalized);
+                        }
                     }
                     else if (t.GetString() == "getPetSettings")
                     {
@@ -693,6 +715,11 @@ internal sealed class DashboardWindow : Window
                 case "currency": CurrencyChanged?.Invoke(); break;
                 case "locale": LocaleChanged?.Invoke(); break;
                 case "theme": ThemeChanged?.Invoke(); break;
+                // The wrapper posts "timezone" immediately before the nativeSetting
+                // JSON that carries the value. Bump the revision so any older read
+                // in flight is discarded, but do not read back here: the value
+                // arrives with the next message and is applied directly.
+                case "timezone": _timeZoneGate.Invalidate(); break;
                 case "win:min": WindowState = WindowState.Minimized; break;
                 case "win:max": ToggleMaximize(); break;
                 case "win:close": RequestUserClose(); break;
@@ -710,11 +737,25 @@ internal sealed class DashboardWindow : Window
         await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeOAuthScript);
 
         // Before first paint (document-start, ahead of the page's own scripts):
-        //  1. Default to the dark theme so the window opens dark like the macOS app; a
-        //     user's choice in Settings still wins (we only set it when unset).
-        //  2. Mark native-app on <html> so the dashboard's transparent-background
+        //  1. Seed the display timezone ONLY when the key is absent. This seed is
+        //     registered separately so it can be removed and re-registered with
+        //     the latest native Current when the preference changes (a server-port
+        //     / origin change then seeds a fresh origin with the current value,
+        //     never a value captured at startup, and never overwrites a valid
+        //     user setting).
+        //  2. Default to the dark theme so the window opens dark like the macOS
+        //     app; a user's choice in Settings still wins (we only set it when unset).
+        //  3. Mark native-app on <html> so the dashboard's transparent-background
         //     rules apply — letting the acrylic backdrop show through.
-        //  3. Wrap localStorage.setItem to notify native when tray-facing settings change.
+        //  4. Wrap localStorage.setItem to notify native when tray-facing settings change.
+        if (_seedState.TryPlan(DisplayTimeZone.Current, out _, out var seedScript, out var seedGeneration))
+        {
+            var seedId = await core.AddScriptToExecuteOnDocumentCreatedAsync(seedScript!);
+            if (!_seedState.TryCommit(seedGeneration, seedId))
+            {
+                try { core.RemoveScriptToExecuteOnDocumentCreated(seedId); } catch { /* core disposed */ }
+            }
+        }
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             "window.__TOKENTRACKER_CLOUD_EXPORT__=true;" +
             "window.__TOKENTRACKER_LOCAL_EXPORT__=true;" +
@@ -738,6 +779,9 @@ internal sealed class DashboardWindow : Window
             "try{window.chrome.webview.postMessage(JSON.stringify({type:'nativeSetting',key:k,value:v}));}catch(e){}}" +
             "if(k==='tokentracker-theme'){" +
             "try{window.chrome.webview.postMessage('theme');}catch(e){}" +
+            "try{window.chrome.webview.postMessage(JSON.stringify({type:'nativeSetting',key:k,value:v}));}catch(e){}}" +
+            "if(k==='tokentracker.display_timezone'){" +
+            "try{window.chrome.webview.postMessage('timezone');}catch(e){}" +
             "try{window.chrome.webview.postMessage(JSON.stringify({type:'nativeSetting',key:k,value:v}));}catch(e){}}};" +
             "}catch(e){}");
 
@@ -791,6 +835,8 @@ internal sealed class DashboardWindow : Window
         _activity?.Dispose();
         _activity = null;
         _coreReady = false;
+        _timeZoneGate.Reset();
+        _seedState.Reset();
         var old = _webView;
         Content = null;
         try { old.Dispose(); } catch { }
@@ -886,6 +932,11 @@ internal sealed class DashboardWindow : Window
         CurrencyChanged?.Invoke();
         LocaleChanged?.Invoke();
         ThemeChanged?.Invoke();
+        if (_timeZoneGate.NavigationSucceeded)
+        {
+            _timeZoneGate.Invalidate();
+            DisplayTimeZoneChanged?.Invoke(null);
+        }
     }
 
     /// <summary>
@@ -1140,6 +1191,57 @@ internal sealed class DashboardWindow : Window
         catch
         {
             return NativeTheme.DarkPreference;
+        }
+    }
+
+    /// <summary>
+    /// Replace the document-created seed script with one carrying the latest
+    /// native Current, so a new origin (server-port change) seeds the current
+    /// preference instead of the value captured when WebView2 was initialized.
+    /// </summary>
+    private async Task SyncTimeZoneSeedScriptAsync()
+    {
+        if (!_coreReady || _webView.CoreWebView2 is not { } core) return;
+        if (!_seedState.TryPlan(DisplayTimeZone.Current, out var removeId, out var script, out var generation)) return;
+        try { if (removeId is not null) core.RemoveScriptToExecuteOnDocumentCreated(removeId); }
+        catch { /* core disposed */ }
+        _seedState.TryCommit(generation, null);
+        try
+        {
+            var id = await core.AddScriptToExecuteOnDocumentCreatedAsync(script!);
+            if (!_seedState.TryCommit(generation, id))
+            {
+                try { core.RemoveScriptToExecuteOnDocumentCreated(id); } catch { /* core disposed */ }
+            }
+        }
+        catch { /* best-effort; next preference change retries */ }
+    }
+
+    /// <summary>
+    /// Read the user's display timezone preference from dashboard localStorage.
+    /// Returns null when the value cannot be read (WebView not ready, navigation
+    /// not successful, script failure, missing key, or a newer timezone event
+    /// superseded this read) — callers must keep the native preference then.
+    /// Only a read after a successful navigation may update native settings.
+    /// </summary>
+    public async Task<string?> ReadDisplayTimeZoneAsync()
+    {
+        if (!_coreReady || !_timeZoneGate.NavigationSucceeded) return null;
+        var token = _timeZoneGate.BeginRead();
+        try
+        {
+            var raw = await _webView.CoreWebView2.ExecuteScriptAsync(
+                "(function(){try{var v=localStorage.getItem('tokentracker.display_timezone');" +
+                "return v===null?null:String(v);}catch(e){return null;}})()");
+            var normalized = _timeZoneGate.CompleteRead(token, raw, readSucceeded: true);
+            if (normalized is null) return null;
+            DisplayTimeZone.Store(normalized);
+            _ = SyncTimeZoneSeedScriptAsync();
+            return normalized;
+        }
+        catch
+        {
+            return null;
         }
     }
 

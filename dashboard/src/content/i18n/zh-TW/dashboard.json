@@ -1256,5 +1256,20 @@
   "usage.analysis.tps": "{{value}} token/秒",
   "usage.analysis.empty": "所選範圍暫無用量。",
   "usage.analysis.speed_failed": "暫時無法讀取計時樣本。",
-  "usage.analysis.cost": "估計費用"
+  "usage.analysis.cost": "估計費用",
+  "settings.appearance.timezone.slider": "UTC 偏移量滑桿",
+  "settings.appearance.timezone.autoDst": "自動夏令時間",
+  "settings.appearance.timezone.autoDstHint": "依所選地區的歷史夏令時間規則換算，不機械地固定加 1 小時。",
+  "settings.appearance.timezone.fixedHint": "全年固定 UTC 偏移量，不套用地區夏令時間。",
+  "settings.appearance.timezone.region": "地區規則",
+  "settings.appearance.timezone.search": "搜尋地區或 IANA 時區",
+  "settings.appearance.timezone.regionsMore": "+{{count}} 個",
+  "settings.appearance.timezone.customOffset": "自訂偏移",
+  "settings.appearance.timezone.effective": "生效偏移：{{offset}}",
+  "settings.appearance.timezone.manualAdjust": "手動調整",
+  "settings.appearance.timezone.plus1h": "+1 小時",
+  "settings.appearance.timezone.plus30m": "+30 分鐘",
+  "settings.appearance.timezone.minus1h": "-1 小時",
+  "settings.appearance.timezone.minus30m": "-30 分鐘",
+  "settings.appearance.timezone.regionsNote": "僅顯示代表地區，並非使用該偏移的全部地區。"
 }

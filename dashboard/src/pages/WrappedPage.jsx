@@ -1,3 +1,4 @@
+import { displayDayKey } from "../lib/timezone";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { listenToFilm, wrappedEvent } from "../lib/wrapped-events";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
@@ -59,7 +60,7 @@ function WrappedViewer({ source, search }) {
   }
   if (status === "error" || !data?.totals?.tokens) {
     const cloud = scope === "account";
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(displayDayKey().slice(0, 4));
     const otherYear = cloud
       ? selectedYear && (selectedYear === currentYear ? currentYear - 1 : currentYear)
       : data?.available_years?.find((year) => year !== data.year);
