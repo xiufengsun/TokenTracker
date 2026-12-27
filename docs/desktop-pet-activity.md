@@ -101,12 +101,15 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
 
 The v3 event directory is the only source once it exists. The old
 `agent-activity.json` snapshot is read **only** while `agent-activity.d` is
-absent, so old state cannot reappear after new events expire. New hooks write
-only v3 events; an older app that still reads the v2 snapshot stays at its last
-snapshot during this upgrade window. Upgrade the app and hooks together (or
-rerun `tokentracker init` to refresh managed hooks) before relying on pet
-activity; downgrading the app without downgrading hooks leaves the older reader
-unable to see new activity.
+explicitly absent (`ENOENT` / Cocoa `fileReadNoSuchFile`), so old state cannot
+reappear after new events expire. Non-directories, symlinks, dangling links and
+permission or IO errors are treated as blocked: readers return an empty summary
+and the macOS monitor refuses to enumerate or open link roots/buckets, so the
+old snapshot is never revived. New hooks write only v3 events; an older app
+that still reads the v2 snapshot stays at its last snapshot during this upgrade
+window. Upgrade the app and hooks together (or rerun `tokentracker init` to
+refresh managed hooks) before relying on pet activity; downgrading the app
+without downgrading hooks leaves the older reader unable to see new activity.
 
 ## Import your own avatar
 

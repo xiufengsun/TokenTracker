@@ -58,6 +58,12 @@ enum AgentActivity {
         let at: Date
     }
 
+    private enum DirectoryState {
+        case directory
+        case absent
+        case blocked
+    }
+
     private static let eventNamePattern = try! NSRegularExpression(pattern: #"^\d{15}-\d+-[0-9a-f]+\.json$"#)
     private static let isoFractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -88,16 +94,22 @@ enum AgentActivity {
     }
 
     /// Loads the current summary from the v3 event directory, falling back to
-    /// the legacy v2 snapshot only while the event directory does not exist.
+    /// the legacy v2 snapshot only when the event directory is explicitly
+    /// absent (ENOENT / Cocoa fileReadNoSuchFile). Permission or IO errors,
+    /// non-directories, symlinks and dangling links return an empty summary
+    /// without reading the old snapshot.
     static func loadSummary(at trackerDirectory: URL = AgentActivity.trackerDirectoryURL, now: Date = Date()) -> Summary {
         let directory = trackerDirectory.appendingPathComponent("agent-activity.d")
-        if FileManager.default.fileExists(atPath: directory.path) {
-            guard isRealDirectory(directory) else { return Summary() }
+        switch directoryState(directory) {
+        case .directory:
             return summary(events: events(in: directory, now: now), now: now)
+        case .blocked:
+            return Summary()
+        case .absent:
+            let legacy = trackerDirectory.appendingPathComponent("agent-activity.json")
+            guard let data = try? Data(contentsOf: legacy) else { return Summary() }
+            return summary(data: data, now: now)
         }
-        let legacy = trackerDirectory.appendingPathComponent("agent-activity.json")
-        guard let data = try? Data(contentsOf: legacy) else { return Summary() }
-        return summary(data: data, now: now)
     }
 
     /// Folds immutable v3 event files into the same summary shape as v2.
@@ -202,14 +214,30 @@ enum AgentActivity {
     }
 
     /// Avoid following symlink/junction entries when reading activity files.
+    private static func itemType(_ url: URL) -> FileAttributeType? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return attributes[.type] as? FileAttributeType
+    }
+
     private static func isRealDirectory(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
-        return values.isDirectory == true && values.isSymbolicLink != true
+        itemType(url) == .typeDirectory
     }
 
     private static func isRegularFile(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
-        return values.isRegularFile == true && values.isSymbolicLink != true
+        itemType(url) == .typeRegular
+    }
+
+    private static func directoryState(_ url: URL) -> DirectoryState {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let type = attributes[.type] as? FileAttributeType, type == .typeDirectory else { return .blocked }
+            return isRealDirectory(url) ? .directory : .blocked
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError { return .absent }
+            if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(POSIXErrorCode.ENOENT.rawValue) { return .absent }
+            return .blocked
+        }
     }
 
     private static func isLowercaseHex64(_ value: String) -> Bool {

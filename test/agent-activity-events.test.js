@@ -235,6 +235,80 @@ test("legacy v2 snapshot is read only while the event directory does not exist",
   assert.equal(readAgentActivitySummary(dir, base).activeSessions, 0);
 });
 
+test("legacy fallback only on explicit ENOENT; blocked states return empty", (t) => {
+  const base = FIXED_NOW;
+  const legacy = (dir) => fs.writeFileSync(path.join(dir, "agent-activity.json"), JSON.stringify({
+    version: 2,
+    sessions: { [keyOf("claude", "legacy")]: { source: "claude", active: true, tool: "Read", at: new Date(base - 60_000).toISOString() } },
+  }));
+
+  // Normal first migration: event directory absent (ENOENT) -> legacy fallback.
+  const fresh = trackerDir(t);
+  legacy(fresh);
+  assert.equal(readAgentActivitySummary(fresh, base).activeSessions, 1);
+
+  // Permission/IO error on the event directory must not fall back to legacy.
+  const denied = trackerDir(t);
+  legacy(denied);
+  const originalLstat = fs.lstatSync;
+  const originalReaddir = fs.readdirSync;
+  t.mock.method(fs, "lstatSync", (...args) => {
+    if (String(args[0]).endsWith("agent-activity.d")) {
+      const error = new Error("injected EACCES");
+      error.code = "EACCES";
+      throw error;
+    }
+    return originalLstat.apply(fs, args);
+  });
+  assert.equal(readAgentActivitySummary(denied, base).activeSessions, 0);
+  t.mock.restoreAll();
+
+  // lstat reports ENOENT but the parent cannot be listed -> uncertain, no fallback.
+  const parentDenied = trackerDir(t);
+  legacy(parentDenied);
+  t.mock.method(fs, "lstatSync", (...args) => {
+    if (String(args[0]).endsWith("agent-activity.d")) {
+      const error = new Error("injected ENOENT");
+      error.code = "ENOENT";
+      throw error;
+    }
+    return originalLstat.apply(fs, args);
+  });
+  t.mock.method(fs, "readdirSync", (...args) => {
+    if (path.resolve(String(args[0])) === path.resolve(parentDenied)) {
+      const error = new Error("injected EACCES");
+      error.code = "EACCES";
+      throw error;
+    }
+    return originalReaddir.apply(fs, args);
+  });
+  assert.equal(readAgentActivitySummary(parentDenied, base).activeSessions, 0);
+  t.mock.restoreAll();
+
+  // Non-directory entry named agent-activity.d must not fall back.
+  const nonDir = trackerDir(t);
+  legacy(nonDir);
+  fs.writeFileSync(path.join(nonDir, "agent-activity.d"), "not a directory");
+  assert.equal(readAgentActivitySummary(nonDir, base).activeSessions, 0);
+
+  // Dangling link/junction must not fall back (Windows junction reports ENOENT
+  // to lstat while the parent Dirent still shows a link).
+  const dangling = trackerDir(t);
+  legacy(dangling);
+  const target = trackerDir(t);
+  const link = path.join(dangling, "agent-activity.d");
+  let linked = false;
+  for (const type of ["junction", "dir"]) {
+    try { fs.symlinkSync(target, link, type); linked = true; break; } catch (_) {}
+  }
+  if (linked) {
+    fs.renameSync(target, target + "-moved");
+    assert.equal(readAgentActivitySummary(dangling, base).activeSessions, 0);
+  } else {
+    t.diagnostic("symlink/junction not permitted on this host; dangling-link check skipped");
+  }
+});
+
 test("retention pruning removes only expired canonical events and is rate limited", (t) => {
   const dir = trackerDir(t);
   const now = Date.now();

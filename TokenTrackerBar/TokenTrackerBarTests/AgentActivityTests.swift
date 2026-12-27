@@ -85,4 +85,36 @@ final class AgentActivityTests: XCTestCase {
         )
         XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 0)
     }
+
+    func testBlockedEventDirectoryNeverFallsBackToLegacySnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentActivityTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacy = #"{"version":1,"sessions":{"a":{"active":true,"at":"2026-11-29T20:59:00.000Z"}}}"#
+        try Data(legacy.utf8).write(to: directory.appendingPathComponent("agent-activity.json"))
+        let eventDirectory = directory.appendingPathComponent("agent-activity.d")
+
+        // Dangling symlink: must be treated as blocked, not absent.
+        try FileManager.default.createSymbolicLink(
+            at: eventDirectory,
+            withDestinationURL: directory.appendingPathComponent("missing-target")
+        )
+        XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 0)
+        try FileManager.default.removeItem(at: eventDirectory)
+
+        // Symlink to a real directory with an active event is not followed.
+        let outside = directory.appendingPathComponent("outside")
+        let bucket = outside.appendingPathComponent("2026112920")
+        try FileManager.default.createDirectory(at: bucket, withIntermediateDirectories: true)
+        let event = #"{"v":3,"k":"claude:0000000000000000000000000000000000000000000000000000000000000000","src":"claude","kind":"UserPromptSubmit","s":"working","t":"2026-11-29T20:59:00.000Z"}"#
+        try Data(event.utf8).write(to: bucket.appendingPathComponent("0001795985940000-1-abcdef.json"))
+        try FileManager.default.createSymbolicLink(at: eventDirectory, withDestinationURL: outside)
+        XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 0)
+        try FileManager.default.removeItem(at: eventDirectory)
+
+        // A regular file at the event-directory path is blocked as well.
+        try Data("not a directory".utf8).write(to: eventDirectory)
+        XCTAssertEqual(AgentActivity.loadSummary(at: directory, now: now).activeSessions, 0)
+    }
 }

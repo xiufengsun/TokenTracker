@@ -200,25 +200,69 @@ final class AgentActivityMonitor {
         settleTask = nil
     }
 
+    private enum RootState {
+        case directory
+        case absent
+        case blocked
+    }
+
+    private func itemType(_ path: String) -> FileAttributeType? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        return attributes[.type] as? FileAttributeType
+    }
+
+    private func rootState(_ path: String) -> RootState {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: path)
+            guard let type = attributes[.type] as? FileAttributeType, type == .typeDirectory else { return .blocked }
+            return .directory
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError { return .absent }
+            if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(POSIXErrorCode.ENOENT.rawValue) { return .absent }
+            return .blocked
+        }
+    }
+
     private func scan(publish: Bool) {
-        let fileManager = FileManager.default
         var wanted: [String] = []
-        if fileManager.fileExists(atPath: directoryURL.path) {
-            wanted.append(directoryURL.path)
-            if let entries = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) {
+        var needsRetry = false
+        let rootPath = directoryURL.path
+        switch rootState(rootPath) {
+        case .directory:
+            wanted.append(rootPath)
+            if let entries = try? FileManager.default.contentsOfDirectory(atPath: rootPath) {
                 for name in entries where name.count == 10 && name.allSatisfy({ $0.isASCII && $0.isNumber }) {
-                    wanted.append(directoryURL.appendingPathComponent(name).path)
+                    let bucketPath = directoryURL.appendingPathComponent(name).path
+                    if itemType(bucketPath) == .typeDirectory {
+                        wanted.append(bucketPath)
+                    }
                 }
+            } else {
+                needsRetry = true
             }
+        case .absent:
+            let parentPath = directoryURL.deletingLastPathComponent().path
+            if rootState(parentPath) == .directory {
+                wanted.append(parentPath)
+            } else {
+                needsRetry = true
+            }
+        case .blocked:
+            // Never open or enumerate a link/non-directory root. Watching a real
+            // parent allows recovery when a link is replaced by a directory; a
+            // retry covers permission changes that emit no parent event.
+            let parentPath = directoryURL.deletingLastPathComponent().path
+            if rootState(parentPath) == .directory {
+                wanted.append(parentPath)
+            }
+            needsRetry = true
+        }
+        if needsRetry {
+            scheduleRetry()
+        } else {
             retryTimer?.invalidate()
             retryTimer = nil
-        } else {
-            let parent = directoryURL.deletingLastPathComponent()
-            if fileManager.fileExists(atPath: parent.path) {
-                wanted.append(parent.path)
-            } else {
-                scheduleRetry()
-            }
         }
         let wantedSet = Set(wanted)
         let removed = sources.keys.filter { !wantedSet.contains($0) }
@@ -226,9 +270,13 @@ final class AgentActivityMonitor {
             sources[path]?.cancel()
             sources[path] = nil
         }
+        var openFailed = false
         for path in wanted where sources[path] == nil {
             let fd = open(path, O_EVTONLY)
-            guard fd >= 0 else { continue }
+            guard fd >= 0 else {
+                openFailed = true
+                continue
+            }
             let source = DispatchSource.makeFileSystemObjectSource(
                 fileDescriptor: fd,
                 eventMask: [.write, .extend, .delete, .rename],
@@ -247,6 +295,9 @@ final class AgentActivityMonitor {
             source.setCancelHandler { close(fd) }
             source.resume()
             sources[path] = source
+        }
+        if openFailed {
+            scheduleRetry()
         }
         if publish {
             noteActivity()

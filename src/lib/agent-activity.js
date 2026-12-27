@@ -451,12 +451,41 @@ function summarizeAgentActivity(raw, now = Date.now()) {
 // v3 readers fold the event directory. The v2 snapshot is only a fallback for
 // installs that never wrote an event: once the directory exists (even after
 // every event expired) old snapshot data can never come back.
-function readAgentActivitySummary(trackerDir, now = Date.now()) {
+// Only an explicit ENOENT may fall back to the legacy v2 snapshot. Permission
+// or IO errors, non-directories, symlinks and dangling links (a Windows
+// junction can report ENOENT to lstat while its parent Dirent still shows a
+// link) are blocked and return an empty summary without reading the snapshot.
+function activityDirectoryState(trackerDir) {
   const dir = activityDir(trackerDir);
-  let exists = false;
-  try { fs.lstatSync(dir); exists = true; } catch (_) {}
-  if (exists) {
-    if (!isRealDirectory(dir)) return summarizeAgentActivity(null, now);
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") return "blocked";
+    try {
+      const parent = path.dirname(dir);
+      const name = path.basename(dir);
+      for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+        if (entry.name === name) return "blocked";
+      }
+      return "absent";
+    } catch (_) {
+      try {
+        fs.lstatSync(path.dirname(dir));
+        return "blocked";
+      } catch (parentErr) {
+        return parentErr && parentErr.code === "ENOENT" ? "absent" : "blocked";
+      }
+    }
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return "blocked";
+  return isRealDirectory(dir) ? "directory" : "blocked";
+}
+
+function readAgentActivitySummary(trackerDir, now = Date.now()) {
+  const state = activityDirectoryState(trackerDir);
+  if (state === "blocked") return summarizeAgentActivity(null, now);
+  if (state === "directory") {
     return summarizeAgentActivity({ sessions: foldActivitySessions(trackerDir, now) }, now);
   }
   try {

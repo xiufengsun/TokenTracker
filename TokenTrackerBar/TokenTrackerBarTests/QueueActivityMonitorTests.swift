@@ -90,6 +90,91 @@ final class QueueActivityMonitorTests: XCTestCase {
         wait(for: [settled], timeout: 2)
     }
 
+    func testAgentActivityMonitorPublishesWhenBucketEventIsCreated() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentActivityMonitorTests-\(UUID().uuidString)")
+        let root = directoryURL.appendingPathComponent("tracker/agent-activity.d")
+        let bucket = root.appendingPathComponent("2026112920")
+        try FileManager.default.createDirectory(at: bucket, withIntermediateDirectories: true)
+        let monitor = AgentActivityMonitor(directoryURL: root, settleDelay: 0.05, retryDelay: 60)
+        let settled = expectation(description: "bucket event settled")
+        monitor.onSettledActivity = { settled.fulfill() }
+        defer {
+            monitor.stop()
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        monitor.start()
+        try Data("{}".utf8).write(to: bucket.appendingPathComponent("0001795985940000-1-abcdef.json"))
+
+        wait(for: [settled], timeout: 2)
+    }
+
+    func testAgentActivityMonitorIgnoresLinkedRootAndRecovers() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentActivityMonitorTests-\(UUID().uuidString)")
+        let tracker = directoryURL.appendingPathComponent("tracker")
+        let root = tracker.appendingPathComponent("agent-activity.d")
+        let outside = directoryURL.appendingPathComponent("outside")
+        let outsideBucket = outside.appendingPathComponent("2026112920")
+        try FileManager.default.createDirectory(at: tracker, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideBucket, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: outside)
+        let monitor = AgentActivityMonitor(directoryURL: root, settleDelay: 0.05, retryDelay: 0.2)
+        var settledCount = 0
+        monitor.onSettledActivity = { settledCount += 1 }
+        defer {
+            monitor.stop()
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        monitor.start()
+        try Data("{}".utf8).write(to: outsideBucket.appendingPathComponent("0001795985940000-1-abcdef.json"))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(settledCount, 0, "a linked root must not be watched")
+
+        let recovered = expectation(description: "real root re-armed")
+        monitor.onSettledActivity = { recovered.fulfill() }
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("2026112920"),
+            withIntermediateDirectories: true
+        )
+        wait(for: [recovered], timeout: 3)
+    }
+
+    func testAgentActivityMonitorIgnoresLinkedBucket() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgentActivityMonitorTests-\(UUID().uuidString)")
+        let root = directoryURL.appendingPathComponent("tracker/agent-activity.d")
+        let outside = directoryURL.appendingPathComponent("outside")
+        let outsideBucket = outside.appendingPathComponent("2026112920")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideBucket, withIntermediateDirectories: true)
+        let linkedBucket = root.appendingPathComponent("2026112920")
+        try FileManager.default.createSymbolicLink(at: linkedBucket, withDestinationURL: outsideBucket)
+        let monitor = AgentActivityMonitor(directoryURL: root, settleDelay: 0.05, retryDelay: 60)
+        var settledCount = 0
+        monitor.onSettledActivity = { settledCount += 1 }
+        defer {
+            monitor.stop()
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        monitor.start()
+        try Data("{}".utf8).write(to: outsideBucket.appendingPathComponent("0001795985940000-1-abcdef.json"))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(settledCount, 0, "a linked bucket must not be watched")
+
+        let recovered = expectation(description: "real bucket re-armed")
+        monitor.onSettledActivity = { recovered.fulfill() }
+        try FileManager.default.removeItem(at: linkedBucket)
+        let realBucket = root.appendingPathComponent("2026112920")
+        try FileManager.default.createDirectory(at: realBucket, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: realBucket.appendingPathComponent("0001795985940000-1-abcdef.json"))
+        wait(for: [recovered], timeout: 3)
+    }
+
     private func makeFixture() throws -> (directoryURL: URL, queueURL: URL) {
         let directoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("QueueActivityMonitorTests-\(UUID().uuidString)")
