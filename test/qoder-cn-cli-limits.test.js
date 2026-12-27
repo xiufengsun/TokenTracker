@@ -16797,9 +16797,13 @@ test("stale lock recovery does not unlink another writer's live lock (#1200)", a
   const replacementPath = path.join(dir, "replacement.lock");
   const heldReplacementPath = path.join(dir, "held-replacement.lock");
   const replacementFd = fs.openSync(replacementPath, "wx", 0o600);
-  fs.writeSync(replacementFd, "replacement");
-  const replacementStat = fs.fstatSync(replacementFd, { bigint: true });
-  fs.closeSync(replacementFd);
+  let replacementStat;
+  try {
+    fs.writeSync(replacementFd, "replacement");
+    replacementStat = fs.fstatSync(replacementFd, { bigint: true });
+  } finally {
+    fs.closeSync(replacementFd);
+  }
   fs.linkSync(replacementPath, heldReplacementPath);
 
   const released = withQoderCacheLock(cachePath, () => {
@@ -16809,10 +16813,12 @@ test("stale lock recovery does not unlink another writer's live lock (#1200)", a
     return replacementStat;
   });
   assert.equal(fs.readFileSync(heldReplacementPath, "utf8"), "replacement");
-  const after = fs.statSync(heldReplacementPath, { bigint: true });
-  assert.equal(after.ino, released.ino);
+  const after = fs.statSync(lockPath, { bigint: true });
+  assert.equal(`${after.dev}:${after.ino}`, `${released.dev}:${released.ino}`);
 
-  fs.utimesSync(lockPath, stale, stale);
+  // The retained link names the exact replacement inode, so age that inode
+  // without reopening the path whose identity we just verified.
+  fs.utimesSync(heldReplacementPath, stale, stale);
   let ran = false;
   const result = withQoderCacheLock(cachePath, () => { ran = true; return "owned"; });
   assert.equal(result, "owned");
@@ -19141,24 +19147,34 @@ test("retiring an owner inode does not vacate a replacement at the same path (#1
   fs.mkdirSync(tokenDir);
   const ownerPath = path.join(tokenDir, "owner");
   fs.writeFileSync(ownerPath, "stale-owner\n");
-  const rst = fs.statSync(ownerPath, { bigint: true });
   const tokenStat = fs.statSync(tokenDir, { bigint: true });
   // Keep the stale inode allocated so the replacement cannot reuse it.
-  fs.linkSync(ownerPath, path.join(dir, "held-stale-owner"));
+  const heldStalePath = path.join(dir, "held-stale-owner");
+  fs.linkSync(ownerPath, heldStalePath);
+  const rst = fs.statSync(heldStalePath, { bigint: true });
   // Create the replacement under a separate exclusive path, then move it into
   // place; a hard link keeps its bytes readable without reopening ownerPath.
   const replacementPath = path.join(tokenDir, "live-replacement");
   const heldReplacementPath = path.join(dir, "held-live-replacement");
   const replacementFd = fs.openSync(replacementPath, "wx", 0o600);
-  fs.writeSync(replacementFd, "live-replacement\n");
-  const replacementStat = fs.fstatSync(replacementFd, { bigint: true });
-  fs.closeSync(replacementFd);
+  let replacementStat;
+  try {
+    fs.writeSync(replacementFd, "live-replacement\n");
+    replacementStat = fs.fstatSync(replacementFd, { bigint: true });
+  } finally {
+    fs.closeSync(replacementFd);
+  }
   fs.linkSync(replacementPath, heldReplacementPath);
   fs.unlinkSync(ownerPath);
   fs.renameSync(replacementPath, ownerPath);
   assert.notEqual(replacementStat.ino, rst.ino);
   retireFileIfSameInode(ownerPath, rst, dir, tokenStat);
   assert.equal(fs.readFileSync(heldReplacementPath, "utf8"), "live-replacement\n");
+  // Reading the retained link alone would pass even if the implementation
+  // had removed or replaced ownerPath. Check that the real path still names
+  // this exact inode, without reopening it for a second operation.
+  const actualOwner = fs.statSync(ownerPath, { bigint: true });
+  assert.equal(`${actualOwner.dev}:${actualOwner.ino}`, `${replacementStat.dev}:${replacementStat.ino}`);
 });
 
 test("an unreadable live owner is not treated as abandoned (#1200)", (t) => {
