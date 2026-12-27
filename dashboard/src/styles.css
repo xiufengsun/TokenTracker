@@ -210,6 +210,14 @@ body {
   --tw-ring-offset-shadow: 0 0 #0000 !important;
 }
 
+/* The reset above also clears Tailwind rings, so plain controls that need a
+   keyboard indicator opt back in here. */
+.tt-focus-ring:focus-visible,
+.peer:focus-visible ~ .tt-focus-ring-peer {
+  outline: 2px solid var(--tt-control-focus, var(--brand-700)) !important;
+  outline-offset: 2px;
+}
+
 /* TokenTrackerBar WKWebView: `native-app` on <html> (inline head script + Swift); NSVisualEffectView under transparent WKWebView. */
 html.native-app,
 html.native-app.dark {
@@ -1308,10 +1316,14 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
 
 .tt-sidebar-theme:focus-visible,
 .tt-sidebar-star:focus-visible,
-.tt-sidebar-toggle:focus-visible,
+.tt-sidebar-toggle:focus-visible .tt-sidebar-toggle-face,
 .tt-sidebar-utilities [role="menuitem"]:focus-visible {
   outline: 2px solid var(--tt-cloud-ink, currentColor) !important;
   outline-offset: 2px;
+}
+
+.tt-sidebar-toggle:focus-visible {
+  outline: none !important;
 }
 
 .tt-sidebar-account-control:focus-visible {

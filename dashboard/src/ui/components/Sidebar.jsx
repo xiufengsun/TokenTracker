@@ -12,8 +12,7 @@ import {
   Puzzle,
   Activity,
   Settings as SettingsIcon,
-  ChevronLeft,
-  ChevronRight,
+  PanelLeft,
   Menu,
   X,
   Sun,
@@ -274,7 +273,7 @@ function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
   if (kit && typeof HTMLElement.prototype.showPopover === "function") {
     return (
       <kit.GlassMenu>
-        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm" className={GLASS_GROUP_TINT}>
+        <kit.GlassButtonGroup aria-label={copy("settings.appearance.theme.label")} size="sm" className={`tt-glass-surface ${GLASS_GROUP_TINT}`}>
           <kit.GlassMenuTrigger asChild>
             <kit.GlassButtonGroupItem
               aria-label={copy("settings.appearance.theme.label")}
@@ -351,6 +350,27 @@ function ThemePill({ theme, resolvedTheme, onSetTheme, glassChrome = false }) {
 }
 
 /**
+ * Sidebar header action. The button keeps a 44px target, while hover and focus
+ * are drawn on a 28px face so the highlight stays lighter than a nav row.
+ */
+function HeaderButton({ buttonRef, Icon, label, className, ...props }) {
+  return (
+    <button
+      {...props}
+      ref={buttonRef}
+      type="button"
+      aria-label={label}
+      title={label}
+      className={cn("tt-sidebar-toggle group flex shrink-0 items-center justify-center text-oai-gray-500 hover:text-oai-gray-900 dark:text-oai-gray-400 dark:hover:text-oai-gray-200", className)}
+    >
+      <span className="tt-sidebar-toggle-face flex h-7 w-7 items-center justify-center rounded-lg transition-colors group-hover:bg-black/[0.06] group-active:bg-black/10 dark:group-hover:bg-white/10 dark:group-active:bg-white/[0.14]">
+        <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+      </span>
+    </button>
+  );
+}
+
+/**
  * SidebarBody — shared markup used by both desktop sticky Sidebar and mobile Drawer.
  *
  * @param {boolean} collapsed - desktop collapsed state (always false in mobile drawer)
@@ -389,32 +409,21 @@ function SidebarBody({
           />
         </div>
         {showCloseButton ? (
-            <button
-              ref={closeButtonRef}
-              type="button"
-              onClick={onClose}
-              aria-label={copy("nav.close_menu")}
-              title={copy("nav.close_menu")}
-              className="tt-sidebar-toggle flex shrink-0 items-center justify-center rounded-lg text-oai-gray-500 dark:text-oai-gray-500 hover:bg-oai-gray-200/60 dark:hover:bg-oai-gray-800 hover:text-oai-gray-900 dark:hover:text-oai-gray-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
-            >
-              <X className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-            </button>
+          <HeaderButton
+            buttonRef={closeButtonRef}
+            Icon={X}
+            onClick={onClose}
+            label={copy("nav.close_menu")}
+          />
         ) : (
-          <button
-            type="button"
+          <HeaderButton
+            Icon={PanelLeft}
             onClick={onToggleCollapsed}
-            aria-label={collapsed ? copy("nav.expand") : copy("nav.collapse")}
-            title={collapsed ? copy("nav.expand") : copy("nav.collapse")}
+            label={collapsed ? copy("nav.expand") : copy("nav.collapse")}
             aria-expanded={!collapsed}
             aria-controls="app-sidebar"
-            className="tt-sidebar-toggle flex shrink-0 items-center justify-center rounded-lg text-oai-gray-500 dark:text-oai-gray-500 hover:bg-oai-gray-200/60 dark:hover:bg-oai-gray-800 hover:text-oai-gray-900 dark:hover:text-oai-gray-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
-          >
-            {collapsed ? (
-              <ChevronRight className="h-4 w-4" strokeWidth={1.5} aria-hidden />
-            ) : (
-              <ChevronLeft className="h-4 w-4" strokeWidth={1.5} aria-hidden />
-            )}
-          </button>
+            className={collapsed ? undefined : "-mr-1"}
+          />
         )}
       </div>
 

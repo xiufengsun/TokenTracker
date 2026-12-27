@@ -22,18 +22,18 @@ describe("parallel glass warm-up", () => {
     vi.restoreAllMocks();
   });
 
-  it("submits both real shader pairs, yields and polls only the nonblocking status", async () => {
+  it("submits the real shader pair, yields and polls only the nonblocking status", async () => {
     const pending = warmGlassShaders(() => true);
-    expect(gl.linkProgram).toHaveBeenCalledTimes(2);
-    expect(gl.shaderSource).toHaveBeenCalledTimes(4);
+    expect(gl.linkProgram).toHaveBeenCalledTimes(1);
+    expect(gl.shaderSource).toHaveBeenCalledTimes(2);
     for (const [, source] of gl.shaderSource.mock.calls) expect(source).toMatch(/^#version 300 es/);
     expect(gl.deleteProgram).not.toHaveBeenCalled();
     gl.getProgramParameter.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(40);
     await pending;
     for (const [, mode] of gl.getProgramParameter.mock.calls) expect(mode).toBe(99);
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(2);
-    expect(gl.deleteShader).toHaveBeenCalledTimes(4);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
+    expect(gl.deleteShader).toHaveBeenCalledTimes(2);
   });
 
   it("stops polling when glass is switched off", async () => {
@@ -42,7 +42,7 @@ describe("parallel glass warm-up", () => {
     active = false;
     await vi.advanceTimersByTimeAsync(40);
     await pending;
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(2);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -1,34 +1,26 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef } from "react";
+import { X } from "lucide-react";
 import { useGlass } from "../foundation/AppearanceProvider.jsx";
-import { useGlassRenderer } from "../foundation/glass-health.js";
 import { cn } from "../../lib/cn";
 import { copy } from "../../lib/copy";
 
-// GlassLayer is the kit's public primitive for a custom host. Keep the real
-// element, its handlers and its ref (including Base UI render props) intact.
-export function Control({ as: Host = "button", material, onIntent = false, tile = false, children, ...props }) {
+// Glass is reserved for layers that float above content or are moving: popups,
+// the travelling tab lens, and `material="clear"` over imagery (landing page).
+// Everything resting on a flat panel has nothing to refract, so it is painted
+// in CSS. `quiet` is for repeated row actions: no surface until hover or focus.
+export function Control({ as: Host = "button", material, quiet = false, tile = false, children, ...props }) {
   const kit = useGlass();
-  // Only allocate a lens for a repeated list action when it has focus or hover.
-  const [engaged, setEngaged] = useState(false);
-  const active = kit && (!onIntent || engaged);
-  const neutral = Boolean(active && !tile && material === undefined);
-  const resolvedMaterial = material ?? (kit ? "tinted" : undefined);
-  const intent = onIntent && kit ? {
-    onPointerEnter: (event) => { props.onPointerEnter?.(event); setEngaged(true); },
-    onPointerLeave: (event) => { props.onPointerLeave?.(event); setEngaged(false); },
-    onFocus: (event) => { props.onFocus?.(event); setEngaged(true); },
-    onBlur: (event) => { props.onBlur?.(event); setEngaged(false); },
-  } : {};
+  const clear = kit && material === "clear";
   return (
     <Host
       {...props}
-      {...intent}
-      data-glass-host={active ? "" : undefined}
+      data-glass-host={clear ? "" : undefined}
       className={kit && !tile
-        ? cn(props.className, "tt-glass-control rounded-full", neutral && "tt-glass-surface")
-        : props.className}
+        ? cn(props.className, "tt-glass-control rounded-full",
+          material === undefined && (quiet ? "tt-quiet-control" : "tt-glass-surface"))
+        : cn(props.className, "tt-focus-ring")}
     >
-      {active ? <kit.GlassLayer material={resolvedMaterial} swell={!tile} pull={!tile} /> : null}
+      {clear ? <kit.GlassLayer material="clear" /> : null}
       {children}
     </Host>
   );
@@ -67,95 +59,52 @@ export function Tab({ children, className, ...props }) {
   );
 }
 
-// Switch and Checkbox have a separate canvas-only renderer. Keep the existing
-// accessible inputs until its shader has actually linked, including on a GPU
-// whose ordinary WebGL context works but this second one does not.
-export function useCanvasControls() {
-  const kit = useGlass();
-  const [ready, setReady] = useState(false);
-  const available = useGlassRenderer("controls");
-  useEffect(() => {
-    if (!kit || ready || !window.WebGL2RenderingContext) return;
-    let current = true;
-    import("@/components/liquid-glass/controls/glass/runtime")
-      .then((module) => current && module.getGlassRuntime())
-      .then((runtime) => { if (current && runtime) setReady(true); })
-      .catch(() => { /* The original switch/checkbox remains interactive. */ });
-    return () => { current = false; };
-  }, [kit, ready]);
-  return ready && available ? kit : null;
-}
-
-// A tinted GlassButtonGroup without its own `bg-*` is white in both themes.
-// Its glass and any menu anchored to it take this fill, so give dark mode
-// the same surface as the selected tab and navigation pill. Never spell a
-// kit text class (its neutral 900) anywhere in src: the app's Tailwind 3
-// would emit an unlayered copy that overrides the kit's tone-based text
-// colour in every popup.
-export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-700 dark:text-white";
-// Keep GlassInput's restrained rim/inner shading, but dial its card-sized drop
-// shadow down so compact toolbar fields align with adjacent pill controls.
-const GLASS_FIELD_OPTICS = {
-  shadow: 0.5,
-  shadowSoftness: 0.65,
-  shadowOffset: 0.4,
-  shadowFlush: false,
-};
+// The fill of a control that opens a glass popup. The popup reads it, so the
+// trigger and its open list are one material. Never spell a kit text class
+// (its neutral 900) anywhere in src: the app's Tailwind 3 would emit an
+// unlayered copy that overrides the kit's tone-based text colour in popups.
+export const GLASS_GROUP_TINT = "bg-white text-oai-black dark:bg-neutral-800 dark:text-white";
 
 export function GlassTextField({
   className, onValueChange, clearable = false, clearLabel, start, inputClassName,
-  glassClassName = "w-full", optics, ...props
+  glassClassName = "w-full", ref, ...props
 }) {
   const kit = useGlass();
+  const input = useRef(null);
   if (!kit) {
-    return <input {...props} className={className} onChange={(e) => onValueChange(e.target.value)} />;
+    return <input {...props} ref={ref} className={className} onChange={(e) => onValueChange(e.target.value)} />;
   }
+  const setRef = (node) => {
+    input.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  };
   return (
-    <kit.GlassInput
-      {...props}
-      size="sm"
-      material="tinted"
-      optics={optics ? { ...GLASS_FIELD_OPTICS, ...optics } : GLASS_FIELD_OPTICS}
-      start={start}
-      inputClassName={inputClassName}
-      className={cn("tt-glass-field tt-glass-surface min-w-0", GLASS_GROUP_TINT, glassClassName)}
-      onValueChange={onValueChange}
-      clearable={clearable}
-      clearLabel={clearLabel || copy("shared.input.clear")}
-    />
+    <div className={cn("tt-glass-field tt-glass-surface inline-flex h-8 min-w-0 shrink-0 items-center gap-2 rounded-full px-3 text-base sm:text-[13px]", glassClassName)}>
+      {start ? <span className="flex shrink-0 items-center opacity-60 [&_svg]:h-3.5 [&_svg]:w-3.5">{start}</span> : null}
+      <input
+        {...props}
+        ref={setRef}
+        className={cn("h-full min-w-0 flex-1 bg-transparent font-medium text-oai-black outline-none placeholder:font-normal placeholder:text-oai-gray-500 disabled:cursor-not-allowed dark:text-white dark:placeholder:text-oai-gray-400", inputClassName)}
+        onChange={(event) => onValueChange(event.target.value)}
+      />
+      {clearable && props.value && !props.disabled ? (
+        <button
+          type="button"
+          aria-label={clearLabel || copy("shared.input.clear")}
+          onClick={() => { onValueChange(""); input.current?.focus(); }}
+          className="-mr-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-oai-gray-500 hover:bg-black/5 hover:text-oai-black dark:text-oai-gray-400 dark:hover:bg-white/10 dark:hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
-// One keyboard toolbar. Each action has its own body so the kit can join
-// their edges at rest, separate on hover, and stretch independently on drag.
-export function GlassActions({ label, actions, size = "sm", children }) {
-  const kit = useGlass();
-  const items = actions.filter(Boolean);
-  if (!kit || !items.length) return children;
-  const { GlassButtonGroup, GlassButtonGroupItem } = kit;
-  return (
-    <GlassButtonGroup
-      aria-label={label}
-      className={items.length > 1 ? "tt-glass-actions" : ""}
-      onTransitionRun={(event) => {
-        if (event.propertyName === "column-gap") kit.followGlass(event.currentTarget);
-      }}
-    >
-      {items.map(({ key, label: name, content, className, ...props }) => (
-        <GlassButtonGroup key={key} size={size} className={GLASS_GROUP_TINT}>
-          <GlassButtonGroupItem aria-label={name} title={name} className={className} {...props}>
-            {content}
-          </GlassButtonGroupItem>
-        </GlassButtonGroup>
-      ))}
-    </GlassButtonGroup>
-  );
-}
-
-// A tall nav can span hundreds of rows. Paint just one stationary glass
-// capsule and composite its translation instead of snapshotting every row
-// and its text on each frame of a route change.
-function NavigationPill({ kit, value }) {
+// One flat capsule slides between rows. Selection is a quiet fill, so the
+// navigation never outweighs the page's own data.
+function NavigationPill({ value }) {
   const pill = useRef(null);
   useLayoutEffect(() => {
     const el = pill.current;
@@ -185,9 +134,7 @@ function NavigationPill({ kit, value }) {
     return () => resize.disconnect();
   }, [value]);
   return (
-    <span ref={pill} aria-hidden="true" className="tt-navigation-pill bg-white dark:bg-neutral-700" data-glass-host="">
-      <kit.GlassLayer material="tinted" swell={false} />
-    </span>
+    <span ref={pill} aria-hidden="true" className="tt-navigation-pill" />
   );
 }
 
@@ -221,7 +168,7 @@ export function NavigationTabs({ value, label, responsive = false, children }) {
         target.click();
       }}
     >
-      <NavigationPill kit={kit} value={value} />
+      <NavigationPill value={value} />
       {children}
     </div>
   );
@@ -235,109 +182,12 @@ export function NavigationTab({ as: Host = "button", active, children, ...props 
   );
 }
 
-// A native control may already have keyboard focus when the canvas renderer
-// finishes starting. React detaches the old ref before removing the host.
-export function useChoiceFocus() {
-  const restore = useRef(false);
-  return useCallback(host => {
-    if (!host) return;
-    if (restore.current) {
-      const control = host.matches("input, button") ? host : host.querySelector('[role="switch"], [role="checkbox"]');
-      control?.focus({ preventScroll: true });
-      restore.current = false;
-    }
-    return () => { restore.current = host.contains(document.activeElement); };
-  }, []);
-}
-
-// The kit can run standalone and updates its internal canvas optimistically.
-// For saved settings the parent's value is authoritative. If the next commit
-// did not accept the change, reset just that canvas before it can show a
-// rejected value. Accepted changes keep the original instance and animation.
-export function ControlledChoice({ component: Choice, className, checked, onChange, focusRef, ...props }) {
-  const container = useRef(null);
-  const refocus = useRef(false);
-  const [requested, setRequested] = useState(null);
-  const [revision, setRevision] = useState(0);
-  useLayoutEffect(() => focusRef?.(container.current), [focusRef]);
-  useLayoutEffect(() => {
-    if (requested === null) return;
-    if (requested !== Boolean(checked)) {
-      refocus.current = container.current.contains(document.activeElement);
-      setRevision(key => key + 1);
-    }
-    setRequested(null);
-  }, [checked, requested]);
-  useLayoutEffect(() => {
-    if (!refocus.current) return;
-    refocus.current = false;
-    container.current.querySelector('[role="switch"], [role="checkbox"]')?.focus({ preventScroll: true });
-  }, [revision]);
-  return (
-    <span className={className} ref={container}>
-      <Choice {...props} key={revision} checked={Boolean(checked)} onChange={next => {
-        setRequested(next);
-        if (next !== Boolean(checked)) onChange(next);
-      }} />
-    </span>
-  );
-}
-
-// Keep the full option clickable, with the kit's labelled checkbox providing
-// the keyboard target. Mixed selections retain the native indeterminate state.
 export function CheckOption({ label, checked, onChange, className, inputClassName, children, onClick }) {
-  const controls = useCanvasControls();
-  const focusRef = useChoiceFocus();
-  if (!controls) {
-    return (
-      <label className={className} onClick={onClick}>
-        <input ref={focusRef} type="checkbox" className={inputClassName} checked={checked}
-          aria-label={label} onChange={(event) => onChange(event.target.checked)} />
-        {children}
-      </label>
-    );
-  }
   return (
-    <div className={className} onClick={(event) => {
-      onClick?.(event);
-      if (!event.target.closest(".tt-glass-checkbox")) onChange(!checked);
-    }}>
-      <ControlledChoice focusRef={focusRef} component={controls.Checkbox} className="tt-glass-checkbox inline-flex shrink-0"
-        size="sm" label={label} checked={checked} onChange={onChange} />
+    <label className={className} onClick={onClick}>
+      <input type="checkbox" className={cn(inputClassName, "tt-focus-ring")} checked={checked}
+        aria-label={label} onChange={(event) => onChange(event.target.checked)} />
       {children}
-    </div>
-  );
-}
-
-// The action and its optional sweep form a separate chunk. Only a visible
-// export control needs to load them. A failed chunk leaves the normal CTA.
-export function DownloadAction({ onDownload, disabled, resetKey, children }) {
-  const kit = useGlass();
-  const [Action, setAction] = useState(null);
-  useEffect(() => {
-    if (!kit || Action) return;
-    let current = true;
-    import("@/components/liquid-glass/glass-action-button").then(
-      ({ GlassActionButton }) => { if (current) setAction(() => GlassActionButton); },
-      () => { /* retain the original download button */ },
-    );
-    return () => { current = false; };
-  }, [kit, Action]);
-  if (!kit || !Action) return children;
-  return (
-    <Action
-      size="sm"
-      material="tinted"
-      className={cn("w-full [&_.box-content]:box-content", GLASS_GROUP_TINT)}
-      resetKey={resetKey}
-      resetAfter={2200}
-      disabled={disabled}
-      pendingLabel={copy("share.toast.working")}
-      successLabel={copy("share.toast.downloaded")}
-      errorLabel={copy("share.toast.failed")}
-      onAction={async () => { if (!await onDownload()) throw new Error("download_failed"); }}
-    >
-      {copy("share.modal.action.download")}
-    </Action>
+    </label>
   );
 }
