@@ -40,6 +40,24 @@ Location: `~/.tokentracker/tracker/outcomes.jsonl` (next to `queue.jsonl`, but
 Any agent (or a merged‑PR backfill, or a human) can append to this file.
 See [`outcomes.sample.jsonl`](../outcomes.sample.jsonl).
 
+### Automatic outcomes from Git
+
+Commits made around a local session (from 10 minutes before it starts to 60
+minutes after it ends, and only when a single session matches) are recorded
+without any setup in a separate file, `auto-outcomes.jsonl`. For the earliest
+session in a repository the window opens when the session starts. A commit counts
+as accepted, a revert commit as not accepted.
+
+- **Stashes and merge commits are not counted.** The commits a merge brings in
+  are counted themselves.
+- **Authors are not compared.** A teammate's commit that you fetched counts if it
+  was written during one of your sessions. Filtering by your address would drop
+  squash merges made on GitHub, which often carry a different one.
+- **On macOS, repositories in protected folders are skipped** (`~/Documents`,
+  `~/Desktop`, `~/Downloads` and others), because macOS asks for access to each.
+  Set `TOKENTRACKER_GIT_ATTRIBUTION_PROTECTED_DIRS=1` to include them.
+- Set `TOKENTRACKER_DISABLE_GIT_ATTRIBUTION=1` to turn this off.
+
 ### Privacy invariant — metadata only
 
 `outcomes.jsonl` is **metadata only**. The reader
