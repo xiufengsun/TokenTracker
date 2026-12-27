@@ -89,4 +89,47 @@ describe("scanSkillUsage", () => {
 
     fs.rmSync(home, { recursive: true, force: true });
   });
+
+  it("preserves every token column when a turn invokes multiple skills with odd token counts", async () => {
+    const home = makeHome();
+    try {
+      const projDir = path.join(home, ".claude", "projects", "proj");
+      const line = assistantLine({
+        id: "odd", ts: "2026-05-01T00:00:00.000Z", model: "claude-opus-4-6",
+        skills: ["alpha", "beta"],
+        usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 3, cache_creation_input_tokens: 7 },
+      });
+      fs.writeFileSync(path.join(projDir, "odd.jsonl"), line + "\n");
+      const result = await scanSkillUsage({ home, force: true });
+      assert.equal(result.totalInvocations, 2);
+      const expected = { input_tokens: 5, output_tokens: 1, cached_input_tokens: 3, cache_creation_input_tokens: 7, reasoning_output_tokens: 0, total_tokens: 16 };
+      for (const [key, value] of Object.entries(expected)) {
+        assert.equal(result.skills.reduce((sum, skill) => sum + skill.tokens[key], 0), value, key);
+        assert.equal(result.skills.reduce((sum, skill) => sum + skill.models["claude-opus-4-6"][key], 0), value, `model ${key}`);
+      }
+      const byName = Object.fromEntries(result.skills.map((row) => [row.skill, row]));
+      assert.equal(byName.alpha.tokens.input_tokens, 3);
+      assert.equal(byName.beta.tokens.input_tokens, 2);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not lose a single token split among three skills", async () => {
+    const home = makeHome();
+    try {
+      const projDir = path.join(home, ".claude", "projects", "proj");
+      const line = assistantLine({
+        id: "one", ts: "2026-05-01T00:00:00.000Z", model: "claude-opus-4-6",
+        skills: ["alpha", "beta", "gamma"], usage: { output_tokens: 1 },
+      });
+      fs.writeFileSync(path.join(projDir, "one.jsonl"), line + "\n");
+      const result = await scanSkillUsage({ home, force: true });
+      assert.equal(result.totalInvocations, 3);
+      assert.equal(result.skills.reduce((sum, skill) => sum + skill.tokens.total_tokens, 0), 1);
+      assert.equal(result.skills.reduce((sum, skill) => sum + skill.models["claude-opus-4-6"].total_tokens, 0), 1);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
