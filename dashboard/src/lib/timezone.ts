@@ -272,7 +272,9 @@ export function zonedDayStartMs(day: string, timeZone?: string | null, fixedOffs
 // wall time unless a previously stored matching instant is supplied.
 export function displayWallTime(date: Date, timeZone?: string | null, fixedOffsetMinutes?: number | null) {
   if (!Number.isFinite(date.getTime())) return "";
-  ({ timeZone, offsetMinutes: fixedOffsetMinutes } = resolveImplicitZone(date, timeZone || undefined, fixedOffsetMinutes));
+  if (fixedOffsetMinutes !== null) {
+    ({ timeZone, offsetMinutes: fixedOffsetMinutes } = resolveImplicitZone(date, timeZone || undefined, fixedOffsetMinutes));
+  }
   const p = zonedClockParts(date, timeZone || undefined, fixedOffsetMinutes);
   const pad = (v: number) => String(v).padStart(2, "0");
   return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
@@ -282,7 +284,9 @@ export function parseDisplayWallTime(value: string, timeZone?: string | null, pr
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return NaN;
   const nominal = Date.parse(value + ":00Z");
   if (!Number.isFinite(nominal) || new Date(nominal).toISOString().slice(0,16) !== value) return NaN;
-  ({ timeZone, offsetMinutes: fixedOffsetMinutes } = resolveImplicitZone(new Date(nominal), timeZone || undefined, fixedOffsetMinutes));
+  if (fixedOffsetMinutes !== null) {
+    ({ timeZone, offsetMinutes: fixedOffsetMinutes } = resolveImplicitZone(new Date(nominal), timeZone || undefined, fixedOffsetMinutes));
+  }
   if (Number.isFinite(previousMs) && displayWallTime(new Date(previousMs!), timeZone, fixedOffsetMinutes) === value) return previousMs!;
   if (!timeZone && Number.isFinite(fixedOffsetMinutes)) return nominal - Number(fixedOffsetMinutes) * 60000;
   const zone = timeZone || "UTC";
@@ -366,7 +370,7 @@ export function getLocalDayKey({
   if (!Number.isFinite(dt.getTime())) return "";
   ({ timeZone, offsetMinutes } = resolveImplicitZone(dt, timeZone, offsetMinutes));
 
-  if (timeZone && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+  if (timeZone && typeof Intl !== "undefined" && typeof Intl.DateTimeFormat === "function") {
     try {
       const formatter = dayFormatter(timeZone);
       const parts = formatter.formatToParts(dt);
@@ -403,7 +407,7 @@ export function getLocalDateParts({
   if (!Number.isFinite(dt.getTime())) return null;
   ({ timeZone, offsetMinutes } = resolveImplicitZone(dt, timeZone, offsetMinutes));
 
-  if (timeZone && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+  if (timeZone && typeof Intl !== "undefined" && typeof Intl.DateTimeFormat === "function") {
     try {
       const formatter = dayFormatter(timeZone);
       const parts = formatter.formatToParts(dt);

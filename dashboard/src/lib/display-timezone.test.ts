@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DISPLAY_TIMEZONE_KEY, FIXED_PREFIX, formatDisplayInstant, formatUtcOffset, getDisplayTimeZoneContext, getOffsetRegionExamples, normalizeTimeZonePreference, getDisplayTimeZonePreference, setDisplayTimeZonePreference, getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes, getSystemTimeZone, getLocalDayKey, getTimeZoneCacheKey, shiftDayKey, zonedDayStartMs, displayDayKey, displayWallTime, parseDisplayWallTime } from "./timezone";
 import { getRangeForPeriod } from "./date-range";
 import { getHeatmapRangeLocal, buildActivityHeatmap } from "./activity-heatmap";
-import { sessionDayKey, overlapsSessionDates } from "./sessions-insights";
 afterEach(()=>localStorage.removeItem(DISPLAY_TIMEZONE_KEY));
 describe("display timezone preference",()=>{
   it("defaults to system, validates and persists IANA zones",()=>{
@@ -32,16 +31,13 @@ describe("display timezone preference",()=>{
     expect(parseDisplayWallTime("2026-11-01T01:30",zone)).toBe(earlier);
     expect(parseDisplayWallTime("2026-11-01T01:30",zone,later)).toBe(later);
   });
-  it("uses chosen dates for dashboard period and session grouping without altering timestamps",()=>{
+  it("uses chosen dates for dashboard period without altering timestamps",()=>{
     setDisplayTimeZonePreference("Asia/Singapore");
     const date=new Date("2026-12-25T20:00:00Z");
     expect(displayDayKey(date)).toBe("2026-12-26");
     expect(getRangeForPeriod("day", { timeZone: getBrowserTimeZone()!, now: date })).toEqual({from:"2026-12-26",to:"2026-12-26"});
     expect(getHeatmapRangeLocal({timeZone:"Asia/Singapore",now:date,weeks:1}).to).toBe("2026-12-26");
     expect(buildActivityHeatmap({weeks:1,to:"2026-12-26",dailyRows:[]}).to).toBe("2026-12-26");
-    expect(sessionDayKey({ended_at:date.toISOString()})).toBe("2026-12-26");
-    expect(overlapsSessionDates({started_at:date.toISOString(),ended_at:date.toISOString()},"2026-12-26","2026-12-26")).toBe(true);
-    expect(overlapsSessionDates({started_at:date.toISOString(),ended_at:date.toISOString()},"2026-12-25","2026-12-25")).toBe(false);
     expect(date.toISOString()).toBe("2026-12-25T20:00:00.000Z");
   });
 });

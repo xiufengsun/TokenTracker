@@ -1,7 +1,21 @@
-import { describe, expect, it } from "vitest";
-import { aggregateSessionPerformance, overlapsSessionDates, parseSessionFilters, scopeSessionsToRange, sessionModels, sortSessions, summarizeSessions } from "./sessions-insights";
+import { afterEach, describe, expect, it } from "vitest";
+import { aggregateSessionPerformance, overlapsSessionDates, parseSessionFilters, scopeSessionsToRange, sessionDayKey, sessionModels, sortSessions, summarizeSessions } from "./sessions-insights";
+
+import { DISPLAY_TIMEZONE_KEY, setDisplayTimeZonePreference } from "./timezone";
+
+afterEach(() => localStorage.removeItem(DISPLAY_TIMEZONE_KEY));
 
 describe("session statistics", () => {
+  it("groups sessions by the chosen display timezone without changing timestamps", () => {
+    setDisplayTimeZonePreference("Asia/Singapore");
+    const time = "2026-12-25T20:00:00.000Z";
+    const session = { started_at: time, ended_at: time };
+    expect(sessionDayKey(session)).toBe("2026-12-26");
+    expect(overlapsSessionDates(session, "2026-12-26", "2026-12-26")).toBe(true);
+    expect(overlapsSessionDates(session, "2026-12-25", "2026-12-25")).toBe(false);
+    expect(session.ended_at).toBe(time);
+  });
+
   it("scopes cross-day tokens, cost and descendant totals using local calendar boundaries", () => {
     const rows = [{ session_hash: "parent", own_total_tokens: 180, total_tokens: 180,
       input_tokens: 150, output_tokens: 30,
