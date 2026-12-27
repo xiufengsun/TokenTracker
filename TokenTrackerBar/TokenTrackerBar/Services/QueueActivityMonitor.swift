@@ -272,7 +272,7 @@ final class AgentActivityMonitor {
         }
         var openFailed = false
         for path in wanted where sources[path] == nil {
-            let fd = open(path, O_EVTONLY)
+            let fd = open(path, O_EVTONLY | O_NOFOLLOW | O_DIRECTORY)
             guard fd >= 0 else {
                 openFailed = true
                 continue
