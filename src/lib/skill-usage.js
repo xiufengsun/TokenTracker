@@ -73,10 +73,19 @@ function emptyTokens() {
   };
 }
 
-function addScaledTokens(target, delta, scale) {
+function allocateTurnTokens(delta, count, index) {
+  const allocated = emptyTokens();
   for (const key of SKILL_TOKEN_KEYS) {
-    target[key] += (delta[key] || 0) * scale;
+    const tokens = delta[key] || 0;
+    // Allocate integer remainders in transcript order. Rounding per-skill
+    // totals independently can create or discard tokens for odd-sized turns.
+    allocated[key] = Math.floor(tokens / count) + (index < tokens % count ? 1 : 0);
   }
+  return allocated;
+}
+
+function addTokens(target, delta) {
+  for (const key of SKILL_TOKEN_KEYS) target[key] += delta[key];
 }
 
 async function listTranscriptFiles(rootDir) {
@@ -165,15 +174,14 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
       const ts = typeof obj?.timestamp === "string" ? obj.timestamp : null;
       const model = String(message?.model || "").trim() || "unknown";
       const turnTokens = normalizeUsage(message?.usage);
-      const share = 1 / blocks.length;
-
-      for (const block of blocks) {
+      for (const [index, block] of blocks.entries()) {
+        const allocated = allocateTurnTokens(turnTokens, blocks.length, index);
         const entry = ensureSkill(skillMap, block.skillName);
         entry.invocations += 1;
         if (ts && (!entry.lastUsedAt || ts > entry.lastUsedAt)) entry.lastUsedAt = ts;
-        addScaledTokens(entry.tokens, turnTokens, share);
+        addTokens(entry.tokens, allocated);
         if (!entry.models[model]) entry.models[model] = emptyTokens();
-        addScaledTokens(entry.models[model], turnTokens, share);
+        addTokens(entry.models[model], allocated);
       }
     }
   } finally {
