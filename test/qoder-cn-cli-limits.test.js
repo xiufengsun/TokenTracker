@@ -16788,15 +16788,15 @@ test("stale lock recovery does not unlink another writer's live lock (#1200)", a
   fs.utimesSync(lockPath, stale, stale);
 
   const released = withQoderCacheLock(cachePath, () => {
-    const firstStat = fs.statSync(lockPath);
+    const firstStat = fs.statSync(lockPath, { bigint: true });
     fs.unlinkSync(lockPath);
     fs.writeFileSync(lockPath, "replacement");
-    const replacementStat = fs.statSync(lockPath);
+    const replacementStat = fs.statSync(lockPath, { bigint: true });
     assert.notEqual(`${replacementStat.dev}:${replacementStat.ino}`, `${firstStat.dev}:${firstStat.ino}`);
     return replacementStat;
   });
   assert.equal(fs.existsSync(lockPath), true);
-  const after = fs.statSync(lockPath);
+  const after = fs.statSync(lockPath, { bigint: true });
   assert.equal(after.ino, released.ino);
   assert.equal(fs.readFileSync(lockPath, "utf8"), "replacement");
 
@@ -16818,9 +16818,9 @@ test("stale lock recovery does not steal a live writer's lock with a leftover de
   fs.utimesSync(lockPath, stale, stale);
 
   const first = withQoderCacheLock(cachePath, () => {
-    const live = fs.statSync(lockPath);
+    const live = fs.statSync(lockPath, { bigint: true });
     const second = withQoderCacheLock(cachePath, () => "stolen");
-    const after = fs.statSync(lockPath);
+    const after = fs.statSync(lockPath, { bigint: true });
     return { live, second, after };
   });
   assert.notEqual(first.second, "stolen");
@@ -17812,14 +17812,14 @@ test("restoring a moved recovery lock does not replace another waiter's live rec
       // Simulate another waiter acquiring the vacated recovery pathname
       // after this rename captured a different inode.
       const fd = fs.openSync(recoveryPath, "wx");
-      liveRecoveryIno = fs.fstatSync(fd).ino;
+      liveRecoveryIno = fs.fstatSync(fd, { bigint: true }).ino;
       fs.closeSync(fd);
     }
     return result;
   };
   fs.linkSync = function (from, to, ...args) {
     if (to === recoveryPath && liveRecoveryIno) {
-      const current = origStat.call(fs, to);
+      const current = origStat.call(fs, to, { bigint: true });
       if (current.ino === liveRecoveryIno) {
         liveRecoveryReplaced = true;
       }
@@ -17829,7 +17829,7 @@ test("restoring a moved recovery lock does not replace another waiter's live rec
   const origRenameToPath = fs.renameSync;
   const first = withQoderCacheLock(cachePath, () => "held");
   let afterIno = null;
-  try { afterIno = fs.statSync(recoveryPath).ino; } catch (_error) {}
+  try { afterIno = fs.statSync(recoveryPath, { bigint: true }).ino; } catch (_error) {}
   assert.notEqual(liveRecoveryReplaced, true);
   if (liveRecoveryIno && afterIno) {
     assert.equal(afterIno, liveRecoveryIno);
@@ -17849,10 +17849,10 @@ test("a live recovery owner is not retired after the stale age threshold (#1200)
   const stale = Date.now() / 1000 - 30;
   fs.utimesSync(lockPath, stale, stale);
   fs.utimesSync(recoveryPath, stale, stale);
-  const before = fs.statSync(recoveryPath);
+  const before = fs.statSync(recoveryPath, { bigint: true });
   assert.equal(retireStaleQoderLock(lockPath), false);
   assert.equal(fs.existsSync(recoveryPath), true);
-  assert.equal(fs.statSync(recoveryPath).ino, before.ino);
+  assert.equal(fs.statSync(recoveryPath, { bigint: true }).ino, before.ino);
 });
 
 test("a stale recovery file from a dead owner can be retired (#1200)", (t) => {
@@ -18024,10 +18024,10 @@ test("a live ordinary lock owner is not retired after the stale age threshold (#
   fs.writeFileSync(lockPath, `${process.pid}\n`);
   const stale = Date.now() / 1000 - 30;
   fs.utimesSync(lockPath, stale, stale);
-  const before = fs.statSync(lockPath);
+  const before = fs.statSync(lockPath, { bigint: true });
   assert.equal(retireStaleQoderLock(lockPath), false);
   assert.equal(fs.existsSync(lockPath), true);
-  assert.equal(fs.statSync(lockPath).ino, before.ino);
+  assert.equal(fs.statSync(lockPath, { bigint: true }).ino, before.ino);
 });
 
 test("a stale ordinary lock from a dead owner can be retired (#1200)", (t) => {
@@ -18116,7 +18116,7 @@ test("a live retiring claim is not taken over after the stale age threshold (#12
   const stale = Date.now() / 1000 - 30;
   fs.utimesSync(lockPath, stale, stale);
   const rst = fs.statSync(lockPath, { bigint: true });
-  const claimPath = `${lockPath}.retiring-${rst.dev}-${rst.ino}`;
+  const claimPath = `${lockPath}.retiring-${Number(rst.dev)}-${Number(rst.ino)}`;
   fs.writeFileSync(claimPath, `${process.pid}\n`);
   fs.utimesSync(claimPath, stale, stale);
   const beforeClaim = fs.statSync(claimPath, { bigint: true });
@@ -18635,19 +18635,19 @@ test("a live claim takeover token is not stolen after the stale age threshold (#
   fs.utimesSync(lockPath, stale, stale);
   fs.utimesSync(recoveryPath, stale, stale);
   const rst = fs.statSync(recoveryPath, { bigint: true });
-  const claimPath = `${recoveryPath}.retiring-${rst.dev}-${rst.ino}`;
+  const claimPath = `${recoveryPath}.retiring-${Number(rst.dev)}-${Number(rst.ino)}`;
   fs.writeFileSync(claimPath, "2147483647\n");
   fs.utimesSync(claimPath, stale, stale);
   const claimSt = fs.statSync(claimPath, { bigint: true });
-  const tokenDir = `${claimPath}.takeover-${claimSt.dev}-${claimSt.ino}`;
+  const tokenDir = `${claimPath}.takeover-${Number(claimSt.dev)}-${Number(claimSt.ino)}`;
   fs.mkdirSync(tokenDir);
   fs.writeFileSync(path.join(tokenDir, "owner"), `${process.pid}\n`);
   fs.utimesSync(tokenDir, stale, stale);
   fs.utimesSync(path.join(tokenDir, "owner"), stale, stale);
-  const before = fs.statSync(tokenDir);
+  const before = fs.statSync(tokenDir, { bigint: true });
   assert.equal(retireStaleQoderLock(lockPath), false);
   assert.equal(fs.existsSync(tokenDir), true);
-  assert.equal(fs.statSync(tokenDir).ino, before.ino);
+  assert.equal(fs.statSync(tokenDir, { bigint: true }).ino, before.ino);
 });
 
 test("a cache hit does not roll a newer same-account balance backward (#1200)", async (t) => {
@@ -18979,11 +18979,11 @@ test("a leftover takeover residue does not permanently block stale-lock recovery
   fs.utimesSync(lockPath, stale, stale);
   fs.utimesSync(recoveryPath, stale, stale);
   const rst = fs.statSync(recoveryPath, { bigint: true });
-  const claimPath = `${recoveryPath}.retiring-${rst.dev}-${rst.ino}`;
+  const claimPath = `${recoveryPath}.retiring-${Number(rst.dev)}-${Number(rst.ino)}`;
   fs.writeFileSync(claimPath, "2147483647\n");
   fs.utimesSync(claimPath, stale, stale);
   const claimSt = fs.statSync(claimPath, { bigint: true });
-  const tokenDir = `${claimPath}.takeover-${claimSt.dev}-${claimSt.ino}`;
+  const tokenDir = `${claimPath}.takeover-${Number(claimSt.dev)}-${Number(claimSt.ino)}`;
   fs.mkdirSync(tokenDir);
   fs.writeFileSync(path.join(tokenDir, "owner.stale-1-2-3"), "2147483647\n");
   fs.utimesSync(tokenDir, stale, stale);
@@ -19003,11 +19003,11 @@ test("a leftover takeover directory with a fresh mtime does not block stale-lock
   fs.utimesSync(lockPath, stale, stale);
   fs.utimesSync(recoveryPath, stale, stale);
   const rst = fs.statSync(recoveryPath, { bigint: true });
-  const claimPath = `${recoveryPath}.retiring-${rst.dev}-${rst.ino}`;
+  const claimPath = `${recoveryPath}.retiring-${Number(rst.dev)}-${Number(rst.ino)}`;
   fs.writeFileSync(claimPath, "2147483647\n");
   fs.utimesSync(claimPath, stale, stale);
   const claimSt = fs.statSync(claimPath, { bigint: true });
-  const tokenDir = `${claimPath}.takeover-${claimSt.dev}-${claimSt.ino}`;
+  const tokenDir = `${claimPath}.takeover-${Number(claimSt.dev)}-${Number(claimSt.ino)}`;
   fs.mkdirSync(tokenDir);
   fs.writeFileSync(path.join(tokenDir, "owner.stale-1-2-3"), "2147483647\n");
   assert.equal(retireStaleQoderLock(lockPath), true, lastStaleLockRetireDiagnostic());
@@ -19129,13 +19129,13 @@ test("retiring an owner inode does not vacate a replacement at the same path (#1
   fs.mkdirSync(tokenDir);
   const ownerPath = path.join(tokenDir, "owner");
   fs.writeFileSync(ownerPath, "stale-owner\n");
-  const rst = fs.statSync(ownerPath);
-  const tokenStat = fs.statSync(tokenDir);
+  const rst = fs.statSync(ownerPath, { bigint: true });
+  const tokenStat = fs.statSync(tokenDir, { bigint: true });
   // Keep the stale inode allocated so the replacement cannot reuse it.
   fs.linkSync(ownerPath, path.join(dir, "held-stale-owner"));
   fs.unlinkSync(ownerPath);
   fs.writeFileSync(ownerPath, "live-replacement\n");
-  assert.notEqual(fs.statSync(ownerPath).ino, rst.ino);
+  assert.notEqual(fs.statSync(ownerPath, { bigint: true }).ino, rst.ino);
   retireFileIfSameInode(ownerPath, rst, dir, tokenStat);
   assert.equal(fs.readFileSync(ownerPath, "utf8"), "live-replacement\n");
 });
@@ -19282,14 +19282,14 @@ test("retiring a uniquely named takeover owner does not unlink a replacement own
   fs.mkdirSync(tokenDir);
   const stalePath = path.join(tokenDir, "owner-1-0-1");
   fs.writeFileSync(stalePath, "stale-owner\n");
-  const rst = fs.statSync(stalePath);
-  const tokenStat = fs.statSync(tokenDir);
+  const rst = fs.statSync(stalePath, { bigint: true });
+  const tokenStat = fs.statSync(tokenDir, { bigint: true });
   fs.linkSync(stalePath, path.join(dir, "held-stale-owner"));
   fs.renameSync(tokenDir, path.join(dir, "old-token"));
   fs.mkdirSync(tokenDir);
   const livePath = path.join(tokenDir, "owner-2-0-2");
   fs.writeFileSync(livePath, "live-replacement\n");
-  assert.notEqual(fs.statSync(tokenDir).ino, tokenStat.ino);
+  assert.notEqual(fs.statSync(tokenDir, { bigint: true }).ino, tokenStat.ino);
   retireFileIfSameInode(stalePath, rst, dir, tokenStat);
   assert.equal(fs.readFileSync(livePath, "utf8"), "live-replacement\n");
 });
@@ -33345,7 +33345,7 @@ test("a foreign CN disk record does not serve Alice's intl aggregate after a des
 });
 
 test("bigint lock identity distinguishes adjacent inodes beyond Number.MAX_SAFE_INTEGER (#1200)", (t) => {
-  const { qoderSameInode, retireFileIfSameInode } = require("../src/lib/qoder-limits");
+  const { qoderSameInode, qoderLockCoordinationKey, retireFileIfSameInode } = require("../src/lib/qoder-limits");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-qoder-stat-precision-"));
   const origStat = fs.statSync;
   t.after(() => {
@@ -33361,6 +33361,11 @@ test("bigint lock identity distinguishes adjacent inodes beyond Number.MAX_SAFE_
   const synthetic = (ino) => ({ ...real, dev: 2386809507n, ino });
   assert.equal(qoderSameInode(synthetic(low), synthetic(low)), true);
   assert.equal(qoderSameInode(synthetic(low), synthetic(high)), false);
+  assert.equal(qoderSameInode({}, {}), false);
+  assert.equal(qoderSameInode({dev: 1, ino: Number(low)}, {dev: 1, ino: Number(low)}), false);
+  const legacy = (st) => `${st.dev}-${st.ino}`;
+  assert.equal(qoderLockCoordinationKey(real), legacy(origStat.call(fs, lockPath)));
+  assert.equal(qoderLockCoordinationKey(synthetic(high)), legacy({dev: Number(synthetic(high).dev), ino: Number(high)}));
 
   // Reverse: the file at the path has a different exact inode that rounds to
   // the same Number as the captured stale identity. It must not be unlinked.

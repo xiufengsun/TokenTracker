@@ -3094,7 +3094,19 @@ function qoderStatIno(st) {
   return st && typeof st.ino === "bigint" ? st.ino.toString() : String(st && st.ino);
 }
 function qoderSameInode(a, b) {
-  return Boolean(a && b) && qoderStatDev(a) === qoderStatDev(b) && qoderStatIno(a) === qoderStatIno(b);
+  if (!a || !b) return false;
+  const exact = (value) => typeof value === "bigint" ||
+    (typeof value === "string" && /^-?\d+$/.test(value)) ||
+    Number.isSafeInteger(value);
+  return [a.dev, a.ino, b.dev, b.ino].every(exact) &&
+    qoderStatDev(a) === qoderStatDev(b) && qoderStatIno(a) === qoderStatIno(b);
+}
+
+// Coordination path names must remain compatible with older processes sharing
+// the same cache. These keys are not identity checks; comparisons above use
+// exact stat values. Rounded coordination keys may serialize extra contenders.
+function qoderLockCoordinationKey(st) {
+  return `${Number(st.dev)}-${Number(st.ino)}`;
 }
 function qoderStatMtimeMs(st) {
   return st ? Number(st.mtimeMs) : NaN;
@@ -3514,7 +3526,7 @@ function claimStaleLockInode(lockPath, rst) {
   // The claim is a distinct inode, published with its owner record already
   // present. Takeover renames an abandoned claim aside rather than unlinking
   // a pathname another waiter may have just acquired.
-  const claimPath = `${lockPath}.retiring-${qoderStatDev(rst)}-${qoderStatIno(rst)}`;
+  const claimPath = `${lockPath}.retiring-${qoderLockCoordinationKey(rst)}`;
   const publish = () => {
     const fd = acquireExclusiveLockFile(claimPath);
     let st = null;
@@ -3624,7 +3636,7 @@ function claimStaleLockInode(lockPath, rst) {
       // mkdir is exclusive. Only the waiter that occupies this token may
       // unlink the abandoned claim pathname, so a later unlink cannot
       // remove another waiter's newly published claim.
-      const tokenDir = `${claimPath}.takeover-${qoderStatDev(existing)}-${qoderStatIno(existing)}`;
+      const tokenDir = `${claimPath}.takeover-${qoderLockCoordinationKey(existing)}`;
       const occupy = () => {
         const tmpDir = `${tokenDir}.tmp-${process.pid}-${process.hrtime.bigint()}`;
         fs.mkdirSync(tmpDir);
@@ -8403,6 +8415,7 @@ module.exports = {
   incomingActivityEstablishesDiskOrganization,
   QODER_ACTIVITY_CACHE_MAX_AGE_MS,
   qoderSameInode,
+  qoderLockCoordinationKey,
   withQoderCacheLock,
   retireStaleQoderLock,
   lastStaleLockRetireDiagnostic,
