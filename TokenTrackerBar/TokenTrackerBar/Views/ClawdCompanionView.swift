@@ -1763,8 +1763,10 @@ struct ClawdCompanionView: View {
         if tokens == 0 {
             pool += Strings.emptyTodayQuips
         } else {
-            pool.append(Strings.tokensToday(f))
-            if cost != "$0.00" && cost != "$0" {
+            // The popover shows today's tokens and cost right under the bubble,
+            // so only the floating pet repeats them.
+            if layout == .floating { pool.append(Strings.tokensToday(f)) }
+            if layout == .floating, cost != "$0.00" && cost != "$0" {
                 pool += [
                     Strings.tokensSpentToday(tokens: f, cost: cost),
                     Strings.aiInvestedToday(cost),

@@ -55,7 +55,6 @@ import {
 import { ContextBreakdownPanel } from "./ContextBreakdownPanel.jsx";
 
 const ALL_PROVIDERS_KEY = "__all__";
-const FULL_SHARE_LABEL = `${(100).toFixed(2)}%`;
 
 function formatPositiveTokens(formatter, value) {
   const n = Number(value);
@@ -144,6 +143,38 @@ function formatProviderPercent(provider) {
   const value = getProviderPercentValue(provider);
   if (value > 0 && !(value >= 0.01)) return copy("usage.overview.percent_below_threshold");
   return value.toFixed(2);
+}
+
+// One decimal is enough to compare cards. Tiny shares keep the precise form,
+// which the aria label and the bar's tooltip always use.
+function formatCardPercent(provider) {
+  const value = getProviderPercentValue(provider);
+  return value >= 0.1 ? value.toFixed(1) : formatProviderPercent(provider);
+}
+
+// Fewest empty cells in the last row wins, and wider rows break a tie.
+function providerCardColumns(count) {
+  let best = 5;
+  let bestGap = Infinity;
+  for (const columns of [5, 4, 3]) {
+    const gap = (columns - (count % columns)) % columns;
+    if (gap < bestGap) {
+      best = columns;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+function ProviderCardTotals({ usage, usd }) {
+  const { currency, rate } = useCurrency();
+  const { formatTokens } = useTokenFormat();
+  const parts = [formatPositiveTokens(formatTokens, usage), formatCost(usd, currency, rate)].filter(Boolean);
+  return (
+    <div className="mt-0.5 truncate text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
+      {parts.join(" · ")}
+    </div>
+  );
 }
 
 // A request-only provider (issue 948) has conversation activity but no token
@@ -677,7 +708,7 @@ export function UsageOverview({
                     )
                     .join("，"),
                 })}
-                className="h-1.5 w-full bg-oai-gray-100 dark:bg-oai-gray-800 rounded-full overflow-hidden flex"
+                className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-oai-gray-100 dark:bg-oai-gray-800"
               >
                 {providers.map((provider, idx) => {
                   const color = getProviderColor(provider.label, idx);
@@ -702,9 +733,12 @@ export function UsageOverview({
                 child so the notice stays under the grid when a card expands.
                 Do not put the notice in space-y-6 directly — that gap is 24px. */}
             <div>
-            {/* Provider Cards — responsive grid keeps cells equal-width so the
-                last row never stretches when the count doesn't divide evenly. */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
+            {/* Provider Cards: equal-width cells, in the column count that leaves
+                the fewest gaps in the last row. Narrow cards still wrap earlier. */}
+            <div
+              className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(max(132px,calc((100%_-_(var(--card-cols)_-_1)*12px)/var(--card-cols))),1fr))]"
+              style={{ "--card-cols": providerCardColumns(providers.length + 1) }}
+            >
               <button
                 type="button"
                 aria-expanded={activeProvider === ALL_PROVIDERS_KEY}
@@ -732,11 +766,9 @@ export function UsageOverview({
                   </span>
                 </div>
                 <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
-                  {FULL_SHARE_LABEL}
-                </div>
-                <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
                   {copy("usage.overview.model_count", { count: allModels.length })}
                 </div>
+                <ProviderCardTotals usage={allUsage} usd={allCost} />
               </button>
               {providers.map((provider, idx) => {
                 const color = getProviderColor(provider.label, idx);
@@ -767,12 +799,12 @@ export function UsageOverview({
                       <ProviderIcon provider={provider.label} size={15} color={color} className="text-oai-gray-700 dark:text-oai-gray-300 shrink-0" />
                       <span className="text-xs sm:text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
                     </div>
-                    <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
-                      {percentLabel}%
+                    <div className="flex items-center justify-between gap-2 text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
+                      <span>{formatCardPercent(provider)}%</span>
+                      {/* Key to the distribution bar: several icons are monochrome. */}
+                      <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
                     </div>
-                    <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
-                      {copy("usage.overview.model_count", { count: provider.models.length })}
-                    </div>
+                    <ProviderCardTotals usage={provider.usage} usd={provider.usd} />
                   </button>
                 );
               })}
