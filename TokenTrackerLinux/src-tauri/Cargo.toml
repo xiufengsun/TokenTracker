@@ -1,6 +1,6 @@
 [package]
 name = "tokentracker-linux"
-version = "1.5.72"
+version = "1.5.73"
 description = "TokenTracker Linux desktop client"
 authors = ["TokenTracker"]
 edition = "2021"
