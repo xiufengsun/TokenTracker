@@ -158,10 +158,14 @@ describe("useInstanceSettings", () => {
     expect(result.current.config.configurationError).toBe("invalid_insforge_base_url");
   });
 
-  it("checks reachability without sharing cookies, local auth, or redirects", async () => {
+  it("checks reachability without sharing cookies or local auth", async () => {
     setHostname("localhost");
     const fetchMock = vi.fn(async (_url, init) => {
-      if (init?.method === "HEAD") return { type: "opaque", status: 0 };
+      if (init?.method === "HEAD") {
+        // Browsers refuse a cross-origin no-cors request that may not follow redirects.
+        if (init.mode === "no-cors" && (init.redirect ?? "follow") !== "follow") throw new TypeError("Failed to fetch");
+        return { type: "opaque", status: 0 };
+      }
       return jsonResponse(200, GET_BODY);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -171,7 +175,7 @@ describe("useInstanceSettings", () => {
     const [target, init] = fetchMock.mock.calls.at(-1);
     expect(target).toBe(SELF_HOSTED + "/");
     expect(init).toMatchObject({
-      method: "HEAD", mode: "no-cors", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+      method: "HEAD", mode: "no-cors", credentials: "omit", redirect: "follow", referrerPolicy: "no-referrer",
     });
     expect(init.headers).toBeUndefined();
     expect(init.body).toBeUndefined();
