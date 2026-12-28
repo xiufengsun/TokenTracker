@@ -373,6 +373,8 @@
   "qpd.card.col_qpd": "單PR成本",
   "qpd.card.qpd_tooltip": "平均每合併一個 PR 消耗的 Token 資金 (總花費 ÷ 已合併數)",
   "qpd.card.totals": "已合併 {{accepted}}/{{outcomes}} 個 PR · 總花費 {{cost}}",
+  "qpd.card.unmeasured": "未計入：{{cost}}（{{tokens}} Token），沒有結果紀錄",
+  "qpd.card.unmatched": "未計入：{{accepted}}/{{outcomes}} 個 PR，沒有對應的用量",
   "qpd.card.et": "有效 Token: {{tokens}} (採納率 {{rate}})",
   "qpd.card.et_tooltip": "有效 Token (Effective Tokens) —— 最終成功採納並合併的程式碼所消耗的 Token 占總消耗的比例",
   "qpd.card.sparse_notice": "提示：資料量較少，建議篩選更窄的時間區間以獲得精準分析。",

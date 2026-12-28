@@ -496,6 +496,8 @@
   "qpd.card.subtitle": "Durchschnittliche Token-Kosten pro Lieferung, aus gemergten PRs und KI-zugeordneten Commits.",
   "qpd.card.title": "Qualität & durchschnittliche Kosten/PR",
   "qpd.card.totals": "Gemergt {{accepted}}/{{outcomes}} PRs · Kosten {{cost}}",
+  "qpd.card.unmeasured": "Nicht mitgezählt: {{cost}} ({{tokens}} Tokens) ohne erfasste Ergebnisse",
+  "qpd.card.unmatched": "Nicht mitgezählt: {{accepted}}/{{outcomes}} PRs ohne passende Nutzung",
   "qpd.card.updating": "Aktualisiere …",
   "reset_password.back_to_sign_in": "Zurück zur Anmeldung",
   "reset_password.error.missing_token": "Reset-Token fehlt. Fordere einen neuen Reset-Link an.",

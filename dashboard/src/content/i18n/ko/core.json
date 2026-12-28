@@ -543,6 +543,8 @@
   "qpd.card.col_qpd": "PR당 비용",
   "qpd.card.qpd_tooltip": "PR 1개를 머지하는 데 소요된 평균 토큰 비용 (총 비용 ÷ 머지된 PR 수)",
   "qpd.card.totals": "머지됨: {{accepted}}/{{outcomes}} PR · 총 소비 {{cost}}",
+  "qpd.card.unmeasured": "집계 제외: {{cost}} ({{tokens}} 토큰) · 기록된 결과 없음",
+  "qpd.card.unmatched": "집계 제외: {{accepted}}/{{outcomes}} PR · 일치하는 사용량 없음",
   "qpd.card.et": "유효 토큰: {{tokens}} (채택률 {{rate}})",
   "qpd.card.et_tooltip": "유효 토큰 (Effective Tokens) — 최종적으로 채택 및 머지된 코드에 소비된 토큰의 비율",
   "qpd.card.sparse_notice": "팁: 데이터 양이 적은 경우 가성비 수치가 왜곡될 수 있습니다. 조회 기간을 좁혀서 확인해 보세요.",
