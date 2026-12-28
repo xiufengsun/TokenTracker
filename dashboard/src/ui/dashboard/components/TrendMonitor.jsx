@@ -17,6 +17,11 @@ import {
   monthTicks,
   trailingAverage,
   trendTicks,
+  TREND_COLOR_MODEL,
+  TREND_COLOR_UNIFORM,
+  modelColorSlices,
+  readTrendColorMode,
+  rememberTrendColorMode,
 } from "../../../lib/trend-stats";
 import { TrendCurve } from "./TrendCurve.jsx";
 import { TrendMonitorZoomModal } from "./TrendMonitorZoomModal";
@@ -230,6 +235,7 @@ const TrendBar = React.memo(function TrendBar({
   onSelect,
   label,
   active = false,
+  colorMode = TREND_COLOR_UNIFORM,
 }) {
   const shouldReduceMotion = useReducedMotion();
   const kind = getBarKind(row, value);
@@ -251,8 +257,10 @@ const TrendBar = React.memo(function TrendBar({
     minHeight = `${BASELINE_HEIGHT_PX}px`;
   }
 
-  // The breakdown is read in the tooltip; the bar itself carries one number.
+  // The tooltip always reads the breakdown. The bar stays one brand color
+  // unless the user asked for model colors and this bucket really has them.
   const segments = kind === "real" ? getBarSegments(row) : [];
+  const slices = kind === "real" ? modelColorSlices(segments, getModelColor, { colorMode }) : null;
   const clipped = kind === "real" && scale.effectiveMax < value;
 
   return (
@@ -289,16 +297,25 @@ const TrendBar = React.memo(function TrendBar({
         <div
           data-trend-bar="true"
           data-trend-kind={kind}
+          data-trend-colors={slices ? "model" : kind === "real" ? "uniform" : undefined}
           className={cn(
-            "relative h-full w-full overflow-hidden transition-opacity duration-150",
+            "relative flex h-full w-full flex-col-reverse overflow-hidden transition-opacity duration-150",
             kind === "real_zero" ? "rounded-full bg-oai-gray-200 dark:bg-oai-gray-800" : "rounded-t-[3px]",
-            kind === "real" && "bg-oai-brand-600 dark:bg-oai-brand-500",
+            kind === "real" && !slices && "bg-oai-brand-600 dark:bg-oai-brand-500",
             isPreview && "bg-oai-gray-300 dark:bg-oai-gray-600",
             // Pointing at one bucket quiets the others; a pinned one stays lit.
             kind === "real" && !active && "group-hover/plot:opacity-40 group-hover:!opacity-100",
           )}
           style={isPreview ? { opacity: PREVIEW_OPACITY } : undefined}
         >
+          {slices?.map((slice) => (
+            <span
+              key={slice.name}
+              data-trend-slice={slice.name}
+              className="block w-full"
+              style={{ height: `${slice.share}%`, backgroundColor: slice.color }}
+            />
+          ))}
           {/* A taller-than-axis bar is cut, and says so. */}
           {clipped && (
             <span data-trend-clipped="true" className="absolute inset-x-0 top-2 h-0.5 -skew-y-12 bg-white dark:bg-oai-gray-900" />
@@ -469,6 +486,14 @@ function rememberTrendView(view) {
   try { window.localStorage?.setItem(TREND_VIEW_KEY, view); } catch { /* storage unavailable */ }
 }
 
+function readStoredTrendColorMode() {
+  return readTrendColorMode(window.localStorage);
+}
+
+function rememberStoredTrendColorMode(mode) {
+  return rememberTrendColorMode(window.localStorage, mode);
+}
+
 export function TrendMonitor({
   rows,
   from,
@@ -503,6 +528,8 @@ export function TrendMonitor({
 }) {
   const hasYear = Array.isArray(yearRows) && yearRows.length > 0;
   const [storedView, setStoredView] = React.useState(() => readTrendView(period));
+  const [colorMode, setColorMode] = React.useState(readStoredTrendColorMode);
+  const selectColorMode = (next) => setColorMode(rememberStoredTrendColorMode(next));
   const isYear = hasYear && (hostView ?? (embedded ? "period" : storedView)) === "year";
   const selectView = (next) => {
     setStoredView(next);
@@ -730,6 +757,32 @@ export function TrendMonitor({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {!isCurve && (
+              <TabList
+                value={colorMode}
+                role="tablist"
+                aria-label={copy("trend.colors.aria")}
+                className="flex shrink-0 rounded-md border border-oai-gray-200 p-0.5 text-[11px] dark:border-oai-gray-800"
+              >
+                {[TREND_COLOR_UNIFORM, TREND_COLOR_MODEL].map((key) => (
+                  <Tab
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={colorMode === key}
+                    onClick={() => selectColorMode(key)}
+                    className={cn(
+                      "whitespace-nowrap rounded px-2.5 py-1 transition-colors",
+                      colorMode === key
+                        ? "bg-oai-gray-100 font-medium text-oai-black dark:bg-oai-gray-800 dark:text-oai-white"
+                        : "text-oai-gray-500 hover:text-oai-gray-700 dark:text-oai-gray-400 dark:hover:text-oai-gray-200",
+                    )}
+                  >
+                    {copy(`trend.colors.${key}`)}
+                  </Tab>
+                ))}
+              </TabList>
+            )}
             {hasYear && (
               <TabList
                 value={isYear ? "year" : "period"}
@@ -829,6 +882,7 @@ export function TrendMonitor({
                           onMouseLeave={handleBarMouseLeave}
                           onSelect={handleBarSelect}
                           label={formatBucketRange(row, granularity, locale)}
+                          colorMode={colorMode}
                         />
                       );
                     })}

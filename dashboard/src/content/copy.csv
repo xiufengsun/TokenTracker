@@ -238,6 +238,9 @@ trend.zoom.insight.steady,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_in
 trend.zoom.insight.heavy,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_heavy,"Heavy lifting: {{active}} stretches running hot, peaking at {{peak}}. This is output from someone who manufactures momentum instead of waiting for it.",,active
 trend.zoom.insight.massive,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_massive,"Industrial scale. A {{peak}} peak and throughput that never cools. At this volume you are not using the model, you are running a foundry.",,active
 trend.view.aria,ui,DashboardPage,TrendMonitor,aria,"Trend range",,active
+trend.colors.aria,ui,DashboardPage,TrendMonitor,aria,"Trend colors",,active
+trend.colors.uniform,ui,DashboardPage,TrendMonitor,uniform,"Total",,active
+trend.colors.model,ui,DashboardPage,TrendMonitor,model,"By model",,active
 trend.view.period,ui,DashboardPage,TrendMonitor,period,"Period",,active
 trend.view.year,ui,DashboardPage,TrendMonitor,year,"Year",,active
 trend.view.year_aria,ui,DashboardPage,TrendMonitor,year_aria,"Daily usage over the last 12 months",,active
