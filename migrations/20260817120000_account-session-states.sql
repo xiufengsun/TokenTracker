@@ -200,7 +200,7 @@ CREATE OR REPLACE FUNCTION public.leaderboard_hourly_dedup_v2(
 LANGUAGE sql STABLE
 AS $func$
   WITH cfg AS (
-    SELECT ARRAY['cursor', 'trae-cn']::text[] AS account_sources
+    SELECT ARRAY['cursor', 'trae-cn', 'capy']::text[] AS account_sources
   )
   -- Deduplicate device-id drift/replays inside one physical machine cluster,
   -- then add genuinely distinct machines for the same user/hour/model.
@@ -249,9 +249,11 @@ AS $func$
 
   UNION ALL
 
-  -- 'cursor' (account-level but with NO stable session identity): rows are
-  -- identical across devices, so the legacy whole-row MAX pick per
-  -- (user, hour, source, model) dedups them.
+  -- 'cursor'/'capy' (account-level but with NO stable session identity): rows
+  -- are identical across devices, so the legacy whole-row MAX pick per
+  -- (user, hour, source, model) dedups them. Capy matches Cursor exactly:
+  -- every device syncing the same org key reconciles the identical hourly
+  -- usage-series buckets, so the MAX pick collapses their copies.
   SELECT acct.user_id, acct.source, acct.model, acct.hour_start,
     acct.total_tokens, acct.input_tokens, acct.output_tokens,
     acct.cached_input_tokens, acct.cache_creation_input_tokens,
@@ -267,7 +269,7 @@ AS $func$
       h.reasoning_output_tokens::bigint     AS reasoning_output_tokens
     FROM tokentracker_hourly h
     WHERE h.hour_start >= p_from AND h.hour_start < p_to
-      AND h.source = 'cursor'
+      AND h.source IN ('cursor', 'capy')
     ORDER BY h.user_id, h.source, h.model, h.hour_start, h.total_tokens DESC, h.updated_at DESC
   ) acct
 

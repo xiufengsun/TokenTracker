@@ -87,4 +87,5 @@ export const AGENT_LOGOS = [
     nameKey: "provider.display.free_pi",
     provider: "free-pi",
   },
+  { id: 50, name: "Capy", provider: "capy" },
 ];

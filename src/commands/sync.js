@@ -175,6 +175,7 @@ const {
   resolveCommandCodeSessionFiles,
   parseCommandCodeIncremental,
   parseTraeCnApiIncremental,
+  parseCapySeriesIncremental,
   parseTraeIncremental,
   bucketKey,
   toUtcHalfHourStart,
@@ -224,6 +225,11 @@ const {
   readTraeCnAuthFromStorage,
   isTraeCnUsageEnabled,
 } = require("../lib/trae-cn-config");
+const {
+  fetchCapyUsageSeries,
+  resolveCapyApiKey,
+  isCapyUsageEnabled,
+} = require("../lib/capy");
 const {
   isCodexSessionCursorPath,
   isCursorStoreRetry,
@@ -396,6 +402,7 @@ const AUTO_SYNC_SOURCES = new Set([
   "claude",
   "claude-science",
   "cline",
+  "capy",
   "codebuddy",
   "codex",
   "command-code",
@@ -634,6 +641,15 @@ async function cmdSync(argv, context = {}) {
     : undefined;
   const traeCnNowMs = context && typeof context === "object"
     ? context.traeCnNowMs
+    : undefined;
+  // Same narrow test-only seam for Capy: deterministic injected fetch + a
+  // fixed "now" for the rolling range. Production keeps the global fetch and
+  // current time; no public CLI flag/config is introduced.
+  const capyFetchImpl = context && typeof context === "object"
+    ? context.capyFetchImpl
+    : undefined;
+  const capyNowMs = context && typeof context === "object"
+    ? context.capyNowMs
     : undefined;
   const cursorSyncDeps = context && typeof context.cursorSyncDeps === "object"
     ? context.cursorSyncDeps
@@ -2916,6 +2932,70 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // ── Capy (capy.ai) — official usage series API ──
+    // A simple explicit rolling 30-day hourly window captured once per sync.
+    // Capy is cloud-hosted, so the read sends the user-provided org API key
+    // to Capy's official endpoint; providing the key IS the opt-in (nothing
+    // is configured by default). Runs only on non-lightweight syncs with the
+    // source allowed — which excludes ordinary background and
+    // `--auto --background --all-local-sources`. Pagination is cursor-based
+    // and capped; any fetch/page/schema/auth failure skips the parser and
+    // leaves prior data untouched while unrelated providers continue.
+    let capyResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+    if (
+      !isBackgroundLightweightSync &&
+      isCapyUsageEnabled(process.env) &&
+      sourceAllowed("capy")
+    ) {
+      const nowMs = Number.isFinite(capyNowMs) ? capyNowMs : Date.now();
+      const fetchImpl = typeof capyFetchImpl === "function" ? capyFetchImpl : fetch;
+      const endTime = Math.floor(nowMs / 1000);
+      // Align the REAL fetch start down to an hour boundary so the API range
+      // fully contains every bucket it can touch (Capy series rows are
+      // hour-aligned UTC buckets).
+      const HOUR_SEC = 60 * 60;
+      const startTime = Math.max(
+        1,
+        Math.floor((endTime - 30 * 24 * 60 * 60) / HOUR_SEC) * HOUR_SEC,
+      );
+      try {
+        const capyApiKey = resolveCapyApiKey(process.env);
+        if (capyApiKey) {
+          if (progress?.enabled) {
+            progress.start(`Fetching Capy usage...`);
+          }
+          const capyUsage = await fetchCapyUsageSeries({
+            apiKey: capyApiKey,
+            from: new Date(startTime * 1000).toISOString(),
+            to: new Date(endTime * 1000).toISOString(),
+            granularity: "hour",
+            fetchImpl,
+          });
+          const capyItems = Array.isArray(capyUsage?.items) ? capyUsage.items : [];
+          // An empty payload parses as a pure no-op: the Capy absence
+          // contract is NOT PROVEN (docs say zero-value rows are omitted,
+          // but a missing row is not evidence of deletion), so an empty
+          // response asserts nothing — no usage mutation.
+          if (progress?.enabled && capyItems.length > 0) {
+            progress.start(
+              `Parsing Capy ${renderBar(0)} 0/${formatNumber(
+                capyItems.length,
+              )} records | buckets 0`,
+            );
+          }
+          capyResult = await parseCapySeriesIncremental({
+            items: capyItems,
+            cursors,
+            queuePath,
+            onProgress: makeProviderProgress("Capy"),
+            windowStartMs: startTime * 1000,
+          });
+        }
+      } catch (err) {
+        warnProviderParseFailure("Capy", err, opts);
+      }
+    }
+
     // ── Kiro (SQLite-based, with JSONL fallback; dual-install aware) ──
     let kiroResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
     if (sourceAllowed("kiro")) {
@@ -4113,6 +4193,7 @@ async function cmdSync(argv, context = {}) {
       qoderCnResult.recordsProcessed +
       claudeScienceResult.recordsProcessed +
       cursorResult.recordsProcessed +
+      capyResult.recordsProcessed +
       traeCnResult.recordsProcessed +
       traeResult.recordsProcessed +
       kiroResult.recordsProcessed +
@@ -4166,6 +4247,7 @@ async function cmdSync(argv, context = {}) {
       qoderCnResult.bucketsQueued +
       claudeScienceResult.bucketsQueued +
       cursorResult.bucketsQueued +
+      capyResult.bucketsQueued +
       traeCnResult.bucketsQueued +
       traeResult.bucketsQueued +
       kiroResult.bucketsQueued +

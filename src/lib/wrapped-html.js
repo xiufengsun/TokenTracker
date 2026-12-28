@@ -52,7 +52,7 @@ function socialData(w) {
     return { platform: Object.hasOwn(platforms, key) ? platforms[key] : "Device", tokens: d.tokens };
   });
   const account_sources = (w.account_sources || [])
-    .filter(d => ["cursor", "trae-cn"].includes(d.source) && count(d.tokens))
+    .filter(d => ["cursor", "trae-cn", "capy"].includes(d.source) && count(d.tokens))
     .map(({ source, tokens }) => ({ source, tokens }));
   let community = null;
   if (board?.period === "total" && date(board.to)) {

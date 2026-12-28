@@ -6,7 +6,7 @@
 
 ### Suivez chaque token d'IA, puis donnez vie à votre utilisation
 
-Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **49 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
+Un tableau de bord précis et local-first de l'utilisation et du coût des tokens pour **50 outils de code IA**, avec en prime un compagnon de bureau, **4 widgets natifs** et **15 parcours de succès**. Ni compte cloud, ni clé API, ni configuration.
 
 [![version npm](https://img.shields.io/npm/v/tokentracker-cli.svg?color=blue)](https://www.npmjs.com/package/tokentracker-cli)
 [![téléchargements npm](https://img.shields.io/npm/dm/tokentracker-cli.svg?color=brightgreen)](https://www.npmjs.com/package/tokentracker-cli)
@@ -151,7 +151,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 
 ## ✨ Fonctionnalités
 
-- 🔌 **49 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
+- 🔌 **50 outils IA pris en charge d'emblée** : Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, Capy, TRAE
 - 🏠 **Local-first** : tout s'exécute sur votre machine. Les journaux sont analysés localement, sans compte ni clé API.
 - 🚀 **Aucune configuration** : les hooks s'installent automatiquement au premier lancement. Vous passez de rien au tableau de bord en 30 secondes.
 - 📊 **Un beau tableau de bord** : tendances d'utilisation, répartition des coûts par modèle, heatmap d'activité façon GitHub, attribution par projet
@@ -291,6 +291,7 @@ Un `PKGBUILD` Arch pour une installation locale avec pacman se trouve dans `Toke
 | **TRAE (international)** | ✅ Auto | Métadonnées d'utilisation locales de TRAE / TRAE SOLO, chiffrées avec SQLCipher et lues par défaut avec la clé partagée de l'application ; la variable `TOKENTRACKER_TRAE_SQLCIPHER_KEY` permet de la remplacer. Aucun appel à l'API de l'éditeur. Consultez [configuration et limites](docs/trae.md). |
 | **TRAE Work CN** | ✅ Auto | **Activation explicite requise : définissez `TOKENTRACKER_TRAE_CN_USAGE=1`.** La lecture de l'utilisation transmet l'autorisation de connexion stockée localement à l'API interne de TRAE ; rien n'est donc envoyé tant que vous ne l'activez pas. Une fois l'option activée, lors d'une synchronisation éligible au premier plan et si une authentification locale TRAE Work CN existe, l'utilisation des tokens par session est lue depuis l'application macOS / Windows connectée localement. Cette API interne peut changer |
 | **Doubao** (bureau 豆包) | ✅ Limites uniquement | Réutilise la session locale de l'application de bureau Doubao : déchiffre son magasin de cookies Chromium (`~/Library/Application Support/Doubao/**/Cookies`, déverrouillé via l'élément de trousseau `Doubao Safe Storage` — macOS demande une autorisation unique) et appelle les points de terminaison de quota d'abonnement de Doubao. Affiche les fenêtres de crédits 5 h / 7 jours / mois du forfait. Doubao n'expose aucune comptabilité au niveau des jetons, ce fournisseur n'ajoute donc aucune consommation de jetons. Remplaçable via `DOUBAO_COOKIE` (cookie manuel, prioritaire) ou `DOUBAO_HOME` (répertoire de données). Voir [Limites Doubao](docs/doubao-limits.md) |
+| **Capy** (capy.ai) | ⚙️ Opt-in | Agent hébergé dans le cloud : l'utilisation des jetons provient de l'API officielle usage series de Capy (`GET /api/v1/usage/series`, buckets UTC horaires, répartition des jetons par modèle et par élément de facturation). Créez une clé API d'organisation dans Capy **Settings → API** et exportez-la comme `TOKENTRACKER_CAPY_API_KEY` (ou `CAPY_API_KEY`) — fournir la clé EST l'opt-in, rien n'est envoyé à Capy tant qu'elle n'est pas configurée. Seuls les compteurs de jetons sont enregistrés ; la clé n'est jamais persistée, journalisée ni téléversée. Les corrections de buckets déjà comptabilisés retirent l'ancienne contribution au lieu de s'empiler. |
 
 > **Faut-il installer manuellement un plugin ou un hook ?** Non. `tokentracker` (ou `tokentracker init`) s'occupe de tout au premier lancement :
 > - Outils **à base de hooks** (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) : nous écrivons un hook SessionEnd ou une entrée notify TOML dans la configuration de l'outil.
@@ -316,7 +317,7 @@ Votre outil n'est pas dans la liste ? [Ouvrez une issue](https://github.com/xiuf
 
 | Capacité | **[TokenTracker](https://github.com/xiufengsun/TokenTracker)** | **[ccusage](https://github.com/ccusage/ccusage)** | **[Tokscale](https://github.com/junhoyeo/tokscale)** |
 |---|:---:|:---:|:---:|
-| **Outils IA pris en charge** | **49** | Multi-agent | Multi-agent |
+| **Outils IA pris en charge** | **50** | Multi-agent | Multi-agent |
 | **Interface principale** | Applications de bureau et tableau de bord web | CLI dans le terminal | TUI et CLI dans le terminal |
 | **Analyse locale** | ✅ | ✅ | ✅ |
 | **Applications de bureau natives** | ✅ macOS, Windows, Linux | ❌ | ❌ |
