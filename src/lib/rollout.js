@@ -28005,6 +28005,40 @@ function resolveDshHome(env = process.env) {
   return path.join(os.homedir(), ".dsh");
 }
 
+// TokenWorks Desktop keeps its own harness home under %APPDATA% and exports
+// DSH_HOME only to the processes it spawns, so a reader started from anywhere
+// else (a normal terminal, Task Scheduler, the tray app) never sees those
+// sessions and silently reports a fraction of the real usage. The desktop home
+// is an additional native root — never a replacement for `~/.dsh`, which the
+// standalone harness CLI keeps using — and an explicit home override still wins
+// outright.
+const TOKENWORKS_DESKTOP_HOME_DIR = "tokenworks-desktop-harness";
+
+function resolveTokenworksDesktopHomes(env = process.env, deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform !== "win32") return [];
+
+  const injected = typeof deps.desktopHome === "string" ? deps.desktopHome.trim() : "";
+  if (injected) return [injected];
+
+  // Only augment the user's real default harness home: a caller that injects a
+  // fixture home (tests, session-analytics sandboxes) must stay isolated from
+  // whatever happens to live under the real %APPDATA%.
+  const nativeHome = deps.nativeHome || resolveDshHome(env);
+  if (path.resolve(nativeHome) !== path.resolve(path.join(os.homedir(), ".dsh"))) return [];
+
+  const appData = typeof env?.APPDATA === "string" ? env.APPDATA.trim() : "";
+  if (!appData) return [];
+
+  const existsSync = deps.existsSync || fssync.existsSync;
+  const candidate = path.join(appData, TOKENWORKS_DESKTOP_HOME_DIR);
+  try {
+    return existsSync(candidate) ? [candidate] : [];
+  } catch (_error) {
+    return [];
+  }
+}
+
 // Windows users commonly run Harness inside WSL while TokenTracker itself runs
 // natively. Respect the repository-wide WSL mode contract and keep explicit
 // DSH home overrides authoritative: an override is a complete user choice, not
@@ -28034,7 +28068,12 @@ function resolveDshHomes(env = process.env, deps = {}) {
     env,
     platform,
   });
-  return [...new Set([resolved.native, resolved.wsl].filter(Boolean))];
+  // `wsl-only` is an explicit "read nothing native" choice, so the desktop home
+  // stays out of it; every other mode keeps it as an extra native root.
+  const desktopHomes = wsl.shouldProbeNative(env)
+    ? resolveTokenworksDesktopHomes(env, deps)
+    : [];
+  return [...new Set([resolved.native, resolved.wsl, ...desktopHomes].filter(Boolean))];
 }
 
 const DSH_SESSION_LOG_PATTERN = /^session(?:\.v\d+)?\.jsonl(?:\.zstd)?$/;
@@ -30413,6 +30452,7 @@ module.exports = {
   // DeepSeek Harness (dsh) — passive session-log reader
   resolveDshHome,
   resolveDshHomes,
+  resolveTokenworksDesktopHomes,
   resolveDshSessionFiles,
   isDshSessionLogName,
   parseDshVersion,
