@@ -380,8 +380,39 @@ function DumateIcon({ size = 16, className = "" }) {
   );
 }
 
+// Capy (capy.ai) app mark — a capybara head: round blob silhouette with two
+// ear bumps, a winking eye line and the muzzle/nose stroke, approximated from
+// the installed app icon (/Applications/Capy.app Resources/icon.png). Drawn
+// as a currentColor stroke outline so it inherits the surrounding ink in both
+// light and dark themes, like the other mono provider icons.
+function CapyIcon({ size = 16, className = "" }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      data-brand="capy"
+      aria-hidden="true"
+    >
+      {/* Head silhouette: rounded blob with the two ear bumps on top */}
+      <path d="M14.9 5.4a2.6 2.6 0 0 1 3.4.6c.4.5.6 1.1.6 1.7 1.2.3 2.3 1 3 2.1a4.6 4.6 0 0 1 .5 3.7 8.4 8.4 0 0 1-7.8 8.3 8.5 8.5 0 0 1-6.4-1.8 8.3 8.3 0 0 1-2.4-9.8 8.4 8.4 0 0 1 4.6-4.5c.5-.2.9-.4 1.4-.5a2.7 2.7 0 0 1 3.1.2Z" />
+      {/* Winking eye */}
+      <path d="M14.6 10.2c.6-.6 1.5-.8 2.3-.5" strokeWidth="1.3" />
+      {/* Muzzle / nose */}
+      <path d="M5.9 12.6c.9.2 1.7.7 2.2 1.5m-.6.4c.4 1 .4 2.1.1 3.1" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
 const PROVIDER_ICON_MAP = {
   ACODE: AcodeIcon,
+  CAPY: CapyIcon,
   CLAUDE: ClaudeIcon,
   ZCODE: ZcodeIcon,
   CODEBUDDY: CodeBuddyIcon,

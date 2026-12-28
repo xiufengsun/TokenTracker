@@ -11,6 +11,7 @@ function buildConstellation({ host, data, lang, reduced, kind, brands, index }) 
     claude:"Claude Code", codex:"Codex", cursor:"Cursor", gemini:"Gemini", kimi:"Kimi",
     antigravity:"Antigravity", opencode:"OpenCode", "trae-cn":"TRAE CN", trae:"TRAE",
     codebuddy:"CodeBuddy", copilot:"Copilot", grok:"Grok", deepseek:"DeepSeek", qwen:"Qwen", zcode:"ZCode",
+    capy:"Capy",
   };
   const sourceName = id => Object.hasOwn(names,id) ? names[id] : escape(id);
   const mark = source => brands?.sources && Object.hasOwn(brands.sources,source)

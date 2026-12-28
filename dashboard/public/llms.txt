@@ -23,7 +23,7 @@ timestamps, never prompts, responses, or source code.
 - [npm package](https://www.npmjs.com/package/tokentracker-cli)
 - [Latest release](https://github.com/xiufengsun/TokenTracker/releases/latest)
 
-## Supported AI coding tools (49)
+## Supported AI coding tools (50)
 - Claude Code
 - Codex CLI
 - AStudio
@@ -72,6 +72,7 @@ timestamps, never prompts, responses, or source code.
 - MiniMax Code
 - Command Code
 - DeepAI Code
+- Capy
 - TRAE
 
 ## Capabilities

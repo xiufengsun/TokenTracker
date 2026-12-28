@@ -1057,7 +1057,7 @@ function canonicalSource(s: string) {
 // RPC, and tokentracker-leaderboard-refresh.ts
 // (parity: test/account-source-parity.test.js).
 // deno-lint-ignore no-unused-vars
-const ACCOUNT_LEVEL_SOURCES = new Set<string>(["cursor", "trae-cn"]);
+const ACCOUNT_LEVEL_SOURCES = new Set<string>(["cursor", "trae-cn", "capy"]);
 
 // ─────────────────────────── Window bounds ──────────────────────────
 function normalizeTimeZone(value: string | null): string | null {

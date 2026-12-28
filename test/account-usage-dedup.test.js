@@ -487,10 +487,10 @@ test("account_usage_grouped RPC aggregates trae-cn from session states (no water
     /account_sync_watermark|first_covered_hour/,
     "watermarks must be fully out of the correctness path",
   );
-  // 'cursor' keeps the legacy whole-row MAX pick (DISTINCT ON + ORDER BY
+  // 'cursor'/'capy' keep the legacy whole-row MAX pick (DISTINCT ON + ORDER BY
   // total_tokens DESC), NOT the session-state path.
-  const cursorBranch = sql.split("'cursor' (account-level, no session identity)")[1] || "";
-  assert.match(cursorBranch.split("UNION ALL")[0], /source = 'cursor'/);
+  const cursorBranch = sql.split("'cursor'/'capy' (account-level, no session identity)")[1] || "";
+  assert.match(cursorBranch.split("UNION ALL")[0], /source IN \('cursor', 'capy'\)/);
   assert.match(cursorBranch.split("UNION ALL")[0], /total_tokens DESC/);
 });
 

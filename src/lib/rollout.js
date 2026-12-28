@@ -27962,6 +27962,374 @@ async function parseTraeCnApiIncremental({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Capy (capy.ai) — official usage series API incremental parser.
+//
+// Capy is a cloud-hosted coding agent; its usage API reports hourly UTC
+// buckets grouped by billing item that are NOT append-only: "recent buckets
+// may shift as usage settles, so re-read and upsert by start plus dimensions"
+// (docs.capy.ai). This parser keeps the last normalized contribution per row
+// identity (bucketStart|itemType|itemId) under `cursors.capy` and reconciles
+// by subtracting the previous contribution from its bucket before adding the
+// new one, so settled corrections retract the stale tuple instead of
+// stacking. Only normalized contributions are persisted — no dollars,
+// credits, auth, or prompt data. Source is always `capy`.
+const CAPY_SOURCE = "capy";
+const CAPY_STATE_VERSION = 1;
+const CAPY_UNKNOWN_MODEL = "capy-unknown";
+// Capy series rows are hour-aligned UTC buckets; their whole [start, start+1h)
+// window sits before the fetch window once start+1h <= windowStartMs.
+const CAPY_BUCKET_DURATION_MS = 60 * 60 * 1000;
+
+function normalizeCapyState(raw) {
+  if (raw === undefined || raw === null) {
+    return {
+      version: CAPY_STATE_VERSION,
+      rows: {},
+      prunedBeforeMs: 0,
+      updatedAt: null,
+    };
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Capy cursor state is malformed.");
+  }
+  if (raw.version !== CAPY_STATE_VERSION) {
+    throw new Error(`Capy cursor state version ${raw.version} is not supported.`);
+  }
+  if (!raw.rows || typeof raw.rows !== "object" || Array.isArray(raw.rows)) {
+    throw new Error("Capy cursor rows are malformed.");
+  }
+  return {
+    version: CAPY_STATE_VERSION,
+    rows: { ...raw.rows },
+    prunedBeforeMs:
+      Number.isFinite(raw.prunedBeforeMs) && raw.prunedBeforeMs > 0 ? raw.prunedBeforeMs : 0,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
+  };
+}
+
+function isValidCapyTotals(totals) {
+  if (!totals || typeof totals !== "object") return false;
+  for (const key of [
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+    "billable_total_tokens",
+    "conversation_count",
+  ]) {
+    if (!Number.isSafeInteger(totals[key]) || totals[key] < 0) return false;
+  }
+  return true;
+}
+
+// Canonical UTC half-hour bucketStart produced by toUtcHalfHourStart. Capy
+// series rows are hour-aligned, which always lands on this grid.
+function isValidCapyBucketStart(value) {
+  if (typeof value !== "string") return false;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:(00|30):00\.000Z$/.test(value)) return false;
+  const dt = new Date(value);
+  return Number.isFinite(dt.getTime()) && dt.toISOString() === value;
+}
+
+// Validate a stored prior contribution before it is ever subtracted, so a
+// tampered or corrupt cursor fails closed instead of silently rewinding
+// buckets. Enforces this provider's fixed canonical invariant (all totals
+// safe nonnegative integers, reasoning=0, conversation_count=1,
+// total=input+cached+cacheCreation+output, billable=total) plus a canonical
+// half-hour UTC bucketStart.
+function validateCapyStoredContribution(entry) {
+  if (!entry || typeof entry !== "object") {
+    throw new Error("Capy stored row contribution is malformed.");
+  }
+  if (
+    typeof entry.model !== "string" ||
+    !entry.model.trim() ||
+    entry.model.includes("|")
+  ) {
+    throw new Error("Capy stored row model is malformed.");
+  }
+  if (!isValidCapyBucketStart(entry.bucketStart)) {
+    throw new Error("Capy stored row bucket is malformed.");
+  }
+  if (!isValidCapyTotals(entry.totals)) {
+    throw new Error("Capy stored row totals are malformed.");
+  }
+  const { totals } = entry;
+  if (totals.reasoning_output_tokens !== 0 || totals.conversation_count !== 1) {
+    throw new Error("Capy stored row totals are malformed.");
+  }
+  const sum =
+    totals.input_tokens +
+    totals.cached_input_tokens +
+    totals.cache_creation_input_tokens +
+    totals.output_tokens;
+  if (totals.total_tokens !== sum || totals.billable_total_tokens !== totals.total_tokens) {
+    throw new Error("Capy stored row totals are malformed.");
+  }
+}
+
+// Identity components must be bounded, pipe-free strings — the identity key
+// is persisted inside cursor state and feeds the bucket key.
+function capyDimensionValue(value, fallback, label) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "string") {
+    throw new Error(`Capy series row has an invalid ${label}.`);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.includes("|") || trimmed.length > 200) {
+    throw new Error(`Capy series row has an unsupported ${label}.`);
+  }
+  return trimmed;
+}
+
+// Normalize one raw series item into the canonical contribution, or throw
+// before any cursor/bucket mutation happens. Returns
+// { rowId, model, bucketStart, totals }.
+function normalizeCapySeriesItem(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    throw new Error("Capy series row is malformed.");
+  }
+  const startMs = Date.parse(item.start);
+  if (!Number.isFinite(startMs)) {
+    throw new Error("Capy series row has an invalid start.");
+  }
+  const bucketStart = toUtcHalfHourStart(startMs);
+  if (!bucketStart) {
+    throw new Error("Capy series row has an invalid start.");
+  }
+  const dimensions = item.dimensions && typeof item.dimensions === "object" ? item.dimensions : {};
+  const itemType = capyDimensionValue(dimensions.itemType, "item", "itemType");
+  const itemId = capyDimensionValue(dimensions.itemId, itemType, "itemId");
+  const rowId = `${bucketStart}|${itemType}|${itemId}`;
+  const model = capyDimensionValue(dimensions.model, CAPY_UNKNOWN_MODEL, "model");
+  const tokens = item.tokens && typeof item.tokens === "object" ? item.tokens : {};
+  // inputTokens is mandatory; cache subsets may be absent for models without
+  // a prompt-cache concept — absent means 0, NOT a malformed row (same
+  // policy as TRAE CN).
+  const fields = [
+    ["inputTokens", tokens.inputTokens],
+    ["outputTokens", tokens.outputTokens],
+    ["cacheReadTokens", tokens.cacheReadTokens === undefined || tokens.cacheReadTokens === null ? 0 : tokens.cacheReadTokens],
+    ["cacheWriteTokens", tokens.cacheWriteTokens === undefined || tokens.cacheWriteTokens === null ? 0 : tokens.cacheWriteTokens],
+  ];
+  for (const [label, value] of fields) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`Capy series row has an invalid ${label}.`);
+    }
+  }
+  // Capy's inputTokens is cache-INCLUSIVE (verified against a real account's
+  // per-jam usage summary: input ≥ cacheRead, cacheRead ≈ 98% of input —
+  // same convention as Codex / Qoder / TRAE CN). Peel the cache subsets off
+  // into their own columns and report only the remainder as ordinary input,
+  // otherwise cached context is double-counted in dashboards and cost
+  // calculations. The subsets are clamped so the columns always sum back to
+  // the reported input.
+  const rawInput = fields[0][1];
+  const outputTokens = fields[1][1];
+  const cachedInput = Math.min(rawInput, fields[2][1]);
+  const cacheCreation = Math.min(rawInput - cachedInput, fields[3][1]);
+  const total = rawInput + outputTokens;
+  if (!Number.isSafeInteger(total)) {
+    throw new Error("Capy series row token totals overflow.");
+  }
+  return {
+    rowId,
+    model,
+    bucketStart,
+    totals: {
+      input_tokens: rawInput - cachedInput - cacheCreation,
+      output_tokens: outputTokens,
+      cached_input_tokens: cachedInput,
+      cache_creation_input_tokens: cacheCreation,
+      reasoning_output_tokens: 0,
+      total_tokens: total,
+      billable_total_tokens: total,
+      conversation_count: 1,
+    },
+  };
+}
+
+// Fail closed instead of letting subtractTotals clamp a stored prior
+// contribution that exceeds its source bucket (a corruption signal).
+function assertCapyBucketCovers(bucketTotals, previousTotals) {
+  for (const key of [
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+    "billable_total_tokens",
+    "conversation_count",
+  ]) {
+    if ((bucketTotals[key] || 0) < (previousTotals[key] || 0)) {
+      throw new Error("Capy state corruption: stored contribution exceeds its bucket totals.");
+    }
+  }
+}
+
+async function parseCapySeriesIncremental({
+  items,
+  cursors,
+  queuePath,
+  onProgress,
+  windowStartMs,
+} = {}) {
+  if (!Array.isArray(items)) {
+    throw new Error("Capy usage items must be an array.");
+  }
+  if (!cursors || typeof cursors !== "object" || Array.isArray(cursors)) {
+    throw new Error("Capy cursors must be a writable object.");
+  }
+  await ensureDir(path.dirname(queuePath));
+
+  // Validate persisted state up front (fresh absent state initializes version
+  // 1; malformed state / unexpected version fails closed instead of reseting).
+  // Deep-clone the normalized working states so reconciliation and enqueue
+  // mutations never touch `cursors` before the final assignment succeeds.
+  const hourlyState = structuredClone(normalizeHourlyState(cursors?.hourly));
+  const capyState = structuredClone(normalizeCapyState(cursors?.capy));
+
+  if (items.length === 0) {
+    // Empty payload is a successful no-op: no usage mutation.
+    //
+    // Capy's docs state zero-value rows are omitted and recent buckets may
+    // shift, but nothing proves 'absent from the response' means
+    // 'authoritatively deleted / zero' — so the absence contract is NOT
+    // PROVEN and stays symmetric everywhere: an empty response asserts
+    // nothing at all, and a row missing from a non-empty snapshot never
+    // emits a retraction. Canonical corrections ride on explicit rows only.
+    return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0 };
+  }
+
+  // Full prevalidation + in-payload dedupe BEFORE any cursor/bucket mutation.
+  // Any malformed row fails the whole snapshot closed — the provider-level
+  // try/catch in cmdSync keeps the failure isolated (other providers sync on)
+  // and the error message carries only the count + reason — no row ids,
+  // tokens, or credentials.
+  const byRowId = new Map();
+  for (const rawItem of items) {
+    let normalized;
+    try {
+      normalized = normalizeCapySeriesItem(rawItem);
+    } catch (error) {
+      throw new Error(`Capy usage snapshot is not authoritative: ${error?.message || "malformed row"}.`);
+    }
+    // The series is grouped by BILLING item, so non-LLM items (image / vm)
+    // can appear with a dollars-only, all-zero token split. A zero-token row
+    // contributes nothing to any dashboard column but would still add its
+    // conversation_count — skip it entirely instead of tracking dead state.
+    const t = normalized.totals;
+    if (
+      t.input_tokens === 0 &&
+      t.cached_input_tokens === 0 &&
+      t.cache_creation_input_tokens === 0 &&
+      t.output_tokens === 0
+    ) {
+      continue;
+    }
+    const existing = byRowId.get(normalized.rowId);
+    if (existing) {
+      const identical =
+        existing.model === normalized.model &&
+        existing.bucketStart === normalized.bucketStart &&
+        totalsKey(existing.totals) === totalsKey(normalized.totals);
+      if (!identical) {
+        throw new Error("Capy usage snapshot contains conflicting contributions for one row identity.");
+      }
+      continue; // exact duplicate within one payload is accepted once
+    }
+    byRowId.set(normalized.rowId, normalized);
+  }
+
+  // Validate EVERY existing stored contribution up front — not just rows
+  // present in the incoming payload — so an unrelated malformed entry fails
+  // closed before any reconciliation mutation.
+  for (const rowId of Object.keys(capyState.rows)) {
+    validateCapyStoredContribution(capyState.rows[rowId]);
+  }
+
+  // Monotonic prune (same watermark pattern as the trae-cn parser): the sync
+  // caller fetches a fixed trailing window, so a row whose whole hour bucket
+  // sits before windowStartMs can never reappear in a later payload — its
+  // stored contribution is dead reconciliation weight. Prune only when the
+  // window start moved FORWARD past the persisted watermark: an entry evicted
+  // under window W1 and re-fetched under an earlier window would find
+  // previousEntry undefined and count twice. The +1h margin matches the
+  // reported bucket's own duration.
+  if (Number.isFinite(windowStartMs) && windowStartMs > capyState.prunedBeforeMs) {
+    for (const rowId of Object.keys(capyState.rows)) {
+      const bucketMs = Date.parse(capyState.rows[rowId].bucketStart);
+      if (Number.isFinite(bucketMs) && bucketMs + CAPY_BUCKET_DURATION_MS <= windowStartMs) {
+        delete capyState.rows[rowId];
+      }
+    }
+    capyState.prunedBeforeMs = windowStartMs;
+  }
+
+  // Deterministic: process row identities in sorted order.
+  const rowIds = [...byRowId.keys()].sort();
+  const touchedBuckets = new Set();
+  const cb = typeof onProgress === "function" ? onProgress : null;
+  const total = rowIds.length;
+  let index = 0;
+  let eventsAggregated = 0;
+  for (const rowId of rowIds) {
+    const current = byRowId.get(rowId);
+    const previousEntry = capyState.rows[rowId];
+    const unchanged =
+      previousEntry &&
+      totalsKey(previousEntry.totals) === totalsKey(current.totals) &&
+      previousEntry.bucketStart === current.bucketStart &&
+      previousEntry.model === current.model;
+    if (unchanged) {
+      index += 1;
+      if (cb) cb({ index, total, eventsAggregated, bucketsQueued: touchedBuckets.size });
+      continue;
+    }
+
+    if (previousEntry) {
+      const oldBucket = getHourlyBucket(
+        hourlyState,
+        CAPY_SOURCE,
+        previousEntry.model,
+        previousEntry.bucketStart,
+      );
+      assertCapyBucketCovers(oldBucket.totals, previousEntry.totals);
+      subtractTotals(oldBucket.totals, previousEntry.totals);
+      touchedBuckets.add(bucketKey(CAPY_SOURCE, previousEntry.model, previousEntry.bucketStart));
+    }
+
+    const bucket = getHourlyBucket(hourlyState, CAPY_SOURCE, current.model, current.bucketStart);
+    addTotals(bucket.totals, current.totals);
+    touchedBuckets.add(bucketKey(CAPY_SOURCE, current.model, current.bucketStart));
+
+    capyState.rows[rowId] = {
+      model: current.model,
+      bucketStart: current.bucketStart,
+      totals: { ...current.totals },
+      updatedAt: new Date().toISOString(),
+    };
+    eventsAggregated += 1;
+    index += 1;
+    if (cb) cb({ index, total, eventsAggregated, bucketsQueued: touchedBuckets.size });
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets });
+  const updatedAt = new Date().toISOString();
+  hourlyState.updatedAt = updatedAt;
+  capyState.updatedAt = updatedAt;
+  // Assign cursor state only after enqueue succeeds.
+  cursors.hourly = hourlyState;
+  cursors.capy = capyState;
+
+  return { recordsProcessed: total, eventsAggregated, bucketsQueued };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // DeepSeek Harness (dsh) — passive reader of the harness's session logs.
 //
 // The DeepSeek Harness SDK persists each agent session as an append-only JSONL
@@ -30410,6 +30778,7 @@ module.exports = {
   resolveTraeStoragePath,
   readTraeEntitlementFromStorage,
   parseTraeCnApiIncremental,
+  parseCapySeriesIncremental,
   // DeepSeek Harness (dsh) — passive session-log reader
   resolveDshHome,
   resolveDshHomes,

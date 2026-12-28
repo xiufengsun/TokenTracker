@@ -1,4 +1,8 @@
-const ACCOUNT_LEVEL_SOURCES = new Set(["cursor", "trae-cn"]);
+// Account-level sources report usage that is NOT scoped to this machine:
+// Cursor and Capy read the signed-in account/org (any member), and TRAE CN
+// reads the signed-in account. They are excluded from "personal" usage scope
+// and transferred as account sources instead of device rows.
+const ACCOUNT_LEVEL_SOURCES = new Set(["cursor", "trae-cn", "capy"]);
 
 function normalizeSource(value) {
   return String(value || "").trim().toLowerCase();

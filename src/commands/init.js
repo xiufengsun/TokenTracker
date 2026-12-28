@@ -172,6 +172,7 @@ const SUPPORTED_PROVIDERS = [
   "MiniMax Code",
   "Command Code",
   "DeepAI Code",
+  "Capy",
 ];
 
 async function cmdInit(argv, options = {}) {

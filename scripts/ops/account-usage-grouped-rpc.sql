@@ -109,9 +109,9 @@ AS $func$
   ),
   -- Account-level source list — keep in sync with src/lib/source-metadata.js.
   cfg AS (
-    SELECT ARRAY['cursor', 'trae-cn']::text[] AS account_sources
+    SELECT ARRAY['cursor', 'trae-cn', 'capy']::text[] AS account_sources
   ),
-  -- Read the large per-user hourly slice once. Machine-level and Cursor
+  -- Read the large per-user hourly slice once. Machine-level and Cursor/Capy
   -- canonicalization below rescan only this bounded materialized result.
   base AS MATERIALIZED (
     SELECT
@@ -129,7 +129,7 @@ AS $func$
       AND h.hour_start >= p_from
       AND h.hour_start < p_to
       AND (
-        h.source = 'cursor'
+        h.source IN ('cursor', 'capy')
         OR (
           NOT (h.source = ANY(cfg.account_sources))
           AND h.device_id = ANY(p_device_ids)
@@ -194,7 +194,7 @@ AS $func$
         h.conversations::bigint               AS conversations
       FROM base h
       LEFT JOIN tokentracker_device_machine dm ON dm.device_id = h.device_id
-      WHERE h.source NOT IN ('cursor', 'trae-cn')
+      WHERE h.source NOT IN ('cursor', 'trae-cn', 'capy')
         AND h.device_id = ANY(p_device_ids)
       ORDER BY COALESCE(dm.machine_cluster_id, h.device_id::text),
                h.hour_start, h.source, h.model, h.total_tokens DESC, h.updated_at DESC
@@ -202,10 +202,13 @@ AS $func$
 
     UNION ALL
 
-    -- 'cursor' (account-level, no session identity): rows are identical
+    -- 'cursor'/'capy' (account-level, no session identity): rows are identical
     -- across devices, so the legacy whole-row MAX pick per
     -- (hour, source, model) dedups them. NOT active-device-filtered:
     -- account truth follows the account, not which device last synced.
+    -- Capy matches Cursor exactly: every device syncing the same org key
+    -- reconciles the identical hourly usage-series buckets, so the MAX pick
+    -- collapses their copies without summing.
     SELECT d.hour_start, d.source, d.model,
       d.total_tokens, d.input_tokens, d.output_tokens,
       d.cached_input_tokens, d.cache_creation_input_tokens,
@@ -221,7 +224,7 @@ AS $func$
         h.reasoning_output_tokens::bigint     AS reasoning_output_tokens,
         h.conversations::bigint               AS conversations
       FROM base h
-      WHERE h.source = 'cursor'
+      WHERE h.source IN ('cursor', 'capy')
       ORDER BY h.hour_start, h.source, h.model, h.total_tokens DESC, h.updated_at DESC
     ) d
 

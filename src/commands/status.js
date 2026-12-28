@@ -129,6 +129,7 @@ const {
   readTraeCnAuthFromStorage,
   extractTraeCnToken,
 } = require("../lib/trae-cn-config");
+const { CAPY_API_KEY_ENV, resolveCapyApiKey } = require("../lib/capy");
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
@@ -947,6 +948,11 @@ async function cmdStatus(argv = []) {
   const devinDbPath = resolveDevinDbPath(process.env);
   const devinInstalled = Boolean(devinDbPath && fssync.existsSync(devinDbPath));
 
+  // Capy (capy.ai) — official usage series API. Cloud-hosted: no local data
+  // dir exists, so "installed" means an org API key is configured (Settings
+  // → API in the Capy app); the key itself is never surfaced.
+  const capyConfigured = resolveCapyApiKey(process.env) !== null;
+
   const { resolveTraeDbPaths } = require("../lib/trae-db");
   const traeDbPaths = resolveTraeDbPaths(process.env);
   const traeStoragePath = resolveTraeStoragePath(process.env);
@@ -1381,6 +1387,9 @@ async function cmdStatus(argv = []) {
         devin: devinInstalled
           ? { installed: true, detail: devinDbPath }
           : { installed: false },
+        capy: capyConfigured
+          ? { installed: true, detail: `usage series API key (${CAPY_API_KEY_ENV})` }
+          : { installed: false },
         trae: traeInstalled
           ? {
               installed: true,
@@ -1636,6 +1645,9 @@ async function cmdStatus(argv = []) {
         : null,
       devinInstalled
         ? `- Devin CLI: passive reader (${devinDbPath})`
+        : null,
+      capyConfigured
+        ? `- Capy: usage series API (${CAPY_API_KEY_ENV} configured)`
         : null,
       traeInstalled
         ? traeDbPaths.length
