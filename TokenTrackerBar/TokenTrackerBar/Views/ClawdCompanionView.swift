@@ -37,6 +37,12 @@ struct ClawdCompanionView: View {
     /// Floating pet: briefly reveal the quip bubble after a tap (hover shows data instead).
     @State private var floatingBubbleShown = false
     @State private var floatingBubbleTask: Task<Void, Never>?
+    /// Radar event keys (`id:stage`) that have already triggered (or been
+    /// suppressed from) an automatic 7-second popup in this view instance.
+    @State private var autoPresentedRadarKeys: Set<String> = []
+    /// Tracks whether this view actually pushed `NSCursor.pointingHand` for
+    /// bubble hover so `NSCursor.pop()` is strictly balanced across layouts.
+    @State private var didPushBubbleCursor = false
 
     @State private var eyesClosed = false
     @State private var hoverSide: HoverSide = .none
@@ -83,6 +89,7 @@ struct ClawdCompanionView: View {
         }
         .onDisappear {
             stopDiscreteAnimationLoops()
+            clearBubbleHoverCursor()
             floatingBubbleTask?.cancel()
             floatingBubbleTask = nil
             modelStatusTask?.cancel()
@@ -132,6 +139,28 @@ struct ClawdCompanionView: View {
                 }
             }
         }
+        .onChange(of: activeResetRadarTriggerKey) { key in
+            guard let key, layout == .floating else { return }
+            if viewModel.activeResetRadarChangeReason == .userDismiss {
+                recordAutoPresentedRadarKey(key)
+                return
+            }
+            guard !autoPresentedRadarKeys.contains(key) else { return }
+            recordAutoPresentedRadarKey(key)
+            if petState.sleepState != nil { petState.sleepState = nil }
+            onKeepActive?()
+            triggerAction(.jump)
+            floatingBubbleShown = true
+            if hoveringBubble {
+                floatingBubbleTask?.cancel()
+                floatingBubbleTask = nil
+            } else {
+                scheduleFloatingBubbleAutoHide(after: 7.0)
+            }
+        }
+        .onChange(of: isBubbleHitTestable) { hitTestable in
+            if !hitTestable { clearBubbleHoverCursor() }
+        }
     }
 
     /// Menu-bar popover header: character + bubble + sync button in a row.
@@ -150,8 +179,7 @@ struct ClawdCompanionView: View {
                 }))
                 .onTapGesture { handleTap() }
 
-            bubbleView
-                .id("quip-\(quipIndex)")
+            interactiveBubbleView
                 .offset(y: -2)
 
             Spacer(minLength: 0)
@@ -170,9 +198,8 @@ struct ClawdCompanionView: View {
             // intrinsic height grows the transparent panel upward while the panel's
             // bottom edge (and therefore the sprite) stays fixed, avoiding both clipping
             // and the hover feedback loop caused by moving the sprite under the cursor.
-            bubbleView
+            interactiveBubbleView
                 .padding(.top, Self.floatingBubbleTopEffectInset)
-                .id("quip-\(quipIndex)")
                 .fixedSize()
                 .background {
                     GeometryReader { proxy in
@@ -182,7 +209,7 @@ struct ClawdCompanionView: View {
                         )
                     }
                 }
-                .allowsHitTesting(false)
+                .allowsHitTesting(isBubbleHitTestable)
                 .opacity(floatingBubbleVisible ? 1 : 0)
                 .animation(.easeOut(duration: 0.18), value: floatingBubbleVisible)
                 .offset(x: petState.isSnapped ? (petState.isRightEdge ? -40 : 40) : 0)
@@ -268,13 +295,40 @@ struct ClawdCompanionView: View {
     /// The floating bubble is shown while hovering (precise data) or briefly after a tap —
     /// but only when enough of the pet is on-screen (not edge-tucked or dragging off).
     private var floatingBubbleVisible: Bool {
-        (hoveringCharacter || floatingBubbleShown || modelStatusText != nil || agentStatusText != nil)
+        (hoveringCharacter || hoveringBubble || floatingBubbleShown || modelStatusText != nil || agentStatusText != nil)
             && petState.bubbleAllowed
+    }
+
+    /// Strictly separates popover vs floating hit-testing so `.dashboard` cursor
+    /// state is never cleared by floating-only visibility transitions.
+    private var isBubbleHitTestable: Bool {
+        switch layout {
+        case .dashboard:
+            return true
+        case .floating:
+            return floatingBubbleVisible && isShowingResetRadarBubble
+        }
     }
 
     // MARK: - Speech Bubble
 
     @State private var hoveringBubble = false
+
+    /// Stable outer container for hover/tap/cursor handling so changing
+    /// `quipIndex` never tears down `.onHover` mid-hover and leaks cursor pushes.
+    private var interactiveBubbleView: some View {
+        Group {
+            bubbleView
+                .id("quip-\(quipIndex)")
+        }
+        .scaleEffect(hoveringBubble ? 1.03 : 1.0)
+        .animation(.easeOut(duration: 0.12), value: hoveringBubble)
+        .contentShape(BubbleShape(direction: layout == .floating ? .down : .left))
+        .onHover { hovering in
+            setBubbleHovering(hovering)
+        }
+        .onTapGesture { handleBubbleTap() }
+    }
 
     private var bubbleView: some View {
         bubbleContent
@@ -292,13 +346,6 @@ struct ClawdCompanionView: View {
             // matching bottom padding so the text stays centered in the rounded body.
             .padding(.bottom, layout == .floating ? 7 : 0)
             .modifier(PetBubbleSurface(isFloating: layout == .floating))
-            .scaleEffect(hoveringBubble ? 1.03 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: hoveringBubble)
-            .onHover { h in
-                hoveringBubble = h
-                if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-            }
-            .onTapGesture { handleTap() }
             .transition(.asymmetric(
                 insertion: .opacity.combined(with: .scale(
                     scale: 0.92,
@@ -1466,6 +1513,25 @@ struct ClawdCompanionView: View {
             && (viewModel.todayTokens > 0 || !activePetLimits.isEmpty)
     }
 
+    private var activeResetRadarTriggerKey: String? {
+        viewModel.activeResetRadarEvent.map { "\($0.id):\($0.stage)" }
+    }
+
+    private var resetRadarBubbleText: String? {
+        guard let event = viewModel.activeResetRadarEvent else { return nil }
+        return Strings.resetRadarBubble(
+            provider: event.provider,
+            stage: event.stage,
+            kind: event.kind
+        )
+    }
+
+    private var isShowingResetRadarBubble: Bool {
+        modelStatusText == nil
+            && !showsFloatingUsageBreakdown
+            && resetRadarBubbleText != nil
+    }
+
     /// Bubble text. In the floating desktop pet, hovering the sprite reveals the
     /// precise today figure plus every active provider limit. The structured
     /// bubble uses the same rows; this text remains its accessible/fallback label.
@@ -1486,6 +1552,7 @@ struct ClawdCompanionView: View {
             }
             if let usage { return usage }
         }
+        if let resetRadarBubbleText { return resetRadarBubbleText }
         if let agentStatusText { return agentStatusText }
         return currentQuip
     }
@@ -1874,6 +1941,86 @@ struct ClawdCompanionView: View {
     ]
 
     @State private var tapAnimIndex = 0
+
+    private func handleBubbleTap() {
+        if isShowingResetRadarBubble, let event = viewModel.activeResetRadarEvent {
+            clearBubbleHoverCursor()
+            recordAutoPresentedRadarKey("\(event.id):\(event.stage)")
+            if layout == .floating {
+                floatingBubbleTask?.cancel()
+                floatingBubbleTask = nil
+                floatingBubbleShown = false
+            }
+            DashboardWindowController.shared.showRoute("/reset-radar")
+            viewModel.dismissResetRadarBubble(id: event.id)
+            if let nextKey = activeResetRadarTriggerKey {
+                recordAutoPresentedRadarKey(nextKey)
+            }
+            triggerAction(.wave)
+            return
+        }
+        handleTap()
+    }
+
+    private func recordAutoPresentedRadarKey(_ key: String) {
+        if autoPresentedRadarKeys.count >= 64 {
+            autoPresentedRadarKeys.removeAll(keepingCapacity: true)
+        }
+        autoPresentedRadarKeys.insert(key)
+    }
+
+    private func scheduleFloatingBubbleAutoHide(after seconds: TimeInterval) {
+        floatingBubbleTask?.cancel()
+        floatingBubbleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled {
+                floatingBubbleShown = false
+                floatingBubbleTask = nil
+            }
+        }
+    }
+
+    private func setBubbleHovering(_ hovering: Bool) {
+        let effectiveHover = hovering && isBubbleHitTestable
+        hoveringBubble = effectiveHover
+        if effectiveHover {
+            if !didPushBubbleCursor {
+                NSCursor.pointingHand.push()
+                didPushBubbleCursor = true
+            }
+            if layout == .floating {
+                // Pause the auto-dismiss timer while the user hovers the radar
+                // bubble so they can read and click it comfortably.
+                floatingBubbleTask?.cancel()
+                floatingBubbleTask = nil
+                onKeepActive?()
+            }
+        } else {
+            clearBubbleHoverCursor()
+            if layout == .floating, floatingBubbleShown {
+                scheduleFloatingBubbleAutoHide(after: 1.5)
+            }
+        }
+    }
+
+    private func triggerAction(_ action: CharacterAction) {
+        currentAction = action
+        if action == .wave {
+            armWave = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { armWave = false }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if currentAction == action { currentAction = .none }
+        }
+    }
+
+    private func clearBubbleHoverCursor() {
+        hoveringBubble = false
+        if didPushBubbleCursor {
+            didPushBubbleCursor = false
+            NSCursor.pop()
+        }
+    }
 
     private func handleTap() {
         withAnimation(.easeInOut(duration: 0.25)) { quipIndex += 1 }

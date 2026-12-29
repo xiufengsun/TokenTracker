@@ -73,3 +73,66 @@ struct DashboardPresentationPolicy {
         reopenAfterClose = false
     }
 }
+
+/// Safe URL builder for local SPA routes opened inside `DashboardWindowController`.
+/// Always pins scheme/host/port to `baseURLString`, preserves query items and
+/// `#fragment`, deduplicates `app=1`, and percent-encodes raw characters safely.
+enum DashboardRouteURLBuilder {
+    static func buildURL(baseURLString: String, route: String) -> URL? {
+        guard var baseComponents = URLComponents(string: baseURLString) else { return nil }
+        let trimmed = route.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let withoutFragment: String
+        let fragment: String?
+        if let hashIndex = trimmed.firstIndex(of: "#") {
+            withoutFragment = String(trimmed[..<hashIndex])
+            let rawFragment = String(trimmed[trimmed.index(after: hashIndex)...])
+            fragment = rawFragment.removingPercentEncoding ?? rawFragment
+        } else {
+            withoutFragment = trimmed
+            fragment = nil
+        }
+
+        let rawPath: String
+        let rawQuery: String?
+        if let queryIndex = withoutFragment.firstIndex(of: "?") {
+            rawPath = String(withoutFragment[..<queryIndex])
+            rawQuery = String(withoutFragment[withoutFragment.index(after: queryIndex)...])
+        } else {
+            rawPath = withoutFragment
+            rawQuery = nil
+        }
+
+        let strippedPath = rawPath.drop(while: { $0 == "/" })
+        if strippedPath.isEmpty {
+            baseComponents.path = ""
+        } else {
+            let decodedPath = String(strippedPath).removingPercentEncoding ?? String(strippedPath)
+            baseComponents.path = "/" + decodedPath
+        }
+
+        var queryItems: [URLQueryItem] = []
+        if let rawQuery, !rawQuery.isEmpty {
+            if let parsed = URLComponents(string: "http://localhost?" + rawQuery)?.queryItems {
+                queryItems = parsed
+            } else {
+                queryItems = rawQuery
+                    .split(separator: "&", omittingEmptySubsequences: true)
+                    .map { pair in
+                        let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                        let rawName = String(parts[0])
+                        let name = rawName.removingPercentEncoding ?? rawName
+                        let value: String? = parts.count > 1
+                            ? (String(parts[1]).removingPercentEncoding ?? String(parts[1]))
+                            : nil
+                        return URLQueryItem(name: name, value: value)
+                    }
+            }
+        }
+        queryItems.removeAll { $0.name == "app" }
+        queryItems.append(URLQueryItem(name: "app", value: "1"))
+        baseComponents.queryItems = queryItems
+        baseComponents.fragment = fragment
+        return baseComponents.url
+    }
+}

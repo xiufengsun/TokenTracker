@@ -74,6 +74,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// ServerManager has replaced the listener on the fixed dashboard port.
     private var dashboardNavigationAllowed = false
     private var pendingDashboardURL: URL?
+    /// Route URL queued by `showRoute(_:)` before `presentWindow()` runs so the
+    /// initial window creation loads the target route directly without first
+    /// loading the root `?app=1` page and cancelling it immediately.
+    private var pendingRouteURL: URL?
+    /// Most recent local URL requested in this window so retries after a
+    /// provisional error preserve the intended deep-link route.
+    private var lastRequestedURL: URL?
     /// Preserve the WebView's sessionStorage only while a native OAuth round trip
     /// needs its PKCE verifier. Normal dashboard closes release the browser runtime.
     private var oauthInFlight = false
@@ -118,6 +125,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if let routeURL = pendingRouteURL {
+                pendingRouteURL = nil
+                dismissLoadFailureOverlay()
+                retryCount = 0
+                loadDashboard(routeURL)
+                return
+            }
             // Reopening a window that never loaded must start a new attempt,
             // otherwise the user keeps landing on the same dead overlay.
             if loadFailureOverlay != nil {
@@ -250,10 +264,16 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         // avoiding an async round trip to know the current system light/dark value when switching light -> system.
         registerEffectiveAppearanceObserverIfNeeded()
 
-        // Load dashboard
+        // Load dashboard directly to any pending deep-link route (avoiding a
+        // double load of root `?app=1` followed by an immediate redirect).
         retryCount = 0
-        if let url = URL(string: Constants.serverBaseURL + "?app=1") {
-            loadDashboard(url)
+        let initialURL = pendingRouteURL ?? DashboardRouteURLBuilder.buildURL(
+            baseURLString: Constants.serverBaseURL,
+            route: "/"
+        )
+        pendingRouteURL = nil
+        if let initialURL {
+            loadDashboard(initialURL)
         }
 
         // Show window after switching to regular app (shows dock icon).
@@ -278,6 +298,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     }
 
     private func loadDashboard(_ url: URL) {
+        lastRequestedURL = url
         guard dashboardNavigationAllowed else {
             pendingDashboardURL = url
             return
@@ -508,8 +529,14 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         }
         let delay = min(Double(retryCount) * 2, 10)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let url = URL(string: Constants.serverBaseURL + "?app=1") else { return }
-            self.loadDashboard(url)
+            guard let self else { return }
+            let retryURL = self.lastRequestedURL ?? DashboardRouteURLBuilder.buildURL(
+                baseURLString: Constants.serverBaseURL,
+                route: "/"
+            )
+            if let retryURL {
+                self.loadDashboard(retryURL)
+            }
         }
     }
 
@@ -568,6 +595,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         loadFailureOverlay = nil
         loadFailureHostingController = nil
         pendingDashboardURL = nil
+        lastRequestedURL = nil
         self.webView = nil
         self.window = nil
     }
@@ -681,9 +709,24 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
 
     /// Open the dashboard and navigate directly to the Settings page.
     func showSettings() {
+        showRoute("/settings")
+    }
+
+    /// Open the dashboard and navigate directly to a specific SPA route.
+    func showRoute(_ path: String) {
+        guard let url = DashboardRouteURLBuilder.buildURL(
+            baseURLString: Constants.serverBaseURL,
+            route: path
+        ) else { return }
+        pendingRouteURL = url
+        let hadWindow = (window != nil)
         DashboardPresentationCoordinator.shared.showDashboard()
-        if let url = URL(string: Constants.serverBaseURL + "/settings?app=1") {
-            loadDashboard(url)
+        // If the window already existed and presentWindow() didn't run
+        // synchronously, ensure navigation still occurs without double-loading
+        // when presentWindow() already consumed `pendingRouteURL`.
+        if hadWindow, let remaining = pendingRouteURL {
+            pendingRouteURL = nil
+            loadDashboard(remaining)
         }
     }
 

@@ -2515,3 +2515,39 @@ limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_ste
 limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
 limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active
+tools.nav.reset_radar,ui,*,Sidebar,nav_reset_radar,"Reset Radar",,active
+radar.page.title,ui,ResetRadarPage,ResetRadarPage,page_title,"Reset Radar",,active
+radar.action.refresh,ui,ResetRadarPage,ResetRadarPage,action_refresh,"Refresh",,active
+radar.source.updated,ui,ResetRadarPage,ResetRadarPage,source_updated,"Updated {{updatedAt}}",,active
+radar.source.from,ui,ResetRadarPage,ResetRadarPage,source_from,"Sources",,active
+radar.source.offline,ui,ResetRadarPage,ResetRadarPage,source_offline,"Source unavailable",,active
+radar.filter.label,ui,ResetRadarPage,ResetRadarPage,filter_label,"Provider",,active
+radar.filter.all,ui,ResetRadarPage,ResetRadarPage,filter_all,"All",,active
+radar.feed.title,ui,ResetRadarPage,ResetRadarPage,feed_title,"Active",,active
+radar.feed.loading,ui,ResetRadarPage,ResetRadarPage,feed_loading,"Loading reset feed...",,active
+radar.feed.empty,ui,ResetRadarPage,ResetRadarPage,feed_empty,"No active global reset right now.",,active
+radar.event.effective_at,ui,ResetRadarPage,ResetRadarPage,event_effective,"Target {{time}}",,active
+radar.stage.announced,ui,ResetRadarPage,ResetRadarPage,stage_announced,"Announced",,active
+radar.stage.rolling_out,ui,ResetRadarPage,ResetRadarPage,stage_rolling_out,"Rolling out",,active
+radar.stage.confirmed,ui,ResetRadarPage,ResetRadarPage,stage_confirmed,"Confirmed",,active
+radar.calendar.prev_month,ui,ResetRadarPage,ResetRadarPage,cal_prev,"Previous month",,active
+radar.calendar.next_month,ui,ResetRadarPage,ResetRadarPage,cal_next,"Next month",,active
+radar.calendar.today,ui,ResetRadarPage,ResetRadarPage,cal_today,"Today",,active
+radar.calendar.count,ui,ResetRadarPage,ResetRadarPage,cal_count,"{{count}} resets",,active
+radar.calendar.landed_count,ui,ResetRadarPage,ResetRadarPage,cal_landed,"{{count}} landed",,active
+radar.calendar.show_month,ui,ResetRadarPage,ResetRadarPage,cal_show_month,"Show full month",,active
+radar.calendar.empty_month,ui,ResetRadarPage,ResetRadarPage,cal_empty,"No recorded resets in this month.",,active
+radar.calendar.jump_latest,ui,ResetRadarPage,ResetRadarPage,cal_jump_latest,"Jump to latest",,active
+radar.status.completed,ui,ResetRadarPage,ResetRadarPage,status_completed,"Completed",,active
+radar.status.recorded,ui,ResetRadarPage,ResetRadarPage,status_recorded,"Recorded",,active
+radar.status.missed,ui,ResetRadarPage,ResetRadarPage,status_missed,"Missed",,active
+radar.status.in_progress,ui,ResetRadarPage,ResetRadarPage,status_in_progress,"In progress",,active
+radar.status.scheduled,ui,ResetRadarPage,ResetRadarPage,status_scheduled,"Scheduled",,active
+radar.alert.enable,ui,ResetRadarPage,ResetRadarPage,alert_enable,"Enable reset notifications",,active
+radar.alert.disable,ui,ResetRadarPage,ResetRadarPage,alert_disable,"Disable reset notifications",,active
+radar.alert.blocked,ui,ResetRadarPage,ResetRadarPage,alert_blocked,"Notifications are blocked in system settings",,active
+radar.alert.title,ui,ResetRadarPage,ResetRadarPage,alert_title,"{{provider}} Reset Radar",,active
+radar.alert.body_confirmed,ui,ResetRadarPage,ResetRadarPage,alert_confirmed,"Your local {{provider}} quota just recovered from a global reset.",,active
+radar.alert.body_rolling,ui,ResetRadarPage,ResetRadarPage,alert_rolling,"A global {{provider}} quota reset is rolling out now.",,active
+radar.alert.body_announced,ui,ResetRadarPage,ResetRadarPage,alert_announced,"A global {{provider}} quota reset was just announced.",,active
+radar.sidebar.active_aria,ui,*,Sidebar,sidebar_active_radar,"Active reset signal",,active

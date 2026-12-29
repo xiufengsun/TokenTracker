@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import os
+import UserNotifications
 
 // MARK: - Supporting Types
 
@@ -52,6 +53,13 @@ class DashboardViewModel: ObservableObject {
     @Published var projectUsage: ProjectUsageResponse?
     @Published var usageLimits: UsageLimitsResponse?
     @Published var subscriptions: [SubscriptionRecord] = []
+    enum ResetRadarBubbleChangeReason: Equatable {
+        case feedUpdate
+        case userDismiss
+    }
+
+    @Published private(set) var activeResetRadarEvent: ResetRadarEvent?
+    @Published private(set) var activeResetRadarChangeReason: ResetRadarBubbleChangeReason = .feedUpdate
 
     @Published var isLoading = false
     @Published var isSyncing = false
@@ -121,6 +129,11 @@ class DashboardViewModel: ObservableObject {
     /// Wi-Fi/VPN comes back a second or two after the app starts refreshing.
     private static let accountRecoveryDelays: [TimeInterval] = [1, 3, 10]
     private let resetDetector = WeeklyLimitResetDetector()
+    private let resetRadarTracker = ResetRadarAlertTracker()
+    private var resetRadarEvents: [ResetRadarEvent] = []
+    private var lastResetRadarFetchAt: Date?
+    private var resetRadarFetchInFlight = false
+    private static let resetRadarThrottleInterval: TimeInterval = 5 * 60
     /// Publication authority for usage-limits refreshes: only the newest
     /// request may update the published record, disk cache, reset detection
     /// and boundary scheduling; a Devin selection transition supersedes every
@@ -446,6 +459,9 @@ class DashboardViewModel: ObservableObject {
             }
             group.addTask { @MainActor in
                 await self.refreshSubscriptions()
+            }
+            group.addTask { @MainActor in
+                await self.refreshResetRadar()
             }
         }
 
@@ -927,6 +943,8 @@ class DashboardViewModel: ObservableObject {
         await refreshUsageLimits()
         guard !isUiRefreshPaused else { return }
         await refreshSubscriptions()
+        guard !isUiRefreshPaused else { return }
+        await refreshResetRadar()
     }
 
     private func finishHiddenRefresh() async {
@@ -1237,6 +1255,90 @@ class DashboardViewModel: ObservableObject {
             self.subscriptions = subs
         } catch {
             Self.logger.error("Subscriptions refresh failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func refreshResetRadar() async {
+        guard !resetRadarFetchInFlight else { return }
+        let now = Date()
+        if let lastResetRadarFetchAt,
+           now.timeIntervalSince(lastResetRadarFetchAt) < Self.resetRadarThrottleInterval {
+            return
+        }
+        resetRadarFetchInFlight = true
+        defer { resetRadarFetchInFlight = false }
+
+        do {
+            let response = try await APIClient.shared.fetchResetRadar()
+            guard response.isUsableForBaseline else {
+                Self.logger.debug("Reset radar response unusable; keeping existing baseline and bubble")
+                return
+            }
+            lastResetRadarFetchAt = Date()
+            resetRadarEvents = response.events
+
+            let canDeliverNotifications = await canDeliverResetRadarNotifications()
+            let snapshot = ResetRadarAlertTracker.loadSnapshot()
+            let evaluation = resetRadarTracker.evaluate(
+                events: response.events,
+                snapshot: snapshot,
+                canDeliverNotifications: canDeliverNotifications
+            )
+            ResetRadarAlertTracker.saveSnapshot(evaluation.snapshot)
+            activeResetRadarChangeReason = .feedUpdate
+            activeResetRadarEvent = evaluation.activeBubbleEvent
+
+            if !evaluation.eventsToNotify.isEmpty {
+                await deliverResetRadarNotifications(evaluation.eventsToNotify)
+            }
+            if let celebrated = evaluation.eventsToCelebrate.first {
+                NotificationCenter.default.post(name: .resetRadarConfirmed, object: celebrated)
+            }
+        } catch {
+            Self.logger.debug("Reset radar refresh skipped: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func dismissResetRadarBubble(id: String) {
+        let snapshot = ResetRadarAlertTracker.loadSnapshot()
+        let result = resetRadarTracker.dismissBubble(
+            id: id,
+            snapshot: snapshot,
+            activeEvents: resetRadarEvents
+        )
+        ResetRadarAlertTracker.saveSnapshot(result.snapshot)
+        activeResetRadarChangeReason = .userDismiss
+        activeResetRadarEvent = result.activeBubbleEvent
+    }
+
+    private func canDeliverResetRadarNotifications() async -> Bool {
+        guard ResetRadarAlertTracker.alertsEnabled() else { return false }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+    }
+
+    private func deliverResetRadarNotifications(_ events: [ResetRadarEvent]) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+            return
+        }
+        for event in events {
+            let content = UNMutableNotificationContent()
+            content.title = Strings.resetRadarNotificationTitle(provider: event.provider)
+            content.body = Strings.resetRadarNotificationBody(
+                provider: event.provider,
+                stage: event.stage,
+                kind: event.kind
+            )
+            content.sound = .default
+            content.userInfo = ["route": "/reset-radar"]
+            let request = UNNotificationRequest(
+                identifier: "reset-radar:\(event.id):\(event.stage)",
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
         }
     }
 

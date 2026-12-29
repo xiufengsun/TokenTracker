@@ -51,6 +51,7 @@
   --forest: #10b981;
   --forest-dark: #059669;
   --forest-light: #34d399;
+  --radar-phosphor: #3ef09a;
 
   /* Secondary accents - Amber for contrast (10%) */
   --amber: #f59e0b;
@@ -1539,4 +1540,121 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
 
 .tt-cloud-sync-control [role="switch"]:focus-visible {
   --tw-ring-color: var(--tt-cloud-focus);
+}
+
+/* ========================================
+   Reset Radar — Dark Obsidian Optical Surface
+   ======================================== */
+
+.tt-radar-hero {
+  position: relative;
+  background-color: #0b1210;
+  background-image:
+    radial-gradient(64% 145% at 78% 58%, rgba(62, 240, 154, 0.14) 0%, rgba(16, 185, 129, 0.055) 40%, transparent 74%),
+    radial-gradient(54% 110% at 10% -18%, rgba(255, 255, 255, 0.085) 0%, rgba(209, 250, 229, 0.025) 46%, transparent 78%),
+    linear-gradient(122deg, #131c19 0%, #0d1512 42%, #09120f 75%, #0d1814 100%);
+  border: 1px solid rgba(16, 28, 23, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+}
+
+.dark .tt-radar-hero {
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.tt-radar-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: radial-gradient(rgba(220, 252, 238, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+  -webkit-mask-image: linear-gradient(115deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.25) 48%, transparent 82%);
+  mask-image: linear-gradient(115deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.25) 48%, transparent 82%);
+}
+
+.tt-radar-hero::after {
+  content: "";
+  position: absolute;
+  inset-inline: 16px;
+  top: 0;
+  height: 1px;
+  pointer-events: none;
+  z-index: 20;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.02) 0%,
+    rgba(255, 255, 255, 0.24) 22%,
+    rgba(255, 255, 255, 0.09) 52%,
+    rgba(62, 240, 154, 0.4) 78%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+}
+
+.tt-radar-hero-stage {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 26%,
+    rgba(0, 0, 0, 0.72) 48%,
+    black 66%,
+    black 90%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 26%,
+    rgba(0, 0, 0, 0.72) 48%,
+    black 66%,
+    black 90%,
+    transparent 100%
+  );
+}
+
+.tt-radar-hero-icon {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 6px 16px -6px rgba(0, 0, 0, 0.55);
+}
+
+.tt-radar-hero-link {
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.tt-radar-hero-link:hover {
+  background: rgba(62, 240, 154, 0.12);
+  border-color: rgba(62, 240, 154, 0.3);
+}
+
+@keyframes ttRadarSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+
+.tt-radar-scan-bar {
+  animation: ttRadarSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tt-radar-scan-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
 }
