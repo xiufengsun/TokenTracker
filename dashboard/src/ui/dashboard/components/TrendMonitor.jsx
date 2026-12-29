@@ -260,7 +260,7 @@ const TrendBar = React.memo(function TrendBar({
   // The tooltip always reads the breakdown. The bar stays one brand color
   // unless the user asked for model colors and this bucket really has them.
   const segments = kind === "real" ? getBarSegments(row) : [];
-  const slices = kind === "real" ? modelColorSlices(segments, getModelColor, { colorMode }) : null;
+  const slices = kind === "real" ? modelColorSlices(segments, getModelColor, { colorMode, total: value }) : null;
   const clipped = kind === "real" && scale.effectiveMax < value;
 
   return (
@@ -487,11 +487,20 @@ function rememberTrendView(view) {
 }
 
 function readStoredTrendColorMode() {
-  return readTrendColorMode(window.localStorage);
+  // The getter itself throws when the browser blocks site data, before the
+  // helper's own try can run. Catch it here, the way readTrendView does.
+  try {
+    return readTrendColorMode(window.localStorage);
+  } catch { /* storage unavailable */ }
+  return readTrendColorMode(null);
 }
 
 function rememberStoredTrendColorMode(mode) {
-  return rememberTrendColorMode(window.localStorage, mode);
+  try {
+    return rememberTrendColorMode(window.localStorage, mode);
+  } catch { /* storage unavailable */ }
+  // Saving failed, but the choice on screen still changes.
+  return rememberTrendColorMode(null, mode);
 }
 
 export function TrendMonitor({
@@ -772,7 +781,7 @@ export function TrendMonitor({
                     aria-selected={colorMode === key}
                     onClick={() => selectColorMode(key)}
                     className={cn(
-                      "whitespace-nowrap rounded px-2.5 py-1 transition-colors",
+                      "tt-focus-ring whitespace-nowrap rounded px-2.5 py-1 transition-colors",
                       colorMode === key
                         ? "bg-oai-gray-100 font-medium text-oai-black dark:bg-oai-gray-800 dark:text-oai-white"
                         : "text-oai-gray-500 hover:text-oai-gray-700 dark:text-oai-gray-400 dark:hover:text-oai-gray-200",

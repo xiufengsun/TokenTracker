@@ -293,18 +293,23 @@ export function rememberTrendColorMode(storage, mode) {
   return next;
 }
 
-export function modelColorSlices(segments, colorForModel, { colorMode = TREND_COLOR_UNIFORM } = {}) {
+export function modelColorSlices(segments, colorForModel, { colorMode = TREND_COLOR_UNIFORM, total: barTotal = null } = {}) {
   if (colorMode !== TREND_COLOR_MODEL || !Array.isArray(segments) || segments.length === 0) return null;
   if (typeof colorForModel !== "function") return null;
   if (segments.some((segment) => segment?.type !== "model")) return null;
   const total = segments.reduce((sum, segment) => sum + (Number(segment.value) || 0), 0);
   if (!(total > 0)) return null;
-  let used = 0;
+  // A breakdown that does not account for the whole bar would paint a split
+  // the tooltip does not agree with. Keep the plain bar instead.
+  if (barTotal != null && Number(barTotal) !== total) return null;
+  // Heights come from the running total, so rounding never spends the bar
+  // before the last slice and a tiny last model still keeps a height.
+  let consumed = 0;
   return segments.map((segment, index) => {
-    const share = index === segments.length - 1
-      ? Math.max(0, 100 - used)
-      : Math.round((segment.value / total) * 1000) / 10;
-    used += share;
+    consumed += Number(segment.value) || 0;
+    const edge = index === segments.length - 1 ? 100 : Math.round((consumed / total) * 1000) / 10;
+    const start = index === 0 ? 0 : Math.round(((consumed - (Number(segment.value) || 0)) / total) * 1000) / 10;
+    const share = Math.round(Math.max(0, edge - start) * 10) / 10;
     return { name: segment.name, value: segment.value, share, color: colorForModel(segment.name) };
   });
 }
