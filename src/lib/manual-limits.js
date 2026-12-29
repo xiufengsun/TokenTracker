@@ -13,6 +13,8 @@ const MANUAL_LIMITS_FILE = "manual-limits.json";
 const MANUAL_LOCK_TIMEOUT_MS = 10_000;
 const MANUAL_LOCK_RETRY_MS = 10;
 const MANUAL_LOCK_STALE_MS = 30_000;
+const MANUAL_RECLAIM_ORPHAN_MS = 1_000;
+const MANUAL_RECLAIM_OWNER_FILE = "owner.json";
 
 function normalizeManualProvider(provider) {
   const key = String(provider || "").trim().toLowerCase();
@@ -123,6 +125,67 @@ function releaseManualLock(lockPath) {
   }
 }
 
+function readManualReclaimOwner(reclaimPath) {
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(reclaimPath, MANUAL_RECLAIM_OWNER_FILE), "utf8"),
+    );
+    const pid = Number(parsed?.pid);
+    const createdAt = Number(parsed?.createdAt);
+    return {
+      pid: Number.isInteger(pid) && pid > 0 ? pid : 0,
+      createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function tryRecoverAbandonedReclaim(reclaimPath, nowMs) {
+  let owner = null;
+  let mtimeMs;
+  try {
+    owner = readManualReclaimOwner(reclaimPath);
+    mtimeMs = fs.statSync(reclaimPath).mtimeMs;
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  const ownerPid = owner?.pid || 0;
+  const ageMs = nowMs - (owner?.createdAt || mtimeMs);
+  const stale = ownerPid > 0
+    ? (!isProcessAlive(ownerPid) && ageMs > 1_000)
+    : ageMs > MANUAL_RECLAIM_ORPHAN_MS;
+  if (!stale) return;
+
+  // Move the abandoned guard aside atomically, then remove the private copy so
+  // a new reclaimer can acquire the canonical path in the next retry.
+  const tombstone = `${reclaimPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.renameSync(reclaimPath, tombstone);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  try {
+    const movedOwner = readManualReclaimOwner(tombstone);
+    if (movedOwner && movedOwner.pid > 0
+      && movedOwner.pid !== ownerPid && isProcessAlive(movedOwner.pid)) {
+      // The rename raced with a live contender; put its guard back if the
+      // canonical path is still free.
+      try {
+        fs.renameSync(tombstone, reclaimPath);
+        return;
+      } catch {
+        /* a newer guard already owns the canonical path */
+      }
+    }
+    fs.rmSync(tombstone, { recursive: true, force: true });
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
 function tryRemoveStaleManualLock(lockPath, nowMs) {
   // One reclaimer at a time: without this mutex two processes could both
   // decide the same stale lock is theirs to remove, and one could delete a
@@ -131,10 +194,16 @@ function tryRemoveStaleManualLock(lockPath, nowMs) {
   try {
     fs.mkdirSync(reclaimPath);
   } catch (error) {
-    if (error?.code === "EEXIST") return;
-    throw error;
+    if (error?.code !== "EEXIST") throw error;
+    tryRecoverAbandonedReclaim(reclaimPath, nowMs);
+    return;
   }
   try {
+    fs.writeFileSync(
+      path.join(reclaimPath, MANUAL_RECLAIM_OWNER_FILE),
+      JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+      "utf8",
+    );
     let fd = null;
     try {
       fd = fs.openSync(lockPath, "r");
@@ -166,7 +235,7 @@ function tryRemoveStaleManualLock(lockPath, nowMs) {
     }
   } finally {
     try {
-      fs.rmdirSync(reclaimPath);
+      fs.rmSync(reclaimPath, { recursive: true, force: true });
     } catch {
       /* another cleanup already removed it */
     }

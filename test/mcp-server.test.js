@@ -525,6 +525,39 @@ test("manual limits serialize concurrent set calls across processes", async () =
   assert.ok(stored.muse && stored.chatgpt && stored.dots);
 });
 
+test("manual limits recover an abandoned reclamation guard and stale lock", () => {
+  const trackerDir = tempDir("tt-mcp-manual-reclaim-");
+  const lockPath = path.join(trackerDir, "manual-limits.json.lock");
+  const reclaimPath = `${lockPath}.reclaim`;
+  const staleMs = Date.now() - 60_000;
+  fs.mkdirSync(reclaimPath, { recursive: true });
+  fs.utimesSync(reclaimPath, staleMs / 1000, staleMs / 1000);
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: 2_000_000_000, createdAt: new Date(staleMs).toISOString() }));
+  fs.utimesSync(lockPath, staleMs / 1000, staleMs / 1000);
+
+  const stored = setManualLimit({ trackerDir, provider: "muse", remaining: 10, limit: 100 });
+  assert.equal(stored.remaining, 10);
+  assert.equal(readManualLimits({ trackerDir }).providers.muse.remaining, 10);
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(fs.existsSync(reclaimPath), false);
+});
+
+test("manual limits recover a reclamation guard whose owner exited before writing metadata", () => {
+  const trackerDir = tempDir("tt-mcp-manual-reclaim-owner-");
+  const lockPath = path.join(trackerDir, "manual-limits.json.lock");
+  const reclaimPath = `${lockPath}.reclaim`;
+  const staleMs = Date.now() - 60_000;
+  fs.mkdirSync(reclaimPath, { recursive: true });
+  fs.writeFileSync(path.join(reclaimPath, "owner.json"), JSON.stringify({ pid: 2_000_000_000, createdAt: staleMs }));
+  fs.utimesSync(reclaimPath, staleMs / 1000, staleMs / 1000);
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: 2_000_000_000, createdAt: new Date(staleMs).toISOString() }));
+  fs.utimesSync(lockPath, staleMs / 1000, staleMs / 1000);
+
+  const stored = setManualLimit({ trackerDir, provider: "chatgpt", remaining: 20, limit: 100 });
+  assert.equal(stored.remaining, 20);
+  assert.equal(fs.existsSync(reclaimPath), false);
+});
+
 test("get_usage_limits reconciles Qoder percentages, organization expiry and exhaustion state", () => {
   const payload = buildLimitsPayload({
     qoder: {
