@@ -224,6 +224,16 @@ test("Claude edit turns don't depend on which copy is read first", async (t) => 
     assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
   }
 
+  const middle = write("middle", [reply("m2", text)]);
+  const around = write("around", [user("first"), reply("m1", edit), reply("m2", text), reply("m3", { ...edit, id: "tool-end" })]);
+  for (const order of [[middle, around], [around, middle]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
+  }
+  const unbilled = write("unbilled", [reply("m1", edit, undefined, 0), reply("m2", { ...edit, id: "tool-tail" })]);
+  for (const order of [[whole, unbilled], [unbilled, whole]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
+  }
+
   // Only one copy has a synthetic reply after the edit.
   const turns = [user("first"), reply("m1", edit), user("second"), reply("m2", text, "claude-sonnet-5-6")];
   const plain = write("plain", turns);

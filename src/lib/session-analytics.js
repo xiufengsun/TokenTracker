@@ -761,7 +761,11 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   const priorRecordHashes = new Map();
   let scannedFiles = 0;
   let skippedFiles = 0;
-  for (const currentFilePath of filePaths) {
+  // Read the longest copy first. A shorter one can miss prompts, and the result
+  // must not depend on the order the roots were found in.
+  const fileSize = (file) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+  const longestFirst = [...filePaths].sort((a, b) => fileSize(b) - fileSize(a));
+  for (const currentFilePath of longestFirst) {
     const currentRecordHashes = new Map();
     turn = allTurns[0];
     try {
@@ -825,6 +829,8 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         const messageId = obj.message.id;
         const messageTurn = turnByMessage.get(messageId) || turn;
         if (messageId) turnByMessage.set(messageId, messageTurn);
+        // This copy starts after the prompt, but another one had it.
+        if (turn === allTurns[0]) turn = messageTurn;
         for (const [index, block] of content.entries()) {
           if (block?.type !== "tool_use") continue;
           const name = String(block.name || "").toLowerCase();
