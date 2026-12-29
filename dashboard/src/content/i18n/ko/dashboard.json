@@ -767,5 +767,12 @@
   "usage.analysis.tps": "{{value}} 토큰/초",
   "usage.analysis.empty": "선택한 기간에 사용량이 없습니다.",
   "usage.analysis.speed_failed": "측정 표본을 읽지 못했습니다.",
-  "usage.analysis.cost": "예상 비용"
+  "usage.analysis.cost": "예상 비용",
+  "popover.close": "닫기",
+  "popover.quit": "종료",
+  "popover.summary": "사용 요약",
+  "popover.activeDays": "{{count}}일 활성",
+  "popover.avgPerDay": "하루 평균 ~{{value}}",
+  "popover.unavailable": "사용할 수 없음",
+  "popover.loading": "불러오는 중…"
 }
