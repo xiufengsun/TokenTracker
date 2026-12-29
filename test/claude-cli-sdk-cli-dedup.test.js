@@ -203,7 +203,7 @@ test("stale Claude session cache is rebuilt when claude_dedup_version is missing
   fs.writeFileSync(metaPath, `${JSON.stringify(meta)}\n`);
   const rebuilt = await buildSessionAnalytics({ home });
   assert.equal(rebuilt.find((row) => row.source === "claude").total_tokens, 500);
-  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).claude_dedup_version, 1);
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).claude_dedup_version, 2);
   const cached = await buildSessionAnalytics({ home });
   assert.equal(cached.find((row) => row.source === "claude").total_tokens, 500);
 });
