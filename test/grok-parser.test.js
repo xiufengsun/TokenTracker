@@ -298,6 +298,100 @@ test("parseGrokBuildIncremental prefers turn_completed.usage over context-window
   assert.deepEqual(dedupeQueue(readQueue(queuePath)), [row]);
 });
 
+test("Grok consumes a complete unterminated turn only once, including project usage", async (t) => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-tail-project-"));
+  t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+  writeGitOrigin(repoDir, "https://github.com/acme/tail-test.git");
+  const fixture = makeSession({
+    cwd: repoDir,
+    turns: [{ usage: { inputTokens: 90, outputTokens: 10, totalTokens: 100 } }],
+  });
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const updatePath = path.join(fixture.sessionDir, "updates.jsonl");
+  fs.truncateSync(updatePath, fs.statSync(updatePath).size - 1);
+  const queuePath = path.join(fixture.root, "queue.jsonl");
+  const projectQueuePath = path.join(fixture.root, "project.queue.jsonl");
+  const cursors = {};
+  const sync = () => parseGrokBuildIncremental({
+    sessions: resolveGrokBuildSessions(fixture.env), cursors, queuePath, projectQueuePath, env: fixture.env,
+  });
+
+  const first = await sync();
+  assert.equal(first.eventsAggregated, 1);
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 100);
+  assert.equal(readQueue(queuePath).at(-1).total_tokens, 100);
+  assert.equal(readQueue(projectQueuePath).at(-1).total_tokens, 100);
+  const consumed = fs.statSync(updatePath).size;
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, consumed);
+  assert.equal(cursors.grok.projectUpdateOffsets[updatePath].size, consumed);
+
+  fs.appendFileSync(updatePath, "\n");
+  const replay = await sync();
+  assert.equal(replay.eventsAggregated, 0);
+  assert.equal(replay.projectBucketsQueued, 0);
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 100);
+  assert.equal(readQueue(queuePath).at(-1).total_tokens, 100);
+  assert.equal(readQueue(projectQueuePath).at(-1).total_tokens, 100);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, consumed + 1);
+  assert.equal(cursors.grok.projectUpdateOffsets[updatePath].size, consumed + 1);
+});
+
+test("Grok defers an incomplete JSON tail until it becomes a complete turn", async (t) => {
+  const fixture = makeSession({
+    turns: [
+      { usage: { inputTokens: 90, outputTokens: 10, totalTokens: 100 } },
+      { usage: { inputTokens: 180, outputTokens: 20, totalTokens: 200 } },
+    ],
+  });
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const updatePath = path.join(fixture.sessionDir, "updates.jsonl");
+  const [first, second] = fs.readFileSync(updatePath, "utf8").trimEnd().split("\n");
+  const present = first + "\n" + second.slice(0, -5);
+  fs.writeFileSync(updatePath, present);
+  const queuePath = path.join(fixture.root, "queue.jsonl");
+  const cursors = {};
+  const sync = () => parseGrokBuildIncremental({
+    sessions: resolveGrokBuildSessions(fixture.env), cursors, queuePath, env: fixture.env,
+  });
+
+  await sync();
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 100);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, Buffer.byteLength(first + "\n"));
+  assert.equal((await sync()).eventsAggregated, 0);
+  fs.appendFileSync(updatePath, second.slice(-5));
+  assert.equal((await sync()).eventsAggregated, 1);
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 300);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, fs.statSync(updatePath).size);
+  fs.appendFileSync(updatePath, "\n");
+  assert.equal((await sync()).eventsAggregated, 0);
+  assert.equal(readQueue(queuePath).at(-1).total_tokens, 300);
+});
+
+test("Grok byte cursor respects multibyte JSON and split CRLF boundaries", async (t) => {
+  const fixture = makeSession({ turns: [
+    { promptId: "测试🎵", usage: { inputTokens: 90, outputTokens: 10, totalTokens: 100 } },
+    { promptId: "第二次🌐", usage: { inputTokens: 180, outputTokens: 20, totalTokens: 200 } },
+  ] });
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  const updatePath = path.join(fixture.sessionDir, "updates.jsonl");
+  const [first, second] = fs.readFileSync(updatePath, "utf8").trimEnd().split("\n");
+  const prefix = first + "\r";
+  fs.writeFileSync(updatePath, prefix);
+  const queuePath = path.join(fixture.root, "queue.jsonl");
+  const cursors = {};
+  const sync = () => parseGrokBuildIncremental({
+    sessions: resolveGrokBuildSessions(fixture.env), cursors, queuePath, env: fixture.env,
+  });
+  assert.equal((await sync()).eventsAggregated, 1);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, Buffer.byteLength(prefix));
+  fs.appendFileSync(updatePath, "\n" + second + "\r\n");
+  assert.equal((await sync()).eventsAggregated, 1);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, fs.statSync(updatePath).size);
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 300);
+  assert.equal(readQueue(queuePath).at(-1).total_tokens, 300);
+  assert.equal((await sync()).eventsAggregated, 0);
+});
+
 test("parseGrokBuildIncremental canonicalizes free Build SKU so pricing stays $0", async () => {
   await ensurePricingLoaded();
   assert.equal(getModelPricing("grok-build-free", { source: "grok" }).input, 0);
