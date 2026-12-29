@@ -27,7 +27,7 @@ const {
   fetchCursorSandUsageStatus,
 } = require("./cursor-config");
 const { normalizeCursorSubject } = require("./cursor-login");
-const { fetchGrokLimits } = require("./grok-limits");
+const { fetchGrokLimits, resetGrokExchangeCache } = require("./grok-limits");
 const {
   createLimitsCache,
   parseTimeMs,
@@ -5004,6 +5004,7 @@ async function fetchUsageLimitsUncached({
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({
       home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs,
+      useExchangeCache: fetchImpl === fetch,
       onIdentity: (identity) => { grokIdentity = identity; },
     }), "Grok Build", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error", cache_identity: grokIdentity })),
@@ -5920,9 +5921,10 @@ function pruneSelectionPartitions(nowMs) {
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
   if (invalidateInFlight) {
-    // Ordinary refreshes only discard quota. The binary fingerprint continues
-    // to identify a verified command, including a slow first-launch probe.
+    // Ordinary refreshes only discard quota. The binary fingerprint and minted
+    // Grok xAI exchange token remain valid across manual refresh polls.
     resetAntigravityCliCache();
+    resetGrokExchangeCache();
     usageLimitsCacheGeneration += 1;
     lastQoderIntlAccountKey = "";
     lastQoderIntlPreviousKey = "";

@@ -15,6 +15,7 @@ const {
   exchangeGrokCursorTokenForXai,
   fetchGrokCursorBilling,
   fetchGrokLimits,
+  resetGrokExchangeCache,
   loadGrokAuthEntry,
   readGrokAccessToken,
   isGrokInstalled,
@@ -2679,6 +2680,241 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
         (err) => err && err.code === "GROK_REFRESH_TIMEOUT",
       );
     } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("caches the minted xAI exchange token in memory to avoid 429s and self-heals on 401", async () => {
+    resetGrokExchangeCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-exchange-cache-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const nowMs = Date.parse("2026-12-22T12:00:00Z");
+      const cursorJwt = encodeJwt({ sub: "user_exchange_cache", exp: Math.floor(nowMs / 1000) + 3600 });
+      const authPath = path.join(grokHome, "auth.json");
+      const initialAuth = JSON.stringify({
+        "cursor::session": { key: cursorJwt, oidc_issuer: "https://cursor.com" },
+      });
+      fs.writeFileSync(authPath, initialAuth, "utf8");
+
+      let exchangeCalls = 0;
+      let billingCalls = 0;
+      let rejectFirstToken = false;
+      const mockFetch = async (url, init = {}) => {
+        const href = String(url);
+        if (href === CURSOR_XAI_EXCHANGE) {
+          exchangeCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { outcome: "token", accessToken: `minted-xai-${exchangeCalls}`, expiresInSeconds: 21600 };
+            },
+          };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          billingCalls += 1;
+          const authHeader = init.headers?.Authorization || init.headers?.authorization || "";
+          if (rejectFirstToken && authHeader === "Bearer minted-xai-1") {
+            return { ok: false, status: 401, body: { async cancel() {} } };
+          }
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                config: {
+                  currentPeriod: {
+                    type: "USAGE_PERIOD_TYPE_WEEKLY",
+                    start: "2026-12-16T00:00:00Z",
+                    end: "2026-12-23T00:00:00Z",
+                  },
+                  creditUsagePercent: 44,
+                  productUsage: [{ product: "GrokBuild", usagePercent: 26 }, { product: "GrokBot", usagePercent: 18 }],
+                },
+              };
+            },
+          };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+
+      const first = await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      const second = await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 60_000, useExchangeCache: true });
+      assert.equal(first.primary_window.used_percent, 44);
+      assert.equal(second.primary_window.used_percent, 44);
+      assert.equal(exchangeCalls, 1, "second poll must reuse the in-memory minted xAI token");
+      assert.equal(billingCalls, 2);
+      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuth, "cache must never write to auth.json");
+
+      // Early revocation of minted-xai-1 evicts cache and re-exchanges once.
+      rejectFirstToken = true;
+      const third = await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 120_000, useExchangeCache: true });
+      assert.equal(third.primary_window.used_percent, 44);
+      assert.equal(exchangeCalls, 2, "401 on cached minted token must trigger one fresh exchange");
+      assert.equal(billingCalls, 4);
+    } finally {
+      resetGrokExchangeCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("caps exchange cache TTL by skew and minted JWT exp, partitions by rpcRoot/token, and evicts LRU", async () => {
+    resetGrokExchangeCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-exchange-expiry-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const nowMs = Date.parse("2026-12-22T12:00:00Z");
+      const authPath = path.join(grokHome, "auth.json");
+      const writeCursorToken = (sub) => {
+        const jwt = encodeJwt({ sub, exp: Math.floor(nowMs / 1000) + 7200 });
+        fs.writeFileSync(
+          authPath,
+          JSON.stringify({ "cursor::session": { key: jwt, oidc_issuer: "https://cursor.com" } }),
+          "utf8",
+        );
+      };
+
+      let exchangeCalls = 0;
+      const mockFetch = async (url) => {
+        const href = String(url);
+        if (href.endsWith("/auth/grok-build-xai-token")) {
+          exchangeCalls += 1;
+          // Server reports 3600s, but minted JWT exp is only 300s out.
+          const mintedJwt = encodeJwt({ sub: `xai-${exchangeCalls}`, exp: Math.floor(nowMs / 1000) + 300 });
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { outcome: "token", accessToken: mintedJwt, expiresInSeconds: 3600 };
+            },
+          };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                config: {
+                  currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-16T00:00:00Z", end: "2026-12-23T00:00:00Z" },
+                  creditUsagePercent: 12,
+                },
+              };
+            },
+          };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+
+      writeCursorToken("acct-1");
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      // Within JWT exp - skew (300s - 60s = 240s): cache hit.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 180_000, useExchangeCache: true });
+      assert.equal(exchangeCalls, 1);
+      // At JWT exp - skew (240s): expired, must re-exchange.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 240_000, useExchangeCache: true });
+      assert.equal(exchangeCalls, 2);
+
+      // Different rpcRoot must not share cached entry.
+      await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome, TOKENTRACKER_GROK_CURSOR_RPC_BASE_URL: "https://alt.cursor.sh" },
+        fetchImpl: mockFetch,
+        nowMs,
+        useExchangeCache: true,
+      });
+      assert.equal(exchangeCalls, 3);
+
+      // Fill cache past MAX_EXCHANGE_CACHE_ENTRIES (8): acct-1 must be evicted as oldest.
+      for (let i = 2; i <= 9; i += 1) {
+        writeCursorToken(`acct-${i}`);
+        await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      }
+      assert.equal(exchangeCalls, 11);
+      writeCursorToken("acct-1");
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      assert.equal(exchangeCalls, 12, "oldest entry should have been evicted once cache exceeded max size");
+    } finally {
+      resetGrokExchangeCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("fails fast on retry exchange 401 and keeps exchange cache across ordinary usage-limits refresh", async () => {
+    const { resetUsageLimitsCache } = require("../src/lib/usage-limits");
+    resetGrokExchangeCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-exchange-reauth-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const nowMs = Date.parse("2026-12-22T12:00:00Z");
+      const cursorJwt = encodeJwt({ sub: "user_reauth_cache", exp: Math.floor(nowMs / 1000) + 3600 });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({ "cursor::session": { key: cursorJwt, oidc_issuer: "https://cursor.com" } }),
+        "utf8",
+      );
+
+      let exchangeCalls = 0;
+      let dashboardCalls = 0;
+      let revokeAll = false;
+      const mockFetch = async (url) => {
+        const href = String(url);
+        if (href === CURSOR_XAI_EXCHANGE) {
+          exchangeCalls += 1;
+          if (revokeAll) return { ok: false, status: 401, body: { async cancel() {} } };
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { outcome: "token", accessToken: `minted-${exchangeCalls}`, expiresInSeconds: 21600 };
+            },
+          };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          if (revokeAll) return { ok: false, status: 401, body: { async cancel() {} } };
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                config: {
+                  currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-16T00:00:00Z", end: "2026-12-23T00:00:00Z" },
+                  creditUsagePercent: 25,
+                },
+              };
+            },
+          };
+        }
+        if (href.includes("DashboardService")) {
+          dashboardCalls += 1;
+          return { ok: false, status: 401, body: { async cancel() {} } };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+
+      // Prime cache, then verify ordinary resetUsageLimitsCache() keeps the minted token.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      resetUsageLimitsCache();
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 10_000, useExchangeCache: true });
+      assert.equal(exchangeCalls, 1, "ordinary refresh reset must keep valid minted xAI token");
+
+      // invalidateInFlight: true (credential reset) must clear the minted token.
+      resetUsageLimitsCache({ invalidateInFlight: true });
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 20_000, useExchangeCache: true });
+      assert.equal(exchangeCalls, 2, "invalidateInFlight reset must clear minted xAI token");
+
+      // Cached token 401 -> retry exchange also 401 -> fail fast with auth_error, no DashboardService fallback.
+      revokeAll = true;
+      const reauth = await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 30_000, useExchangeCache: true });
+      assert.equal(reauth.auth_error, true);
+      assert.equal(exchangeCalls, 3);
+      assert.equal(dashboardCalls, 0, "retry exchange 401 must not waste a DashboardService fallback call");
+    } finally {
+      resetGrokExchangeCache();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
