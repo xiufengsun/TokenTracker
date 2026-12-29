@@ -57,14 +57,7 @@ const {
   installOpenclawSessionPlugin,
   probeOpenclawSessionPluginState,
 } = require("../lib/openclaw-session-plugin");
-const {
-  resolveGrokHome,
-  resolveGrokHooksDir,
-  upsertGrokHook,
-  probeGrokHookState,
-  removeGrokHook,
-  GROK_HOOK_FILENAME
-} = require("../lib/grok-hook");
+const { upsertGrokHook, probeGrokHookState } = require("../lib/grok-hook");
 const {
   upsertOmpHook,
   probeOmpHookState,
@@ -347,7 +340,7 @@ async function buildDryRunSummary({ opts, home, trackerDir, notifyPath, runtime 
   const deviceToken = runtime?.deviceToken || null;
   const pendingBrowserAuth = shouldUseBrowserAuth({ deviceToken, opts });
   const context = buildIntegrationTargets({ home, trackerDir, notifyPath });
-  const summary = await previewIntegrations({ context });
+  const summary = await previewIntegrations({ context, home });
   return { summary, pendingBrowserAuth, deviceToken };
 }
 
@@ -614,6 +607,13 @@ async function repairRuntimeIntegrations({
     if (await isDir(configDir)) await attempt(key, repair);
     else integrations[key] = { changed: false, skippedReason: "config-missing" };
   }
+
+  await attempt("grok", async () => {
+    const options = { home, trackerDir: resolvedTrackerDir, notifyPath };
+    const state = await probeGrokHookState(options);
+    if (!state.hasGrokInstall) return { changed: false, skippedReason: "config-missing" };
+    return upsertGrokHook(options);
+  });
 
   if (await isDir(context.opencodeConfigDir)) {
     await attempt("opencode", () => upsertOpencodePlugin({
@@ -953,16 +953,18 @@ async function applyIntegrationSetup({
     }
   }
 
-  // Grok Build (xAI): SessionEnd hook in ~/.grok/hooks/ + handler in ~/.tokentracker/bin/
+  // Grok Build: refresh the old SessionEnd handler as well as the event list.
   {
     try {
-      const grokState = await probeGrokHookState({ home, trackerDir, env: process.env });
+      const grokState = await probeGrokHookState({ home, trackerDir, notifyPath });
       if (grokState.hasGrokInstall) {
-        const grokRes = await upsertGrokHook({ home, trackerDir, env: process.env });
+        const grokRes = await upsertGrokHook({ home, trackerDir, notifyPath });
         summary.push({
           label: "Grok Build",
-          status: grokRes.configured ? "installed" : "detected",
-          detail: grokRes.configured ? "SessionEnd hook installed (99-tokentracker-usage.json)" : "Grok detected"
+          status: grokRes.configured ? "installed" : "skipped",
+          detail: grokRes.configured
+            ? "Stop and SessionEnd hooks installed"
+            : "Existing hook left unchanged; passive scan enabled",
         });
       }
     } catch (err) {
@@ -1235,9 +1237,8 @@ async function applyIntegrationSetup({
   return summary;
 }
 
-async function previewIntegrations({ context }) {
+async function previewIntegrations({ context, home = os.homedir() }) {
   const summary = [];
-  const home = os.homedir();
 
   const codexProbe = await probeFile(context.codexConfigPath);
   if (codexProbe.exists) {
@@ -1338,6 +1339,18 @@ async function previewIntegrations({ context }) {
     });
   } else {
     summary.push({ label: "Gemini", status: "skipped", detail: "Config not found" });
+  }
+
+  const grokState = await probeGrokHookState({ home, trackerDir: context.trackerDir });
+  if (grokState.hasGrokInstall) {
+    const external = grokState.hookExists && !grokState.managed;
+    summary.push({
+      label: "Grok Build",
+      status: external ? "skipped" : grokState.configured ? "set" : "updated",
+      detail: external ? "Will leave existing hook unchanged" : grokState.configured
+        ? "Stop and SessionEnd hooks already installed"
+        : "Will install Stop and SessionEnd hooks",
+    });
   }
 
   const opencodeDirExists = await isDir(context.opencodeConfigDir);
@@ -1680,7 +1693,7 @@ if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification'].includes(
     const syncArgs = ['sync', '--auto', '--from-notify', '--source', source];
     if (hasLocalRuntime && hasLocalDeps) {
       spawnDetached([process.execPath, trackerBinPath, ...syncArgs]);
-    } else {
+    } else if (source !== 'grok') {
       spawnDetached(['npx', '--yes', fallbackPkg, ...syncArgs]);
     }
   }
@@ -1693,7 +1706,7 @@ try {
       ? codeOriginalPath
       : source === 'acode'
         ? acodeOriginalPath
-        : source === 'claude' || source === 'opencode' || source === 'gemini' || source === 'codebuddy' || source === 'workbuddy' || source === 'workbuddy-ai'
+        : ['claude', 'opencode', 'gemini', 'codebuddy', 'workbuddy', 'workbuddy-ai', 'grok'].includes(source)
           ? null
           : codexOriginalPath;
   if (originalPath) {

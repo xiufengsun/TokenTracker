@@ -18,6 +18,7 @@ const { normalizeState: normalizeUploadState } = require("./upload-throttle");
 const { probeOpenclawHookState } = require("./openclaw-hook");
 const { probeOpenclawSessionPluginState } = require("./openclaw-session-plugin");
 const { probeGrokHookState } = require("./grok-hook");
+const { listGrokAgentHostUsageFiles } = require("./grok-agent-host");
 const { resolveTrackerPaths } = require("./tracker-paths");
 const { resolveDeviceTokenPresence } = require("./cloud-device-token");
 const { inspectTraeCnAuth } = require("./trae-cn-config");
@@ -89,11 +90,6 @@ async function collectTrackerDiagnostics({
   const geminiConfigDir = resolveGeminiConfigDir({ home, env: process.env });
   const geminiSettingsPath = resolveGeminiSettingsPath({ configDir: geminiConfigDir });
   const opencodeConfigDir = resolveOpencodeConfigDir({ home, env: process.env });
-  const grokHome =
-    process.env.TOKENTRACKER_GROK_HOME ||
-    process.env.GROK_HOME ||
-    path.join(home, ".grok");
-
   const config = await readJson(configPath);
   // Extra scan roots (#657), resolved as sync does. Paths are home-redacted
   // like every other entry in `paths`.
@@ -220,7 +216,7 @@ async function collectTrackerDiagnostics({
       ...(process.platform === "win32" ? { claude_projects_wsl: claudeWslProjects } : {}),
       gemini_config: redactValue(geminiSettingsPath, home),
       opencode_config: redactValue(opencodeConfigDir, home),
-      grok_home: redactValue(grokHome, home),
+      grok_home: redactValue(grokHookState.grokHome, home),
       grok_hooks: redactValue(grokHookState?.grokHooksDir, home),
       grok_handler: redactValue(grokHookState?.handlerPath, home),
       kiro_ide_dev_data: redactValue(kiroIdeDevDataDir, home),
@@ -287,7 +283,12 @@ async function collectTrackerDiagnostics({
       grok_hook_configured: Boolean(grokHookState?.configured),
       grok_hook_exists: Boolean(grokHookState?.hookExists),
       grok_hook_handler_exists: Boolean(grokHookState?.handlerExists),
+      grok_notify_exists: grokHookState.notifyExists,
+      grok_stop_configured: grokHookState.stopConfigured,
+      grok_session_end_configured: grokHookState.sessionEndConfigured,
       grok_sessions_dir: redactValue(grokHookState?.sessionsDir, home),
+      grok_agent_host_sessions_dir: redactValue(grokHookState.agentHostSessionsDir, home),
+      grok_agent_host_usage_files: listGrokAgentHostUsageFiles(grokHookState.grokHome).length,
     },
     upload: {
       last_success_at: lastSuccessAt,

@@ -256,6 +256,18 @@ describe("fetchGrokLimits", () => {
     }
   });
 
+  it("treats a 2.x-only agent-host sessions directory as an installed Grok home", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-installed-2x-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      assert.equal(isGrokInstalled({ home: tmp, env: { GROK_HOME: grokHome } }), false);
+      fs.mkdirSync(path.join(grokHome, "agent-host", "sessions"), { recursive: true });
+      assert.equal(isGrokInstalled({ home: tmp, env: { GROK_HOME: grokHome } }), true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("fetches format=credits billing via cli-chat-proxy with stored token", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-fetch-"));
     try {

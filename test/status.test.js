@@ -7,6 +7,7 @@ const { test } = require("node:test");
 
 const { cmdStatus } = require("../src/commands/status");
 const { mockPlatform, mockMethod } = require("./helpers/mock");
+const { withHome } = require("./helpers/with-home");
 
 function runSql(dbPath, sql) {
   cp.execFileSync("sqlite3", [dbPath, sql], {
@@ -145,6 +146,42 @@ test("status reports Codex notify unset when config points to another command", 
     else process.env.CODEX_HOME = prevCodexHome;
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("status counts Grok 1.x and 2.x files without exposing session metadata", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-status-grok-"));
+  const prevGrokHome = process.env.TOKENTRACKER_GROK_HOME;
+  const restoreHome = withHome(home);
+  t.after(async () => {
+    restoreHome();
+    if (prevGrokHome === undefined) delete process.env.TOKENTRACKER_GROK_HOME;
+    else process.env.TOKENTRACKER_GROK_HOME = prevGrokHome;
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const grokHome = path.join(home, ".grok-custom");
+  process.env.TOKENTRACKER_GROK_HOME = grokHome;
+  const host = path.join(grokHome, "agent-host", "sessions");
+  await fs.mkdir(path.join(host, "private-session"), { recursive: true });
+  await fs.mkdir(path.join(host, "pending"), { recursive: true });
+  await fs.writeFile(path.join(host, "private-session", "usage.json"), "{}");
+  await fs.writeFile(path.join(host, "private-session", "meta.json"), '{"title":"private-title"}');
+  let out = "";
+  t.mock.method(process.stdout, "write", (chunk) => { out += chunk; return true; });
+  await cmdStatus(["--json"]);
+  const status = JSON.parse(out);
+  assert.equal(status.hooks.grok, false);
+  assert.equal(status.providers.grok_build.installed, true);
+  assert.equal(status.providers.grok_build.files, 1);
+  assert.equal(status.providers.grok_build.agent_host_files, 1);
+  assert.equal(status.providers.grok_build.legacy_files, 0);
+  assert.doesNotMatch(out, /private-session|private-title/);
+
+  const legacy = path.join(grokHome, "sessions", "workspace", "old");
+  await fs.mkdir(legacy, { recursive: true });
+  await fs.writeFile(path.join(legacy, "signals.json"), "{}");
+  out = "";
+  await cmdStatus([]);
+  assert.match(out, /Grok Build .*2 sessions found, 1\.x: 1, 2\.x: 1/);
 });
 
 test("status JSON reports Acode notify and session paths", async () => {
