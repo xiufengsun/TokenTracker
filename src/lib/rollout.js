@@ -24864,6 +24864,37 @@ function retractGrokBucketTotals(target, event, historicalRebuildDeferred) {
   if (target.cost_coverage?.reported_events === 0) target.cost_coverage.origins = [];
 }
 
+// Recover the last turnId from an already-at-EOF 1.x updates.jsonl so
+// existing v6 cursors (written before lastTurnId was persisted) still exclude
+// the matching handoff turn across clock skew without suppressing new turns.
+async function readLastGrokLegacyTurnId(updatesPath) {
+  if (!updatesPath) return null;
+  try {
+    if (!fssync.statSync(updatesPath).isFile()) return null;
+  } catch {
+    return null;
+  }
+  let lastTurnId = null;
+  let lineIndex = 0;
+  const input = fssync.createReadStream(updatesPath, { encoding: "utf8" });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      lineIndex += 1;
+      if (!line || !line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      const turns = extractGrokTurnUsageEvents(record, null, "grok-build", lineIndex);
+      if (turns.length === 0) continue;
+      const turnId = record?.params?.update?.usage?.turnId;
+      if (typeof turnId === "string" && turnId.trim()) lastTurnId = turnId.trim();
+    }
+  } catch {
+    return null;
+  }
+  return lastTurnId;
+}
+
 const GROK_MISSING_OFFSET_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 // Retain deleted 2.x offsets temporarily (delete + restore / fork protection)
@@ -24873,7 +24904,10 @@ function retainMissingGrokAgentHostOffsets(prevOffsets, nextOffsets, nowMs = Dat
   for (const [updatesPath, entry] of Object.entries(prevOffsets || {})) {
     if (!isGrokAgentHostOffset(entry)) continue;
     if (nextOffsets[updatesPath]) {
-      if (nextOffsets[updatesPath].missingSince) delete nextOffsets[updatesPath].missingSince;
+      if (nextOffsets[updatesPath].missingSince) {
+        const { missingSince: _dropped, ...clean } = nextOffsets[updatesPath];
+        nextOffsets[updatesPath] = clean;
+      }
       continue;
     }
     const missingSince = typeof entry.missingSince === "string" ? entry.missingSince : nowIso;
@@ -24965,7 +24999,10 @@ function pruneMissingGrokProjectUpdateOffsets(projectUpdateOffsets, nowMs = Date
     }
     if (isGrokAgentHostOffset(entry)) {
       if (exists) {
-        if (entry.missingSince) delete entry.missingSince;
+        if (entry.missingSince) {
+          const { missingSince: _dropped, ...clean } = entry;
+          projectUpdateOffsets[updatesPath] = clean;
+        }
         continue;
       }
       const missingSince = typeof entry.missingSince === "string" ? entry.missingSince : nowIso;
@@ -25086,7 +25123,11 @@ async function parseGrokBuildIncremental({
   // the source even if previously counted logs appear under different paths.
   const historicalRebuildDeferred = unavailableSessions.size > 0;
   const needsTurnUsageMigration = pendingTurnUsageMigration && !historicalRebuildDeferred;
-  const hourlyState = normalizeHourlyState(pendingTurnUsageMigration ? structuredClone(cursors?.hourly) : cursors?.hourly);
+  // Clone staged bucket states whenever agent-host retractions/replacements can
+  // run so a failed queue append never commits mutated totals ahead of offsets.
+  const hasAgentHostSessions = sessionList.some((sess) => sess?.usageFormat === GROK_AGENT_HOST_FORMAT);
+  const cloneCursorBuckets = pendingTurnUsageMigration || hasAgentHostSessions;
+  const hourlyState = normalizeHourlyState(cloneCursorBuckets ? structuredClone(cursors?.hourly) : cursors?.hourly);
 
   // v3 and earlier treated context-window totalTokens as cumulative spend;
   // v4 still overlapped output/reasoning, discarded cache creation, and ignored
@@ -25119,7 +25160,9 @@ async function parseGrokBuildIncremental({
   const prevUpdateOffsets = needsTurnUsageMigration ? {} : previousOffsets;
 
   const migrateProjectCosts = needsTurnUsageMigration && prevVersion === 5;
-  const projectState = projectEnabled ? normalizeProjectState(pendingTurnUsageMigration ? structuredClone(cursors?.projectHourly) : cursors?.projectHourly) : null;
+  const projectState = projectEnabled
+    ? normalizeProjectState(cloneCursorBuckets ? structuredClone(cursors?.projectHourly) : cursors?.projectHourly)
+    : null;
   const projectTouchedBuckets = projectEnabled ? new Set() : null;
   const projectMetaCache = projectEnabled ? new Map() : null;
   const publicRepoCache = projectEnabled ? new Map() : null;
@@ -25130,7 +25173,7 @@ async function parseGrokBuildIncremental({
     !migrateProjectCosts &&
     grokState.projectUpdateOffsets &&
     typeof grokState.projectUpdateOffsets === "object"
-      ? { ...grokState.projectUpdateOffsets }
+      ? (cloneCursorBuckets ? structuredClone(grokState.projectUpdateOffsets) : { ...grokState.projectUpdateOffsets })
       : {};
   const originalProjectBucketTokens = projectEnabled
     ? Object.values(cursors?.projectHourly?.buckets || {}).reduce((sum, bucket) => (
@@ -25153,6 +25196,29 @@ async function parseGrokBuildIncremental({
   const projectAgentHostTurnOwners = projectEnabled
     ? collectGrokAgentHostTurnOwners(projectUpdateOffsets)
     : null;
+  const legacyUpdatesPathBySessionId = new Map();
+  // Pre-resolve project attribution for agent-host sessions so parent project
+  // rollups are only replaced when the child session can actually attribute to
+  // a project ledger. Reuses projectMetaCache / publicRepoCache in the loop.
+  const agentHostProjectContextBySessionId = projectEnabled && hasAgentHostSessions ? new Map() : null;
+  if (agentHostProjectContextBySessionId) {
+    for (const sess of sessionList) {
+      if (sess?.usageFormat !== GROK_AGENT_HOST_FORMAT || !sess.nativeSessionId) continue;
+      const cwd = resolveGrokSessionCwd(sess, null);
+      if (!cwd) continue;
+      const updatesPath = grokUpdatesPathForSession(sess);
+      const projectContext = await resolveProjectContextForPath({
+        startDir: wsl.mapWslCwdToUnc(cwd, updatesPath || sess?.sessionDir || cwd),
+        projectMetaCache,
+        publicRepoCache,
+        publicRepoResolver,
+        projectState,
+      });
+      if (projectContext?.projectKey && projectContext?.projectRef) {
+        agentHostProjectContextBySessionId.set(sess.nativeSessionId, projectContext);
+      }
+    }
+  }
   const touchedBuckets = new Set();
 
   let eventsAggregated = 0;
@@ -25196,20 +25262,39 @@ async function parseGrokBuildIncremental({
     const updatesPath = grokUpdatesPathForSession(sess);
     const requireOffset = historicalRebuildDeferred && previousTotal > 0;
     const isAgentHost = sess?.usageFormat === GROK_AGENT_HOST_FORMAT;
+    if (!isAgentHost && updatesPath) {
+      legacyUpdatesPathBySessionId.set(sessionId, updatesPath);
+    }
     const legacySession = isAgentHost
       ? sessionSnapshots[sess.nativeSessionId] || originalSessionSnapshots[sess.nativeSessionId]
       : null;
     const legacyCutoffMs = isAgentHost ? resolveLegacyCutoffMs(previousOffsets[updatesPath], legacySession) : null;
+    let legacyTurnId = isAgentHost
+      ? (previousOffsets[updatesPath]?.legacyTurnId ?? legacySession?.lastTurnId ?? null)
+      : null;
+    if (isAgentHost && legacyCutoffMs != null && !legacyTurnId) {
+      const legacyPath = legacyUpdatesPathBySessionId.get(sess.nativeSessionId);
+      if (legacyPath) {
+        legacyTurnId = await readLastGrokLegacyTurnId(legacyPath);
+        if (legacyTurnId && sessionSnapshots[sess.nativeSessionId]) {
+          sessionSnapshots[sess.nativeSessionId] = {
+            ...sessionSnapshots[sess.nativeSessionId],
+            lastTurnId: legacyTurnId,
+          };
+        }
+      }
+    }
     const hostTurns = isAgentHost ? readGrokAgentHostTurns(updatesPath) : null;
     // The global and project queues keep separate cursors and turn-ownership maps.
-    const readTokenEvents = (previousOffset, offsetRequired, turnOwners, knownOffsets) => (isAgentHost
+    const readTokenEvents = (previousOffset, offsetRequired, turnOwners, knownOffsets, canChildTakeOver = null) => (isAgentHost
       ? readGrokAgentHostTokenEvents(sess, previousOffset, {
           extractEvents: extractGrokTurnUsageEvents,
           turns: hostTurns,
           legacyCutoffMs,
-          legacyTurnId: previousOffsets[updatesPath]?.legacyTurnId ?? legacySession?.lastTurnId ?? null,
+          legacyTurnId,
           turnOwners,
           knownOffsets,
+          canChildTakeOver,
           requireOffset: offsetRequired,
         })
       : readGrokUpdateTokenEvents(updatesPath, lastActive, previousOffset, {
@@ -25382,13 +25467,15 @@ async function parseGrokBuildIncremental({
     if (projectEnabled) {
       const cwd = resolveGrokSessionCwd(sess, summary);
       if (cwd) {
-        const projectContext = await resolveProjectContextForPath({
-          startDir: wsl.mapWslCwdToUnc(cwd, updatesPath || sess?.sessionDir || cwd),
-          projectMetaCache,
-          publicRepoCache,
-          publicRepoResolver,
-          projectState,
-        });
+        const projectContext = isAgentHost && agentHostProjectContextBySessionId
+          ? agentHostProjectContextBySessionId.get(sess.nativeSessionId) || null
+          : await resolveProjectContextForPath({
+              startDir: wsl.mapWslCwdToUnc(cwd, updatesPath || sess?.sessionDir || cwd),
+              projectMetaCache,
+              publicRepoCache,
+              publicRepoResolver,
+              projectState,
+            });
         const projectRef = projectContext?.projectRef || null;
         const projectKey = projectContext?.projectKey || null;
         // Only advance the project cursor on successful public_verified attribution.
@@ -25413,6 +25500,9 @@ async function parseGrokBuildIncremental({
             requireProjectOffset,
             projectAgentHostTurnOwners,
             projectUpdateOffsets,
+            isAgentHost && agentHostProjectContextBySessionId
+              ? (childId) => agentHostProjectContextBySessionId.has(childId)
+              : null,
           );
 
           if (migrateProjectCosts && projectUpdates.readFailed && originalSessionSnapshots[sessionId]?.source === "turn_usage") {

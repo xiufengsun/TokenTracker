@@ -603,4 +603,181 @@ test("project queue keeps completed child takeovers active and prunes deleted 2.
   cursors.grok.projectUpdateOffsets[childFile].missingSince = new Date(Date.now() - 91 * 86_400_000).toISOString();
   await sync(home, cursors, extra);
   assert.equal(cursors.grok.projectUpdateOffsets[childFile], undefined);
+  // Even after the child offset is pruned after 90 days, parent replacedChildren keeps rollup suppressed.
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132);
+  assert.equal(projectTotal(), 132);
+});
+
+test("failed queue writes leave persisted bucket states untouched so retries do not double-count", async () => {
+  const home = makeHome();
+  const repo = path.join(home.root, "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/widget.git\n');
+  const projectQueuePath = path.join(home.root, "project.queue.jsonl");
+  const extra = {
+    projectQueuePath,
+    publicRepoResolver: async ({ projectRef }) => ({ status: "public_verified", projectKey: "acme/widget", projectRef }),
+  };
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  writeSession(home.root, ID_A, [
+    turn("neighbor", end, { "grok-4.7": usage(8, 2) }),
+    turn("t1", end, { "grok-4.7": usage(90, 10) }, 2),
+  ], { cwd: repo });
+  await sync(home, cursors, extra);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 110);
+
+  // Grow t1 from 100 -> 200, then force global queue append to fail with EISDIR.
+  writeSession(home.root, ID_A, [
+    turn("neighbor", end, { "grok-4.7": usage(8, 2) }),
+    turn("t1", end, { "grok-4.7": usage(180, 20) }, 2),
+  ], { cwd: repo });
+  const savedQueue = fs.readFileSync(home.queuePath, "utf8");
+  fs.unlinkSync(home.queuePath);
+  fs.mkdirSync(home.queuePath);
+  await assert.rejects(() => sync(home, cursors, extra));
+  // Repair global queue path and break project queue path.
+  fs.rmdirSync(home.queuePath);
+  fs.writeFileSync(home.queuePath, savedQueue);
+  const savedProjectQueue = fs.readFileSync(projectQueuePath, "utf8");
+  fs.unlinkSync(projectQueuePath);
+  fs.mkdirSync(projectQueuePath);
+  await assert.rejects(() => sync(home, cursors, extra));
+
+  // Repair project queue path and retry: both global and project must converge to 210 (never 310).
+  fs.rmdirSync(projectQueuePath);
+  fs.writeFileSync(projectQueuePath, savedProjectQueue);
+  await sync(home, cursors, extra);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 210);
+  const projectTotal = sum(Object.values(cursors.projectHourly.buckets).map((b) => b.totals), "total_tokens");
+  assert.equal(projectTotal, 210);
+});
+
+test("partial child model split failing admission does not retract the parent rollup", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const childId = "44444444-4444-4444-8444-444444444444";
+  writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) }),
+    turn(`usage:${childId}:1:roll`, "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }, 2),
+  ]);
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132);
+
+  // Child turn reports totalTokens: 22 but modelUsage only sums to 10 (fails admission).
+  const childDir = path.join(home.root, "agent-host", "sessions", childId);
+  fs.mkdirSync(childDir, { recursive: true });
+  fs.writeFileSync(path.join(childDir, "usage.json"), JSON.stringify({
+    sessionId: childId,
+    updatedAt: "2026-12-22T05:11:00Z",
+    turns: [{
+      turnNumber: 1,
+      turnId: "child-partial",
+      endedAt: "2026-12-22T05:11:00Z",
+      primaryModelId: "grok-4.7",
+      totalTokens: 22,
+      modelUsage: { "grok-4.7": usage(8, 2) },
+    }],
+  }));
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "inadmissible partial child must not retract parent rollup");
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+});
+
+test("merged model aliases preserve partial reported cost and unreported token subset", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const end = "2026-12-22T05:10:00Z";
+  // Two raw model aliases that normalize to the same canonical model id, one priced and one unpriced
+  // (with no top-level costUsdTicks to allocate to the unpriced alias).
+  const partialAliasTurn = turn("t1", end, {
+    "grok-4.5-build": usage(90, 10, { costUsdTicks: 1e10 }),
+    "grok-4-5-build": usage(90, 10),
+  });
+  delete partialAliasTurn.costUsdTicks;
+  writeSession(home.root, ID_A, [partialAliasTurn]);
+  await sync(home, cursors);
+  let [row] = latestRows(home.queuePath);
+  assert.equal(row.model, "grok-4.5-build");
+  assert.equal(row.total_tokens, 200);
+  assert.equal(row.total_cost_usd, 1);
+  assert.equal(row.cost_coverage.reported_events, 1);
+  assert.equal(row.cost_coverage.missing_events, 1);
+  assert.equal(row.cost_coverage.unreported_tokens.input_tokens, 90);
+  assert.equal(row.cost_coverage.unreported_tokens.output_tokens, 10);
+  // Consecutive sync must be a no-op (packed coverage compares equal).
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+
+  // When the second alias later receives reported cost, retraction removes the old mixed subset cleanly.
+  writeSession(home.root, ID_A, [
+    turn("t1", end, {
+      "grok-4.5-build": usage(90, 10, { costUsdTicks: 1e10 }),
+      "grok-4-5-build": usage(90, 10, { costUsdTicks: 2e10 }),
+    }),
+  ]);
+  await sync(home, cursors);
+  [row] = latestRows(home.queuePath);
+  assert.equal(row.total_tokens, 200);
+  assert.equal(row.total_cost_usd, 3);
+  assert.equal(row.cost_coverage.reported_events, 2);
+  assert.equal(row.cost_coverage.missing_events, 0);
+  assert.equal(row.cost_coverage.unreported_tokens.input_tokens, 0);
+});
+
+test("existing v6 legacy cursor without lastTurnId backfills it from updates.jsonl during 2.x handoff", async () => {
+  const home = makeHome();
+  const cursors = {};
+  const old = turn("t1", "2026-12-20T05:10:00Z", { "grok-4.7": usage(100, 10) });
+  writeLegacySession(home.root, ID_A, [old]);
+  await sync(home, cursors);
+  // Simulate an existing v6 cursor created before lastTurnId was persisted (updates.jsonl already at EOF).
+  delete cursors.grok.sessionSnapshots[ID_A].lastTurnId;
+  assert.equal(cursors.grok.version, 6);
+
+  writeSession(home.root, ID_A, [
+    { ...old, endedAt: "2026-12-20T05:10:02Z" },
+    turn("t2", "2026-12-20T05:10:04Z", { "grok-4.7": usage(7, 3) }, 2),
+  ], { createdAtMs: Date.parse("2026-12-20T05:00:00Z") });
+  await sync(home, cursors);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 120, "migrated turn excluded via backfilled lastTurnId while nearby new turn counts");
+  assert.equal((await sync(home, cursors)).bucketsQueued, 0);
+});
+
+test("project queue keeps parent rollup when child session has no project cwd and takes over once attributed", async () => {
+  const home = makeHome();
+  const repo = path.join(home.root, "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/widget.git\n');
+  const projectQueuePath = path.join(home.root, "project.queue.jsonl");
+  const extra = {
+    projectQueuePath,
+    publicRepoResolver: async ({ projectRef }) => ({ status: "public_verified", projectKey: "acme/widget", projectRef }),
+  };
+  const cursors = {};
+  const childId = "44444444-4444-4444-8444-444444444444";
+  writeSession(home.root, ID_A, [
+    turn("t1", "2026-12-22T05:10:00Z", { "grok-4.7": usage(100, 10) }),
+    turn(`usage:${childId}:1:roll`, "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }, 2),
+  ], { cwd: repo });
+  // Child has no workspacePaths (no project attribution).
+  writeSession(home.root, childId, [
+    turn("child-turn", "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }),
+  ], {
+    createdAtMs: Date.parse("2026-12-22T05:10:30Z"),
+    meta: JSON.stringify({ schemaVersion: 1, sessionId: childId, createdAtMs: Date.parse("2026-12-22T05:10:30Z"), workspacePaths: [] }),
+  });
+
+  await sync(home, cursors, extra);
+  const projectTotal = () => sum(Object.values(cursors.projectHourly.buckets).map((b) => b.totals), "total_tokens");
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132, "global usage stays 132");
+  assert.equal(projectTotal(), 132, "project queue retains parent rollup while child lacks project attribution");
+
+  // Once child gains the repo cwd, project takeover preserves 132 cleanly.
+  writeSession(home.root, childId, [
+    turn("child-turn", "2026-12-22T05:11:00Z", { "grok-4.7": usage(20, 2) }),
+  ], { createdAtMs: Date.parse("2026-12-22T05:10:30Z"), cwd: repo });
+  await sync(home, cursors, extra);
+  assert.equal(sum(latestRows(home.queuePath), "total_tokens"), 132);
+  assert.equal(projectTotal(), 132);
+  assert.equal((await sync(home, cursors, extra)).projectBucketsQueued, 0);
 });

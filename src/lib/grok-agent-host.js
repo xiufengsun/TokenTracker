@@ -14,7 +14,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { eventCostCoverage } = require("./cost-provenance");
+const { eventCostCoverage, mergeCostCoverage, normalizeCostCoverage } = require("./cost-provenance");
 
 const GROK_AGENT_HOST_FORMAT = "agent-host";
 const USAGE_FILENAME = "usage.json";
@@ -144,7 +144,13 @@ function childHasRetainedUsage(childUsagePath, knownOffsets) {
   return Object.keys(entry.rows).length > 0;
 }
 
-function childSessionHasUsage(session, childId, extractEvents, knownOffsets) {
+function isAdmissibleTurn(turn, events) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  const total = events.reduce((sum, event) => sum + event.total_tokens, 0);
+  return !(turn.usage.totalTokens > 0 && total < turn.usage.totalTokens);
+}
+
+function childSessionHasUsage(session, childId, extractEvents, knownOffsets, canChildTakeOver = null) {
   if (!childId) return false;
   const sessionsRoot = path.dirname(path.dirname(session.updatesPath || ""));
   const childDir = path.join(sessionsRoot, childId);
@@ -154,6 +160,8 @@ function childSessionHasUsage(session, childId, extractEvents, knownOffsets) {
   // child file is transiently rewritten to a zero-token placeholder or is
   // mid-write (the child retains its prior rows and would otherwise double-count).
   if (childHasRetainedUsage(childUsagePath, knownOffsets)) return true;
+  // Ledger-specific eligibility (e.g. project queue requires child project attribution).
+  if (typeof canChildTakeOver === "function" && !canChildTakeOver(childId)) return false;
   const childMeta = readGrokAgentHostMeta(childDir);
   if (childMeta.unreadable) return false;
   const childTurns = readGrokAgentHostTurns(childUsagePath);
@@ -161,7 +169,7 @@ function childSessionHasUsage(session, childId, extractEvents, knownOffsets) {
   return childTurns.some((turn) => {
     if (isInheritedTurn(turn, childMeta.createdAtMs)) return false;
     if (typeof extractEvents === "function") {
-      return extractTurnEvents(turn, extractEvents).length > 0;
+      return isAdmissibleTurn(turn, extractTurnEvents(turn, extractEvents));
     }
     if ((Number(turn?.usage?.totalTokens) || 0) > 0) return true;
     const models = turn?.usage?.modelUsage;
@@ -253,16 +261,13 @@ function extractTurnEvents(turn, extractEvents) {
       byModel.set(event.model, event);
       continue;
     }
+    mergeCostCoverage(current, event, 1);
     for (const column of COLUMNS) current[column] += event[column];
     current.billable_total_tokens = current.total_tokens;
     for (const field of ["model_calls", "api_duration_ms"]) {
       current[field] = current[field] == null || event[field] == null ? null : current[field] + event[field];
     }
-    const reported = isCostReported(current) && isCostReported(event);
-    current.total_cost_usd = reported ? current.total_cost_usd + event.total_cost_usd : 0;
-    current.cost_coverage = reported
-      ? eventCostCoverage(current, current.total_cost_usd, current.cost_coverage.origins[0])
-      : eventCostCoverage(current, null, null);
+    current.total_cost_usd = current.cost_coverage?.reported_usd ?? 0;
   }
   return [...byModel.values()];
 }
@@ -272,22 +277,43 @@ function isCostReported(event) {
 }
 
 // Keep the compact cursor limited to usage metadata. Recreating coverage from
-// the origin lets a late price replace the old unreported subset exactly.
+// the origin lets a late price replace the old unreported subset exactly;
+// mixed-alias or multi-event rows preserve their normalized coverage verbatim.
 function packEvent(event) {
-  return [
+  const coverage = normalizeCostCoverage(event.cost_coverage);
+  const usd = isCostReported(event) ? (coverage?.reported_usd ?? event.total_cost_usd) : null;
+  const origin = coverage?.origins?.[0] ?? null;
+  const packed = [
     ...COLUMNS.map((column) => event[column]),
-    isCostReported(event) ? event.total_cost_usd : null,
+    usd,
     event.timestamp,
     event.conversation_count,
-    event.cost_coverage?.origins[0] ?? null,
+    origin,
     event.model_calls,
   ];
+  const needsExplicitCoverage = Boolean(
+    coverage && (
+      (coverage.reported_events > 0 && coverage.missing_events > 0) ||
+      coverage.reported_events > 1 ||
+      coverage.missing_events > 1 ||
+      coverage.origins.length > 1
+    ),
+  );
+  if (needsExplicitCoverage) packed.push(JSON.stringify(coverage));
+  return packed;
 }
 
 function unpackEvent(key, values) {
   const { rawId, turnId, model } = rowKeyParts(key);
-  const [usd, timestamp, count, origin, calls] = values.slice(COLUMNS.length);
+  const [usd, timestamp, count, origin, calls, packedCoverage] = values.slice(COLUMNS.length);
   const event = Object.fromEntries(COLUMNS.map((column, i) => [column, values[i]]));
+  let costCoverage = null;
+  if (typeof packedCoverage === "string" && packedCoverage) {
+    try { costCoverage = normalizeCostCoverage(JSON.parse(packedCoverage)); } catch {}
+  }
+  if (!costCoverage) {
+    costCoverage = eventCostCoverage(event, usd, origin, origin === "grok_allocated");
+  }
   return {
     ...event,
     model,
@@ -297,8 +323,8 @@ function unpackEvent(key, values) {
     eventId: rawId,
     baseTurnId: turnId,
     billable_total_tokens: event.total_tokens,
-    total_cost_usd: usd ?? 0,
-    cost_coverage: eventCostCoverage(event, usd, origin, origin === "grok_allocated"),
+    total_cost_usd: costCoverage.reported_usd ?? (usd ?? 0),
+    cost_coverage: costCoverage,
   };
 }
 
@@ -330,6 +356,7 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
     legacyCutoffMs = null,
     turnOwners = new Map(),
     knownOffsets = null,
+    canChildTakeOver = null,
     requireOffset = false,
   } = options;
   const previous = isGrokAgentHostOffset(previousEntry) ? previousEntry : null;
@@ -339,6 +366,7 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
   if (!turns) return failed;
 
   const rows = { ...(previous?.rows || {}) };
+  const replacedChildren = new Set(Array.isArray(previous?.replacedChildren) ? previous.replacedChildren : []);
   const priorByTurn = new Map();
   const conversations = new Set();
   const countedModels = new Set();
@@ -365,7 +393,11 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
     if (owner && owner !== session.updatesPath) continue;
     if (seen.has(turn.turnId)) continue;
     const childId = childRollupSessionId(turn.turnId);
-    if (childId && childSessionHasUsage(session, childId, extractEvents, knownOffsets)) {
+    if (childId && (
+      replacedChildren.has(childId) ||
+      childSessionHasUsage(session, childId, extractEvents, knownOffsets, canChildTakeOver)
+    )) {
+      replacedChildren.add(childId);
       const prior = priorByTurn.get(turn.turnId);
       if (prior) {
         for (const [key, old] of prior) {
@@ -376,12 +408,12 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
       continue;
     }
     const events = extractTurnEvents(turn, extractEvents);
-    if (!events.length) continue;
+    if (!isAdmissibleTurn(turn, events)) continue;
     const prior = priorByTurn.get(turn.turnId) || new Map();
     const total = events.reduce((sum, event) => sum + event.total_tokens, 0);
     const priorTotal = [...prior.values()].reduce((sum, event) => sum + event.total_tokens, 0);
     // Do not erase an earlier complete turn during a partial snapshot rewrite.
-    if (total < priorTotal || (turn.usage.totalTokens > 0 && total < turn.usage.totalTokens)) continue;
+    if (total < priorTotal) continue;
     seen.add(turn.turnId);
     turnOwners.set(turn.baseTurnId, session.updatesPath);
     if (!childId) conversations.add(turn.baseTurnId);
@@ -406,7 +438,8 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
         event.cost_coverage = old.cost_coverage;
       }
       const packed = packEvent(event);
-      if (old && packed.every((v, i) => v === rows[key][i])) continue;
+      const priorRow = rows[key];
+      if (old && priorRow && priorRow.length === packed.length && packed.every((v, i) => v === priorRow[i])) continue;
       if (old) retractions.push(old);
       rows[key] = packed;
       turnEvents.push(event);
@@ -423,7 +456,13 @@ function readGrokAgentHostTokenEvents(session, previousEntry, options = {}) {
     retractions,
     messageCount: conversations.size,
     contextEvents: [],
-    offsetEntry: { format: GROK_AGENT_HOST_FORMAT, legacyCutoffMs, legacyTurnId: options.legacyTurnId, rows },
+    offsetEntry: {
+      format: GROK_AGENT_HOST_FORMAT,
+      legacyCutoffMs,
+      legacyTurnId: options.legacyTurnId,
+      rows,
+      ...(replacedChildren.size ? { replacedChildren: [...replacedChildren].sort() } : {}),
+    },
   };
 }
 
