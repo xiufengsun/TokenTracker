@@ -191,6 +191,42 @@ test("Claude counts an edit from a second copy in the turn its message belongs t
   }
 });
 
+test("Claude edit turns don't depend on which copy is read first", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-order-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const timestamp = "2026-01-01T00:00:00Z";
+  const user = (uuid) => ({ type: "user", uuid, timestamp, message: { content: uuid } });
+  const reply = (id, block, model = "claude-opus-5-5", input_tokens = 100) => ({
+    type: "assistant", timestamp, message: { id, model, content: [block], usage: { input_tokens } },
+  });
+  const write = (name, lines) => {
+    const file = path.join(dir, `${name}.jsonl`);
+    fs.writeFileSync(file, lines.map(JSON.stringify).join("\n") + "\n");
+    return file;
+  };
+  const edits = async (files) => {
+    const session = await scanClaudeSession(files);
+    return [session.edit_turns, session.model_usage.filter((row) => row.edit_turns).map((row) => row.model)];
+  };
+
+  // One copy starts with a reply from before the first prompt.
+  const early = write("early", [reply("m1", edit), user("first"), reply("m2", text)]);
+  const late = write("late", [user("first"), reply("m2", { ...edit, id: "tool-late" })]);
+  assert.deepEqual(await edits([early]), [1, ["claude-opus-5-5"]]);
+  for (const order of [[early, late], [late, early]]) {
+    assert.deepEqual(await edits(order), [2, ["claude-opus-5-5"]]);
+  }
+
+  // One copy has the edit without a model or usage.
+  const start = [user("first"), reply("m0", text), user("second")];
+  const { model: _model, ...unnamed } = reply("m1", edit, undefined, 0).message;
+  const noModel = write("no-model", [...start, { type: "assistant", timestamp, message: unnamed }, user("third")]);
+  const billed = write("billed", [...start, reply("m1", edit, "claude-sonnet-5-6"), user("third")]);
+  for (const order of [[noModel, billed], [billed, noModel]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-sonnet-5-6"]]);
+  }
+});
+
 test("Claude session analytics counts repeated prompts as retries, not tool loops", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-retry-"));
   const filePath = path.join(dir, "session.jsonl");

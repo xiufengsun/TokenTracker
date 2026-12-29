@@ -744,7 +744,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let turns = 0;
   let editTurns = 0;
   let retryTurns = 0;
-  // A second copy of the session can add an edit to a message from an earlier turn.
+  // The first entry holds replies from before the first prompt.
   let turn = { edited: false, model: null };
   const allTurns = [turn];
   const turnByMessage = new Map();
@@ -755,20 +755,26 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
 
   // A native path and a WSL path can expose the same logical session with a
   // shared prefix and different tails. Scan every tail, but suppress records
-  // already present in an earlier root. Hashes stay in-memory only, preserving
+  // already present in an earlier root. A skipped prompt still moves to its turn,
+  // so the lines after it count there. Hashes stay in-memory only, preserving
   // the metadata-only persistence contract.
-  const priorRecordHashes = new Set();
+  const priorRecordHashes = new Map();
   let scannedFiles = 0;
   let skippedFiles = 0;
   for (const currentFilePath of filePaths) {
-    const currentRecordHashes = new Set();
+    const currentRecordHashes = new Map();
+    turn = allTurns[0];
     try {
       const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
       for await (const { line, start, end } of claudeLines(currentFilePath)) {
+        let recordHash;
         if (filePaths.length > 1) {
-          const recordHash = crypto.createHash("sha256").update(line).digest("base64url");
-          if (priorRecordHashes.has(recordHash)) continue;
-          currentRecordHashes.add(recordHash);
+          recordHash = crypto.createHash("sha256").update(line).digest("base64url");
+          if (priorRecordHashes.has(recordHash)) {
+            turn = priorRecordHashes.get(recordHash) || turn;
+            continue;
+          }
+          currentRecordHashes.set(recordHash, null);
         }
         let obj;
         try { obj = JSON.parse(line); } catch { continue; }
@@ -808,6 +814,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
           lastPromptFingerprint = fingerprint;
           turn = { edited: false, model: turn.model };
           allTurns.push(turn);
+          if (recordHash) currentRecordHashes.set(recordHash, turn);
           turns += 1;
           continue;
         }
@@ -816,7 +823,8 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // Tool calls have their own IDs and may follow a text or thinking block.
         const content = Array.isArray(obj.message.content) ? obj.message.content : [];
         const messageId = obj.message.id;
-        if (messageId && !turnByMessage.has(messageId)) turnByMessage.set(messageId, turn);
+        const messageTurn = turnByMessage.get(messageId) || turn;
+        if (messageId) turnByMessage.set(messageId, messageTurn);
         for (const [index, block] of content.entries()) {
           if (block?.type !== "tool_use") continue;
           const name = String(block.name || "").toLowerCase();
@@ -834,7 +842,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
               : "unspecified";
             subagentTypes.set(subtype || "unspecified", (subagentTypes.get(subtype || "unspecified") || 0) + 1);
           } else {
-            (turnByMessage.get(messageId) || turn).edited = true;
+            messageTurn.edited = true;
           }
         }
         if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
@@ -848,7 +856,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // model instead of letting that marker overwrite it.
         const candidateModel = normalizeSessionModel(obj.message.model);
         if (candidateModel) model = candidateModel;
-        turn.model = model;
+        messageTurn.model = model;
         const identity = backend && usage.total_tokens > 0 ? backend(obj, start, end) : null;
         if (identity) usage.backend_usage = [{ ...usage, ...identity }];
         addTotals(tokens, usage);
@@ -874,7 +882,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
       if (!isRecoverableSessionReadError(error)) throw error;
       skippedFiles += 1;
     } finally {
-      for (const recordHash of currentRecordHashes) priorRecordHashes.add(recordHash);
+      for (const [recordHash, promptTurn] of currentRecordHashes) priorRecordHashes.set(recordHash, promptTurn);
     }
   }
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
