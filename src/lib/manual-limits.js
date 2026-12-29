@@ -72,26 +72,27 @@ function parseOptionalDate(value, name) {
   if (value === undefined || value === null || value === "") return null;
   const text = String(value).trim();
   const match = text.match(
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i,
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i,
   );
-  if (match) {
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    if (month < 1 || month > 12) {
+  if (!match) throw new Error(`${name} must be an ISO-8601 date/time.`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) {
+    throw new Error(`${name} must be an ISO-8601 date/time.`);
+  }
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month, 0);
+  const daysInMonth = probe.getUTCDate();
+  if (day < 1 || day > daysInMonth) {
+    throw new Error(`${name} must be an ISO-8601 date/time.`);
+  }
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] === undefined ? 0 : Number(match[6]);
+    if (hour > 23 || minute > 59 || second > 59) {
       throw new Error(`${name} must be an ISO-8601 date/time.`);
-    }
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    if (day < 1 || day > daysInMonth) {
-      throw new Error(`${name} must be an ISO-8601 date/time.`);
-    }
-    if (match[4] !== undefined) {
-      const hour = Number(match[4]);
-      const minute = Number(match[5]);
-      const second = match[6] === undefined ? 0 : Number(match[6]);
-      if (hour > 23 || minute > 59 || second > 59) {
-        throw new Error(`${name} must be an ISO-8601 date/time.`);
-      }
     }
   }
   const ms = Date.parse(text);
@@ -123,28 +124,51 @@ function releaseManualLock(lockPath) {
 }
 
 function tryRemoveStaleManualLock(lockPath, nowMs) {
+  // One reclaimer at a time: without this mutex two processes could both
+  // decide the same stale lock is theirs to remove, and one could delete a
+  // live replacement acquired by the other.
+  const reclaimPath = `${lockPath}.reclaim`;
   try {
-    const before = fs.statSync(lockPath);
-    const ageMs = nowMs - before.mtimeMs;
-    let owner = null;
+    fs.mkdirSync(reclaimPath);
+  } catch (error) {
+    if (error?.code === "EEXIST") return;
+    throw error;
+  }
+  try {
+    let fd = null;
     try {
-      owner = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-    } catch {
-      owner = null;
+      fd = fs.openSync(lockPath, "r");
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
     }
-    const ownerPid = owner && Number.isInteger(Number(owner.pid)) ? Number(owner.pid) : 0;
-    const stale = ownerPid > 0
-      ? (!isProcessAlive(ownerPid) && ageMs > 1000)
-      : ageMs > MANUAL_LOCK_STALE_MS;
-    if (!stale) return;
-    // Only remove the same file that was inspected: another process may have
-    // replaced the stale lock between the read and the unlink.
-    const after = fs.statSync(lockPath);
-    if (after.ino !== before.ino || after.mtimeMs !== before.mtimeMs) return;
+    try {
+      const stat = fs.fstatSync(fd);
+      const ageMs = nowMs - stat.mtimeMs;
+      let owner = null;
+      try {
+        owner = JSON.parse(fs.readFileSync(fd, "utf8"));
+      } catch {
+        owner = null;
+      }
+      const ownerPid = owner && Number.isInteger(Number(owner.pid)) ? Number(owner.pid) : 0;
+      const stale = ownerPid > 0
+        ? (!isProcessAlive(ownerPid) && ageMs > 1000)
+        : ageMs > MANUAL_LOCK_STALE_MS;
+      if (!stale) return;
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.unlinkSync(lockPath);
   } catch (error) {
     if (error?.code !== "ENOENT") {
       throw error;
+    }
+  } finally {
+    try {
+      fs.rmdirSync(reclaimPath);
+    } catch {
+      /* another cleanup already removed it */
     }
   }
 }

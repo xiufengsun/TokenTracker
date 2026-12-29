@@ -467,14 +467,29 @@ test("manual limits reject corrupt stores and impossible dates without losing pr
   assert.equal(fs.readFileSync(file, "utf8"), "{not json");
 
   const cleanDir = tempDir("tt-mcp-manual-date-");
+  for (const value of [
+    "2026-02-30T12:00:00Z",
+    "2026-02-30T12:00:00.0000000000Z",
+    "2026/02/30",
+    "Feb 30 2026",
+  ]) {
+    assert.throws(
+      () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, reset_at: value }),
+      /reset_at/,
+    );
+  }
   assert.throws(
-    () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, reset_at: "2026-02-30T12:00:00Z" }),
-    /reset_at/,
-  );
-  assert.throws(
-    () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, captured_at: "2026-02-30T12:00:00Z" }),
+    () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, captured_at: "2026-02-30T12:00:00.0000000000Z" }),
     /captured_at/,
   );
+  const leapDay = setManualLimit({
+    trackerDir: cleanDir,
+    provider: "muse",
+    remaining: 10,
+    limit: 100,
+    reset_at: "0000-02-29T12:00:00Z",
+  });
+  assert.equal(leapDay.reset_at, "0000-02-29T12:00:00.000Z");
 });
 
 test("manual limits reconcile omitted counterparts and reject inconsistent supplied values", () => {
