@@ -744,10 +744,33 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let turns = 0;
   let editTurns = 0;
   let retryTurns = 0;
-  // The first entry holds replies from before the first prompt.
-  let turn = { edited: false, model: null };
-  const allTurns = [turn];
+  const allTurns = [];
   const turnByMessage = new Map();
+  let turn = null;
+  // A copy can start after a prompt. Its first replies get a turn without one,
+  // which joins the real turn once another copy shows where they belong.
+  let firstTurn = null;
+  const startTurn = (hasPrompt) => {
+    turn = { hasPrompt, edited: false, model: null, earlierModel: model, joined: null };
+    allTurns.push(turn);
+  };
+  const currentTurn = (known) => {
+    while (known.joined) known = known.joined;
+    return known;
+  };
+  const joinTurn = (from, to) => {
+    from.joined = to;
+    to.edited ||= from.edited;
+    to.model ||= from.model;
+    return to;
+  };
+  const knownTurn = (seen) => {
+    const known = currentTurn(seen);
+    if (known === turn) return turn;
+    if (!known.hasPrompt && known !== firstTurn) return joinTurn(known, turn);
+    if (turn === firstTurn) return joinTurn(turn, known);
+    return known;
+  };
   let subagentCalls = 0;
   const subagentTypes = new Map();
 
@@ -755,19 +778,17 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
 
   // A native path and a WSL path can expose the same logical session with a
   // shared prefix and different tails. Scan every tail, but suppress records
-  // already present in an earlier root. A skipped record still moves to its turn,
+  // already present in an earlier root. A skipped message still moves to its turn,
   // so the lines after it count there. Hashes stay in-memory only, preserving
   // the metadata-only persistence contract.
   const priorRecordHashes = new Map();
   let scannedFiles = 0;
   let skippedFiles = 0;
-  // Read the longest copy first. A shorter one can miss prompts, and the result
-  // must not depend on the order the roots were found in.
-  const fileSize = (file) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
-  const longestFirst = [...filePaths].sort((a, b) => fileSize(b) - fileSize(a));
-  for (const currentFilePath of longestFirst) {
+  for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Map();
-    turn = allTurns[0];
+    turn = null;
+    startTurn(false);
+    firstTurn = turn;
     try {
       const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
       for await (const { line, start, end } of claudeLines(currentFilePath)) {
@@ -775,10 +796,11 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         if (filePaths.length > 1) {
           recordHash = crypto.createHash("sha256").update(line).digest("base64url");
           if (priorRecordHashes.has(recordHash)) {
-            turn = priorRecordHashes.get(recordHash);
+            const seen = priorRecordHashes.get(recordHash);
+            if (seen) turn = seen.isPrompt ? currentTurn(seen.turn) : knownTurn(seen.turn);
             continue;
           }
-          currentRecordHashes.set(recordHash, turn);
+          currentRecordHashes.set(recordHash, null);
         }
         let obj;
         try { obj = JSON.parse(line); } catch { continue; }
@@ -816,9 +838,8 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
           const fingerprint = promptFingerprint(prompt);
           if (lastPromptFingerprint && fingerprint === lastPromptFingerprint) retryTurns += 1;
           lastPromptFingerprint = fingerprint;
-          turn = { edited: false, model: turn.model };
-          allTurns.push(turn);
-          if (recordHash) currentRecordHashes.set(recordHash, turn);
+          startTurn(true);
+          if (recordHash) currentRecordHashes.set(recordHash, { turn, isPrompt: true });
           turns += 1;
           continue;
         }
@@ -827,10 +848,10 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // Tool calls have their own IDs and may follow a text or thinking block.
         const content = Array.isArray(obj.message.content) ? obj.message.content : [];
         const messageId = obj.message.id;
-        const messageTurn = turnByMessage.get(messageId) || turn;
+        const messageTurn = turnByMessage.has(messageId) ? knownTurn(turnByMessage.get(messageId)) : turn;
+        turn = currentTurn(turn);
         if (messageId) turnByMessage.set(messageId, messageTurn);
-        // This copy starts after the prompt, but another one had it.
-        if (turn === allTurns[0]) turn = messageTurn;
+        if (recordHash) currentRecordHashes.set(recordHash, { turn: messageTurn, isPrompt: false });
         for (const [index, block] of content.entries()) {
           if (block?.type !== "tool_use") continue;
           const name = String(block.name || "").toLowerCase();
@@ -894,10 +915,10 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     }
   }
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
-  for (const { edited, model: turnModel } of allTurns) {
-    if (!edited) continue;
+  for (const { edited, joined, model: turnModel, earlierModel } of allTurns) {
+    if (!edited || joined) continue;
     editTurns += 1;
-    const key = turnModel || "unknown";
+    const key = turnModel || earlierModel;
     editTurnsByModel.set(key, (editTurnsByModel.get(key) || 0) + 1);
   }
   const performance = performanceCollector.finish();

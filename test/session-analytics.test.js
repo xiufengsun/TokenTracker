@@ -229,8 +229,28 @@ test("Claude edit turns don't depend on which copy is read first", async (t) => 
   for (const order of [[middle, around], [around, middle]]) {
     assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
   }
+  // The copy without the prompt is the longer one.
+  const longer = write("longer", [reply("m2", text), reply("m4", { type: "text", text: "x".repeat(2000) })]);
+  for (const order of [[longer, around], [around, longer]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
+  }
   const unbilled = write("unbilled", [reply("m1", edit, undefined, 0), reply("m2", { ...edit, id: "tool-tail" })]);
   for (const order of [[whole, unbilled], [unbilled, whole]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
+  }
+
+  const another = write("another", [reply("m1", edit, undefined, 0), reply("m3", { ...edit, id: "tool-other" })]);
+  for (const order of [[whole, unbilled, another], [another, unbilled, whole], [unbilled, whole, another]]) {
+    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
+  }
+
+  // The same settings line appears in both turns.
+  const mode = { type: "permission-mode", permissionMode: "default" };
+  const before = [user("first"), mode, reply("m1", text)];
+  const after = [user("second"), mode, reply("m2", text)];
+  const settings = write("settings", [...before, ...after]);
+  const settingsEdit = write("settings-edit", [user("first"), mode, reply("m0", edit), ...before.slice(2), ...after]);
+  for (const order of [[settings, settingsEdit], [settingsEdit, settings]]) {
     assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
   }
 
