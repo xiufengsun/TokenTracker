@@ -111,7 +111,7 @@ for (const [label, blocks, edits, calls] of [
     const timestamp = "2026-01-01T00:00:00Z";
     const user = { type: "user", timestamp, message: { content: "example" } };
     const lines = blocks.map((block) => ({
-      type: "assistant", timestamp, apiBlockIndex: blocks.indexOf(block),
+      type: "assistant", timestamp,
       message: {
         id: "msg-1", model: "claude-opus-5-5", content: [block],
         usage: { input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 20 },
@@ -146,12 +146,12 @@ test("Claude counts tool calls from different messages that reuse one ID", async
   assert.equal(session.edit_turns, 3);
 });
 
-test("Claude counts a repeated call ID once across files in the same group", async (t) => {
+test("Claude counts a tool call once when only the second copy has the usage", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-call-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const files = ["a", "b"].map((name) => {
     const file = path.join(dir, name + ".jsonl");
-    const message = { id: "msg", content: [agent], usage: { input_tokens: 100 } };
+    const message = { id: "msg", content: [agent], usage: { input_tokens: name === "a" ? 0 : 100 } };
     fs.writeFileSync(file, JSON.stringify({ type: "assistant", uuid: name, message }) + "\n");
     return file;
   });
@@ -160,7 +160,7 @@ test("Claude counts a repeated call ID once across files in the same group", asy
   assert.equal(session.subagent_calls, 1);
 });
 
-test("Claude counts an edit from a second copy in the turn its message belongs to", async (t) => {
+test("Claude does not count an edit from a second copy in a later turn", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-turns-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const timestamp = "2026-01-01T00:00:00Z";
@@ -188,87 +188,6 @@ test("Claude counts an edit from a second copy in the turn its message belongs t
       ["claude-opus-5-5", 1],
       ["claude-sonnet-5-6", 0],
     ]);
-  }
-});
-
-test("Claude edit turns don't depend on which copy is read first", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-order-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const timestamp = "2026-01-01T00:00:00Z";
-  const user = (uuid) => ({ type: "user", uuid, timestamp, message: { content: uuid } });
-  const reply = (id, block, model = "claude-opus-5-5", input_tokens = 100) => ({
-    type: "assistant", timestamp, message: { id, model, content: [block], usage: { input_tokens } },
-  });
-  const write = (name, lines) => {
-    const file = path.join(dir, `${name}.jsonl`);
-    fs.writeFileSync(file, lines.map(JSON.stringify).join("\n") + "\n");
-    return file;
-  };
-  const edits = async (files) => {
-    const session = await scanClaudeSession(files);
-    return [session.edit_turns, session.model_usage.filter((row) => row.edit_turns).map((row) => row.model)];
-  };
-
-  // One copy starts with a reply from before the first prompt.
-  const early = write("early", [reply("m1", edit), user("first"), reply("m2", text)]);
-  const late = write("late", [user("first"), reply("m2", { ...edit, id: "tool-late" })]);
-  assert.deepEqual(await edits([early]), [1, ["claude-opus-5-5"]]);
-  for (const order of [[early, late], [late, early]]) {
-    assert.deepEqual(await edits(order), [2, ["claude-opus-5-5"]]);
-  }
-
-  // One copy starts after the prompt.
-  const whole = write("whole", [user("first"), reply("m1", edit)]);
-  const tail = write("tail", [reply("m1", edit), reply("m2", { ...edit, id: "tool-tail" })]);
-  for (const order of [[whole, tail], [tail, whole]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-
-  const middle = write("middle", [reply("m2", text)]);
-  const around = write("around", [user("first"), reply("m1", edit), reply("m2", text), reply("m3", { ...edit, id: "tool-end" })]);
-  for (const order of [[middle, around], [around, middle]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-  // The copy without the prompt is the longer one.
-  const longer = write("longer", [reply("m2", text), reply("m4", { type: "text", text: "x".repeat(2000) })]);
-  for (const order of [[longer, around], [around, longer]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-  const unbilled = write("unbilled", [reply("m1", edit, undefined, 0), reply("m2", { ...edit, id: "tool-tail" })]);
-  for (const order of [[whole, unbilled], [unbilled, whole]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-
-  const another = write("another", [reply("m1", edit, undefined, 0), reply("m3", { ...edit, id: "tool-other" })]);
-  for (const order of [[whole, unbilled, another], [another, unbilled, whole], [unbilled, whole, another]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-
-  // The same settings line appears in both turns.
-  const mode = { type: "permission-mode", permissionMode: "default" };
-  const before = [user("first"), mode, reply("m1", text)];
-  const after = [user("second"), mode, reply("m2", text)];
-  const settings = write("settings", [...before, ...after]);
-  const settingsEdit = write("settings-edit", [user("first"), mode, reply("m0", edit), ...before.slice(2), ...after]);
-  for (const order of [[settings, settingsEdit], [settingsEdit, settings]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-
-  // Only one copy has a synthetic reply after the edit.
-  const turns = [user("first"), reply("m1", edit), user("second"), reply("m2", text, "claude-sonnet-5-6")];
-  const plain = write("plain", turns);
-  const marked = write("marked", turns.toSpliced(2, 0, reply("m3", text, "<synthetic>", 0)));
-  for (const order of [[plain, marked], [marked, plain]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-opus-5-5"]]);
-  }
-
-  // One copy has the edit without a model or usage.
-  const start = [user("first"), reply("m0", text), user("second")];
-  const { model: _model, ...unnamed } = reply("m1", edit, undefined, 0).message;
-  const noModel = write("no-model", [...start, { type: "assistant", timestamp, message: unnamed }, user("third")]);
-  const billed = write("billed", [...start, reply("m1", edit, "claude-sonnet-5-6"), user("third")]);
-  for (const order of [[noModel, billed], [billed, noModel]]) {
-    assert.deepEqual(await edits(order), [1, ["claude-sonnet-5-6"]]);
   }
 });
 

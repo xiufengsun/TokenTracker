@@ -125,7 +125,8 @@ const PREVIOUS_SIDECAR_VERSION = 32;
 const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
-// Invalidate Claude session rows after the usage-aware dedup rule change.
+// Invalidate Claude session rows after the usage-aware dedup rule change and
+// after counting the tool calls on every line of a reply.
 const CLAUDE_DEDUP_VERSION = 2;
 // Invalidate Claude session rows when title resolution changes (prefer /rename custom-title).
 const CLAUDE_TITLE_VERSION = 1;
@@ -744,63 +745,38 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let turns = 0;
   let editTurns = 0;
   let retryTurns = 0;
-  const allTurns = [];
-  const turnByMessage = new Map();
-  let turn = null;
-  // A copy can start after a prompt. Its first replies get a turn without one,
-  // which joins the real turn once another copy shows where they belong.
-  let firstTurn = null;
-  const startTurn = (hasPrompt) => {
-    turn = { hasPrompt, edited: false, model: null, earlierModel: model, joined: null };
-    allTurns.push(turn);
-  };
-  const currentTurn = (known) => {
-    while (known.joined) known = known.joined;
-    return known;
-  };
-  const joinTurn = (from, to) => {
-    from.joined = to;
-    to.edited ||= from.edited;
-    to.model ||= from.model;
-    return to;
-  };
-  const knownTurn = (seen) => {
-    const known = currentTurn(seen);
-    if (known === turn) return turn;
-    if (!known.hasPrompt && known !== firstTurn) return joinTurn(known, turn);
-    if (turn === firstTurn) return joinTurn(turn, known);
-    return known;
-  };
+  let currentHadEdit = false;
+  let currentTurnModel = null;
   let subagentCalls = 0;
   const subagentTypes = new Map();
 
+  function closeTurn() {
+    if (currentHadEdit) {
+      editTurns += 1;
+      const key = currentTurnModel || "unknown";
+      editTurnsByModel.set(key, (editTurnsByModel.get(key) || 0) + 1);
+    }
+    currentHadEdit = false;
+  }
   let lastPromptFingerprint = null;
 
   // A native path and a WSL path can expose the same logical session with a
   // shared prefix and different tails. Scan every tail, but suppress records
-  // already present in an earlier root. A skipped message still moves to its turn,
-  // so the lines after it count there. Hashes stay in-memory only, preserving
+  // already present in an earlier root. Hashes stay in-memory only, preserving
   // the metadata-only persistence contract.
-  const priorRecordHashes = new Map();
+  const priorRecordHashes = new Set();
   let scannedFiles = 0;
   let skippedFiles = 0;
   for (const currentFilePath of filePaths) {
-    const currentRecordHashes = new Map();
-    turn = null;
-    startTurn(false);
-    firstTurn = turn;
+    const currentRecordHashes = new Set();
+    const priorMessages = new Set(seenMessages);
     try {
       const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
       for await (const { line, start, end } of claudeLines(currentFilePath)) {
-        let recordHash;
         if (filePaths.length > 1) {
-          recordHash = crypto.createHash("sha256").update(line).digest("base64url");
-          if (priorRecordHashes.has(recordHash)) {
-            const seen = priorRecordHashes.get(recordHash);
-            if (seen) turn = seen.isPrompt ? currentTurn(seen.turn) : knownTurn(seen.turn);
-            continue;
-          }
-          currentRecordHashes.set(recordHash, null);
+          const recordHash = crypto.createHash("sha256").update(line).digest("base64url");
+          if (priorRecordHashes.has(recordHash)) continue;
+          currentRecordHashes.add(recordHash);
         }
         let obj;
         try { obj = JSON.parse(line); } catch { continue; }
@@ -838,38 +814,32 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
           const fingerprint = promptFingerprint(prompt);
           if (lastPromptFingerprint && fingerprint === lastPromptFingerprint) retryTurns += 1;
           lastPromptFingerprint = fingerprint;
-          startTurn(true);
-          if (recordHash) currentRecordHashes.set(recordHash, { turn, isPrompt: true });
+          closeTurn();
           turns += 1;
           continue;
         }
         if (obj.type !== "assistant" || !obj.message) continue;
-        // Claude repeats the message ID and usage on each content block.
-        // Tool calls have their own IDs and may follow a text or thinking block.
+        // An earlier copy of the session already counted this message.
+        if (claudeMessageAlreadySeen(priorMessages, dedupKeys)) continue;
+        // Claude writes each content block on its own line and repeats the message
+        // ID and usage. Read the tool calls on every line, but bill only the first.
         const content = Array.isArray(obj.message.content) ? obj.message.content : [];
-        const messageId = obj.message.id;
-        const messageTurn = turnByMessage.has(messageId) ? knownTurn(turnByMessage.get(messageId)) : turn;
-        turn = currentTurn(turn);
-        if (messageId) turnByMessage.set(messageId, messageTurn);
-        if (recordHash) currentRecordHashes.set(recordHash, { turn: messageTurn, isPrompt: false });
-        for (const [index, block] of content.entries()) {
-          if (block?.type !== "tool_use") continue;
+        for (const block of content) {
+          if (!block || block.type !== "tool_use") continue;
+          if (block.id && obj.message.id) {
+            // Some compatible providers reuse tool IDs in other messages.
+            const toolId = `${obj.message.id}:${block.id}`;
+            if (seenToolIds.has(toolId)) continue;
+            seenToolIds.add(toolId);
+          }
           const name = String(block.name || "").toLowerCase();
-          const agent = name === "agent" || name === "task";
-          if (!agent && !EDIT_TOOLS.has(name)) continue;
-          const blockId = block.id || (messageId && `${obj.apiBlockIndex ?? 0}:${index}:${name}`);
-          // Some compatible providers reuse tool IDs, so scope them to the message.
-          const id = blockId && `${messageId || ""}:${blockId}`;
-          if (id && seenToolIds.has(id)) continue;
-          if (id) seenToolIds.add(id);
-          if (agent) {
+          if (EDIT_TOOLS.has(name)) currentHadEdit = true;
+          if (name === "agent" || name === "task") {
             subagentCalls += 1;
             const subtype = typeof block.input?.subagent_type === "string"
               ? block.input.subagent_type.trim().slice(0, 64)
               : "unspecified";
             subagentTypes.set(subtype || "unspecified", (subagentTypes.get(subtype || "unspecified") || 0) + 1);
-          } else {
-            messageTurn.edited = true;
           }
         }
         if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
@@ -882,10 +852,8 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // real assistant messages in the same session. Keep the latest real
         // model instead of letting that marker overwrite it.
         const candidateModel = normalizeSessionModel(obj.message.model);
-        if (candidateModel) {
-          model = candidateModel;
-          messageTurn.model = model;
-        }
+        if (candidateModel) model = candidateModel;
+        currentTurnModel = model;
         const identity = backend && usage.total_tokens > 0 ? backend(obj, start, end) : null;
         if (identity) usage.backend_usage = [{ ...usage, ...identity }];
         addTotals(tokens, usage);
@@ -911,16 +879,11 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
       if (!isRecoverableSessionReadError(error)) throw error;
       skippedFiles += 1;
     } finally {
-      for (const [recordHash, recordTurn] of currentRecordHashes) priorRecordHashes.set(recordHash, recordTurn);
+      for (const recordHash of currentRecordHashes) priorRecordHashes.add(recordHash);
     }
   }
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
-  for (const { edited, joined, model: turnModel, earlierModel } of allTurns) {
-    if (!edited || joined) continue;
-    editTurns += 1;
-    const key = turnModel || earlierModel;
-    editTurnsByModel.set(key, (editTurnsByModel.get(key) || 0) + 1);
-  }
+  closeTurn();
   const performance = performanceCollector.finish();
   // Files skipped after a read error are counted in scan health, and the
   // record is cached without a content digest, so a later ctime-only change
