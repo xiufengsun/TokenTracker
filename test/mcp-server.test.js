@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -17,6 +18,7 @@ const {
   setManualLimit,
   removeManualLimit,
 } = require("../src/lib/manual-limits");
+const { buildLimitsPayload } = require("../src/lib/quota-windows");
 const { cmdMcp } = require("../src/commands/mcp");
 
 function tempDir(prefix) {
@@ -299,6 +301,34 @@ test("MCP initialize, notifications, tools/list and tool calls over Streamable H
   assert.equal(health.json.ok, true);
 });
 
+test("MCP treats id-less JSON-RPC methods as notifications and rejects raw malformed requests", async (t) => {
+  const { started } = await startTestServer();
+  t.after(() => started.close());
+
+  const idLessList = await request(started.port, {
+    body: { jsonrpc: "2.0", method: "tools/list" },
+  });
+  assert.equal(idLessList.status, 202);
+  assert.equal(idLessList.text, "");
+
+  const rawResponse = await new Promise((resolve, reject) => {
+    const sock = net.connect(started.port, "127.0.0.1", () => {
+      sock.write("POST /mcp HTTP/1.1\r\nHost: [\r\nContent-Length: 0\r\n\r\n");
+    });
+    let text = "";
+    sock.on("data", (chunk) => {
+      text += chunk.toString();
+    });
+    sock.on("end", () => resolve(text));
+    sock.on("close", () => resolve(text));
+    sock.on("error", reject);
+    setTimeout(() => sock.destroy(), 1000).unref();
+  });
+  assert.match(rawResponse, /^HTTP\/1\.1 (400|401|403)/);
+  const after = await request(started.port, { body: rpc(1, "ping") });
+  assert.equal(after.status, 200);
+});
+
 test("MCP manual readings merge into get_usage_limits", async (t) => {
   const trackerDir = tempDir("tt-mcp-manual-");
   setManualLimit({
@@ -425,4 +455,94 @@ test("manual limit validation rejects unknown providers and bad numbers", () => 
   assert.throws(() => setManualLimit({ trackerDir, provider: "muse", remaining: 10, limit: 5 }), /remaining cannot exceed limit/);
   assert.throws(() => setManualLimit({ trackerDir, provider: "muse", remaining: 10, reset_at: "not-a-date" }), /reset_at/);
   assert.equal(removeManualLimit({ trackerDir, provider: "muse" }).removed, false);
+});
+
+test("manual limits reject corrupt stores and impossible dates without losing providers", () => {
+  const trackerDir = tempDir("tt-mcp-manual-corrupt-");
+  const file = path.join(trackerDir, "manual-limits.json");
+  fs.mkdirSync(trackerDir, { recursive: true });
+  fs.writeFileSync(file, "{not json", "utf8");
+  assert.throws(() => setManualLimit({ trackerDir, provider: "muse", remaining: 1 }), /Cannot read/);
+  assert.throws(() => removeManualLimit({ trackerDir, provider: "muse" }), /Cannot read/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{not json");
+
+  const cleanDir = tempDir("tt-mcp-manual-date-");
+  assert.throws(
+    () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, reset_at: "2026-02-30T12:00:00Z" }),
+    /reset_at/,
+  );
+  assert.throws(
+    () => setManualLimit({ trackerDir: cleanDir, provider: "muse", remaining: 10, limit: 100, captured_at: "2026-02-30T12:00:00Z" }),
+    /captured_at/,
+  );
+});
+
+test("manual limits reconcile omitted counterparts and reject inconsistent supplied values", () => {
+  const trackerDir = tempDir("tt-mcp-manual-reconcile-");
+  setManualLimit({ trackerDir, provider: "muse", remaining: 30, limit: 100 });
+  const second = setManualLimit({ trackerDir, provider: "muse", remaining: 50 });
+  assert.equal(second.used, 50);
+  assert.equal(second.remaining, 50);
+  assert.throws(
+    () => setManualLimit({ trackerDir, provider: "muse", remaining: 50, used: 90, limit: 100 }),
+    /add up to limit/,
+  );
+});
+
+test("manual limits serialize concurrent set calls across processes", async () => {
+  const trackerDir = tempDir("tt-mcp-manual-concurrent-");
+  const { spawn } = require("node:child_process");
+  const script = path.join(trackerDir, "set.js");
+  fs.writeFileSync(
+    script,
+    `const { setManualLimit } = require(${JSON.stringify(path.resolve(__dirname, "..", "src", "lib", "manual-limits"))});\n` +
+    `const provider = process.argv[2];\n` +
+    `setManualLimit({ trackerDir: process.argv[3], provider, remaining: 1, limit: 100 });\n`,
+    "utf8",
+  );
+  const run = (provider) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, provider, trackerDir], { stdio: "ignore" });
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`child exited ${code}`))));
+  });
+  await Promise.all([run("muse"), run("chatgpt"), run("dots")]);
+  const stored = readManualLimits({ trackerDir }).providers;
+  assert.ok(stored.muse && stored.chatgpt && stored.dots);
+});
+
+test("get_usage_limits reconciles Qoder percentages, organization expiry and exhaustion state", () => {
+  const payload = buildLimitsPayload({
+    qoder: {
+      configured: true,
+      quota_exceeded: true,
+      primary_window: {
+        used_percent: 100,
+        used_credits: 20,
+        limit_credits: 100,
+        remaining_credits: 80,
+        unit: "credits",
+        reset_at: "2027-01-01T00:00:00Z",
+      },
+    },
+    qoderCn: {
+      configured: true,
+      organization_quota: true,
+      primary_window: {
+        used_percent: 20.832,
+        used_credits: 10416,
+        limit_credits: 50000,
+        remaining_credits: 39584,
+        unit: "credits",
+        reset_at: "2026-12-22T16:00:00Z",
+      },
+    },
+  }, {}, { nowMs: Date.parse("2026-12-30T00:00:00Z") });
+  const qoder = payload.providers.find((row) => row.provider === "qoder");
+  assert.equal(qoder.quota_exceeded, true);
+  assert.equal(qoder.pools[0].used_percent, 20);
+  assert.equal(qoder.pools[0].remaining_percent, 80);
+  const qoderCn = payload.providers.find((row) => row.provider === "qoderCn");
+  assert.equal(qoderCn.pools[0].reset_at, null);
+  assert.equal(qoderCn.pools[0].used_percent, (10416 / 50000) * 100);
+  assert.equal(qoderCn.pools[0].remaining_percent, 100 * (39584 / 50000));
 });

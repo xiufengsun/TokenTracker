@@ -53,9 +53,12 @@ Security defaults:
 
 ## Manual readings (Muse / ChatGPT / Dots)
 
-Muse, ChatGPT and Dots publish quota only in their web dashboards, so their
-readings are recorded manually. The CLI is the only writer; the MCP server only
-reads them.
+ChatGPT and Dots publish quota only in their web dashboards, so their readings
+are recorded manually. Muse publishes live quotas through `muse usage --json`,
+so a manual Muse reading is only a fallback: the MCP server uses the manual
+entry when no usable live Muse row exists (for example when Muse is not logged
+in) and ignores it while a live Muse row is available. The CLI is the only
+writer; the MCP server only reads these readings.
 
 ```bash
 npx tokentracker mcp manual set muse --remaining 25 --limit 100 --unit usd --plan-label Pro

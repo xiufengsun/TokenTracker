@@ -59,16 +59,28 @@ function isValidDateString(value) {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value;
 }
 
-function localDayKey(date, timeZone) {
-  const dt = date instanceof Date ? date : new Date(date);
-  if (!Number.isFinite(dt.getTime())) return "";
+const dayFormatterCache = new Map();
+
+function getDayFormatter(timeZone) {
+  const key = timeZone || "";
+  if (dayFormatterCache.has(key)) return dayFormatterCache.get(key);
   try {
     const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone,
+      timeZone: timeZone || undefined,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     });
+    dayFormatterCache.set(key, formatter);
+    return formatter;
+  } catch {
+    dayFormatterCache.set(key, null);
+    return null;
+  }
+}
+
+function dayKeyWithFormatter(dt, formatter) {
+  try {
     const parts = formatter.formatToParts(dt);
     const values = {};
     for (const part of parts) {
@@ -78,6 +90,14 @@ function localDayKey(date, timeZone) {
   } catch {
     return dt.toISOString().slice(0, 10);
   }
+}
+
+function localDayKey(date, timeZone) {
+  const dt = date instanceof Date ? date : new Date(date);
+  if (!Number.isFinite(dt.getTime())) return "";
+  const formatter = getDayFormatter(timeZone);
+  if (!formatter) return dt.toISOString().slice(0, 10);
+  return dayKeyWithFormatter(dt, formatter);
 }
 
 function shiftUtcDay(dayString, delta) {
@@ -222,11 +242,18 @@ function normalizeProviderSelection(value) {
   return new Set(ids);
 }
 
-function buildSourcesBreakdown(rows, { from, to, timeZone }) {
+async function buildSourcesBreakdown(rows, { from, to, timeZone }) {
   const bySource = new Map();
-  for (const row of rows) {
+  const formatter = getDayFormatter(timeZone);
+  for (let index = 0; index < rows.length; index += 1) {
+    if (index > 0 && index % 2000 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const row = rows[index];
     if (!row || !row.hour_start) continue;
-    const day = localDayKey(row.hour_start, timeZone);
+    const dt = row.hour_start instanceof Date ? row.hour_start : new Date(row.hour_start);
+    if (!Number.isFinite(dt.getTime())) continue;
+    const day = formatter ? dayKeyWithFormatter(dt, formatter) : dt.toISOString().slice(0, 10);
     if (!day || day < from || day > to) continue;
     const source = String(row.source || "unknown");
     let entry = bySource.get(source);
@@ -326,7 +353,7 @@ function createToolHandlers({
     // helper above already filtered the rows.
     const timeZoneContext = getTimeZoneContext(url);
     const payload = await summaryBuilder(rows, url, rows);
-    const sources = buildSourcesBreakdown(rows, { from, to, timeZone: timeZoneContext.timeZone || timezone });
+    const sources = await buildSourcesBreakdown(rows, { from, to, timeZone: timeZoneContext.timeZone || timezone });
     return {
       period,
       from,
@@ -448,7 +475,9 @@ function createMcpHttpHandler({
       if ("result" in message || "error" in message) return null;
       return hasId ? jsonRpcError(id, -32600, "Invalid Request") : null;
     }
-    if (method.startsWith("notifications/")) return null;
+    // JSON-RPC notifications are identified by the absence of an id, not by
+    // their method name. They never receive a result or an error response.
+    if (!hasId || method.startsWith("notifications/")) return null;
 
     if (method === "initialize") {
       const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : "";
@@ -599,7 +628,16 @@ async function startMcpServer(options = {}) {
   const handler = createMcpHttpHandler({ token, tools });
 
   const server = http.createServer((req, res) => {
-    const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    let requestUrl;
+    try {
+      // Parse the request target against a fixed base. The Host header is
+      // validated separately so a malformed header can never throw out of the
+      // request listener and terminate the server.
+      requestUrl = new URL(req.url || "/", "http://localhost");
+    } catch {
+      sendJson(res, 400, { error: "Bad Request" });
+      return;
+    }
     // With no token, only accept loopback clients: this defeats DNS rebinding
     // when the server is reachable from a browser on the same machine.
     if (!token) {

@@ -315,6 +315,14 @@ function normalizeQuotaWindow(provider, spec, data) {
   }
   if (usedPercent === null) return null;
   usedPercent = clampPercent(usedPercent);
+  // Qoder's producer may force used_percent to 100 for an exhausted paid plan
+  // while the credit amounts still say 20/100. When both amounts are present,
+  // derive the bar from them so used_percent and remaining_percent agree; the
+  // exhaustion flag is reported separately as quota_exceeded on the provider.
+  if ((provider === "qoder" || provider === "qoderCn")
+    && usedCredits !== null && limitCredits > 0) {
+    usedPercent = clampPercent((usedCredits / limitCredits) * 100);
+  }
 
   let remainingPercent;
   if (remainingPercentField !== null) remainingPercent = clampPercent(remainingPercentField);
@@ -408,8 +416,12 @@ function buildLimitsPayload(snapshot, manualEntries = {}, { nowMs = Date.now() }
     const data = snapshot?.[provider];
     if (!data || typeof data !== "object") continue;
     if (data.configured !== true) continue;
-    const pools = windowList(PROVIDER_WINDOWS[provider], data)
-      .map((spec) => normalizeQuotaWindow(provider, spec, data))
+    const row = (provider === "qoder" || provider === "qoderCn")
+      && data.organization_quota === true && data.primary_window
+      ? { ...data, primary_window: { ...data.primary_window, reset_at: null } }
+      : data;
+    const pools = windowList(PROVIDER_WINDOWS[provider], row)
+      .map((spec) => normalizeQuotaWindow(provider, spec, row))
       .filter(Boolean);
     let status = "ok";
     if (data.error && pools.length === 0) status = "error";
@@ -425,13 +437,16 @@ function buildLimitsPayload(snapshot, manualEntries = {}, { nowMs = Date.now() }
       error: data.error || null,
       updated_at: updatedAt,
       stale,
+      ...(typeof data.quota_exceeded === "boolean" ? { quota_exceeded: data.quota_exceeded } : {}),
       ...(status === "error" && data.auth_action_required ? { auth_action_required: data.auth_action_required } : {}),
       pools,
     });
   }
-  // A manual reading fills in a provider the live poll cannot reach at all
-  // (Muse is web-only; ChatGPT and Dots publish no local quota). When the live
-  // poll errored, keep the manual row and report the live error alongside it.
+  // A manual reading fills in a provider the live poll cannot reach at all.
+  // Muse has live `muse usage --json` support, so its manual reading is only a
+  // fallback when no usable live row exists; ChatGPT and Dots publish no local
+  // quota and rely on manual entries. When the live poll errored, keep the
+  // manual row and report the live error alongside it.
   for (const [provider, entry] of Object.entries(manualEntries || {})) {
     if (!entry || typeof entry !== "object") continue;
     const live = rowsByProvider.get(provider);
