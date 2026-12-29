@@ -87,4 +87,9 @@ export const AGENT_LOGOS = [
     nameKey: "provider.display.free_pi",
     provider: "free-pi",
   },
+  {
+    id: 50,
+    nameKey: "provider.display.pi_roam",
+    provider: "pi-roam",
+  },
 ];

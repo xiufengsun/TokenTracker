@@ -75,6 +75,7 @@ const {
   resolvePiAgentDir,
   piAgentDirCollidesWithOmp,
   resolveFreePiInstalls,
+  resolvePiRoamStorePaths,
   resolvePrimeAgentDir,
   resolveDeepaiCodeSessionsDir,
   resolveMinimaxCodeSessionsDir,
@@ -145,6 +146,7 @@ const SUPPORTED_PROVIDERS = [
   "OmO",
   "pi",
   "free-pi",
+  "Pi Roam",
   "Dots",
   "Prime Agent",
   "Craft Agents",
@@ -876,6 +878,11 @@ async function applyIntegrationSetup({
     } else if (agentDirs.length) {
       summary.push({ label: "free-pi", status: "detected", detail: "Passive reader (no hook needed)" });
     }
+  }
+
+  // Pi Roam: passive SQLite reader — no hook installation needed.
+  if (resolvePiRoamStorePaths(process.env).length > 0) {
+    summary.push({ label: "Pi Roam", status: "detected", detail: "Passive reader (no hook needed)" });
   }
 
   // Prime Agent: metadata-only passive reader — no hook installation needed.

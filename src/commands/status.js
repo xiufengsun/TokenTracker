@@ -76,6 +76,7 @@ const {
   resolveDeepaiCodeSessionFiles,
   resolveFreePiSessionFiles,
   resolveFreePiInstalls,
+  resolvePiRoamStorePaths,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
   resolveDoubaoSessionDiscovery,
@@ -580,6 +581,9 @@ async function cmdStatus(argv = []) {
   const freePiCollidesWith = freePiInstalls.collision;
   const freePiInstalled = freePiInstalls.agentDirs.length > 0;
   const freePiFiles = resolveFreePiSessionFiles(process.env, freePiInstalls);
+
+  // Pi Roam — passive reader of its per-session SQLite databases.
+  const piRoamStores = resolvePiRoamStorePaths(process.env);
 
   // Prime Agent — passive scan only (no hooks).
   const primeAgentDir = resolvePrimeAgentDir(process.env);
@@ -1260,6 +1264,9 @@ async function cmdStatus(argv = []) {
         free_pi: freePiInstalled
           ? { installed: true, files: freePiFiles.length }
           : { installed: false, ...(freePiCollidesWith ? { collides_with: freePiCollidesWith } : {}) },
+        pi_roam: piRoamStores.length > 0
+          ? { installed: true, files: piRoamStores.length }
+          : { installed: false },
         prime_agent: primeAgentInstalled
           ? { installed: true, files: primeAgentFiles.length }
           : { installed: false },
@@ -1506,6 +1513,9 @@ async function cmdStatus(argv = []) {
         : freePiInstalled
           ? `- free-pi: passive reader (${freePiFiles.length} session jsonl file${freePiFiles.length !== 1 ? "s" : ""} found)`
           : null,
+      piRoamStores.length > 0
+        ? `- Pi Roam: passive reader (${piRoamStores.length} session database${piRoamStores.length !== 1 ? "s" : ""} found)`
+        : null,
       primeAgentInstalled
         ? `- Prime Agent: passive reader (${primeAgentFiles.length} session jsonl file${primeAgentFiles.length !== 1 ? "s" : ""} found)`
         : null,

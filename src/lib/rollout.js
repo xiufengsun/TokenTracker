@@ -18662,6 +18662,233 @@ async function parseFreePiIncremental(options = {}) {
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Pi Roam (github.com/earendil-works/pi, apps/roam)
+//
+// Data: one SQLite database per session, separate from pi's own JSONL files:
+//   macOS:    ~/Library/Application Support/Pi/pis/<name>/workers/<session>/store.sqlite
+//   Linux:    $XDG_DATA_HOME/pi/pis/... (~/.local/share)
+//   Windows:  %LOCALAPPDATA%\Pi\pis\..., plus the Linux path inside WSL
+//   Override: $TOKENTRACKER_PI_ROAM_HOME, the directory that holds pis/
+//
+// A session database holds the main conversation, its subagents and its forks.
+// Entries are append-only and a fork refers to its parent's entries instead of
+// copying them, so each assistant entry is one model reply. As in pi, `input`
+// excludes cache and `reasoning` is part of `output`.
+//
+// The folder next to workers/ (server/store.sqlite) also stores credentials,
+// so only the exact workers/<session>/store.sqlite path is ever opened. Pi
+// names are matched strictly because a reset leaves copies such as
+// "default.pre-reset-<date>", which would count the same sessions again.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PI_ROAM_SOURCE = "pi-roam";
+const PI_ROAM_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const PI_ROAM_ENTRIES = "pi.harness.durable:entries";
+
+function resolvePiRoamPisDirs(env = process.env, deps = {}) {
+  const override =
+    typeof env.TOKENTRACKER_PI_ROAM_HOME === "string" && env.TOKENTRACKER_PI_ROAM_HOME.trim();
+  if (override) return [path.join(path.resolve(expandHomePath(override, env)), "pis")];
+  const platform = deps.platform || process.platform;
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  if (platform === "darwin") {
+    return [path.join(home, "Library", "Application Support", "Pi", "pis")];
+  }
+  if (platform === "win32") {
+    const localAppData =
+      (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim()) ||
+      path.join(home, "AppData", "Local");
+    // Replies are deduplicated by session and entry, not by path, so both
+    // installs can be read.
+    const paths = resolveInstallPaths({
+      nativeValue: path.join(localAppData, "Pi", "pis"),
+      wslDir: ".local/share/pi/pis",
+      union: true,
+    }, env, deps);
+    return [paths.native, paths.wsl].filter(Boolean);
+  }
+  const xdgDataHome = typeof env.XDG_DATA_HOME === "string" ? env.XDG_DATA_HOME.trim() : "";
+  const dataHome = path.isAbsolute(xdgDataHome) ? xdgDataHome : path.join(home, ".local", "share");
+  return [path.join(dataHome, "pi", "pis")];
+}
+
+function resolvePiRoamStorePaths(env = process.env, deps = {}) {
+  // Dirent checks do not follow links, so a link cannot lead to another database.
+  const subdirs = (dir) => {
+    try {
+      return fssync.readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+    } catch (_e) {
+      return [];
+    }
+  };
+  const stores = [];
+  for (const pisDir of resolvePiRoamPisDirs(env, deps)) {
+    for (const name of subdirs(pisDir)) {
+      if (!PI_ROAM_NAME.test(name)) continue;
+      const piDir = path.join(pisDir, name);
+      if (!subdirs(piDir).includes("workers")) continue;
+      for (const session of subdirs(path.join(piDir, "workers"))) {
+        const dbPath = path.join(piDir, "workers", session, "store.sqlite");
+        try {
+          if (fssync.lstatSync(dbPath).isFile()) stores.push(dbPath);
+        } catch (_e) { }
+      }
+    }
+  }
+  return stores;
+}
+
+function piRoamEntryKey(row) {
+  return `${row.id}:${row.timestamp}`;
+}
+
+// Assistant entries from `lastEntry` on, including it. Only usage metadata is
+// selected, never message content.
+async function readPiRoamEntries(dbPath, lastEntry, { snapshot }) {
+  const copy = snapshot ? snapshotSqliteDb(dbPath) : null;
+  try {
+    if (copy?.walCopyFailed) throw new Error("could not copy the write-ahead log");
+    const read = (sql) => readSqliteJsonRowsAsync(copy ? copy.path : dbPath, sql, {
+      label: "Pi Roam",
+      readOnly: !copy,
+      throwOnReadFailure: true,
+    });
+    const tables = await read(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${PI_ROAM_ENTRIES}'`,
+    );
+    if (tables.length === 0) return [];
+    const readFrom = (id) => read(`
+      SELECT id,
+        ("$v" = 1 AND "record$v" = 1) AS supported,
+        json_extract(record, '$.model[0].timestamp') AS timestamp,
+        json_extract(record, '$.model[0].model') AS model,
+        json_extract(record, '$.model[0].usage.input') AS input,
+        json_extract(record, '$.model[0].usage.output') AS output,
+        json_extract(record, '$.model[0].usage.cacheRead') AS cacheRead,
+        json_extract(record, '$.model[0].usage.cacheWrite') AS cacheWrite
+      FROM "${PI_ROAM_ENTRIES}"
+      WHERE id >= ${id}
+        AND ("$v" <> 1 OR "record$v" <> 1 OR json_extract(record, '$.kind') = 'pi.assistant')
+      ORDER BY id`);
+    let rows = await readFrom(lastEntry ? toNonNegativeInt(lastEntry.split(":")[0]) : 0);
+    if (lastEntry) {
+      // The database was replaced, for example restored from a backup.
+      if (!rows[0] || piRoamEntryKey(rows[0]) !== lastEntry) rows = await readFrom(0);
+      else rows.shift();
+    }
+    if (rows.some((row) => !row.supported)) throw new Error("unsupported entry version");
+    return rows;
+  } finally {
+    copy?.cleanup();
+  }
+}
+
+async function parsePiRoamIncremental({
+  storePaths,
+  cursors,
+  queuePath,
+  env = process.env,
+  onProgress,
+} = {}) {
+  const paths = storePaths || resolvePiRoamStorePaths(env);
+  const errors = [];
+  if (paths.length === 0) {
+    return { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, errors };
+  }
+  await ensureDir(path.dirname(queuePath));
+
+  // Publish cursor changes only after the queue append succeeds.
+  const hourlyState = normalizeHourlyState(cursors.hourly);
+  hourlyState.buckets = stageProviderBuckets(
+    hourlyState.buckets,
+    (key) => parseBucketKey(key).source === PI_ROAM_SOURCE,
+  );
+  hourlyState.groupQueued = { ...hourlyState.groupQueued };
+  const priorStores = devinStringMap(cursors.piRoam?.stores);
+  const stores = Object.create(null);
+  // Counted replies per session id: a session copied to another Pi is counted
+  // once, while replies added to either copy afterwards still count.
+  const seen = devinStringMap(cursors.piRoam?.seen);
+  const touchedBuckets = new Set();
+  let recordsProcessed = 0;
+  let eventsAggregated = 0;
+
+  for (let index = 0; index < paths.length; index++) {
+    const dbPath = paths[index];
+    const prior = priorStores[dbPath];
+    if (prior) stores[dbPath] = prior;
+    let fingerprint;
+    let rows = null;
+    try {
+      fingerprint = devinSqliteFingerprint(dbPath);
+      if (!prior || !sameSqliteFingerprint(fingerprint, prior.fingerprint)) {
+        // Opening a closed WAL database would create -wal and -shm files in
+        // Pi's folder (or fail when read-only), so read a copy of it instead.
+        const snapshot = !fingerprint["-wal"] || isUncPath(dbPath);
+        rows = await readPiRoamEntries(dbPath, prior?.lastEntry, { snapshot });
+        // Pi wrote while the file was being copied: read it on the next sync.
+        if (snapshot && !sameSqliteFingerprint(fingerprint, devinSqliteFingerprint(dbPath))) {
+          rows = null;
+        }
+      }
+    } catch (err) {
+      errors.push({ database: dbPath, message: err?.message || String(err) });
+    }
+
+    if (rows) {
+      const session = path.basename(path.dirname(dbPath));
+      const counted = new Set(seen[session]);
+      for (const row of rows) {
+        const entryKey = piRoamEntryKey(row);
+        const bucketStart =
+          Number.isFinite(row.timestamp) && row.timestamp > 0
+            ? toUtcHalfHourStart(row.timestamp)
+            : null;
+        const delta = initTotals();
+        delta.input_tokens = toNonNegativeInt(row.input);
+        delta.cached_input_tokens = toNonNegativeInt(row.cacheRead);
+        delta.cache_creation_input_tokens = toNonNegativeInt(row.cacheWrite);
+        delta.output_tokens = toNonNegativeInt(row.output);
+        delta.total_tokens =
+          delta.input_tokens +
+          delta.cached_input_tokens +
+          delta.cache_creation_input_tokens +
+          delta.output_tokens;
+        delta.billable_total_tokens = delta.total_tokens;
+        delta.conversation_count = 1;
+        if (!bucketStart || delta.total_tokens === 0 || counted.has(entryKey)) continue;
+        counted.add(entryKey);
+        const model = normalizeModelInput(row.model) || `${PI_ROAM_SOURCE}-unknown`;
+        addTotals(getHourlyBucket(hourlyState, PI_ROAM_SOURCE, model, bucketStart).totals, delta);
+        touchedBuckets.add(bucketKey(PI_ROAM_SOURCE, model, bucketStart));
+        eventsAggregated += 1;
+      }
+      recordsProcessed += rows.length;
+      if (counted.size > 0) seen[session] = [...counted];
+      // The fingerprint from before the read: anything Pi wrote meanwhile
+      // makes the next sync read again.
+      stores[dbPath] = {
+        fingerprint,
+        lastEntry: rows.length > 0 ? piRoamEntryKey(rows[rows.length - 1]) : prior?.lastEntry || null,
+      };
+    }
+    if (typeof onProgress === "function") {
+      onProgress({ index: index + 1, total: paths.length, bucketsQueued: touchedBuckets.size });
+    }
+  }
+
+  const bucketsQueued = await enqueueTouchedBuckets({ queuePath, hourlyState, touchedBuckets });
+  const updatedAt = new Date().toISOString();
+  hourlyState.updatedAt = updatedAt;
+  cursors.hourly = hourlyState;
+  cursors.piRoam = { version: 1, stores, seen, updatedAt };
+  return { recordsProcessed, eventsAggregated, bucketsQueued, errors };
+}
+
 // Pi is a router: the same session can send turns to Anthropic, GitHub
 // Copilot, or another backend. Keep provider names in the queue source so
 // those turns cannot collapse into one bucket (or inherit the wrong pricing).
@@ -30380,6 +30607,8 @@ module.exports = {
   resolveFreePiInstalls,
   freePiAgentDirCollision,
   parseFreePiIncremental,
+  resolvePiRoamStorePaths,
+  parsePiRoamIncremental,
   resolveMinimaxCodeHome,
   resolveMinimaxCodeSessionsDir,
   resolveMinimaxCodeSessionFiles,
