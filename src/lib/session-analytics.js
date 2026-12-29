@@ -744,19 +744,13 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let turns = 0;
   let editTurns = 0;
   let retryTurns = 0;
-  let currentHadEdit = false;
-  let currentTurnModel = null;
+  // A second copy of the session can add an edit to a message from an earlier turn.
+  let turn = { edited: false, model: null };
+  const allTurns = [turn];
+  const turnByMessage = new Map();
   let subagentCalls = 0;
   const subagentTypes = new Map();
 
-  function closeTurn() {
-    if (currentHadEdit) {
-      editTurns += 1;
-      const key = currentTurnModel || "unknown";
-      editTurnsByModel.set(key, (editTurnsByModel.get(key) || 0) + 1);
-    }
-    currentHadEdit = false;
-  }
   let lastPromptFingerprint = null;
 
   // A native path and a WSL path can expose the same logical session with a
@@ -812,7 +806,8 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
           const fingerprint = promptFingerprint(prompt);
           if (lastPromptFingerprint && fingerprint === lastPromptFingerprint) retryTurns += 1;
           lastPromptFingerprint = fingerprint;
-          closeTurn();
+          turn = { edited: false, model: turn.model };
+          allTurns.push(turn);
           turns += 1;
           continue;
         }
@@ -820,14 +815,16 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // Claude repeats the message ID and usage on each content block.
         // Tool calls have their own IDs and may follow a text or thinking block.
         const content = Array.isArray(obj.message.content) ? obj.message.content : [];
+        const messageId = obj.message.id;
+        if (messageId && !turnByMessage.has(messageId)) turnByMessage.set(messageId, turn);
         for (const [index, block] of content.entries()) {
           if (block?.type !== "tool_use") continue;
           const name = String(block.name || "").toLowerCase();
           const agent = name === "agent" || name === "task";
           if (!agent && !EDIT_TOOLS.has(name)) continue;
-          const blockId = block.id || (obj.message.id && `${obj.apiBlockIndex ?? 0}:${index}:${name}`);
+          const blockId = block.id || (messageId && `${obj.apiBlockIndex ?? 0}:${index}:${name}`);
           // Some compatible providers reuse tool IDs, so scope them to the message.
-          const id = blockId && `${obj.message.id || ""}:${blockId}`;
+          const id = blockId && `${messageId || ""}:${blockId}`;
           if (id && seenToolIds.has(id)) continue;
           if (id) seenToolIds.add(id);
           if (agent) {
@@ -837,7 +834,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
               : "unspecified";
             subagentTypes.set(subtype || "unspecified", (subagentTypes.get(subtype || "unspecified") || 0) + 1);
           } else {
-            currentHadEdit = true;
+            (turnByMessage.get(messageId) || turn).edited = true;
           }
         }
         if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
@@ -851,7 +848,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
         // model instead of letting that marker overwrite it.
         const candidateModel = normalizeSessionModel(obj.message.model);
         if (candidateModel) model = candidateModel;
-        currentTurnModel = model;
+        turn.model = model;
         const identity = backend && usage.total_tokens > 0 ? backend(obj, start, end) : null;
         if (identity) usage.backend_usage = [{ ...usage, ...identity }];
         addTotals(tokens, usage);
@@ -881,7 +878,12 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     }
   }
   if (!scannedFiles) throw new Error("all grouped Claude session files failed during read");
-  closeTurn();
+  for (const { edited, model: turnModel } of allTurns) {
+    if (!edited) continue;
+    editTurns += 1;
+    const key = turnModel || "unknown";
+    editTurnsByModel.set(key, (editTurnsByModel.get(key) || 0) + 1);
+  }
   const performance = performanceCollector.finish();
   // Files skipped after a read error are counted in scan health, and the
   // record is cached without a content digest, so a later ctime-only change

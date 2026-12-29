@@ -160,6 +160,37 @@ test("Claude counts a repeated call ID once across files in the same group", asy
   assert.equal(session.subagent_calls, 1);
 });
 
+test("Claude counts an edit from a second copy in the turn its message belongs to", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-turns-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const timestamp = "2026-01-01T00:00:00Z";
+  const user = (uuid) => ({ type: "user", uuid, timestamp, message: { content: uuid } });
+  const reply = (id, model, block) => ({
+    type: "assistant", timestamp, message: { id, model, content: [block], usage: { input_tokens: 100 } },
+  });
+  const opus = [user("first"), reply("m0", "claude-opus-5-5", edit), reply("m1", "claude-opus-5-5", text)];
+  const sonnet = [user("second"), reply("m2", "claude-sonnet-5-6", text)];
+  const files = [
+    ["a", [...opus, ...sonnet]],
+    ["b", [...opus, reply("m1", "claude-opus-5-5", { ...edit, id: "tool-late" }), ...sonnet]],
+  ].map(([name, lines]) => {
+    const file = path.join(dir, `${name}.jsonl`);
+    fs.writeFileSync(file, lines.map(JSON.stringify).join("\n") + "\n");
+    return file;
+  });
+
+  for (const order of [files, [...files].reverse()]) {
+    const session = await scanClaudeSession(order);
+    assert.equal(session.total_tokens, 300);
+    assert.equal(session.edit_turns, 1);
+    assert.equal(session.first_pass, true);
+    assert.deepEqual(session.model_usage.map((row) => [row.model, row.edit_turns]), [
+      ["claude-opus-5-5", 1],
+      ["claude-sonnet-5-6", 0],
+    ]);
+  }
+});
+
 test("Claude session analytics counts repeated prompts as retries, not tool loops", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-retry-"));
   const filePath = path.join(dir, "session.jsonl");
