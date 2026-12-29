@@ -2778,12 +2778,16 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       };
 
       let exchangeCalls = 0;
+      const exchangeHosts = [];
       const mockFetch = async (url) => {
         const href = String(url);
         if (href.endsWith("/auth/grok-build-xai-token")) {
           exchangeCalls += 1;
-          // Server reports 3600s, but minted JWT exp is only 300s out.
-          const mintedJwt = encodeJwt({ sub: `xai-${exchangeCalls}`, exp: Math.floor(nowMs / 1000) + 300 });
+          exchangeHosts.push(new URL(href).origin);
+          // Server reports 3600s, but minted JWT exp is only 300s out from call 1;
+          // subsequent exchanges mint a longer-lived JWT so cached entries stay live.
+          const expOffset = exchangeCalls === 1 ? 300 : 3600;
+          const mintedJwt = encodeJwt({ sub: `xai-${exchangeCalls}`, exp: Math.floor(nowMs / 1000) + expOffset });
           return {
             ok: true,
             status: 200,
@@ -2814,29 +2818,180 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       // Within JWT exp - skew (300s - 60s = 240s): cache hit.
       await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 180_000, useExchangeCache: true });
       assert.equal(exchangeCalls, 1);
-      // At JWT exp - skew (240s): expired, must re-exchange.
+      // At JWT exp - skew (240s): expired, must re-exchange (now caches a live 3600s token on default root).
       await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 240_000, useExchangeCache: true });
       assert.equal(exchangeCalls, 2);
 
-      // Different rpcRoot must not share cached entry.
+      // Different rpcRoot via TOKENTRACKER_GROK_CURSOR_API_BASE_URL must not share the live default-root entry.
       await fetchGrokLimits({
         home: tmp,
-        env: { GROK_HOME: grokHome, TOKENTRACKER_GROK_CURSOR_RPC_BASE_URL: "https://alt.cursor.sh" },
+        env: { GROK_HOME: grokHome, TOKENTRACKER_GROK_CURSOR_API_BASE_URL: "https://alt.cursor.sh" },
         fetchImpl: mockFetch,
-        nowMs,
+        nowMs: nowMs + 250_000,
         useExchangeCache: true,
       });
       assert.equal(exchangeCalls, 3);
+      assert.equal(exchangeHosts.at(-1), "https://alt.cursor.sh");
+      // Both roots reuse their own cached tokens independently.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 260_000, useExchangeCache: true });
+      await fetchGrokLimits({
+        home: tmp,
+        env: { GROK_HOME: grokHome, TOKENTRACKER_GROK_CURSOR_API_BASE_URL: "https://alt.cursor.sh" },
+        fetchImpl: mockFetch,
+        nowMs: nowMs + 260_000,
+        useExchangeCache: true,
+      });
+      assert.equal(exchangeCalls, 3, "both rpc roots must hit their independent cache entries");
 
-      // Fill cache past MAX_EXCHANGE_CACHE_ENTRIES (8): acct-1 must be evicted as oldest.
+      // Fill cache past MAX_EXCHANGE_CACHE_ENTRIES (8): default-root acct-1 must be evicted as oldest.
       for (let i = 2; i <= 9; i += 1) {
         writeCursorToken(`acct-${i}`);
-        await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+        await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 260_000, useExchangeCache: true });
       }
       assert.equal(exchangeCalls, 11);
       writeCursorToken("acct-1");
-      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs, useExchangeCache: true });
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: mockFetch, nowMs: nowMs + 260_000, useExchangeCache: true });
       assert.equal(exchangeCalls, 12, "oldest entry should have been evicted once cache exceeded max size");
+    } finally {
+      resetGrokExchangeCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("guards in-flight resets by generation, reuses newer overlapping tokens, and evicts rejected retry tokens", async () => {
+    const { resetUsageLimitsCache } = require("../src/lib/usage-limits");
+    resetGrokExchangeCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-exchange-concurrency-"));
+    try {
+      const grokHome = path.join(tmp, ".grok");
+      fs.mkdirSync(grokHome, { recursive: true });
+      const nowMs = Date.parse("2026-12-22T12:00:00Z");
+      const cursorJwt = encodeJwt({ sub: "user_conc", exp: Math.floor(nowMs / 1000) + 3600 });
+      fs.writeFileSync(
+        path.join(grokHome, "auth.json"),
+        JSON.stringify({ "cursor::session": { key: cursorJwt, oidc_issuer: "https://cursor.com" } }),
+        "utf8",
+      );
+
+      // 1) In-flight exchange during invalidateInFlight reset must not repopulate cache.
+      let releaseFirstExchange;
+      let exchangeCalls = 0;
+      const genFetch = async (url) => {
+        const href = String(url);
+        if (href === CURSOR_XAI_EXCHANGE) {
+          exchangeCalls += 1;
+          const n = exchangeCalls;
+          if (n === 1) await new Promise((resolve) => { releaseFirstExchange = resolve; });
+          return { ok: true, status: 200, async json() { return { outcome: "token", accessToken: `gen-tok-${n}`, expiresInSeconds: 3600 }; } };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-16T00:00:00Z", end: "2026-12-23T00:00:00Z" }, creditUsagePercent: 10 } };
+            },
+          };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+      const firstInFlight = fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: genFetch, nowMs, useExchangeCache: true });
+      // Wait a microtask so exchange #1 is in flight, then invalidate before it resolves.
+      await new Promise((resolve) => setImmediate(resolve));
+      resetUsageLimitsCache({ invalidateInFlight: true });
+      releaseFirstExchange();
+      await firstInFlight;
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: genFetch, nowMs: nowMs + 5000, useExchangeCache: true });
+      assert.equal(exchangeCalls, 2, "stale in-flight exchange must not repopulate cache after invalidateInFlight reset");
+
+      // 2) Overlapping poll that already rotated cache to token B must be preserved and reused when poll 1's token A gets 401.
+      resetGrokExchangeCache();
+      let overlapExchanges = 0;
+      let releasePoll1Billing;
+      const seenAuthByBilling = [];
+      const overlapFetch = async (url, init = {}) => {
+        const href = String(url);
+        if (href === CURSOR_XAI_EXCHANGE) {
+          overlapExchanges += 1;
+          const tok = overlapExchanges === 1 ? "token-A" : "token-B";
+          return { ok: true, status: 200, async json() { return { outcome: "token", accessToken: tok, expiresInSeconds: 3600 }; } };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          const auth = init.headers?.Authorization || init.headers?.authorization || "";
+          seenAuthByBilling.push(auth);
+          if (auth === "Bearer token-A" && seenAuthByBilling.length === 2) {
+            await new Promise((resolve) => { releasePoll1Billing = resolve; });
+            return { ok: false, status: 401, body: { async cancel() {} } };
+          }
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-16T00:00:00Z", end: "2026-12-23T00:00:00Z" }, creditUsagePercent: 20 } };
+            },
+          };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+      // Prime token-A in cache.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: overlapFetch, nowMs, useExchangeCache: true });
+      // Start poll 1 using cached token-A (pauses before returning 401).
+      const poll1 = fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: overlapFetch, nowMs: nowMs + 1000, useExchangeCache: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      // Reset and let poll 2 mint and cache token-B.
+      resetGrokExchangeCache();
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: overlapFetch, nowMs: nowMs + 2000, useExchangeCache: true });
+      assert.equal(overlapExchanges, 2);
+      // Release poll 1's 401 on token-A -> must NOT evict token-B and must reuse token-B without a 3rd exchange.
+      releasePoll1Billing();
+      const poll1Res = await poll1;
+      assert.equal(poll1Res.primary_window.used_percent, 20);
+      assert.equal(overlapExchanges, 2, "poll 1 must reuse newer cached token-B instead of re-exchanging");
+      // Follow-up poll still hits cached token-B.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: overlapFetch, nowMs: nowMs + 3000, useExchangeCache: true });
+      assert.equal(overlapExchanges, 2, "token-B must stay cached");
+
+      // 3) Retry billing 401 evicts rejected retry token B, whereas 500 keeps it cached.
+      resetGrokExchangeCache();
+      let evictExchanges = 0;
+      let billingAttempt = 0;
+      const evictFetch = async (url, init = {}) => {
+        const href = String(url);
+        if (href === CURSOR_XAI_EXCHANGE) {
+          evictExchanges += 1;
+          return { ok: true, status: 200, async json() { return { outcome: "token", accessToken: `tok-${evictExchanges}`, expiresInSeconds: 3600 }; } };
+        }
+        if (isGrokBillingEndpoint(href)) {
+          billingAttempt += 1;
+          const auth = init.headers?.Authorization || init.headers?.authorization || "";
+          if (auth === "Bearer tok-1" && billingAttempt >= 2) return { ok: false, status: 401, body: { async cancel() {} } };
+          if (auth === "Bearer tok-2") return { ok: false, status: 401, body: { async cancel() {} } };
+          if (auth === "Bearer tok-3" && billingAttempt === 4) return { ok: false, status: 500, body: { async cancel() {} } };
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-16T00:00:00Z", end: "2026-12-23T00:00:00Z" }, creditUsagePercent: 30 } };
+            },
+          };
+        }
+        if (href.includes("GetCurrentPeriodUsage")) {
+          return { ok: true, status: 200, async json() { return { billingCycleStart: String(nowMs), billingCycleEnd: String(nowMs + 7 * 86400_000), planUsage: { totalPercentUsed: 30 }, enabled: true }; } };
+        }
+        return { ok: false, status: 500, body: { async cancel() {} } };
+      };
+      // Prime tok-1 (billingAttempt=1 -> 200).
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: evictFetch, nowMs, useExchangeCache: true });
+      // Poll 2: cached tok-1 -> 401 -> re-exchange tok-2 -> billing 401 (must evict tok-2!) -> fallback DashboardService.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: evictFetch, nowMs: nowMs + 1000, useExchangeCache: true });
+      assert.equal(evictExchanges, 2);
+      // Poll 3: because tok-2 was evicted on retry 401, must immediately exchange tok-3 (not replay tok-2); tok-3 gets 500 -> stays cached.
+      await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: evictFetch, nowMs: nowMs + 2000, useExchangeCache: true });
+      assert.equal(evictExchanges, 3);
+      // Poll 4: tok-3 stayed cached after 500 -> no 4th exchange!
+      const poll4 = await fetchGrokLimits({ home: tmp, env: { GROK_HOME: grokHome }, fetchImpl: evictFetch, nowMs: nowMs + 3000, useExchangeCache: true });
+      assert.equal(poll4.primary_window.used_percent, 30);
+      assert.equal(evictExchanges, 3, "non-auth 500 must keep tok-3 cached");
     } finally {
       resetGrokExchangeCache();
       fs.rmSync(tmp, { recursive: true, force: true });
