@@ -18700,6 +18700,37 @@ function readPiMessageEntry(entry) {
   };
 }
 
+// Model calls pi makes outside an assistant message: compaction, branch
+// summaries and `usage` entries (cache warming, extensions). Only `usage`
+// entries name their model. Returns null when the entry reports no such usage.
+function readPiSideUsage(entry) {
+  let side = null;
+  if (entry?.type === "compaction" || entry?.type === "branch_summary") {
+    side = { usage: entry.usage };
+  } else if (entry?.type === "usage" && entry.kind !== "subagent") {
+    // pi-subagents repeats a child's usage here under this kind, and the child
+    // transcript is already counted.
+    side = { provider: entry.provider, model: entry.model, usage: entry.usage };
+  }
+  return side?.usage && typeof side.usage === "object" ? side : null;
+}
+
+// The model and provider a session is on after this entry, or null when the
+// entry does not say. Usage that names no model is attributed to it.
+function piRouteFromEntry(entry) {
+  const at = entry?.type === "model_change"
+    ? { provider: entry.provider, model: entry.modelId || entry.model }
+    : entry?.type === "message" && entry.message?.role === "assistant" ? entry.message : null;
+  return typeof at?.model === "string" && at.model.trim() ? { provider: at.provider, model: at.model } : null;
+}
+
+function readPiSessionEntry(entry) {
+  const side = readPiSideUsage(entry);
+  return side
+    ? { id: typeof entry.id === "string" && entry.id ? entry.id : null, message: side, timestamp: entry.timestamp, side: true }
+    : readPiMessageEntry(entry);
+}
+
 function piCreationTime(stat) {
   // Some filesystems report ctime as birthtime. Appends change ctime.
   return stat.birthtimeMs > 0 && Number.isFinite(stat.ctimeMs) && stat.birthtimeMs !== stat.ctimeMs
@@ -18823,7 +18854,7 @@ async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
   // only the previous reader's known IDs can establish a retained record.
   const shrank = stat.size < priorSize;
   for await (const { line } of piSessionRecords(handle, 0, prefixSize)) {
-    const record = readPiUsageRecord(line, readEntry);
+    const record = readPiUsageRecord(parsePiLine(line), readEntry);
     if (record && (!shrank || legacySeenIds?.has(record.id))) ids.add(record.id);
   }
   // Older Pi builds could count a valid final JSON record before its newline
@@ -18832,7 +18863,7 @@ async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
   if (legacySeenIds?.size && priorSize < stat.size && entry.mtimeMs === stat.mtimeMs) {
     for await (const { line, terminated } of piSessionRecords(handle, priorSize, stat.size)) {
       if (!terminated) {
-        const record = readPiUsageRecord(line, readEntry);
+        const record = readPiUsageRecord(parsePiLine(line), readEntry);
         if (record && legacySeenIds.has(record.id)) ids.add(record.id);
       }
       break;
@@ -18873,13 +18904,15 @@ async function readPiSessionPrefixHash(handle, stat) {
   return size === limit ? crypto.createHash("sha256").update(buffer).digest("hex") : null;
 }
 
-function readPiUsageRecord(line, readEntry) {
+function parsePiLine(line) {
   if (!line) return null;
-  let entry;
-  try { entry = JSON.parse(line); } catch { return null; }
+  try { return JSON.parse(line); } catch { return null; }
+}
+
+function readPiUsageRecord(entry, readEntry) {
   const record = readEntry(entry);
   const message = record?.message;
-  return record?.id && message?.role === "assistant" && message.usage && typeof message.usage === "object"
+  return record?.id && (record.side || message?.role === "assistant") && message.usage && typeof message.usage === "object"
     ? record
     : null;
 }
@@ -18915,9 +18948,17 @@ function piUsageDelta(record, { fallbackModel, separateReasoning, sourceForProvi
       output_tokens: output,
       reasoning_output_tokens: reasoningTokens,
       total_tokens: totalTokens,
-      conversation_count: 1,
+      conversation_count: record.side ? 0 : 1,
     },
   };
+}
+
+async function readPiRouteBefore(handle, end) {
+  let route = null;
+  for await (const { line } of piSessionRecords(handle, 0, end)) {
+    route = piRouteFromEntry(parsePiLine(line)) || route;
+  }
+  return route;
 }
 
 async function readPiFileProjectContext(handle, size, resolveProject) {
@@ -18968,15 +19009,23 @@ async function scanPiSessionFile({
         if (!resolveProject || (project?.context?.projectKey && project?.context?.projectRef)) {
           const replayIds = previous ? new Set(priorIds) : null;
           let scanned = startOffset;
+          let route;
           for await (const { line, physicalBytes, terminated } of piSessionRecords(handle, startOffset, stat.size)) {
             scanned += physicalBytes;
             // A valid final record can be counted before its newline arrives.
             // Keep that fragment outside the byte cursor for the next read.
             if (terminated) size = scanned;
-            const record = readPiUsageRecord(line, readEntry);
+            const entry = parsePiLine(line);
+            route = piRouteFromEntry(entry) || route;
+            const record = readPiUsageRecord(entry, readEntry);
             if (!record || replayIds?.has(record.id)) continue;
             replayIds?.add(record.id);
             if (seenIds.has(record.id) || records.has(record.id)) continue;
+            if (record.side && !record.message.model) {
+              // The last sync may have stopped between the turn and this entry.
+              if (route === undefined) route = await readPiRouteBefore(handle, startOffset);
+              Object.assign(record.message, route);
+            }
             records.set(record.id, piUsageDelta(record, usageOptions));
           }
           if (replayIds) messageIds = [...replayIds];
@@ -19366,6 +19415,7 @@ async function parsePiIncremental(options = {}) {
     resolveSessionFiles: resolvePiSessionFiles,
     resolveDefaultModel: resolvePiDefaultModel,
     sourceForProvider: piSourceForProvider,
+    readEntry: readPiSessionEntry,
   });
 }
 
@@ -30309,6 +30359,8 @@ module.exports = {
   parsePiIncremental,
   piAgentDirCollidesWithOmp,
   piSourceForProvider,
+  readPiSideUsage,
+  piRouteFromEntry,
   omoAgentDirCollidesWithOmp,
   resolvePrimeAgentHome,
   resolvePrimeAgentDir,
