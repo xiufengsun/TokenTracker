@@ -5557,6 +5557,14 @@ module.exports = {
   isAllowedHostHeader,
   resolveAllowedInsforgeBaseUrl,
   resolveQueuePath,
+  // Shared read-only usage pipeline, reused by the MCP server so its numbers
+  // match the dashboard exactly (scope, profile, timezone, pricing).
+  readQueueData,
+  getTimeZoneContext,
+  buildUsageSummaryPayload,
+  aggregateByDay,
+  getRequestedUsageScope,
+  withUsageScope,
   // Exported for cross-consumer tests (pricing + native contract lock).
   MODEL_PRICING,
   getModelPricing,

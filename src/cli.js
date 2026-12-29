@@ -9,6 +9,7 @@ const { cmdDeviceLogin } = require("./commands/device-login");
 const { cmdWrapped } = require("./commands/wrapped");
 const { cmdSessions } = require("./commands/sessions");
 const { cmdOllamaProxy } = require("./commands/ollama-proxy");
+const { cmdMcp } = require("./commands/mcp");
 
 async function run(argv) {
   // Best-effort Sentry init (no-op without DSN / when telemetry opted out).
@@ -74,6 +75,9 @@ async function run(argv) {
     case "ollama-proxy":
       await cmdOllamaProxy(rest);
       return;
+    case "mcp":
+      await cmdMcp(rest);
+      return;
     default:
       throw new Error(`Unknown command: ${command}`);
   }
@@ -99,6 +103,8 @@ function printHelp() {
       "  npx tokentracker-cli [--debug] wrapped [--year 2026] [--account | --local] [--json | --html [--out file.html] [--open] [--handle name] [--lang en|zh|zh-CN|zh-TW|ja|ko|de|fr] [--utc]]",
       "  npx tokentracker ollama-proxy [enable|disable|status]   Count Ollama tokens via a local proxy",
       "  npx tokentracker sessions [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--format json|csv] [--out file] [--refresh] [--no-git]",
+      "  npx tokentracker mcp serve [--port 8790] [--host 127.0.0.1] [--token <token>]   Read-only MCP server for AI agents",
+      "  npx tokentracker mcp manual set|list|remove ...   Record manual Muse/ChatGPT/Dots pool readings",
       "",
       "Notes:",
       "  - init: consent first, local setup next, browser sign-in last.",
