@@ -111,6 +111,10 @@ final class DynamicIslandState: ObservableObject {
     /// Bumped on `.nativeSettingsChanged` so currency/locale changes re-render
     /// the cost strings without waiting for the next data refresh.
     @Published var settingsTick = 0
+    /// When true, pointer hover-out does not auto-collapse the expanded island.
+    @Published var isPinned = false
+    /// Active expanded quota layout (2x3 concentric ring grid vs classic bar list).
+    @Published var limitsStyle: DynamicIslandLimitsStyle = DynamicIslandPreferences.limitsStyle()
 }
 
 /// Notch-hugging "Dynamic Island" (boring.notch-style): a transparent,
@@ -154,6 +158,13 @@ final class DynamicIslandController: NSObject {
     private var fullscreenSettleWorkItem: DispatchWorkItem?
     /// Index into `fullscreenSettleDelays` for the next scheduled tick.
     private var fullscreenSettleAttempt = 0
+    /// Multi-display pointer dwell tracker (150ms continuous dwell before switching).
+    private var screenDwellTracker = DynamicIslandScreenDwellTracker()
+    /// Lightweight 50ms pointer-screen timer; runs ONLY when multi-display + mousePointer mode + visible.
+    private var pointerScreenTimer: Timer?
+    /// Non-intrusive keyboard shortcut monitors (⌃⌥U toggle/cycle, ⌃⌥P pin/unpin).
+    private var globalKeyMonitor: Any?
+    private var localKeyMonitor: Any?
 
     /// Bounded settle-burst delays — read from the policy so unit tests that
     /// change the policy also change the schedule.
@@ -176,6 +187,7 @@ final class DynamicIslandController: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.reconcilePointerScreenTracking()
                 self?.handleFullscreenEnvironmentChange()
                 self?.repositionPanel()
             }
@@ -185,9 +197,6 @@ final class DynamicIslandController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            // Necessary but not sufficient: activation settles the window list
-            // and presentation options, so it catches the case where the other
-            // notifications never fired while the app was in the background.
             Task { @MainActor [weak self] in self?.handleFullscreenEnvironmentChange() }
         })
         observers.append(NotificationCenter.default.addObserver(
@@ -195,7 +204,14 @@ final class DynamicIslandController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.state.settingsTick += 1 }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.state.limitsStyle = DynamicIslandPreferences.limitsStyle()
+                self.state.settingsTick += 1
+                self.reconcilePointerScreenTracking()
+                self.reconcileShortcutMonitors()
+                self.repositionPanel()
+            }
         })
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(
@@ -210,7 +226,29 @@ final class DynamicIslandController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handleFullscreenEnvironmentChange() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if DynamicIslandPreferences.screenFollowMode() == .activeWindow {
+                    self.repositionPanel()
+                }
+                self.handleFullscreenEnvironmentChange()
+            }
+        })
+        for sleepName in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            observers.append(workspace.addObserver(
+                forName: sleepName,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.stopPointerScreenTimer() }
+            })
+        }
+        observers.append(workspace.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reconcilePointerScreenTracking() }
         })
         presentationObservation = NSApp.observe(
             \.currentSystemPresentationOptions,
@@ -223,6 +261,9 @@ final class DynamicIslandController: NSObject {
     deinit {
         visibilityWorkItem?.cancel()
         fullscreenSettleWorkItem?.cancel()
+        pointerScreenTimer?.invalidate()
+        if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
+        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         presentationObservation?.invalidate()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
@@ -239,10 +280,8 @@ final class DynamicIslandController: NSObject {
         cancelFullscreenSettleRetries()
         fullscreenActive = readFullscreenActive()
         applyPresence()
-        // Only arm a settle burst when the feature is both enabled and
-        // currently suppressed by full-screen. Disabling while full-screen
-        // must not leave a tick scheduled to re-read the window list for no
-        // reason.
+        reconcilePointerScreenTracking()
+        reconcileShortcutMonitors()
         if enabled && fullscreenActive {
             armFullscreenSettleRetries()
         }
@@ -252,6 +291,8 @@ final class DynamicIslandController: NSObject {
     func restoreIfNeeded() {
         fullscreenActive = readFullscreenActive()
         applyPresence()
+        reconcilePointerScreenTracking()
+        reconcileShortcutMonitors()
         if fullscreenActive {
             armFullscreenSettleRetries()
         }
@@ -383,12 +424,43 @@ final class DynamicIslandController: NSObject {
         } else {
             collapseWorkItem?.cancel()
             collapseWorkItem = nil
-            // A menu is tracking — keep the island open; endMenuHold decides.
-            guard menuHoldCount == 0 else { return }
+            // Keep open while a context menu is tracking or while explicitly pinned.
+            guard menuHoldCount == 0, !state.isPinned else { return }
             let item = DispatchWorkItem { [weak self] in self?.collapse() }
             collapseWorkItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.collapseDelay, execute: item)
         }
+    }
+
+    /// Toggles pin-open mode: pinning ensures the island is expanded and stays open
+    /// across hover-outs; unpinning allows normal hover-out collapse.
+    func togglePin() {
+        let next = !state.isPinned
+        state.isPinned = next
+        if next {
+            collapseWorkItem?.cancel()
+            collapseWorkItem = nil
+            expand()
+        } else if !isPointerOverIsland() {
+            collapse()
+        }
+    }
+
+    /// Explicitly collapses the island via the header chevron or shortcut,
+    /// clearing pin state so the user always gets immediate visual response.
+    func collapseExplicitly() {
+        state.isPinned = false
+        collapseWorkItem?.cancel()
+        collapseWorkItem = nil
+        collapse()
+    }
+
+    /// Flips between the 2x3 concentric ring grid and classic detailed limit bars.
+    func toggleLimitsStyle() {
+        let next: DynamicIslandLimitsStyle = (state.limitsStyle == .ringGrid) ? .bars : .ringGrid
+        state.limitsStyle = next
+        DynamicIslandPreferences.setLimitsStyle(next)
+        NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
     }
 
     /// Menu tracking started from the island (gear button / right-click).
@@ -399,18 +471,14 @@ final class DynamicIslandController: NSObject {
         collapseWorkItem = nil
     }
 
-    /// Menu dismissed — collapse unless the pointer came back to the island.
-    /// Even then, schedule the standard delayed collapse as a fallback: the
-    /// menu's tracking run loop can swallow the SwiftUI hover re-entry, in
-    /// which case no hover-out would ever fire and the island would hang
-    /// open. A live hover cancels this via the next handleHover(true).
+    /// Menu dismissed — collapse unless pinned or the pointer came back to the island.
     func endMenuHold() {
         menuHoldCount = max(0, menuHoldCount - 1)
-        guard menuHoldCount == 0 else { return }
+        guard menuHoldCount == 0, !state.isPinned else { return }
         if isPointerOverIsland() {
             handleHover(true)
             let item = DispatchWorkItem { [weak self] in
-                guard let self, !self.isPointerOverIsland() else { return }
+                guard let self, !self.state.isPinned, !self.isPointerOverIsland() else { return }
                 self.collapse()
             }
             collapseWorkItem = item
@@ -433,12 +501,11 @@ final class DynamicIslandController: NSObject {
     private func expand() {
         guard !state.isExpanded else { return }
         refreshLocalUsage()
-        // Panel frame stays put — only the black shape springs open from the
-        // top. Resizing the window mid-animation was what opened the seam.
+        // Panel frame stays put — only the shape springs open from the top.
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             state.isExpanded = true
         } else {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                 state.isExpanded = true
             }
         }
@@ -450,30 +517,152 @@ final class DynamicIslandController: NSObject {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             state.isExpanded = false
         } else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
                 state.isExpanded = false
             }
         }
-        // Collapse the AppKit hit region immediately. The SwiftUI shape may
-        // continue its spring animation visually, but its transparent former
-        // bounds must become click-through and hover-inert at once.
         panel?.updateHitRegion()
-        // Re-assert after the spring settles in case measured geometry changed
-        // during the transition.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self, !self.state.isExpanded else { return }
             self.panel?.updateHitRegion()
         }
     }
 
+    // MARK: - Multi-display pointer tracking & global shortcuts
+
+    private static func displayID(for screen: NSScreen) -> UInt32? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    private func reconcilePointerScreenTracking() {
+        let shouldPoll = isEnabled
+            && DynamicIslandPreferences.screenFollowMode() == .mousePointer
+            && NSScreen.screens.count > 1
+        if shouldPoll {
+            guard pointerScreenTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.samplePointerScreen() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pointerScreenTimer = timer
+        } else {
+            stopPointerScreenTimer()
+        }
+    }
+
+    private func stopPointerScreenTimer() {
+        pointerScreenTimer?.invalidate()
+        pointerScreenTimer = nil
+        screenDwellTracker.resetCandidate()
+    }
+
+    private func samplePointerScreen() {
+        guard isEnabled, state.isPanelVisible, NSScreen.screens.count > 1 else {
+            stopPointerScreenTimer()
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+        let pointerScreen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+        let pointerID = pointerScreen.flatMap { Self.displayID(for: $0) }
+        // Freeze display switching while dragging, hovering inside the island, or holding a menu.
+        let interactionBlocked = NSEvent.pressedMouseButtons != 0 || menuHoldCount > 0 || isPointerOverIsland()
+        if let committedID = screenDwellTracker.sample(
+            pointerScreenID: pointerID,
+            now: ProcessInfo.processInfo.systemUptime,
+            interactionBlocked: interactionBlocked
+        ) {
+            if let screen = NSScreen.screens.first(where: { Self.displayID(for: $0) == committedID }) {
+                repositionPanel(onto: screen)
+            }
+        }
+    }
+
+    private func reconcileShortcutMonitors() {
+        let shouldMonitor = isEnabled && DynamicIslandPreferences.shortcutsEnabled()
+        if shouldMonitor {
+            if globalKeyMonitor == nil {
+                globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    Task { @MainActor [weak self] in self?.handleShortcutEvent(event) }
+                }
+            }
+            if localKeyMonitor == nil {
+                localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    let handled = MainActor.assumeIsolated { self?.handleShortcutEvent(event) ?? false }
+                    return handled ? nil : event
+                }
+            }
+        } else {
+            if let globalKeyMonitor {
+                NSEvent.removeMonitor(globalKeyMonitor)
+                self.globalKeyMonitor = nil
+            }
+            if let localKeyMonitor {
+                NSEvent.removeMonitor(localKeyMonitor)
+                self.localKeyMonitor = nil
+            }
+        }
+    }
+
+    /// Non-intrusive shortcuts that never steal keyboard focus from the active editor:
+    /// - ⌃⌥U: Expand island if collapsed; if already expanded, cycle Ring Grid / Bars;
+    ///        press with Shift (⌃⌥⇧U) to collapse.
+    /// - ⌃⌥P: Pin or unpin the island.
+    @discardableResult
+    private func handleShortcutEvent(_ event: NSEvent) -> Bool {
+        guard isEnabled, state.isPanelVisible else { return false }
+        let mods = event.modifierFlags.intersection([.control, .option, .command, .shift])
+        guard mods.contains([.control, .option]), !mods.contains(.command) else { return false }
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return false }
+
+        if chars == "u" {
+            if mods.contains(.shift) {
+                collapseExplicitly()
+            } else if !state.isExpanded {
+                expand()
+            } else {
+                toggleLimitsStyle()
+            }
+            return true
+        }
+        if chars == "p" {
+            togglePin()
+            return true
+        }
+        return false
+    }
+
     // MARK: - Screen + geometry
 
-    /// Prefer a screen with a hardware notch; otherwise fall back to the main
-    /// screen with a simulated island.
+    /// Selects the target display according to the user's multi-screen follow preference.
     private func targetScreen() -> NSScreen? {
-        NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return nil }
+        switch DynamicIslandPreferences.screenFollowMode() {
+        case .mousePointer:
+            if let activeID = screenDwellTracker.activeScreenID,
+               let tracked = screens.first(where: { Self.displayID(for: $0) == activeID }) {
+                return tracked
+            }
+            let mouse = NSEvent.mouseLocation
+            let underPointer = screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+                ?? screens.first(where: { $0.safeAreaInsets.top > 0 })
+                ?? NSScreen.main
+                ?? screens.first
+            if let underPointer {
+                screenDwellTracker.syncActiveScreen(Self.displayID(for: underPointer))
+            }
+            return underPointer
+        case .activeWindow:
+            return NSScreen.main ?? screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? screens.first
+        case .fixedDisplay:
+            if let fixedID = DynamicIslandPreferences.fixedDisplayID(),
+               let matched = screens.first(where: { Self.displayID(for: $0) == fixedID }) {
+                return matched
+            }
+            return screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main ?? screens.first
+        case .hardwareNotch:
+            return screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main ?? screens.first
+        }
     }
 
     private func geometry(for screen: NSScreen) -> DynamicIslandGeometry {
@@ -548,21 +737,25 @@ final class DynamicIslandController: NSObject {
         )
     }
 
-    /// Interactive rect of the black shape, in panel contentView coordinates
-    /// (AppKit: origin bottom-left). Used so transparent chrome click-throughs.
+    /// Interactive rect of the island shape (plus floating usage capsule when
+    /// collapsed and enabled), in panel contentView coordinates (origin bottom-left).
     fileprivate func hitRectInPanel() -> NSRect {
         guard acceptsIslandInteraction, let panel else { return .zero }
         let geo = state.geometry
         let panelW = panel.frame.width
         let panelH = panel.frame.height
+        let hasFloatingCapsule = !state.isExpanded
+            && DynamicIslandPreferences.floatingCapsuleEnabled()
+            && viewModel.usageLimits?.hasAnyProviderWithoutError == true
+        let capsuleExtraHeight: CGFloat = hasFloatingCapsule ? 34 : 0
         let width = state.isExpanded
             ? max(DynamicIslandGeometry.expandedWidth, geo.collapsedWidth)
-            : geo.collapsedWidth
+            : max(geo.collapsedWidth, hasFloatingCapsule ? 230 : 0)
         // Expanded: the measured island height (clamped to the panel), so the
         // transparent area below the island stays click-through.
         let height = state.isExpanded
             ? min(max(state.expandedHeight, geo.collapsedHeight), panelH)
-            : geo.collapsedHeight
+            : (geo.collapsedHeight + capsuleExtraHeight)
         // Centered horizontally, top-aligned vertically in the panel.
         let x = (panelW - width) / 2
         let y = panelH - height
@@ -737,8 +930,9 @@ final class DynamicIslandController: NSObject {
 
     /// Recompute geometry and re-pin to the current target screen (display
     /// plug/unplug, lid close, resolution change).
-    private func repositionPanel() {
-        guard let panel, let screen = targetScreen() else { return }
+    private func repositionPanel(onto explicitScreen: NSScreen? = nil) {
+        guard let panel, let screen = explicitScreen ?? targetScreen() else { return }
+        screenDwellTracker.syncActiveScreen(Self.displayID(for: screen))
         let geo = geometry(for: screen)
         if geo != state.geometry { state.geometry = geo }
         let frame = panelFrame(on: screen)
@@ -767,6 +961,15 @@ final class DynamicIslandController: NSObject {
                 },
                 onExpandedHeightChanged: { [weak self] height in
                     Task { @MainActor [weak self] in self?.applyExpandedHeight(height) }
+                },
+                onTogglePin: { [weak self] in
+                    Task { @MainActor [weak self] in self?.togglePin() }
+                },
+                onCollapseRequested: { [weak self] in
+                    Task { @MainActor [weak self] in self?.collapseExplicitly() }
+                },
+                onToggleLimitsStyle: { [weak self] in
+                    Task { @MainActor [weak self] in self?.toggleLimitsStyle() }
                 }
             )
         )

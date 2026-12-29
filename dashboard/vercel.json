@@ -20,6 +20,7 @@
     { "handle": "filesystem" },
     { "src": "^/ip-check/?$", "dest": "/ip-check.html", "caseSensitive": true },
     { "src": "^/leaderboard/?$", "dest": "/leaderboard.html", "caseSensitive": true },
+    { "src": "^/reset-radar/?$", "dest": "/reset-radar.html", "caseSensitive": true },
     { "src": "^/u/[A-Za-z0-9_-]+/?$", "dest": "/profile.html", "caseSensitive": true },
     {
       "src": "^/wrapped/share/?$",

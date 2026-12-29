@@ -342,6 +342,16 @@ final class NativeBridge {
             "launchAtLoginSupported": launchAtLoginSupported,
             "launchSilently": UserDefaults.standard.bool(forKey: StatusBarController.launchSilentlyKey),
             "dynamicIslandEnabled": UserDefaults.standard.bool(forKey: DynamicIslandController.enabledDefaultsKey),
+            "dynamicIslandMaterial": DynamicIslandPreferences.materialStyle().rawValue,
+            "dynamicIslandGlassDegree": DynamicIslandPreferences.glassDegree(),
+            "dynamicIslandScreenFollow": DynamicIslandPreferences.screenFollowMode().rawValue,
+            "dynamicIslandFloatingCapsule": DynamicIslandPreferences.floatingCapsuleEnabled(),
+            "dynamicIslandLimitsStyle": DynamicIslandPreferences.limitsStyle().rawValue,
+            "dynamicIslandShortcutsEnabled": DynamicIslandPreferences.shortcutsEnabled(),
+            "resetRadarEnabled": DynamicIslandPreferences.resetRadarEnabled(),
+            "alertSoundEnabled": DynamicIslandPreferences.alertSoundEnabled(),
+            "alertSoundPreset": DynamicIslandPreferences.alertSoundPreset().rawValue,
+            "alertSoundVolume": DynamicIslandPreferences.alertSoundVolume(),
             "hideMenuBarIcon": UserDefaults.standard.bool(forKey: StatusBarController.hideMenuBarIconKey),
             // macOS-only feature flag: the Windows bridge never sends this, so
             // the dashboard can gate the Labs toggle on its presence.
@@ -453,6 +463,66 @@ final class NativeBridge {
                 } else if !wasEnabled {
                     StatusBarController.offerHideIconPromptAfterIslandEnabled()
                 }
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandMaterial":
+            if let raw = value as? String, let style = DynamicIslandMaterialStyle(rawValue: raw) {
+                DynamicIslandPreferences.setMaterialStyle(style)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandGlassDegree":
+            let num: Double?
+            if let d = value as? Double { num = d }
+            else if let n = value as? NSNumber { num = n.doubleValue }
+            else { num = nil }
+            if let num {
+                DynamicIslandPreferences.setGlassDegree(num)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandScreenFollow":
+            if let raw = value as? String, let mode = DynamicIslandScreenFollowMode(rawValue: raw) {
+                DynamicIslandPreferences.setScreenFollowMode(mode)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandFloatingCapsule":
+            if let bool = value as? Bool {
+                DynamicIslandPreferences.setFloatingCapsuleEnabled(bool)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandLimitsStyle":
+            if let raw = value as? String, let style = DynamicIslandLimitsStyle(rawValue: raw) {
+                DynamicIslandPreferences.setLimitsStyle(style)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "dynamicIslandShortcutsEnabled":
+            if let bool = value as? Bool {
+                DynamicIslandPreferences.setShortcutsEnabled(bool)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "resetRadarEnabled":
+            if let bool = value as? Bool {
+                DynamicIslandPreferences.setResetRadarEnabled(bool)
+                Task { await ResetRadarService.shared.refresh(force: bool) }
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "alertSoundEnabled":
+            if let bool = value as? Bool {
+                DynamicIslandPreferences.setAlertSoundEnabled(bool)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "alertSoundPreset":
+            if let raw = value as? String, let preset = AlertSoundPreset(rawValue: raw) {
+                DynamicIslandPreferences.setAlertSoundPreset(preset)
+                AlertSoundManager.shared.preview(preset: preset)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "alertSoundVolume":
+            let vol: Double?
+            if let d = value as? Double { vol = d }
+            else if let n = value as? NSNumber { vol = n.doubleValue }
+            else { vol = nil }
+            if let vol {
+                DynamicIslandPreferences.setAlertSoundVolume(vol)
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
             }
         case "hideMenuBarIcon":
@@ -607,6 +677,10 @@ final class NativeBridge {
                 alert.addButton(withTitle: Strings.gotItButton)
                 alert.runModal()
             }
+        case "previewAlertSound":
+            AlertSoundManager.shared.preview()
+        case "refreshResetRadar":
+            Task { await ResetRadarService.shared.refresh(force: true) }
         case "quit":
             AppDelegate.requestQuit()
         default:

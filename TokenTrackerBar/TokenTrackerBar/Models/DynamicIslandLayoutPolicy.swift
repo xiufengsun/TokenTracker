@@ -6,7 +6,7 @@ import Foundation
 /// Keeping the screen-height math outside AppKit makes the low-resolution and
 /// Dock-reserved cases deterministic and unit-testable.
 enum DynamicIslandLayoutPolicy {
-    static let expandedWidth: CGFloat = 480
+    static let expandedWidth: CGFloat = 520
     static let shadowBleed: CGFloat = 28
     static let maximumIslandHeight: CGFloat = 800
     static let fixedChromeHeight: CGFloat = 240

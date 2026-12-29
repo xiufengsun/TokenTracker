@@ -117,9 +117,18 @@ final class StatusBarController: NSObject {
             let event = note.object as? LimitResetEvent
             MainActor.assumeIsolated { self?.celebrateLimitReset(event: event) }
         }
+        NotificationCenter.default.addObserver(
+            forName: .resetRadarConfirmed,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let event = note.object as? ResetRadarEvent
+            MainActor.assumeIsolated { self?.celebrateResetRadarConfirmed(event: event) }
+        }
     }
 
     private func celebrateLimitReset(event: LimitResetEvent?) {
+        AlertSoundManager.shared.playLimitReset()
         let showsToast = WeeklyLimitResetDetector.toastEnabled()
         let showsConfetti = WeeklyLimitResetDetector.confettiEnabled()
         guard showsToast || showsConfetti else { return }
@@ -127,6 +136,19 @@ final class StatusBarController: NSObject {
         confettiController.play(
             message: Strings.limitResetCelebration(provider: name, window: event?.windowLabel),
             provider: event?.provider,
+            showsToast: showsToast,
+            showsConfetti: showsConfetti
+        )
+    }
+
+    private func celebrateResetRadarConfirmed(event: ResetRadarEvent?) {
+        guard let event else { return }
+        let showsToast = WeeklyLimitResetDetector.toastEnabled()
+        let showsConfetti = WeeklyLimitResetDetector.confettiEnabled()
+        guard showsToast || showsConfetti else { return }
+        confettiController.play(
+            message: "\(event.title) · \(Strings.radarStageConfirmed)",
+            provider: event.provider,
             showsToast: showsToast,
             showsConfetti: showsConfetti
         )

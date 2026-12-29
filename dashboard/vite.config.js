@@ -377,6 +377,50 @@ const ROUTE_SEO_PAGES = [
       </p>
     </main>`,
   },
+  {
+    file: "reset-radar.html",
+    url: "https://www.tokentracker.cc/reset-radar",
+    title: "AI Coding Reset Radar — Codex, Claude Code & Antigravity Quota Resets",
+    description:
+      "Live tracker for official global quota resets, bonus usage promotions, and Codex Banked Reset credits across OpenAI Codex, Claude Code, and Antigravity. Zero credentials required.",
+    jsonld: {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://www.tokentracker.cc/#organization",
+          name: "Token Tracker",
+          url: "https://www.tokentracker.cc/",
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://www.tokentracker.cc/reset-radar#webpage",
+          url: "https://www.tokentracker.cc/reset-radar",
+          name: "AI Coding Reset Radar",
+          isPartOf: { "@id": "https://www.tokentracker.cc/#website" },
+          description:
+            "Real-time tracker for official Codex Banked Reset credits, Claude Code free resets, and Antigravity quota pool updates.",
+        },
+        {
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Home", item: "https://www.tokentracker.cc/" },
+            { "@type": "ListItem", position: 2, name: "Reset Radar", item: "https://www.tokentracker.cc/reset-radar" },
+          ],
+        },
+      ],
+    },
+    seed: `<main class="aeo-seed-content" aria-label="AI Coding Reset Radar AI-readable summary">
+      <h1>AI coding quota reset radar</h1>
+      <p>
+        Token Tracker Reset Radar monitors official announcements for Codex Banked Reset cards,
+        Claude Code global weekly quota resets, and Antigravity model pool refreshes with zero
+        credentials required. When installed locally, Token Tracker performs read-only two-stage
+        verification to confirm when a reset arrives on your account without ever redeeming banked
+        credits automatically.
+      </p>
+    </main>`,
+  },
 ];
 
 function routeSeoPagesPlugin() {
@@ -1163,6 +1207,28 @@ async function handleLocalApi(req, res, url) {
       });
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(publicUsageLimitsSnapshot(data)));
+    } catch (e) {
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: e?.message || "Unknown error" }));
+    }
+    return true;
+  }
+
+  // 处理 reset-radar（零凭证公共源 + 本机只读两阶段验证）
+  if (pathname === "/functions/tokentracker-reset-radar") {
+    try {
+      const esmRequire = createRequire(import.meta.url);
+      const { getLocalResetRadar } = esmRequire("../src/lib/reset-radar");
+      const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+      const data = await getLocalResetRadar({
+        forceRefresh,
+        home: os.homedir(),
+        env: process.env,
+        platform: process.platform,
+      });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(data));
     } catch (e) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");

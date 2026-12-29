@@ -258,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 viewModel.setBackgroundRefreshMode(backgroundRefreshSuspension.mode)
                 serverManager.pauseHealthCheckLoop()
                 viewModel.startAutoRefresh()
+                ResetRadarService.shared.start()
             } else {
                 let serverHealthy = await APIClient.shared.checkServerHealth()
                 let isOnline = serverManager.isServerRunning || serverHealthy
@@ -266,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     await viewModel.syncThenLoad()
                 }
                 viewModel.startAutoRefresh()
+                ResetRadarService.shared.start()
             }
 
             // Unavailable in Debug (Dev variant / QA) builds. UpdateChecker's own

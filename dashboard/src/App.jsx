@@ -121,6 +121,9 @@ const WidgetsPage = lazy(() =>
 const PetPage = lazy(() =>
   import("./pages/PetPage.jsx").then((m) => ({ default: m.PetPage })),
 );
+const ResetRadarPage = lazy(() =>
+  import("./pages/ResetRadarPage.jsx").then((m) => ({ default: m.ResetRadarPage })),
+);
 
 export default function App() {
   // Subscribing to locale here makes App rerender on language switch, which
@@ -274,7 +277,9 @@ export default function App() {
   const isIpCheckPath = normalizedPath === "/ip-check";
   const isServiceStatusPath = normalizedPath === "/service-status";
   const isAchievementsPath = normalizedPath === "/achievements";
-  if (isLimitsPath || isSettingsPath || isCloudPath || isCheckoutPath || isSelfHostPath || isSkillsPath || isSessionsPath || isWidgetsPath || isPetPath || isIpCheckPath || isServiceStatusPath || isAchievementsPath) gate = "dashboard";
+  const isResetRadarPath = normalizedPath === "/reset-radar";
+  const isPublicToolPath = isResetRadarPath;
+  if (isLimitsPath || isSettingsPath || isCloudPath || isCheckoutPath || isSelfHostPath || isSkillsPath || isSessionsPath || isWidgetsPath || isPetPath || isIpCheckPath || isServiceStatusPath || isAchievementsPath || isPublicToolPath) gate = "dashboard";
 
   let PageComponent = DashboardPage;
   if (profileUserId) {
@@ -305,11 +310,13 @@ export default function App() {
     PageComponent = ServiceStatusPage;
   } else if (isAchievementsPath) {
     PageComponent = AchievementsPage;
+  } else if (isResetRadarPath) {
+    PageComponent = ResetRadarPage;
   }
 
   const showSidebar =
     !publicMode &&
-    (!isAuthGateTriggered || isCloudPath || isCheckoutPath || isSelfHostPath) &&
+    (!isAuthGateTriggered || isCloudPath || isCheckoutPath || isSelfHostPath || isPublicToolPath) &&
     (normalizedPath === "/dashboard" ||
       normalizedPath === "/" ||
       isLeaderboardPath ||
@@ -324,7 +331,8 @@ export default function App() {
       isPetPath ||
       isIpCheckPath ||
       isServiceStatusPath ||
-      isAchievementsPath);
+      isAchievementsPath ||
+      isPublicToolPath);
 
   // Public-host gating: on www.tokentracker.cc et al. there is no local
   // CLI :7680 to fall back to, so dashboard / settings / etc. require a
@@ -344,6 +352,7 @@ export default function App() {
     !isCloudPath &&
     !isCheckoutPath &&
     !isSelfHostPath &&
+    !isPublicToolPath &&
     !profileUserId &&
     // DevicePage signs visitors in itself and keeps the approval code.
     normalizedPath !== "/device" &&

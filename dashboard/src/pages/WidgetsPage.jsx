@@ -12,6 +12,7 @@ import {
   normalizeMenuBarItems,
 } from "../lib/menu-bar-display.js";
 import { ToggleSwitch } from "../components/settings/Controls.jsx";
+import { DynamicIslandStudioCard } from "../components/widgets/DynamicIslandStudioCard.jsx";
 import { FadeIn, StaggerContainer, StaggerItem } from "../ui/foundation/FadeIn.jsx";
 
 /* ---------- SVG widget illustrations ----------
@@ -650,7 +651,7 @@ function WidgetCatalogCard({ Preview, nameKey, descKey }) {
 
 function SectionTitle({ titleKey }) {
   return (
-    <h2 className="mb-4 text-xl font-semibold tracking-tight text-oai-black dark:text-white sm:mb-5 sm:text-2xl">
+    <h2 className="mb-3.5 text-base font-semibold tracking-tight text-oai-black dark:text-white">
       {copy(titleKey)}
     </h2>
   );
@@ -659,13 +660,12 @@ function SectionTitle({ titleKey }) {
 export function WidgetsPage() {
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
-      <main className="flex-1 pt-8 sm:pt-10 pb-12 sm:pb-16">
+      <main className="flex-1 pt-7 sm:pt-9 pb-14 sm:pb-16">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          {/* Page header — H1 + adaptive CTA. No page subtitle (the two H2
-              sections speak for themselves; subtitles only added title noise). */}
-          <FadeIn y={12}>
-            <div className="mb-10 flex items-start justify-between gap-4 sm:mb-12">
-              <h1 className="text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">
+          {/* Single clear page title + adaptive platform CTA */}
+          <FadeIn y={8}>
+            <div className="mb-6 flex items-center justify-between gap-4">
+              <h1 className="text-balance text-2xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-3xl">
                 {copy("widgets.page.title")}
               </h1>
               <div className="shrink-0">
@@ -674,18 +674,21 @@ export function WidgetsPage() {
             </div>
           </FadeIn>
 
-          {/* Menu Bar — own section, dedicated card */}
-          <FadeIn y={12} delay={0.06}>
-            <section aria-label={copy("widgets.menubar.section.title")} className="mb-12 sm:mb-14">
-              <SectionTitle titleKey="widgets.menubar.section.title" />
-              <MenuBarDisplayCard />
-            </section>
-          </FadeIn>
+          {/* Dynamic Island — title lives quietly inside the card header (no double heading below H1) */}
+          <section aria-label={copy("widgets.island.section.title")}>
+            <DynamicIslandStudioCard />
+          </section>
+
+          {/* Menu Bar — generous space above heading, tight space below */}
+          <section aria-label={copy("widgets.menubar.section.title")} className="mt-10 sm:mt-12">
+            <SectionTitle titleKey="widgets.menubar.section.title" />
+            <MenuBarDisplayCard />
+          </section>
 
           {/* Desktop Widgets gallery */}
-          <section aria-label={copy("widgets.gallery.section.title")}>
+          <section aria-label={copy("widgets.gallery.section.title")} className="mt-10 sm:mt-12">
             <SectionTitle titleKey="widgets.gallery.section.title" />
-            <StaggerContainer staggerDelay={0.08} initialDelay={0.04}>
+            <StaggerContainer staggerDelay={0.05} initialDelay={0.02}>
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-5">
                 {SECONDARY_WIDGETS.map(({ id, Preview, nameKey, descKey }) => (
                   <StaggerItem key={id}>

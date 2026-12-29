@@ -14,12 +14,20 @@ import SwiftUI
 struct DynamicIslandView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @ObservedObject var state: DynamicIslandState
+    @ObservedObject private var radarService = ResetRadarService.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     /// Reports the measured wing width (max of both labels + breathing room)
     /// so the controller can shrink the hit-test pill to hug the text.
     let onWingWidthChanged: (CGFloat) -> Void
     /// Reports the rendered island height after layout so the controller can
     /// size the expanded hit-test rect to the actual black shape.
     let onExpandedHeightChanged: (CGFloat) -> Void
+    /// Toggles pin-open mode so the island stays expanded until explicitly closed.
+    let onTogglePin: () -> Void
+    /// Explicitly collapses the island (and clears pin).
+    let onCollapseRequested: () -> Void
+    /// Flips between 2x3 concentric ring grid and detailed bar list.
+    let onToggleLimitsStyle: () -> Void
 
     /// Horizontal breathing room added around the widest wing label.
     private static let wingPadding: CGFloat = 16
@@ -30,14 +38,31 @@ struct DynamicIslandView: View {
     @State private var menuBarIconAspect: CGFloat = 1
     @State private var wingMetrics = WingSelection.default
     @State private var compactModeEnabled = false
+    @State private var materialStyle = DynamicIslandMaterialStyle.liquidGlass
+    @State private var glassDegree = DynamicIslandGlassCurve.defaultGlassDegree
+    @State private var floatingCapsuleEnabled = true
     @State private var localUsage: IslandUsageSnapshot?
     @State private var localUsageReadFailed = false
+
+    private var usesLiquidGlass: Bool {
+        materialStyle == .liquidGlass && !reduceTransparency
+    }
 
     var body: some View {
         // Referenced so currency/locale changes force a re-render.
         let _ = state.settingsTick
         ZStack(alignment: .top) {
-            island
+            VStack(spacing: 6) {
+                island
+                if !state.isExpanded && floatingCapsuleEnabled && state.visibilityProgress > 0.95 {
+                    DynamicIslandFloatingCapsuleView(
+                        limits: viewModel.usageLimits,
+                        radarEvent: radarService.primaryActiveEvent,
+                        useLiquidGlass: usesLiquidGlass
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+                }
+            }
         }
         // Fixed root frame matching the (always-expanded) panel exactly — a
         // fluid root on a borderless panel triggers NSWindow constraint
@@ -46,15 +71,11 @@ struct DynamicIslandView: View {
         // The panel covers the menu-bar / notch safe area; never let SwiftUI
         // inset the black fill or a top seam appears.
         .ignoresSafeArea()
-        // The island is always a black surface — force dark styling for the
+        // The island is always a dark surface — force dark styling for the
         // embedded summary cards and limit bars regardless of system theme.
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onReceive(NotificationCenter.default.publisher(for: .menuBarIconFrameUpdated)) { note in
-            // The animator posts a frame per tick (up to 24/s while the bot
-            // sprints). Writing state here on every tick re-ran this whole
-            // body, the hidden measurement copies and both preference
-            // round-trips. Only an icon-style switch changes the aspect.
             guard let image = note.object as? NSImage else { return }
             let aspect = Self.aspect(of: image)
             if abs(aspect - menuBarIconAspect) > 0.01 { menuBarIconAspect = aspect }
@@ -63,12 +84,10 @@ struct DynamicIslandView: View {
             if let icon = StatusBarController.currentMenuBarIcon {
                 self.menuBarIconAspect = Self.aspect(of: icon)
             }
-            self.wingMetrics = resolveWingMetrics()
-            self.compactModeEnabled = DynamicIslandCompactPolicy.isEnabled()
+            refreshPreferences()
         }
         .onChange(of: state.settingsTick) { _ in
-            self.wingMetrics = resolveWingMetrics()
-            self.compactModeEnabled = DynamicIslandCompactPolicy.isEnabled()
+            refreshPreferences()
         }
         .task(id: state.isPanelVisible ? state.localUsageRevision : nil) {
             guard state.isPanelVisible else { return }
@@ -82,6 +101,14 @@ struct DynamicIslandView: View {
                 if !Task.isCancelled { localUsageReadFailed = true }
             }
         }
+    }
+
+    private func refreshPreferences() {
+        wingMetrics = resolveWingMetrics()
+        compactModeEnabled = DynamicIslandCompactPolicy.isEnabled()
+        materialStyle = DynamicIslandPreferences.materialStyle()
+        glassDegree = DynamicIslandPreferences.glassDegree()
+        floatingCapsuleEnabled = DynamicIslandPreferences.floatingCapsuleEnabled()
     }
 
     private var island: some View {
@@ -101,7 +128,7 @@ struct DynamicIslandView: View {
         )
         let shape = IslandRoundedRectangle(
             topShoulderRadius: shoulderRadius,
-            bottomRadius: expanded ? 22 : min(12, geo.collapsedHeight / 2.5)
+            bottomRadius: expanded ? 24 : min(12, geo.collapsedHeight / 2.5)
         )
 
         return VStack(spacing: 0) {
@@ -125,9 +152,7 @@ struct DynamicIslandView: View {
         .fixedSize(horizontal: false, vertical: expanded)
         .clipShape(shape)
         .background(
-            shape.fill(Color.black)
-                .shadow(color: .black.opacity(expanded ? 0.25 : 0), radius: expanded ? 10 : 0, x: 0, y: expanded ? 5 : 0)
-                .shadow(color: .black.opacity(expanded ? 0.15 : 0), radius: expanded ? 3 : 0, x: 0, y: expanded ? 1 : 0)
+            islandShellBackground(shape: shape, expanded: expanded)
         )
         .overlay(
             Group {
@@ -136,14 +161,14 @@ struct DynamicIslandView: View {
                         .stroke(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(0.18),
-                                    Color.white.opacity(0.05),
-                                    Color.white.opacity(0.08)
+                                    Color.white.opacity(usesLiquidGlass ? 0.24 : 0.18),
+                                    Color.white.opacity(0.06),
+                                    Color.white.opacity(usesLiquidGlass ? 0.14 : 0.08)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.5
+                            lineWidth: 0.6
                         )
                 }
             }
@@ -167,7 +192,40 @@ struct DynamicIslandView: View {
         // Top-align inside the always-expanded panel so height/width springs
         // grow downward / outward instead of from the view's center (which
         // would pull the top edge away from the screen and flash wallpaper).
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// Expanded shell backdrop: top pure-black apron melting via quintic
+    /// smoothstep into native macOS 26 Liquid Glass (or translucent material
+    /// on macOS 12–25), falling back cleanly to solid black when Classic Solid
+    /// or Reduce Transparency is active.
+    @ViewBuilder
+    private func islandShellBackground(shape: IslandRoundedRectangle, expanded: Bool) -> some View {
+        if expanded && usesLiquidGlass {
+            let gradientStops = DynamicIslandGlassCurve.blackGradientStops(glassDegree: glassDegree)
+                .map { Gradient.Stop(color: Color.black.opacity(Double($0.alpha)), location: $0.location) }
+            ZStack {
+                if #available(macOS 26, *) {
+                    Color.clear
+                        .glassEffect(.clear, in: shape)
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                }
+                shape.fill(Color.black.opacity(0.24))
+                shape.fill(
+                    LinearGradient(
+                        gradient: Gradient(stops: gradientStops),
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
+        } else {
+            shape.fill(Color.black)
+                .shadow(color: .black.opacity(expanded ? 0.25 : 0), radius: expanded ? 10 : 0, x: 0, y: expanded ? 5 : 0)
+                .shadow(color: .black.opacity(expanded ? 0.15 : 0), radius: expanded ? 3 : 0, x: 0, y: expanded ? 1 : 0)
+        }
     }
 
     // MARK: - Collapsed wings
@@ -419,11 +477,13 @@ struct DynamicIslandView: View {
     @StateObject private var starStore = GitHubStarStore.shared
     @State private var hoveringBrand = false
     @State private var hoveringStar = false
+    @State private var hoveringStyleToggle = false
+    @State private var hoveringPin = false
+    @State private var hoveringCollapse = false
     @State private var hoveringGear = false
 
-    /// Shared height for the header's Star capsule and gear button so the two
-    /// controls read as one family (same height, same 0.5pt hairline).
-    private static let headerControlHeight: CGFloat = 26
+    /// Shared height for the header's glass controls so they read as one family.
+    private static let headerControlHeight: CGFloat = 24
 
     private var expandedHeaderRow: some View {
         let geo = state.geometry
@@ -464,69 +524,127 @@ struct DynamicIslandView: View {
 
             Spacer()
 
-            Button(action: {
-                if let url = URL(string: "https://github.com/xiufengsun/TokenTracker") {
-                    NSWorkspace.shared.open(url)
-                }
-            }) {
-                HStack(spacing: 4) {
-                    GithubLogoView(size: 11.5)
-                        .opacity(hoveringStar ? 1.0 : 0.9)
-
-                    Text(Strings.starButton)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(hoveringStar ? 1.0 : 0.90))
-
-                    if let stars = starStore.starCount {
-                        Text(String(stars))
-                            .font(.system(size: 10, weight: .regular, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(hoveringStar ? 0.75 : 0.55))
+            HStack(spacing: 6) {
+                Button(action: {
+                    if let url = URL(string: "https://github.com/xiufengsun/TokenTracker") {
+                        NSWorkspace.shared.open(url)
                     }
+                }) {
+                    HStack(spacing: 4) {
+                        GithubLogoView(size: 11)
+                            .opacity(hoveringStar ? 1.0 : 0.9)
+
+                        Text(Strings.starButton)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color.white.opacity(hoveringStar ? 1.0 : 0.90))
+
+                        if let stars = starStore.starCount {
+                            Text(String(stars))
+                                .font(.system(size: 9.5, weight: .regular, design: .rounded))
+                                .foregroundStyle(Color.white.opacity(hoveringStar ? 0.75 : 0.55))
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: Self.headerControlHeight)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(hoveringStar ? 0.16 : 0.09))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(hoveringStar ? 0.28 : 0.15), lineWidth: 0.5))
+                    )
                 }
-                .padding(.horizontal, 9)
-                .frame(height: Self.headerControlHeight)
-                .background(
-                    Capsule()
-                        .fill(Color.white.opacity(hoveringStar ? 0.16 : 0.09))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(hoveringStar ? 0.28 : 0.15), lineWidth: 0.5))
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) { hoveringStar = hovering }
+                }
+                .accessibilityLabel(Strings.menuStarOnGitHub)
+                .help(Strings.menuStarOnGitHub)
+
+                // Toggle between 2x3 Concentric Ring Grid and Detailed Bars
+                islandHeaderCircleButton(
+                    systemName: state.limitsStyle == .ringGrid ? "list.bullet" : "square.grid.2x2",
+                    active: false,
+                    hovering: hoveringStyleToggle,
+                    helpText: state.limitsStyle == .ringGrid ? Strings.islandSwitchToBars : Strings.islandSwitchToRingGrid,
+                    action: onToggleLimitsStyle,
+                    onHover: { hoveringStyleToggle = $0 }
+                )
+
+                // Pin open toggle
+                islandHeaderCircleButton(
+                    systemName: state.isPinned ? "pin.fill" : "pin",
+                    active: state.isPinned,
+                    hovering: hoveringPin,
+                    helpText: state.isPinned ? Strings.islandUnpin : Strings.islandPin,
+                    action: onTogglePin,
+                    onHover: { hoveringPin = $0 }
+                )
+
+                // Explicit collapse button
+                islandHeaderCircleButton(
+                    systemName: "chevron.up",
+                    active: false,
+                    hovering: hoveringCollapse,
+                    helpText: Strings.islandCollapse,
+                    action: onCollapseRequested,
+                    onHover: { hoveringCollapse = $0 }
+                )
+
+                // Settings gear
+                islandHeaderCircleButton(
+                    systemName: "gearshape.fill",
+                    active: false,
+                    hovering: hoveringGear,
+                    helpText: Strings.menuSettings,
+                    action: { StatusBarController.showContextMenuFromIslandGear() },
+                    onHover: { hoveringGear = $0 }
                 )
             }
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-            .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.12)) { hoveringStar = hovering }
-            }
-            .accessibilityLabel(Strings.menuStarOnGitHub)
-            .help(Strings.menuStarOnGitHub)
-
-            // Settings gear — same visual family as the Star capsule. Surfaces
-            // the tray menu on click, since right-clicking the island is easy
-            // to miss.
-            Button(action: {
-                StatusBarController.showContextMenuFromIslandGear()
-            }) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(hoveringGear ? 0.95 : 0.65))
-                    .frame(width: Self.headerControlHeight, height: Self.headerControlHeight)
-                    .background(
-                        Circle()
-                            .fill(Color.white.opacity(hoveringGear ? 0.16 : 0.09))
-                            .overlay(Circle().strokeBorder(Color.white.opacity(hoveringGear ? 0.28 : 0.15), lineWidth: 0.5))
-                    )
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-            .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.12)) { hoveringGear = hovering }
-            }
-            .accessibilityLabel(Strings.menuSettings)
-            .help(Strings.menuSettings)
-            .padding(.leading, 8)
         }
         .padding(.horizontal, 14)
         .frame(height: geo.collapsedHeight)
+    }
+
+    private func islandHeaderCircleButton(
+        systemName: String,
+        active: Bool,
+        hovering: Bool,
+        helpText: String,
+        action: @escaping () -> Void,
+        onHover: @escaping (Bool) -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(
+                    active
+                        ? Color.black
+                        : Color.white.opacity(hovering ? 0.98 : 0.72)
+                )
+                .frame(width: Self.headerControlHeight, height: Self.headerControlHeight)
+                .background(
+                    Circle()
+                        .fill(
+                            active
+                                ? Color.white.opacity(0.92)
+                                : Color.white.opacity(hovering ? 0.18 : 0.09)
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                Color.white.opacity(active ? 0.5 : (hovering ? 0.28 : 0.15)),
+                                lineWidth: 0.5
+                            )
+                        )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .onHover { h in
+            withAnimation(.easeOut(duration: 0.12)) { onHover(h) }
+        }
+        .accessibilityLabel(helpText)
+        .help(helpText)
     }
 
     // MARK: - Expanded detail
@@ -536,6 +654,12 @@ struct DynamicIslandView: View {
     /// whole island within `maxExpandedHeight` and the panel's bounds.
     private var expandedContent: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let radarEvent = radarService.primaryActiveEvent {
+                DynamicIslandResetRadarBanner(event: radarEvent) {
+                    radarService.dismiss(eventID: radarEvent.id)
+                }
+            }
+
             if let localUsage {
                 let rolling = localUsage.today.rolling
                 SummaryCardsView(
@@ -558,7 +682,11 @@ struct DynamicIslandView: View {
             // view hug its content), scrollable beyond it — many configured
             // providers must not push the island past the panel's bottom.
             ScrollView(.vertical, showsIndicators: false) {
-                UsageLimitsView(limits: viewModel.usageLimits, subscriptions: viewModel.subscriptions)
+                if state.limitsStyle == .ringGrid {
+                    DynamicIslandQuotaGridView(limits: viewModel.usageLimits)
+                } else {
+                    UsageLimitsView(limits: viewModel.usageLimits, subscriptions: viewModel.subscriptions)
+                }
             }
             .frame(maxHeight: DynamicIslandLayoutPolicy.limitsHeight(panelHeight: state.panelSize.height))
 

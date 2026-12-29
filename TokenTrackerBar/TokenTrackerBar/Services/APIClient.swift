@@ -157,6 +157,18 @@ actor APIClient {
         )
     }
 
+    func fetchResetRadar(forceRefresh: Bool = false) async throws -> ResetRadarResponse {
+        var items: [URLQueryItem] = []
+        if forceRefresh {
+            items.append(URLQueryItem(name: "refresh", value: "1"))
+        }
+        return try await fetch(
+            "/functions/tokentracker-reset-radar",
+            queryItems: items,
+            requestTimeout: 10
+        )
+    }
+
     func fetchSubscriptions() async throws -> [SubscriptionRecord] {
         let response: SubscriptionListResponse = try await fetch(
             "/functions/tokentracker-subscription-manager",

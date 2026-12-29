@@ -5372,6 +5372,40 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- reset-radar ---
+    if (p === "/functions/tokentracker-reset-radar") {
+      const { getLocalResetRadar } = require("./reset-radar");
+      const { getUsageLimits, publicUsageLimitsSnapshot } = require("./usage-limits");
+      try {
+        const refreshParam = url.searchParams.get("refresh");
+        const forceRefresh = refreshParam === "1" || refreshParam === "true";
+        let currentLimits = null;
+        try {
+          const limitsData = await getUsageLimits({
+            home: os.homedir(),
+            trackerDir: trackerDataDir,
+            env: process.env,
+            platform: process.platform,
+            forceRefresh: false,
+            devinEnabled: false,
+            allowCustomCredits: false,
+          });
+          currentLimits = publicUsageLimitsSnapshot(limitsData);
+        } catch {
+          // Local limits read is best-effort for radar verification.
+        }
+        const radar = await getLocalResetRadar({
+          trackerDir: trackerDataDir,
+          currentLimits,
+          forceRefresh,
+        });
+        json(res, radar);
+      } catch (e) {
+        json(res, { error: e?.message || "Unknown error" }, 500);
+      }
+      return true;
+    }
+
     return false;
   }
 

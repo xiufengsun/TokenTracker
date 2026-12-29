@@ -19,6 +19,12 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://www.tokentracker.cc/reset-radar</loc>
+    <lastmod>2026-12-28</lastmod>
+    <changefreq>hourly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://www.tokentracker.cc/share</loc>
     <lastmod>2026-07-22</lastmod>
     <changefreq>weekly</changefreq>

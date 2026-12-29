@@ -820,4 +820,16 @@ enum Strings {
             ])
         return pool.randomElement() ?? "AI Model · +\(delta)"
     }
+
+    // MARK: - Dynamic Island upgrade & Reset Radar
+
+    static var islandPin: String { t("Pin Island", "固定灵动岛", "固定靈動島", "アイランドを固定", "아일랜드 고정", "Épingler l'îlot") }
+    static var islandUnpin: String { t("Unpin Island", "取消固定", "取消固定", "固定を解除", "고정 해제", "Détacher l'îlot") }
+    static var islandCollapse: String { t("Collapse Island", "收起灵动岛", "收起靈動島", "アイランドを閉じる", "아일랜드 접기", "Réduire l'îlot") }
+    static var islandSwitchToRingGrid: String { t("Switch to Ring Overview", "切换环形总览", "切換環形總覽", "リング概要に切替", "링 개요로 전환", "Vue anneaux") }
+    static var islandSwitchToBars: String { t("Switch to Detailed Bars", "切换明细列表", "切換明細列表", "詳細バーに切替", "상세 막대로 전환", "Vue détaillée") }
+    static var islandAccountBalance: String { t("Account balance", "账户余额", "帳戶餘額", "アカウント残高", "계정 잔액", "Solde du compte") }
+    static var radarStageAnnounced: String { t("Announced", "预告中", "預告中", "予告中", "예고됨", "Annoncé") }
+    static var radarStageRollingOut: String { t("Rolling out", "发放中", "發放中", "配布中", "배포 중", "En cours") }
+    static var radarStageConfirmed: String { t("Verified", "已到账", "已到帳", "確認済み", "도착 확인", "Vérifié") }
 }

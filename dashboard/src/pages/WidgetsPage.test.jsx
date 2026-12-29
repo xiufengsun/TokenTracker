@@ -220,4 +220,55 @@ describe("WidgetsPage menu bar configurator", () => {
       value: false,
     });
   });
+
+  it("configures Dynamic Island Liquid Glass, floating capsule, Reset Radar, and sound preview", async () => {
+    const user = userEvent.setup();
+    const bridge = installNativeBridge({
+      dynamicIslandEnabled: true,
+      dynamicIslandMaterial: "liquid_glass",
+      dynamicIslandFloatingCapsule: true,
+      resetRadarEnabled: true,
+      alertSoundEnabled: true,
+      alertSoundPreset: "glass",
+      alertSoundVolume: 0.7,
+    });
+
+    render(<WidgetsPage />);
+    act(() => bridge.pushSettings());
+
+    const capsuleSwitch = await screen.findByRole("switch", {
+      name: copy("island.settings.floating_capsule"),
+    });
+    const radarSwitch = screen.getByRole("switch", {
+      name: copy("island.settings.reset_radar"),
+    });
+    const previewButton = screen.getByRole("button", {
+      name: copy("island.settings.sound_preview"),
+    });
+
+    await act(async () => {
+      await user.click(capsuleSwitch);
+    });
+    await act(async () => {
+      await user.click(radarSwitch);
+    });
+    await act(async () => {
+      await user.click(previewButton);
+    });
+
+    expect(bridge.messages).toContainEqual({
+      type: "setSetting",
+      key: "dynamicIslandFloatingCapsule",
+      value: false,
+    });
+    expect(bridge.messages).toContainEqual({
+      type: "setSetting",
+      key: "resetRadarEnabled",
+      value: false,
+    });
+    expect(bridge.messages).toContainEqual({
+      type: "action",
+      name: "previewAlertSound",
+    });
+  });
 });

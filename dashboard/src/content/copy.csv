@@ -2515,3 +2515,69 @@ limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_ste
 limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
 limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
 limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active
+tools.nav.reset_radar,ui,*,Sidebar,nav_reset_radar,"Reset Radar",,active
+widgets.island.section.title,ui,WidgetsPage,DynamicIslandStudioCard,section_title,"Dynamic Island",,active
+island.preview.live_badge,ui,WidgetsPage,DynamicIslandStudioCard,live_badge,"Live preview",,active
+island.preview.radar_banner,ui,WidgetsPage,DynamicIslandStudioCard,radar_banner,"Codex Banked Reset · Confirmed locally",,active
+island.control.toggle_layout,ui,WidgetsPage,DynamicIslandStudioCard,toggle_layout,"Switch Ring Grid / Detailed Bars",,active
+island.control.pin,ui,WidgetsPage,DynamicIslandStudioCard,pin,"Pin open",,active
+island.control.collapse,ui,WidgetsPage,DynamicIslandStudioCard,collapse,"Collapse island",,active
+island.settings.enable,ui,WidgetsPage,DynamicIslandStudioCard,enable,"Show Dynamic Island",,active
+island.settings.enable_hint,ui,WidgetsPage,DynamicIslandStudioCard,enable_hint,"Anchor live quota rings and usage telemetry right beneath your Mac notch.",,active
+island.settings.material,ui,WidgetsPage,DynamicIslandStudioCard,material,"Surface material",,active
+island.settings.material_hint,ui,WidgetsPage,DynamicIslandStudioCard,material_hint,"Blends a pure-black notch apron smoothly into Liquid Glass on macOS 26 (or ultra-thin material on earlier macOS).",,active
+island.settings.material.liquid_glass,ui,WidgetsPage,DynamicIslandStudioCard,material_glass,"Liquid Glass",,active
+island.settings.material.classic_solid,ui,WidgetsPage,DynamicIslandStudioCard,material_solid,"Classic Solid Black",,active
+island.settings.glass_degree,ui,WidgetsPage,DynamicIslandStudioCard,glass_degree,"Liquid Glass depth",,active
+island.settings.screen_follow,ui,WidgetsPage,DynamicIslandStudioCard,screen_follow,"Multi-display follow",,active
+island.settings.screen_follow_hint,ui,WidgetsPage,DynamicIslandStudioCard,screen_follow_hint,"Automatically moves the island across external monitors with 150ms dwell debouncing.",,active
+island.settings.screen_follow.mouse_pointer,ui,WidgetsPage,DynamicIslandStudioCard,follow_mouse,"Follow mouse pointer",,active
+island.settings.screen_follow.active_window,ui,WidgetsPage,DynamicIslandStudioCard,follow_window,"Follow active window",,active
+island.settings.screen_follow.hardware_notch,ui,WidgetsPage,DynamicIslandStudioCard,follow_notch,"Built-in notch display only",,active
+island.settings.floating_capsule,ui,WidgetsPage,DynamicIslandStudioCard,floating_capsule,"Floating usage capsule",,active
+island.settings.floating_capsule_hint,ui,WidgetsPage,DynamicIslandStudioCard,floating_capsule_hint,"Show a compact pill below the collapsed notch with your primary 5h / 7d quota.",,active
+island.settings.shortcuts,ui,WidgetsPage,DynamicIslandStudioCard,shortcuts,"Global keyboard shortcuts",,active
+island.settings.shortcuts_hint,ui,WidgetsPage,DynamicIslandStudioCard,shortcuts_hint,"⌃⌥U toggle or switch tabs · ⌃⌥⇧U collapse · ⌃⌥P pin open.",,active
+island.settings.reset_radar,ui,WidgetsPage,DynamicIslandStudioCard,reset_radar,"Reset Radar banner",,active
+island.settings.reset_radar_hint,ui,WidgetsPage,DynamicIslandStudioCard,reset_radar_hint,"Highlight official global quota resets and verify locally when your balance refills.",,active
+island.settings.alert_sound,ui,WidgetsPage,DynamicIslandStudioCard,alert_sound,"Alert sounds",,active
+island.settings.alert_sound_hint,ui,WidgetsPage,DynamicIslandStudioCard,alert_sound_hint,"Play a subtle macOS chime when a usage limit resets or Reset Radar confirms arrival.",,active
+island.settings.sound_preset,ui,WidgetsPage,DynamicIslandStudioCard,sound_preset,"Sound preset",,active
+island.settings.sound_preview,ui,WidgetsPage,DynamicIslandStudioCard,sound_preview,"Preview",,active
+island.settings.sound.glass,ui,WidgetsPage,DynamicIslandStudioCard,sound_glass,"Glass",,active
+island.settings.sound.hero,ui,WidgetsPage,DynamicIslandStudioCard,sound_hero,"Hero",,active
+island.settings.sound.ping,ui,WidgetsPage,DynamicIslandStudioCard,sound_ping,"Ping",,active
+island.settings.sound.purr,ui,WidgetsPage,DynamicIslandStudioCard,sound_purr,"Purr",,active
+island.settings.sound.submarine,ui,WidgetsPage,DynamicIslandStudioCard,sound_submarine,"Submarine",,active
+radar.badge.zero_credentials,ui,ResetRadarPage,ResetRadarPage,badge_zero_creds,"Zero-credential public feed · Read-only local verification",,active
+radar.page.title,ui,ResetRadarPage,ResetRadarPage,page_title,"AI Coding Reset Radar",,active
+radar.page.subtitle,ui,ResetRadarPage,ResetRadarPage,page_subtitle,"Track official global quota resets, bonus credits, and banked reset cards across Codex, Claude Code, and Antigravity without waiting for rumors.",,active
+radar.action.refresh,ui,ResetRadarPage,ResetRadarPage,action_refresh,"Refresh",,active
+radar.demo.preview,ui,ResetRadarPage,ResetRadarPage,demo_preview,"Simulate alert",,active
+radar.demo.exit,ui,ResetRadarPage,ResetRadarPage,demo_exit,"Exit simulation",,active
+radar.demo.codex_title,ui,ResetRadarPage,ResetRadarPage,demo_codex_title,"Codex Banked Weekly Reset Credit",,active
+radar.demo.codex_summary,ui,ResetRadarPage,ResetRadarPage,demo_codex_summary,"Official announcement detected. TokenTracker watches your local /wham/usage endpoint read-only and never redeems credits automatically.",,active
+radar.demo.claude_title,ui,ResetRadarPage,ResetRadarPage,demo_claude_title,"Claude Code Weekly Usage Reset",,active
+radar.demo.claude_summary,ui,ResetRadarPage,ResetRadarPage,demo_claude_summary,"Rolling out globally across Pro and Max accounts. Check Settings → Usage or watch the Dynamic Island banner confirm arrival.",,active
+radar.pipeline.title,ui,ResetRadarPage,ResetRadarPage,pipeline_title,"Two-Stage Local Verification Pipeline",,active
+radar.pipeline.step1.title,ui,ResetRadarPage,ResetRadarPage,step1_title,"1. Official Public Signal",,active
+radar.pipeline.step1.body,ui,ResetRadarPage,ResetRadarPage,step1_body,"Cloudflare Edge aggregates official X handles, OpenAI / Anthropic / Google status feeds, and release notes with zero user credentials.",,active
+radar.pipeline.step2.title,ui,ResetRadarPage,ResetRadarPage,step2_title,"2. Rolling Out Watch",,active
+radar.pipeline.step2.body,ui,ResetRadarPage,ResetRadarPage,step2_body,"While a reset rolls out in batches, TokenTracker monitors your local read-only quota metrics without ever calling write or redeem endpoints.",,active
+radar.pipeline.step3.title,ui,ResetRadarPage,ResetRadarPage,step3_title,"3. Confirmed on Your Account",,active
+radar.pipeline.step3.body,ui,ResetRadarPage,ResetRadarPage,step3_body,"The moment your local remaining quota jumps back up (or a new reset credit appears), Dynamic Island plays your chime and triggers celebration.",,active
+radar.sources.title,ui,ResetRadarPage,ResetRadarPage,sources_title,"Monitored Public Sources",,active
+radar.sources.health_summary,ui,ResetRadarPage,ResetRadarPage,sources_health,"{{healthy}}/{{total}} feeds healthy · Updated {{updatedAt}}",,active
+radar.sources.check.codex,ui,ResetRadarPage,ResetRadarPage,src_codex,"Tracks Codex weekly resets and Banked Reset Credit announcements.",,active
+radar.sources.check.claude,ui,ResetRadarPage,ResetRadarPage,src_claude,"Tracks Claude Code global resets, extra usage promotions, and status incidents.",,active
+radar.sources.check.antigravity,ui,ResetRadarPage,ResetRadarPage,src_antigravity,"Tracks Antigravity weekly pool refreshes and model quota updates.",,active
+radar.sources.check.multi,ui,ResetRadarPage,ResetRadarPage,src_multi,"Tracks official CLI releases and cross-provider quota announcements.",,active
+radar.feed.title,ui,ResetRadarPage,ResetRadarPage,feed_title,"Active Reset Signals",,active
+radar.feed.loading,ui,ResetRadarPage,ResetRadarPage,feed_loading,"Checking official public sources…",,active
+radar.feed.empty_title,ui,ResetRadarPage,ResetRadarPage,feed_empty_title,"All quiet — no active emergency resets right now",,active
+radar.feed.empty_body,ui,ResetRadarPage,ResetRadarPage,feed_empty_body,"When OpenAI, Anthropic, or Google announces a global quota reset or bonus credit window, it will appear here automatically. Click “Simulate alert” above to preview the workflow.",,active
+radar.event.effective_at,ui,ResetRadarPage,ResetRadarPage,event_effective,"Effective {{time}}",,active
+radar.stage.announced,ui,ResetRadarPage,ResetRadarPage,stage_announced,"Announced",,active
+radar.stage.rolling_out,ui,ResetRadarPage,ResetRadarPage,stage_rolling_out,"Rolling out",,active
+radar.stage.confirmed,ui,ResetRadarPage,ResetRadarPage,stage_confirmed,"Confirmed locally",,active
+island.control.expand,ui,WidgetsPage,DynamicIslandStudioCard,expand,"Expand island",,active
