@@ -195,6 +195,7 @@
   "provider.display.omp": "oh-my-pi",
   "provider.display.pi": "Pi",
   "provider.display.free_pi": "free-pi",
+  "provider.display.pi_roam": "Pi Roam",
   "provider.display.omo": "OmO",
   "provider.display.minimax_code": "MiniMax Code",
   "provider.display.command_code": "Command Code",

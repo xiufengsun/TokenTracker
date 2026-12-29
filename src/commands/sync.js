@@ -118,6 +118,8 @@ const {
   resolveFreePiSessionFiles,
   resolveFreePiInstalls,
   parseFreePiIncremental,
+  resolvePiRoamStorePaths,
+  parsePiRoamIncremental,
   resolveMinimaxCodeSessionFiles,
   parseMinimaxCodeIncremental,
   resolveCraftSessionFiles,
@@ -429,6 +431,7 @@ const AUTO_SYNC_SOURCES = new Set([
   "openclaw",
   "opensquilla",
   "pi",
+  "pi-roam",
   "qoder",
   "qoder-cn",
   "reasonix",
@@ -3415,6 +3418,33 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // ── Pi Roam — passive reader for its per-session SQLite databases ──
+    let piRoamResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, errors: [] };
+    const piRoamStores = sourceAllowed("pi-roam") ? resolvePiRoamStorePaths(process.env) : [];
+    if (piRoamStores.length > 0) {
+      if (progress?.enabled) {
+        progress.start(`Parsing Pi Roam ${renderBar(0)} | buckets 0`);
+      }
+      try {
+        piRoamResult = await parsePiRoamIncremental({
+          storePaths: piRoamStores,
+          cursors,
+          queuePath,
+          onProgress: (p) => {
+            if (!progress?.enabled) return;
+            progress.update(
+              `Parsing Pi Roam ${renderBar(p.index / p.total)} ${formatNumber(p.index)}/${formatNumber(p.total)} sessions | buckets ${formatNumber(p.bucketsQueued)}`,
+            );
+          },
+        });
+        for (const { database, message } of piRoamResult.errors) {
+          process.stderr.write(`Pi Roam sync: could not read ${database}: ${message}. Will retry on the next sync.\n`);
+        }
+      } catch (err) {
+        warnProviderParseFailure("Pi Roam", err, opts);
+      }
+    }
+
     // ── DeepAI Code — passive reader for the pi-style sessions it embeds
     // (~/.deepai-code/userdata/deepai/pi/*/sessions/**/*.jsonl) ──
     let deepaiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };
@@ -4127,6 +4157,7 @@ async function cmdSync(argv, context = {}) {
       omoResult.recordsProcessed +
       piResult.recordsProcessed +
       freePiResult.recordsProcessed +
+      piRoamResult.recordsProcessed +
       primeAgentResult.recordsProcessed +
       deepaiResult.recordsProcessed +
       minimaxCodeResult.recordsProcessed +
@@ -4180,6 +4211,7 @@ async function cmdSync(argv, context = {}) {
       omoResult.bucketsQueued +
       piResult.bucketsQueued +
       freePiResult.bucketsQueued +
+      piRoamResult.bucketsQueued +
       primeAgentResult.bucketsQueued +
       deepaiResult.bucketsQueued +
       minimaxCodeResult.bucketsQueued +

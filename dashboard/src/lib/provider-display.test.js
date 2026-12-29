@@ -81,6 +81,11 @@ describe("formatProviderDisplayName", () => {
     expect(formatProviderDisplayName("pi-github-copilot")).not.toBe(formatProviderDisplayName("pi"));
   });
 
+  it("formats pi-roam as Pi Roam, not as a pi backend", () => {
+    expect(formatProviderDisplayName("pi-roam")).toBe("Pi Roam");
+    expect(formatProviderDisplayName("PI-ROAM")).toBe("Pi Roam");
+  });
+
   it("formats omo as OmO without colliding with omp", () => {
     expect(formatProviderDisplayName("omo")).toBe("OmO");
     expect(formatProviderDisplayName("OMO")).toBe("OmO");

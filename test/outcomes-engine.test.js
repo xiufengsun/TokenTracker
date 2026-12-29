@@ -295,6 +295,12 @@ test("totals: session labels reach the finer labels of the usage queue", () => {
     [...results("claude", FABLE, 1, 2), ...results("pi", FABLE, 1, 2)],
   );
   assertTotals(totals, { cost: 100, tokens: 2_000_000, accepted: 2, outcomes: 4, unmeasured: [50, 1_000_000] });
+  // Pi Roam is a separate tool, not one of pi's backends.
+  const roam = computeQualityPerDollar(
+    [usage("pi-anthropic", FABLE), usage("pi-roam", FABLE)],
+    results("pi", FABLE, 1, 1),
+  );
+  assertTotals(roam.totals, { cost: 50, tokens: 1_000_000, accepted: 1, outcomes: 1, unmeasured: [50, 1_000_000] });
   // A named profile is only that profile.
   const named = computeQualityPerDollar(
     [usage("claude@work", FABLE), usage("claude", FABLE)],

@@ -22,6 +22,7 @@ const SPECIAL_PROVIDER_COPY_KEYS = {
   omp: "provider.display.omp",
   pi: "provider.display.pi",
   freepi: "provider.display.free_pi",
+  piroam: "provider.display.pi_roam",
   omo: "provider.display.omo",
   minimaxcode: "provider.display.minimax_code",
   commandcode: "provider.display.command_code",
