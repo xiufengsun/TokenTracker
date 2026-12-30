@@ -22,6 +22,19 @@ function setPref(value) {
 }
 
 describe("TimeZoneControl", () => {
+  it("exposes the offset and a keyboard-focusable compact adjustment group", () => {
+    setPref("fixed:330");
+    render(<TimeZoneControl />);
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", "UTC+5:30");
+    const group = screen.getByRole("group", { name: "settings.appearance.timezone.manualAdjust" });
+    expect([...group.querySelectorAll("button")].map(b => b.textContent)).toEqual([
+      "settings.appearance.timezone.minus1h", "settings.appearance.timezone.minus30m",
+      "settings.appearance.timezone.plus30m", "settings.appearance.timezone.plus1h",
+    ]);
+    expect([...group.querySelectorAll("button")].every(b => b.classList.contains("tt-focus-ring"))).toBe(true);
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "345" } });
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", "UTC+5:45");
+  });
   it("debounces slider changes, previews the offset and representative regions, and cancels stale timers on mode switches", () => {
     render(<TimeZoneControl />);
     const slider = screen.getByRole("slider");

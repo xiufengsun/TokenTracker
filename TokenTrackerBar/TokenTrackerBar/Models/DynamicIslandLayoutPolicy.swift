@@ -47,6 +47,9 @@ enum DynamicIslandInteractionPolicy {
 /// Timing and geometry for the island's centered visibility mask.
 enum DynamicIslandVisibilityPolicy {
     static let showDuration: Double = 0.28
+    /// Lets SwiftUI commit the final revealed frame before detaching the mask.
+    static let showSettleDelay: Double = 0.05
+    static var showCompletionDelay: Double { showDuration + showSettleDelay }
     static let hideDuration: Double = 0.28
     /// Lets SwiftUI commit the hidden frame before the panel leaves.
     static let hideSettleDelay: Double = 0.05

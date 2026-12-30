@@ -142,24 +142,24 @@ export function TimeZoneControl() {
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
-      <div className="grid grid-cols-2 items-start gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2">
         <label className="flex min-w-0 items-start gap-2 text-xs">
           <input type="checkbox" checked={autoDst} onChange={(event) => toggleAutoDst(event.target.checked)}
             aria-label={t("autoDst")} />
           {t("autoDst")}
         </label>
-        <span className="h-8 min-w-0 overflow-hidden text-right text-xs leading-4 tabular-nums line-clamp-2 opacity-75" title={offsetText}>{offsetText}</span>
+        <span className="min-h-8 min-w-0 break-words text-right text-xs leading-4 tabular-nums opacity-75" title={offsetText} aria-live="polite">{offsetText}</span>
       </div>
-      <p className="h-8 overflow-hidden text-[11px] leading-4 opacity-70 line-clamp-2" title={hintText}>{hintText}</p>
+      <p className="min-h-8 break-words text-[11px] leading-4 opacity-70" title={hintText}>{hintText}</p>
       {/* The UTC offset slider is always visible — it is the primary control.
           Dragging previews the offset and representative regions immediately,
           then commits a fixed offset after 300ms. */}
       <div className="flex flex-col gap-1">
         <input type="range" min={MIN_OFFSET_MINUTES} max={MAX_OFFSET_MINUTES} step={OFFSET_STEP_MINUTES}
-          value={shownOffset} onChange={onSliderChange} aria-label={t("slider")}
+          value={shownOffset} onChange={onSliderChange} aria-label={t("slider")} aria-valuetext={formatUtcOffset(shownOffset)}
           onPointerDown={() => { dragging.current = true; clearTimeout(timer.current); }}
           onPointerUp={finishDrag} onPointerCancel={finishDrag} onBlur={finishDrag}
-          className="w-full" />
+          className="w-full tt-focus-ring" />
         {/* A fixed two-line slot keeps the thumb and every adjacent row in
             place while a longer or shorter country name is previewed. */}
         <div className="grid h-8 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 text-xs leading-4">
@@ -194,12 +194,14 @@ export function TimeZoneControl() {
             className="w-full min-w-0 rounded-lg border border-oai-gray-200 bg-transparent p-1.5 text-xs dark:border-oai-gray-700" />
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex min-w-0 flex-col gap-1 text-xs">
         <span className="opacity-70">{t("manualAdjust")}</span>
-        <button type="button" onClick={() => manualAdjust(-60)} className="rounded border px-2 py-0.5">{t("minus1h")}</button>
-        <button type="button" onClick={() => manualAdjust(-30)} className="rounded border px-2 py-0.5">{t("minus30m")}</button>
-        <button type="button" onClick={() => manualAdjust(60)} className="rounded border px-2 py-0.5">{t("plus1h")}</button>
-        <button type="button" onClick={() => manualAdjust(30)} className="rounded border px-2 py-0.5">{t("plus30m")}</button>
+        <div className="grid min-w-0 grid-cols-4 gap-1" role="group" aria-label={t("manualAdjust")}>
+        <button type="button" onClick={() => manualAdjust(-60)} className="tt-focus-ring min-h-8 min-w-0 break-words rounded border px-1 py-1">{t("minus1h")}</button>
+        <button type="button" onClick={() => manualAdjust(-30)} className="tt-focus-ring min-h-8 min-w-0 break-words rounded border px-1 py-1">{t("minus30m")}</button>
+        <button type="button" onClick={() => manualAdjust(30)} className="tt-focus-ring min-h-8 min-w-0 break-words rounded border px-1 py-1">{t("plus30m")}</button>
+        <button type="button" onClick={() => manualAdjust(60)} className="tt-focus-ring min-h-8 min-w-0 break-words rounded border px-1 py-1">{t("plus1h")}</button>
+        </div>
       </div>
       {failed && <span role="alert" className="text-xs">{copy("settings.appearance.timezone.failed")}</span>}
     </div>

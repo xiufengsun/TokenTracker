@@ -1,0 +1,35 @@
+{
+  "version": "1.5.71",
+  "items": [
+    {
+      "type": "new",
+      "en": "The command line version now tells you when an update is available and shows the command to run.",
+      "zh": "命令行版现在会提示有新版本，并给出对应的升级命令。",
+      "zh-TW": "命令列版現在會提示有新版本，並提供對應的升級指令。",
+      "ja": "コマンドライン版で、新しいバージョンがあるときに通知と更新コマンドを表示するようになりました。",
+      "ko": "명령줄 버전에서 새 버전이 있으면 알려 주고 업데이트 명령을 보여 줍니다.",
+      "de": "Die Kommandozeilenversion weist jetzt auf neue Versionen hin und zeigt den passenden Befehl.",
+      "fr": "La version en ligne de commande signale désormais les mises à jour et affiche la commande à lancer."
+    },
+    {
+      "type": "fix",
+      "en": "Session outcomes no longer count git stashes and merges as accepted work.",
+      "zh": "修复会话成果把 git stash 和合并也算作已采纳工作的问题。",
+      "zh-TW": "修復工作階段成果把 git stash 和合併也算作已採納工作的問題。",
+      "ja": "セッションの成果で、git の stash とマージが採用された作業として数えられる問題を修正しました。",
+      "ko": "세션 결과에서 git stash와 병합이 채택된 작업으로 집계되던 문제를 수정했습니다.",
+      "de": "Sitzungsergebnisse zählen Git-Stashes und Merges nicht mehr als übernommene Arbeit.",
+      "fr": "Les résultats de session ne comptent plus les stash et les fusions git comme du travail accepté."
+    },
+    {
+      "type": "improve",
+      "en": "Added iFlytek Spark-X2.6 prices for AStudio usage.",
+      "zh": "新增 AStudio 使用讯飞 Spark-X2.6 系列模型的价格。",
+      "zh-TW": "新增 AStudio 使用訊飛 Spark-X2.6 系列模型的價格。",
+      "ja": "AStudio で使用する iFlytek Spark-X2.6 シリーズの料金を追加しました。",
+      "ko": "AStudio에서 사용하는 iFlytek Spark-X2.6 시리즈의 가격을 추가했습니다.",
+      "de": "Preise für iFlytek Spark-X2.6 bei der Nutzung über AStudio ergänzt.",
+      "fr": "Ajout des tarifs iFlytek Spark-X2.6 pour l’utilisation avec AStudio."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": "1.5.76",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Kimi Code limits now match your plan: 5h and monthly, or 5h and weekly. Monthly plans no longer show a weekly limit stuck at 0%.",
+      "zh": "Kimi Code 额度按套餐显示：5 小时加月额度，或 5 小时加周额度。月额度套餐不再显示一直为 0% 的周额度。",
+      "zh-TW": "Kimi Code 額度依方案顯示：5 小時加月額度，或 5 小時加週額度。月額度方案不再顯示一直為 0% 的週額度。",
+      "ja": "Kimi Code の上限がプランに合わせて表示されるようになりました（5 時間と月間、または 5 時間と週間）。月間プランで 0% のまま動かない週間上限は表示されません。",
+      "ko": "Kimi Code 한도가 요금제에 맞게 표시됩니다(5시간과 월간, 또는 5시간과 주간). 월간 요금제에서 0%에 멈춰 있던 주간 한도는 더 이상 표시되지 않습니다.",
+      "de": "Kimi-Code-Limits richten sich jetzt nach deinem Tarif: 5 Stunden und Monat oder 5 Stunden und Woche. Monatstarife zeigen kein bei 0 % stehendes Wochenlimit mehr.",
+      "fr": "Les limites Kimi Code suivent désormais votre forfait : 5 h et mensuelle, ou 5 h et hebdomadaire. Les forfaits mensuels n'affichent plus une limite hebdomadaire bloquée à 0 %."
+    }
+  ]
+}

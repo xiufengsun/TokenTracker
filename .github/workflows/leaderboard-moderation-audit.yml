@@ -31,7 +31,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     env:
-      API: https://srctyff5.us-east.insforge.app/functions/tokentracker-leaderboard-refresh
+      API: https://api.tokentracker.cc/functions/tokentracker-leaderboard-refresh
     steps:
       - name: Audit quarantine against the block list
         run: |

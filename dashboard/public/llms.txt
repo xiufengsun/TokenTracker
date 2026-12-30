@@ -14,6 +14,7 @@ timestamps, never prompts, responses, or source code.
 - [Homepage](https://www.tokentracker.cc/)
 - [GitHub repository](https://github.com/xiufengsun/TokenTracker)
 - [Leaderboard](https://www.tokentracker.cc/leaderboard)
+- [Reset Radar](https://www.tokentracker.cc/reset-radar)
 - [Claude IP check](https://www.tokentracker.cc/ip-check)
 
 ## Product

@@ -2,28 +2,10 @@ import React from "react";
 import { cn } from "../../lib/cn";
 import { Card } from "../../ui/components";
 import { useGlass } from "../../ui/foundation/AppearanceProvider.jsx";
-import { ControlledChoice, useCanvasControls, useChoiceFocus } from "../../ui/components/GlassControls.jsx";
 
 export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescribedBy, id }) {
-  const controls = useCanvasControls();
-  const focusRef = useChoiceFocus();
-  if (controls && !id && !ariaDescribedBy && ariaLabel) {
-    return (
-      <ControlledChoice
-        component={controls.Switch}
-        focusRef={focusRef}
-        className="tt-glass-switch inline-flex min-h-11 shrink-0 items-center justify-center"
-        size="sm"
-        label={ariaLabel}
-        checked={checked}
-        onChange={() => onChange()}
-        disabled={disabled}
-      />
-    );
-  }
   return (
     <button
-      ref={focusRef}
       type="button"
       id={id}
       role="switch"
@@ -32,7 +14,7 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescr
       aria-describedby={ariaDescribedBy}
       onClick={onChange}
       disabled={disabled}
-      className="relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
+      className="tt-focus-ring relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span
         aria-hidden="true"

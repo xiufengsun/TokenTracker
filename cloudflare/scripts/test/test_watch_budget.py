@@ -93,6 +93,29 @@ class WatchChecks(unittest.TestCase):
             data["cost" if d1 else "workers"][0]["sum"][key] = limit
             self.assertIn(name + " allowance", watch.assess_account(data, now, 21)[0][0])
 
+    def test_an_earlier_import_warns_while_the_usual_pace_is_sustainable(self):
+        # Shape of the December 2026 cycle: 28.8M rows on two days, then about 1M a day.
+        data = account(now + timedelta(days=5))
+        for row, writes in zip(data["dailyD1"], [0.61, 0.55, 0.65, 0.69, 0.65, 0.63, 7.51, 8.35, 21.34, 7.45, 1.06, 1.13, 1.09, 0.94]):
+            row["sum"]["rowsWritten"] = int(writes * 1_000_000)
+        for used, text in ((33_756_000, "both trends"), (50_000_000, "exhausted")):
+            data["cost"][0]["sum"]["rowsWritten"] = used
+            issues, warnings = watch.assess_account(data, now + timedelta(days=5), 21)
+            self.assertFalse(issues)
+            self.assertIn(text, warnings[0])
+        for row in data["dailyD1"][-8:]:
+            row["sum"]["rowsWritten"] = 1_700_000
+        self.assertIn("exhausted", watch.assess_account(data, now + timedelta(days=5), 21)[0][0])
+
+    def test_a_one_day_import_fails_on_the_following_day_only(self):
+        for key, (name, limit) in watch.release.ALLOWANCES.items():
+            data = account()
+            daily = data["dailyD1" if key in ("rowsRead", "rowsWritten") else "dailyWorkers"]
+            daily[-1]["sum"][key] = limit / 10
+            self.assertIn(name + " used a tenth", watch.assess_account(data, now, 21)[0][0])
+            daily[-1]["sum"][key], daily[-2]["sum"][key] = daily[-2]["sum"][key], limit / 10
+            self.assertEqual(watch.assess_account(data, now, 21), ([], []))
+
     def test_prior_burst_does_not_erase_current_improvement(self):
         data = account()
         for row in data["dailyD1"][:-4]:
