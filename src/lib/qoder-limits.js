@@ -4157,11 +4157,12 @@ function releaseOwnedLockPath(lockPath, fd, owned) {
   }
 }
 
-function withQoderCacheLock(cachePath, fn) {
+function withQoderCacheLock(cachePath, fn, { propagateAcquireErrors = false } = {}) {
   const lockPath = `${cachePath}.lock`;
   try {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  } catch (_error) {
+  } catch (error) {
+    if (propagateAcquireErrors) throw error;
     return undefined;
   }
   const acquireDeadlineMs = process.platform === "win32" ? 500 : 100;
@@ -4172,14 +4173,20 @@ function withQoderCacheLock(cachePath, fn) {
     try {
       fd = acquireExclusiveLockFile(lockPath);
     } catch (error) {
-      if (!error || error.code !== "EEXIST") return undefined;
+      if (!error || error.code !== "EEXIST") {
+        if (propagateAcquireErrors) throw error;
+        return undefined;
+      }
       let retired = false;
       try { retired = retireStaleQoderLock(lockPath); } catch (_error) {}
       if (retired) {
         // A successful retirement can outlast the wait budget, especially on
         // Windows when publication falls back to an exclusive directory.
         try { fd = acquireExclusiveLockFile(lockPath); } catch (retryError) {
-          if (!retryError || retryError.code !== "EEXIST") return undefined;
+          if (!retryError || retryError.code !== "EEXIST") {
+            if (propagateAcquireErrors) throw retryError;
+            return undefined;
+          }
         }
         if (fd != null) break;
         continue;
