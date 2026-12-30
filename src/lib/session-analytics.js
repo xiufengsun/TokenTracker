@@ -2776,7 +2776,7 @@ function analyticsEntryStatKey(source, filePath) {
   const sessionStats = filePaths.map((value) => sessionFileStatKey(value) || "missing");
   if (sessionStats.every((value) => value === "missing")) return null;
   const sessionStat = sessionStats.join("|");
-  if (additionalSessions.SOURCES.includes(source)) return sessionStat + "|" + filesSignature(additionalSessions.dependencies(source, filePaths));
+  if (additionalSessions.SOURCES.includes(source)) return sessionStat + "|" + filesSignature(additionalSessions.dependencies(source, filePaths)) + "|" + additionalSessions.dependencyGuardKey(source, filePaths);
   if (["codex", "acode", "every-code"].includes(source)) {
     const titleStats = filePaths.map((value) => (
       sessionFileStatKey(codexTitleIndexPathFor(value)) || "missing"
@@ -3050,7 +3050,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...discovered.grok.map(grokSignalsPathFor),
     // db + its WAL sidecar (omit -shm, which read-only SQLite opens mutate).
     ...[...(discovered.zcode || []), ...(discovered.opencode || []), ...(discovered["kilo-cli"] || []), ...(discovered.mimo || []), ...(discovered.dumate || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`]),
-  ]);
+  ]) + "|" + additionalSessions.SOURCES.map(source => additionalSessions.dependencyGuardKey(source, discovered[source])).join("|");
   // The signature covers every discovered file's stat key, so an identical
   // signature proves the cached rows are current — refresh included. The one
   // exception: an explicit refresh re-parses after a previous run skipped a

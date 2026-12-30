@@ -46,7 +46,8 @@ async function discover(home = os.homedir(), env = process.env, { machineHome = 
   for (const f of Object.values(dbPaths)) if (statIfExists(f)) values.push(f);
   for (const dir of [...new Set(roots)]) values.push(...await rollout.listQoderNewSessionFiles(dir, { unreadable }));
   if (unreadable.length) throw new Error("Incomplete Qoder transcript discovery");
-  return [...new Set(values.map(canonical))].sort();
+  const seen = new Set();
+  return values.sort().filter(file => { const key = canonical(file); if (seen.has(key)) return false; seen.add(key); return true; });
 }
 function object(v) {
   if (v && typeof v === "object" && !Array.isArray(v)) return v;

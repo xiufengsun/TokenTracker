@@ -330,3 +330,66 @@ test("OmO batch cache invalidates when a Claude-owned response appears", async (
   assert.equal(rows.find((row) => row.source === "claude")?.total_tokens, 120);
   assert.equal(rows.find((row) => row.source === "omo")?.total_tokens, 0);
 });
+test("WorkBuddy snapshots use updated timestamp regardless of enumeration order; ties are unavailable", async (t) => {
+  const home = fixture(t);
+  const trace = (rel, input, updated) => write(home,rel,{trace:{sessionId:"s",startedAt:time,updatedAt:updated,modelInfo:{totalInputTokens:input,totalOutputTokens:10}}});
+  const old=trace("old.json",10,time), newer=trace("new.json",100,time+1000);
+  for (const files of [[old,newer],[newer,old]]) {
+    const [row]=await scanAdditionalSessions("workbuddy",files,{HOME:home});
+    assert.equal(row.total_tokens,110);
+  }
+  const conflict=trace("conflict.json",90,time+1000);
+  const [ambiguous]=await scanAdditionalSessions("workbuddy",[newer,conflict],{HOME:home});
+  assert.equal(ambiguous.total_tokens,0);
+  assert.equal(ambiguous.usage_precision,"unavailable");
+  assert.equal(ambiguous.usage_is_incomplete,true);
+  const dbPath=path.join(home,"workbuddy.db");
+  const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE session_usage(session_id TEXT, updated_at INTEGER, input_tokens INTEGER, output_tokens INTEGER)");
+  db.prepare("INSERT INTO session_usage VALUES(?,?,?,?)").run("s",time+2000,120,10);db.close();
+  for (const files of [[old,newer,dbPath],[dbPath,newer,old]]) {
+    const [row]=await scanAdditionalSessions("workbuddy",files,{HOME:home});
+    assert.equal(row.total_tokens,130);
+  }
+});
+test("derived metadata and SQLite companions cannot escape source directory via symlink",async t=>{
+  const home=fixture(t), external=fixture(t);
+  const primary=write(home,".reasonix/projects/p/sessions/r.jsonl.telemetry.json",{version:2,usage:{promptTokens:10,completionTokens:2}});
+  const outside=write(external,"secret.meta",{id:"never-read"});
+  const sidecar=primary.replace(/\.telemetry\.json$/,".meta");
+  try { fs.symlinkSync(outside,sidecar,"file"); } catch(e) { if(e.code==="EPERM"){t.skip("symlink privilege unavailable");return;}throw e; }
+  const {dependencies}=require("../src/lib/additional-session-adapters");
+  assert.deepEqual(dependencies("reasonix",[primary]),[primary]);
+  const rows=await scanAdditionalSessions("reasonix",[primary],{HOME:home});
+  assert.equal(rows.length,0);assert.equal(rows.skippedFiles,1);
+});
+test("primary path under a junction outside fixture is rejected",async t=>{
+  const home=fixture(t), external=fixture(t);
+  write(external,"r.jsonl.telemetry.json",{version:2,usage:{promptTokens:10,completionTokens:2}});
+  const link=path.join(home,"redirect");
+  fs.symlinkSync(external,link,process.platform==="win32"?"junction":"dir");
+  const rows=await scanAdditionalSessions("reasonix",[path.join(link,"r.jsonl.telemetry.json")],{HOME:home});
+  assert.equal(rows.length,0);assert.equal(rows.skippedFiles,1);
+});
+test("unsafe companion directory changes guard even if primary stat is unchanged",async t=>{
+  const home=fixture(t), external=fixture(t);
+  const primary=write(home,"r.jsonl.telemetry.json",{version:2,usage:{promptTokens:10,completionTokens:2}});
+  const {dependencyGuardKey}=require("../src/lib/additional-session-adapters");
+  const before=dependencyGuardKey("reasonix",[primary]);
+  fs.symlinkSync(external,primary.replace(/\.telemetry\.json$/,".meta"),process.platform==="win32"?"junction":"dir");
+  assert.notEqual(dependencyGuardKey("reasonix",[primary]),before);
+  const rows=await scanAdditionalSessions("reasonix",[primary],{HOME:home});
+  assert.equal(rows.length,0);assert.equal(rows.skippedFiles,1);
+});
+test("WorkBuddy timestamp-less trace mirrors use mtime, never sum snapshots; detailed rows remain authoritative",async t=>{
+  const home=fixture(t);
+  const a=write(home,"a.json",{trace:{sessionId:"s",startedAt:time,modelInfo:{totalInputTokens:10,totalOutputTokens:10}}});
+  const b=write(home,"b.json",{trace:{sessionId:"s",startedAt:time,modelInfo:{totalInputTokens:100,totalOutputTokens:10}}});
+  fs.utimesSync(a,new Date(time),new Date(time));fs.utimesSync(b,new Date(time+1000),new Date(time+1000));
+  for(const files of [[a,b],[b,a]]) assert.equal((await scanAdditionalSessions("workbuddy",files,{HOME:home}))[0].total_tokens,110);
+  const event=write(home,"s.jsonl",[{sessionId:"s",id:"id",timestamp:time,providerData:{messageId:"id",model:"m",rawUsage:{prompt_tokens:30,completion_tokens:10}}}],true);
+  for(const files of [[a,b,event],[event,b,a]]) {
+    const [row]=await scanAdditionalSessions("workbuddy",files,{HOME:home});
+    assert.equal(row.total_tokens,40);assert.equal(row.usage_is_incomplete,true);assert.equal(row.usage_time_precision,"event");
+  }
+});

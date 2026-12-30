@@ -45,18 +45,55 @@ function canonicalFiles(files) {
     return true;
   });
 }
-function dependencies(source, files) {
+function rawDependencies(source, files) {
   if (source === "omo") return omoAdapter.dependencies(files);
   if (source === "kiro") return kiroAdapter.dependencies(files);
-  if (source === "qoder" || source === "qoder-cn") return qoderAdapter.dependencies(files);
+  if (source === "qoder" || source === "qoder-cn") return qoderAdapter.dependencies(files).flatMap(file => /\.(?:db|sqlite|sqlite3)$/i.test(file) ? [file,file+"-shm"] : [file]);
   return files.flatMap((file) => {
-    if ((file.endsWith(".db") || file.endsWith(".sqlite"))) return [file, file + "-wal"];
+    if (/\.(?:db|sqlite|sqlite3)$/i.test(file)) return [file, file + "-wal", file + "-shm"];
     if (source === "reasonix") return [file, file.replace(/\.telemetry\.json$/, ".meta")];
     if (source === "droid") return [file, file.replace(/\.settings\.json$/, ".jsonl")];
-    if (source === "roocode") return [file, path.join(path.dirname(file), "api_conversation_history.json")];
+    if (source === "roocode" || source === "kilo-code") return [file, path.join(path.dirname(file), "api_conversation_history.json")];
     if (source === "cline") return [file, file.replace(/\.messages\.json$/, ".json")];
     return [file];
   });
+}
+// Every derived companion is confined to the exact primary directory. Do
+// not follow a symlink/junction, even if a companion points inside HOME.
+function safeCompanion(primary, candidate) {
+  try {
+    const parent = fs.realpathSync(path.dirname(primary));
+    const expected = path.join(parent, path.basename(candidate));
+    if (path.dirname(path.resolve(candidate)) !== path.dirname(path.resolve(primary))) return false;
+    try {
+      const stat = fs.lstatSync(candidate);
+      if (stat.isSymbolicLink() || !stat.isFile()) return false;
+      const real = fs.realpathSync(candidate);
+      return path.relative(expected, real) === "";
+    } catch (error) {
+      return error.code === "ENOENT"; // absent optional companion is safe
+    }
+  } catch { return false; }
+}
+function primarySafe(file, home) {
+  try {
+    const real = fs.realpathSync(file);
+    if (path.relative(path.resolve(file), real) !== "") return false;
+    if (home && !isMachineHome(home)) {
+      const rel = path.relative(fs.realpathSync(home), real);
+      if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false;
+    }
+    return fs.statSync(file).isFile();
+  } catch { return false; }
+}
+function rejectedDependencies(source, files) {
+  return files.flatMap(file => rawDependencies(source, [file]).filter(dep => dep !== file && !safeCompanion(file, dep)));
+}
+function dependencyGuardKey(source, files) {
+  return hash(JSON.stringify(rejectedDependencies(source, files).sort()));
+}
+function dependencies(source, files) {
+  return files.flatMap(file => rawDependencies(source, [file]).filter(dep => !dep.endsWith("-shm") && (dep === file || safeCompanion(file, dep))));
 }
 async function discoverAdditionalSessions(home, env, { machineHome = MACHINE_HOME } = {}) {
   const realHome = path.resolve(home) === path.resolve(machineHome);
@@ -106,11 +143,10 @@ async function discoverAdditionalSessions(home, env, { machineHome = MACHINE_HOM
   };
   for (const source of SOURCES) {
     try {
-      const files = canonicalFiles(await resolvers[source]());
-      discovered[source] = realHome ? files : files.filter((file) => {
-        const relative = path.relative(home, fs.realpathSync(file));
-        return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
-      });
+      const values = (await resolvers[source]()).map(file => typeof file === "string" ? file : (file.filePath || file.path)).filter(Boolean);
+      const files = values.filter(file => primarySafe(file, realHome ? null : home));
+      if (files.length !== values.length) failures.push({path:source,error:"SESSION_PATH_OUTSIDE_SOURCE"});
+      discovered[source] = canonicalFiles(files);
     }
     catch (error) { discovered[source] = []; failures.push({ path: source, error: error.code || "SESSION_DISCOVERY_FAILED" }); }
   }
@@ -314,6 +350,13 @@ async function scanGoose(files) {
 async function scanWorkbuddy(source, files) {
   const groups = new Map();
   const seen = new Set();
+  const snapshots = new Map();
+  const collect = (id, cwd, file, updated, fallback, kind, row, started) => {
+    group(id, cwd, file);
+    const list = snapshots.get(id) || [];
+    list.push({ updated, fallback, kind, row, started });
+    snapshots.set(id, list);
+  };
   const group = (id, cwd, file) => {
     const result = groups.get(id) || { meta: { id, project: cwd || null }, rows: [], files: [] };
     if (!result.meta.project && cwd) result.meta.project = cwd;
@@ -321,7 +364,7 @@ async function scanWorkbuddy(source, files) {
     groups.set(id, result);
     return result;
   };
-  for (const file of files.filter((file) => file.endsWith(".jsonl"))) {
+  for (const file of files.filter((file) => file.endsWith(".jsonl")).sort()) {
     const input = fs.createReadStream(file, { encoding: "utf8" });
     const reader = readline.createInterface({ input, crlfDelay: Infinity });
     try {
@@ -348,15 +391,13 @@ async function scanWorkbuddy(source, files) {
     const id = string(trace.sessionId || trace.metadata?.sessionId || trace.traceId);
     const timestamp = epoch(trace.startedAt || trace.metadata?.startedAt);
     const info = trace.modelInfo || trace.metadata?.modelInfo || {};
-    if (!id || !timestamp || groups.get(id)?.rows.length) continue;
+    if (!id || !timestamp) continue;
     const input = number(info.totalInputTokens);
     const output = number(info.totalOutputTokens);
     const cached = Math.min(input, number(info.totalCachedTokens));
     if (!input && !output) continue;
-    const target = group(id, null, file);
-    target.meta.snapshot = true;
-    target.meta.ended = timestamp;
-    target.rows.push({ model: info.models?.[0] || info.model || "unknown", hour_start: timestamp, input_tokens: input - cached, cached_input_tokens: cached, output_tokens: output, total_tokens: input + output });
+    const updated = epoch(trace.updatedAt || trace.endedAt || trace.finishedAt || trace.metadata?.updatedAt || trace.metadata?.endedAt);
+    collect(id, null, file, updated, new Date(fs.statSync(file).mtimeMs).toISOString(), "trace", { model: info.models?.[0] || info.model || "unknown", hour_start: updated || timestamp, input_tokens: input - cached, cached_input_tokens: cached, output_tokens: output, total_tokens: input + output }, timestamp);
   }
   for (const file of files.filter((file) => file.endsWith(".db"))) {
     const opts = { label: "WorkBuddy sessions", readOnly: true, throwOnReadFailure: true };
@@ -378,17 +419,38 @@ async function scanWorkbuddy(source, files) {
     for (const row of rows) {
       const id = string(row.session_id);
       const timestamp = epoch(row.updated_at);
-      if (!id || !timestamp || groups.get(id)?.rows.length) continue;
+      if (!id || !timestamp) continue;
       const snapshot = rollout.workbuddySqliteUsageSnapshot(row);
       if (!snapshot) continue; // Context-window 'used' is not token consumption.
-      const target = group(id, string(meta.get(id)?.cwd), file);
-      target.meta.snapshot = true;
-      target.meta.ended = timestamp;
-      target.rows.push({ model: meta.get(id)?.model || "unknown", hour_start: timestamp, input_tokens: snapshot.input, cached_input_tokens: snapshot.cacheRead, cache_creation_input_tokens: snapshot.cacheCreation, output_tokens: snapshot.output, reasoning_output_tokens: snapshot.reasoning, total_tokens: snapshot.input + snapshot.cacheRead + snapshot.cacheCreation + snapshot.output + snapshot.reasoning });
+      collect(id, string(meta.get(id)?.cwd), file, timestamp, timestamp, "db", { model: meta.get(id)?.model || "unknown", hour_start: timestamp, input_tokens: snapshot.input, cached_input_tokens: snapshot.cacheRead, cache_creation_input_tokens: snapshot.cacheCreation, output_tokens: snapshot.output, reasoning_output_tokens: snapshot.reasoning, total_tokens: snapshot.input + snapshot.cacheRead + snapshot.cacheCreation + snapshot.output + snapshot.reasoning });
     }
   }
+  const same = (a,b) => COUNTERS.every(key => number(a[key]) === number(b[key]));
+  for (const [id, candidates] of snapshots) {
+    const target = groups.get(id);
+    if (target.rows.length) {
+      // Detailed round-trips take precedence. A larger snapshot cannot be
+      // added because overlap is unknown; expose incomplete detail instead.
+      const total = target.rows.reduce((n,r) => n + r.total_tokens, 0);
+      if (candidates.some(c=>c.row.total_tokens > total)) target.meta.partial = true;
+      continue;
+    }
+    const explicit = candidates.filter(c=>c.updated);
+    const comparable = explicit.length === candidates.length || candidates.every(c=>c.kind === "trace");
+    const ordered = [...candidates].sort((a,b)=>(b.updated||b.fallback).localeCompare(a.updated||a.fallback));
+    const latest = ordered[0];
+    const tied = ordered.filter(c=>(c.updated||c.fallback)===(latest.updated||latest.fallback));
+    const ambiguous = (!comparable && candidates.some(c=>!same(c.row,latest.row))) || tied.some(c=>!same(c.row,latest.row));
+    target.meta.snapshot = true;
+    target.meta.started = latest.started || latest.updated || latest.fallback;
+    target.meta.ended = latest.updated || latest.fallback;
+    if (ambiguous) { target.meta.partial = true; continue; }
+    target.rows.push(latest.row);
+  }
   return [...groups.values()].map(({ meta, files, rows }) => {
-    const row = toSummary(source, meta, rows, files, meta.snapshot ? 0 : rows.length);
+    const row = toSummary(source, meta, rows, files, meta.snapshot ? 0 : rows.length) ||
+      (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, tokens: empty(), total_tokens: 0, model_usage: [], active_ms: 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
+    if (row && meta.partial) { row.usage_is_incomplete = true; row.provenance.unavailable_events = 1; }
     if (row && !meta.snapshot) row.usage_time_precision = "event";
     return row;
   }).filter(Boolean);
@@ -606,6 +668,18 @@ async function scanUnsloth(files) {
   }).filter(Boolean);
 }
 async function scanAdditionalSessions(source, files, env = process.env, context = {}) {
+  const accepted = files.filter(file => primarySafe(file, env.HOME || env.USERPROFILE) &&
+    rawDependencies(source, [file]).every(dep => dep === file || safeCompanion(file, dep)));
+  const rejected = files.length - accepted.length;
+  const rows = await scanSafeAdditionalSessions(source, accepted, env, context);
+  if (rejected) {
+    const result = [...rows];
+    Object.defineProperty(result, "skippedFiles", { value: (rows.skippedFiles || 0) + rejected });
+    return result;
+  }
+  return rows;
+}
+async function scanSafeAdditionalSessions(source, files, env, context) {
   if (source === "omo") return omoAdapter.scan(files, env, context);
   if (source === "kiro") return kiroAdapter.scan(files, env, context);
   if (source === "qoder" || source === "qoder-cn") return qoderAdapter.scan(files, env, { ...context, source });
@@ -654,4 +728,4 @@ async function scanAdditionalSessions(source, files, env = process.env, context 
   if (skipped) Object.defineProperty(summaries, "skippedFiles", { value: skipped });
   return summaries;
 }
-module.exports = { SOURCES, isMachineHome, discoverAdditionalSessions, dependencies, scanAdditionalSessions, scanTrae };
+module.exports = { SOURCES, isMachineHome, discoverAdditionalSessions, dependencies, dependencyGuardKey, scanAdditionalSessions, scanTrae };
