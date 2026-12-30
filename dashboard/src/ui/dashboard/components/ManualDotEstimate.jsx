@@ -29,12 +29,12 @@ export function ManualDotEstimateEditor({enabled,record,onSave,onClear}) {
   const field="w-full min-w-0 rounded-md border border-oai-gray-300 dark:border-oai-gray-600 bg-transparent px-2 py-1.5 text-sm";
   return <section data-testid="manual-dot-editor" className="min-w-0 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700 p-3 text-start">
     <h3 className="text-sm font-semibold">{t.title}</h3><p className="mt-1 text-xs opacity-75">{t.note}</p>
-    <form className="mt-3 space-y-2" onSubmit={event=>{event.preventDefault();setStatus(onSave?.({from,to,tokens,excludesLocal:confirmed})?"saved":"error");}}>
+    <form className="mt-3 space-y-2" onSubmit={event=>{event.preventDefault();if(!confirmed){setStatus("error");return;}setStatus(onSave?.({from,to,tokens,excludesLocal:confirmed})?"saved":"error");}}>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <label className="min-w-0 text-xs">{t.from}<input required type="date" className={field} value={from} onChange={e=>{setFrom(e.target.value);setStatus("");}}/></label>
-        <label className="min-w-0 text-xs">{t.to}<input required type="date" className={field} value={to} onChange={e=>{setTo(e.target.value);setStatus("");}}/></label>
+        <label className="min-w-0 text-xs">{t.from}<input required type="date" className={field} value={from} onChange={e=>{setFrom(e.target.value);setConfirmed(false);setStatus("");}}/></label>
+        <label className="min-w-0 text-xs">{t.to}<input required type="date" className={field} value={to} onChange={e=>{setTo(e.target.value);setConfirmed(false);setStatus("");}}/></label>
       </div>
-      <label className="block text-xs">{t.tokens}<input required type="text" inputMode="numeric" pattern="[0-9]{1,16}" className={field} value={tokens} onChange={e=>{setTokens(e.target.value);setStatus("");}}/></label>
+      <label className="block text-xs">{t.tokens}<input required type="text" inputMode="numeric" pattern="[0-9]{1,16}" className={field} value={tokens} onChange={e=>{setTokens(e.target.value);setConfirmed(false);setStatus("");}}/></label>
       <label className="flex items-start gap-2 text-xs"><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} className="mt-0.5 shrink-0"/>{t.confirm}</label>
       <div className="flex flex-wrap items-center gap-2"><button type="submit" className="rounded-md border border-oai-gray-300 dark:border-oai-gray-600 px-3 py-1.5 text-xs font-semibold">{t.save}</button>{record&&<button type="button" className="rounded-md px-2 py-1.5 text-xs" onClick={()=>setStatus(onClear?.()?"":"error")}>{t.clear}</button>}</div>
       {status&&<p role="status" className="text-xs break-words">{status==="saved"?t.saved:t.error}</p>}

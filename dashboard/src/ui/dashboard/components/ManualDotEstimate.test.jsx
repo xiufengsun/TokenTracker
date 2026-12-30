@@ -100,3 +100,21 @@ it("actual overview keeps local measured totals and normal model rank, displays 
  expect(screen.getByTestId("manual-dot-editor")).toBeVisible();
  v.rerender(page({manualDot:null}));expect(screen.queryByTestId("manual-dot-model-row")).toBeNull();expect(screen.queryByTestId("manual-dot-overview-total")).toBeNull();
 });
+
+it("does not reuse a saved non-overlap attestation after editing any estimate input",()=>{
+ const save=vi.fn(()=>true);
+ render(React.createElement(ManualDotEstimateEditor,{enabled:true,record:r,onSave:save,onClear:vi.fn()}));
+ const checkbox=screen.getByRole("checkbox");
+ const form=screen.getByRole("button",{name:"Save estimate"}).closest("form");
+ expect(checkbox).toBeChecked();
+ for(const [label,value] of [["Approximate Tokens","999"],["From (UTC)","2026-12-26"],["Through (UTC, inclusive)","2026-12-29"]]){
+   fireEvent.change(screen.getByLabelText(label),{target:{value}});
+   expect(checkbox).not.toBeChecked();
+   fireEvent.submit(form);
+   expect(save).not.toHaveBeenCalled();
+   fireEvent.click(checkbox);
+   expect(checkbox).toBeChecked();
+ }
+ fireEvent.submit(form);
+ expect(save).toHaveBeenCalledOnce();expect(save).toHaveBeenCalledWith({from:"2026-12-26",to:"2026-12-29",tokens:"999",excludesLocal:true});
+});
