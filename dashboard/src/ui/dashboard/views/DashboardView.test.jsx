@@ -17,8 +17,8 @@ vi.mock("../../../contexts/InsforgeAuthContext.jsx", () => ({
 vi.mock("../../foundation/FadeIn.jsx", () => ({ FadeIn: ({ children }) => <>{children}</> }));
 vi.mock("../components/StatsPanel.jsx", () => ({ StatsPanel: () => <section data-testid="stats" /> }));
 vi.mock("../components/UsageOverview.jsx", () => ({
-  UsageOverview: ({ cloudNotice, wrappedHref }) => (
-    <section data-testid="usage" data-wrapped={wrappedHref}>{cloudNotice}</section>
+  UsageOverview: ({ cloudNotice, wrappedHref, manualDot }) => (
+    <section data-testid="usage" data-wrapped={wrappedHref} data-manual={manualDot?.enabled?"enabled":"disabled"}>{cloudNotice}</section>
   ),
 }));
 vi.mock("../components/CostAnalysisModal.jsx", () => ({ CostAnalysisModal: () => null }));
@@ -145,4 +145,14 @@ it("keeps an async data card mounted while empty so its loaded result can appear
   expect(screen.getByTestId("quality")).toBeInTheDocument();
   expect(loadingCard.mounts).toBe(1);
   expect(loadingCard.unmounts).toBe(0);
+});
+
+it("manual estimate controls are passed only into the unfiltered private local view",()=>{
+  const page=extra=><DashboardView copy={copy} isLocalMode leftCardOrder={["statsPanel"]} rightCardOrder={["usageOverview"]} {...extra}/>;
+  vi.stubEnv("VITE_TOKENTRACKER_MOCK","0");
+  const v=render(page());expect(screen.getByTestId("usage")).toHaveAttribute("data-manual","enabled");
+  for(const props of [{accountView:true},{isLocalMode:false},{publicMode:true},{screenshotMode:true},{selectedDevice:"device-A"},{selectedProfile:"codex"}]) {
+    v.rerender(page(props));expect(screen.getByTestId("usage")).toHaveAttribute("data-manual","disabled");
+  }
+  vi.unstubAllEnvs();
 });

@@ -1,3 +1,5 @@
+import { ManualDotModelRow, ManualDotSummaryValue } from "./ManualDotEstimate.jsx";
+import { manualDotLocalRank } from "../../../lib/manual-dot-estimate";
 import { Control, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { WrappedLink } from "../../../components/WrappedLink.jsx";
@@ -304,6 +306,7 @@ export function UsageOverview({
   onProfileChange,
   accountView = false,
   accountScopeSwitchable = false,
+  manualDot = null,
 }) {
   const tabs = normalizePeriods(periods);
   const dateLocale = getDateFnsLocale(getCopyLocale());
@@ -675,6 +678,7 @@ export function UsageOverview({
               )}
             </div>
           )}
+          <ManualDotSummaryValue projection={manualDot?.projection} />
           {periodRangeLabel ? (
             <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
               <span className="tabular-nums">{periodRangeLabel}</span>
@@ -692,7 +696,7 @@ export function UsageOverview({
         {/* The All card (and the All-models detail behind it) must stay reachable
             even when no provider has tokens — a Qoder-only user would otherwise
             lose the request-only model rows entirely (issue 948 review). */}
-        {(providers.length > 0 || requestOnlyProviders.length > 0) && (
+        {(providers.length > 0 || requestOnlyProviders.length + Number(Boolean(manualDot?.enabled)) > 0) && (
           <div className="space-y-6">
             {/* Distribution Bar */}
             {providers.length > 0 && (
@@ -826,7 +830,7 @@ export function UsageOverview({
               >
                 {devinContributes && <DevinPricingNotice />}
                 {kiroContributes && <KiroEstimateNotice />}
-                <AllModelsSection models={allModels} />
+                <AllModelsSection models={allModels} manualDot={manualDot} measuredReady={!providersLoading && hasSummary && !summaryLoading} />
               </div>
             )}
             {activeProvider != null && activeProvider !== ALL_PROVIDERS_KEY && (
@@ -1026,14 +1030,17 @@ function ModelRowHeader({ model, tokensLabel, costLabel, unpricedLabel, costHint
  * expanded state shows the five split values under the row, plus the
  * Standard/Fast/Ultrafast speed-tier lines when the backend reported them.
  */
-function ModelUsageRows({ models, color }) {
+function ModelUsageRows({ models, color, manualDot=null, measuredReady=false }) {
   const { currency, rate } = useCurrency();
   const { formatTokens } = useTokenFormat();
   const [expandedModel, setExpandedModel] = useState(null);
 
+  const rank = measuredReady&&manualDot?.projection?.localTotal===models.reduce(function(sum,model){return sum+Number(model.usage);},0) ? manualDotLocalRank(manualDot.projection,models.map(function(model){return Number(model.usage);})) : null;
+  const appendManualRow=rank===null||rank===models.length+1;
+  const row = manualDot?.enabled?React.createElement(ManualDotModelRow,{key:"manual-dot",gridClassName:MODEL_ROW_GRID,controls:manualDot,projection:manualDot.projection,rank}):null;
   return (
     <div className="space-y-3">
-      {models.map((model) => {
+      {models.map((model,index) => {
         const tokensLabel = modelTokensCellLabel(model, formatTokens);
         const costLabel = formatCost(model.cost, currency, rate) || (model.cost === 0 && ["provider_reported", "allocated"].includes(model.costSource) ? formatUsdCurrency(0, { currency, rate }) : null);
         // A blank cost cell on a token-backed row means "no published rate",
@@ -1056,7 +1063,7 @@ function ModelUsageRows({ models, color }) {
         const gridClassName = MODEL_ROW_GRID;
         const headerProps = { model, tokensLabel, costLabel, unpricedLabel, costHint, expandable, isExpanded };
         return (
-          <div key={rowKey} data-model-rank-row>
+          <React.Fragment key={rowKey}>{row && rank===index+1 ? row : null}<div data-model-rank-row>
             {expandable ? (
               <button
                 type="button"
@@ -1100,14 +1107,15 @@ function ModelUsageRows({ models, color }) {
                 }}
               />
             </div>
-          </div>
+          </div></React.Fragment>
         );
       })}
+      {row && (appendManualRow) ? row : null}
     </div>
   );
 }
 
-function AllModelsSection({ models }) {
+function AllModelsSection({ models, manualDot, measuredReady }) {
   return (
     <div>
       <div className="mb-1.5 flex items-center gap-1.5">
@@ -1119,7 +1127,7 @@ function AllModelsSection({ models }) {
       <p className="mb-4 text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
         {copy("usage.overview.all_models_note")}
       </p>
-      <ModelUsageRows models={models} color="var(--oai-blue)" />
+      <ModelUsageRows models={models} color="var(--oai-blue)" manualDot={manualDot} measuredReady={measuredReady} />
     </div>
   );
 }
