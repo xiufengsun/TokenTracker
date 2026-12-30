@@ -272,11 +272,14 @@ test("corrected source and model are reflected even within the cheap cache TTL",
   const {commit,sessions,build}=outcomeFixture("correct-labels");
   commit("work");
   assert.equal((await build({force:true}))[0].model,"gpt-test");
-  sessions[0].model="gpt-corrected";
   sessions[0].source="claude";
-  const rows=await build();
-  assert.equal(rows[0].model,"gpt-corrected");
-  assert.equal(rows[0].tool,"claude");
+  const sourceRows=await build();
+  assert.equal(sourceRows[0].tool,"claude");
+  assert.equal(sourceRows[0].model,"gpt-test");
+  sessions[0].model="gpt-corrected";
+  const modelRows=await build();
+  assert.equal(modelRows[0].tool,"claude");
+  assert.equal(modelRows[0].model,"gpt-corrected");
 });
 
 test("after the probe TTL, commits on detached HEAD are visible without any ref moving", async () => {
