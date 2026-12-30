@@ -95,6 +95,7 @@ usage on a chosen day. Speed and first-response latency remain unavailable
 unless the source records actual request timing; the additional CodeBuddy,
 WorkBuddy and pi-derived metadata pass only records observed activity span
 (30-minute idle gap), never a fabricated tokens-per-second or latency value.
+For these metadata-adapted sources, unknown turn/activity values remain null in the browser API; a known zero is distinct. A pi user message without a stable entry ID in multiple physical copies makes the turn total unknown (identical text is not identity). In one transcript, distinct idless lines remain distinct events. A WorkBuddy topic without a session ID is assigned only when the same file provides one unambiguous explicit session ID, or uses its established file-scoped identity with no explicit IDs; a multi-session file without topic ID cannot supply that title.
 Model estimates use the existing pricing engine; they are not a vendor invoice.
 Session storage is local and read-only; the sidecar caches metadata and does not
 change the underlying usage queue or remote reports.

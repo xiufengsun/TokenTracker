@@ -119,7 +119,8 @@ const {
 // additional harness adapters (CodeBuddy, WorkBuddy, pi-derived tools) and
 // extends parent-child thread linking to AStudio, Every Code, Kilo CLI, Mimo
 // and DuMate. Bump so cached rows are rebuilt with the new fields.
-const SIDECAR_VERSION = 35;
+// v36 preserves unknown turn and activity metadata in the browser contract.
+const SIDECAR_VERSION = 36;
 // The version before this one, whose rows this version still reads: v33 only
 // added to the row. A rescan after a bump can end incomplete — an unreadable
 // sessions directory, one unreadable transcript — and the fallbacks below
@@ -128,8 +129,8 @@ const SIDECAR_VERSION = 35;
 // are served as they are: the whole inventory at its historical prices beats
 // none, and the rescan is retried until it replaces them. Rows older than
 // that are not read.
-const PREVIOUS_SIDECAR_VERSION = 34;
-const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION, 33, 32]);
+const PREVIOUS_SIDECAR_VERSION = 35;
+const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION, 34, 33, 32]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
@@ -4008,8 +4009,9 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
     performance: normalizePerformance(row.performance),
     started_at: row.started_at || null,
     ended_at: row.ended_at || null,
-    duration_ms: finite(row.duration_ms),
-    turns: finite(row.turns),
+    duration_ms: row.metadata_activity_observed === false ? null : finite(row.duration_ms),
+    turns: row.turns === null && typeof row.metadata_activity_observed === "boolean" ? null : finite(row.turns),
+    ...(typeof row.metadata_activity_observed === "boolean" ? { metadata_activity_observed: row.metadata_activity_observed } : {}),
     edit_turns: finite(row.edit_turns),
     retry_turns: finite(row.retry_turns),
     subagent_calls: finite(row.subagent_calls),
@@ -4077,7 +4079,11 @@ function mergeSessionFragments(rows) {
       continue;
     }
     cur._single_priced = false;
-    cur.turns = finite(cur.turns) + finite(row.turns);
+    cur.turns = (cur.turns === null && typeof cur.metadata_activity_observed === "boolean") ||
+      (row.turns === null && typeof row.metadata_activity_observed === "boolean") ? null : finite(cur.turns) + finite(row.turns);
+    if (typeof cur.metadata_activity_observed === "boolean" || typeof row.metadata_activity_observed === "boolean") {
+      cur.metadata_activity_observed = cur.metadata_activity_observed !== false && row.metadata_activity_observed !== false;
+    }
     cur.edit_turns = finite(cur.edit_turns) + finite(row.edit_turns);
     cur.retry_turns = finite(cur.retry_turns) + finite(row.retry_turns);
     cur.performance = mergePerformance(cur.performance, row.performance);

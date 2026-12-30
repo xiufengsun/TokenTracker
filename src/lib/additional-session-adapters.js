@@ -250,7 +250,7 @@ async function claudeForkMetadata(files) {
       if (tsMs && (item.type === "message" || item.type === "function_call" || item.providerData?.rawUsage)) times.push(tsMs);
     });
   }
-  return { title, turns: userKeys.size, active_ms: activeMsFromTimes(times) };
+  return { title, turns: userKeys.size, active_ms: activeMsFromTimes(times), activityObserved: times.length > 0 };
 }
 // pi-derived tools use the pi JSONL format: `session_info` is the agent's
 // display name and main-transcript user messages are turns. Entry ids are
@@ -259,7 +259,7 @@ async function claudeForkMetadata(files) {
 async function piFamilyMetadata(files) {
   const userKeys = new Set();
   const times = [];
-  let title = null;
+  let title = null, missingUserIdentity = false;
   for (const file of files) {
     await forEachJsonLine(file, (entry, lineNo) => {
       if (entry.type === "session") {
@@ -282,10 +282,18 @@ async function piFamilyMetadata(files) {
       if (!message) return;
       const ts = piTimestampMs(entry, message);
       if (ts) times.push(ts);
-      if (message.role === "user") userKeys.add(string(entry.id) || `${file}#${lineNo}`);
+      if (message.role === "user") {
+        const id = string(entry.id);
+        if (!id) missingUserIdentity = true;
+        userKeys.add(id || `${file}#${lineNo}`);
+      }
     });
   }
-  return { title, turns: userKeys.size, active_ms: activeMsFromTimes(times) };
+  // Distinct idless lines in one transcript are observed turns. Across
+  // copies/fragments we cannot tell a replay from a distinct identical turn
+  // without identity; never infer a turn total from content or file order.
+  const turns = missingUserIdentity && files.length > 1 ? null : userKeys.size;
+  return { title, turns, active_ms: activeMsFromTimes(times), activityObserved: times.length > 0 };
 }
 async function metadata(source, file) {
   if (["deepai", "free-pi", "prime-agent"].includes(source)) {
@@ -362,7 +370,8 @@ function toSummary(source, meta, rows, files, eventCount) {
     project_ref: meta.project || null, model: usage.length === 1 ? usage[0].model : "mixed",
     started_at: started, ended_at: ended, tokens, total_tokens: tokens.total_tokens,
     ...(Object.prototype.hasOwnProperty.call(meta, "title") ? { title: meta.title || null } : {}),
-    ...(Number.isFinite(meta.turns) ? { turns: meta.turns } : {}),
+    ...(Number.isFinite(meta.turns) || meta.turns === null ? { turns: meta.turns } : {}),
+    ...(typeof meta.activityObserved === "boolean" ? { metadata_activity_observed: meta.activityObserved } : {}),
     model_usage: usage, ...(meta.snapshot ? {} : { usage_buckets: buckets }),
     active_ms: Number.isFinite(meta.active_ms) ? meta.active_ms : 0, usage_events: eventCount || 0, usage_precision: "reported",
     usage_time_precision: meta.snapshot ? "session_snapshot" : "half_hour",
@@ -496,6 +505,13 @@ async function scanWorkbuddy(source, files) {
     return result;
   };
   for (const file of files.filter((file) => file.endsWith(".jsonl")).sort()) {
+    // Topic rows can omit a sessionId. Resolve them only when all explicit
+    // identifiers in this physical file agree; never assign a topic to an
+    // arbitrary member of a multi-session file.
+    const explicitIds = new Set();
+    await forEachJsonLine(file, item => { const id = string(item.sessionId); if (id) explicitIds.add(id); });
+    const topicFileId = explicitIds.size === 1 ? [...explicitIds][0]
+      : explicitIds.size === 0 ? path.basename(file, ".jsonl") : null;
     const input = fs.createReadStream(file, { encoding: "utf8" });
     const reader = readline.createInterface({ input, crlfDelay: Infinity });
     try {
@@ -509,10 +525,11 @@ async function scanWorkbuddy(source, files) {
         // session id; they never touch the response-id usage dedupe set.
         if (item.type === "topic") {
           const text = string(item.topic) || string(item.title);
-          if (text) {
+          const topicId = string(item.sessionId) || topicFileId;
+          if (text && topicId) {
             const rank = timestamp ? Date.parse(timestamp) : -Infinity;
-            const previous = titles.get(id);
-            if (!previous || rank >= previous.rank) titles.set(id, { text, rank });
+            const previous = titles.get(topicId);
+            if (!previous || rank >= previous.rank) titles.set(topicId, { text, rank });
           }
           continue;
         }
@@ -593,8 +610,10 @@ async function scanWorkbuddy(source, files) {
       if (!Object.prototype.hasOwnProperty.call(target.meta, "title")) target.meta.title = null;
       target.meta.turns = userKeys.get(id)?.size ?? 0;
       target.meta.active_ms = activeMsFromTimes([...(activityTimes.get(id) || [])]);
+      target.meta.activityObserved = activityTimes.has(id);
     } else {
-      if (userKeys.has(id)) target.meta.turns = userKeys.get(id).size;
+      target.meta.turns = userKeys.has(id) ? userKeys.get(id).size : null;
+      target.meta.activityObserved = activityTimes.has(id);
       if (activityTimes.has(id)) target.meta.active_ms = activeMsFromTimes([...activityTimes.get(id)]);
     }
   }
@@ -631,7 +650,7 @@ async function scanWorkbuddy(source, files) {
   }
   return [...groups.values()].map(({ meta, files, rows }) => {
     const row = toSummary(source, meta, rows, files, meta.snapshot ? 0 : rows.length) ||
-      (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, ...(meta.title ? { title: meta.title } : {}), ...(Number.isFinite(meta.turns) ? { turns: meta.turns } : {}), tokens: empty(), total_tokens: 0, model_usage: [], active_ms: Number.isFinite(meta.active_ms) ? meta.active_ms : 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
+      (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, ...(meta.title ? { title: meta.title } : {}), ...(Number.isFinite(meta.turns) || meta.turns === null ? { turns: meta.turns } : {}), ...(typeof meta.activityObserved === "boolean" ? { metadata_activity_observed: meta.activityObserved } : {}), tokens: empty(), total_tokens: 0, model_usage: [], active_ms: Number.isFinite(meta.active_ms) ? meta.active_ms : 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
     if (row && meta.partial) { row.usage_is_incomplete = true; row.provenance.unavailable_events = 1; }
     if (row && meta.modelAmbiguous) { row.provenance.model_attribution = "ambiguous"; row.usage_precision = "reported_incomplete"; }
     if (row && !meta.snapshot) row.usage_time_precision = "event";
@@ -906,10 +925,10 @@ async function scanSafeAdditionalSessions(source, files, env, context) {
         let meta = selected[0].meta;
         if (source === "codebuddy") {
           const extra = await claudeForkMetadata(paths);
-          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms };
+          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms, activityObserved: extra.activityObserved };
         } else if (["deepai", "free-pi", "prime-agent"].includes(source)) {
           const extra = await piFamilyMetadata(paths);
-          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms };
+          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms, activityObserved: extra.activityObserved };
         }
         const row = toSummary(source, meta, result.rows, paths, result.count);
         if (row) summaries.push(row);

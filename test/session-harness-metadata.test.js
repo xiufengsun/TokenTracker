@@ -273,3 +273,38 @@ test("copied pi-derived transcripts dedupe turns and tokens once, and an empty n
   assert.equal(cleared.title, null, "an empty session_info clears the display name");
   assert.equal(cleared.turns, 1);
 });
+test("snapshot-only unknown turns/activity survive the actual browser API while observed zero stays zero", async t=>{
+  const home=fixture(t);
+  writeJsonl(path.join(home,".workbuddy","traces","p","trace_unknown.json"),[{trace:{sessionId:"unknown",startedAt:T0,updatedAt:T0+1000,modelInfo:{model:"gpt-5",totalInputTokens:100,totalOutputTokens:20}}}]);
+  writeJsonl(path.join(home,".workbuddy","projects","p","known-zero.jsonl"),[wbAssistant({id:"a1",sessionId:"known-zero",at:T0,messageId:"r0",prompt:20,completion:10})]);
+  const rows=await buildSessionAnalytics({home,force:true});
+  const {listSessionsForBrowser}=require("../src/lib/session-analytics");
+  const view=listSessionsForBrowser(rows).sessions;
+  const unknown=rowFor(view,"workbuddy","unknown"),zero=rowFor(view,"workbuddy","known-zero");
+  assert.equal(unknown.turns,null);assert.equal(unknown.duration_ms,null);assert.equal(unknown.metadata_activity_observed,false);
+  assert.equal(zero.turns,0);assert.equal(zero.duration_ms,0);assert.equal(zero.metadata_activity_observed,true);
+});
+test("idless pi user events across mirrors are unknown, repeated idless lines in one file are distinct observed turns", async t=>{
+  const home=fixture(t),dir=path.join(home,".free-pi","agent","sessions","p");
+  const lines=id=>[
+    {type:"session",version:3,id,timestamp:new Date(T0).toISOString(),cwd:"/repo"},
+    {type:"message",timestamp:new Date(T0+1000).toISOString(),message:{role:"user",timestamp:T0+1000,content:[{type:"text",text:SECRET}]}},
+    {type:"message",timestamp:new Date(T0+1000).toISOString(),message:{role:"user",timestamp:T0+1000,content:[{type:"text",text:SECRET}]}},
+    {type:"message",id:id+"-a",timestamp:new Date(T0+3000).toISOString(),message:{role:"assistant",provider:"anthropic",model:"claude-sonnet-4-5",usage:{input:100,output:20,cacheRead:0,cacheWrite:0,reasoning:0,totalTokens:120,cost:0},timestamp:T0+3000}}
+  ];
+  writeJsonl(path.join(dir,"2026-12-01T08-00-00-000Z_mirrored.jsonl"),lines("mirrored"));
+  writeJsonl(path.join(dir,"2026-12-01T08-00-01-000Z_mirrored.jsonl"),lines("mirrored"));
+  writeJsonl(path.join(dir,"2026-12-01T08-00-02-000Z_single.jsonl"),lines("single"));
+  const rows=await buildSessionAnalytics({home,force:true});
+  const {listSessionsForBrowser}=require("../src/lib/session-analytics");const view=listSessionsForBrowser(rows).sessions;
+  const mirror=rowFor(view,"free-pi","mirrored"),single=rowFor(view,"free-pi","single");
+  assert.equal(mirror.total_tokens,120);assert.equal(mirror.turns,null);assert.equal(single.total_tokens,120);assert.equal(single.turns,2);assert.equal(JSON.stringify(view).includes(SECRET),false);
+});
+test("topic without id uses only an unambiguous same-file session identity", async t=>{
+  const home=fixture(t),dir=path.join(home,".workbuddy","projects","p");
+  writeJsonl(path.join(dir,"filename-differs.jsonl"),[{type:"topic",topic:"Title for actual id",timestamp:T0},wbAssistant({id:"a1",sessionId:"actual-id",at:T0+1000,messageId:"r1",prompt:20,completion:10})]);
+  writeJsonl(path.join(dir,"multiple-ids.jsonl"),[{type:"topic",topic:"Ambiguous topic",timestamp:T0},wbAssistant({id:"a2",sessionId:"one",at:T0+1000,messageId:"r2",prompt:20,completion:10}),wbAssistant({id:"a3",sessionId:"two",at:T0+1000,messageId:"r3",prompt:20,completion:10})]);
+  const rows=await buildSessionAnalytics({home,force:true});
+  assert.equal(rowFor(rows,"workbuddy","actual-id").title,"Title for actual id");
+  assert.equal(rowFor(rows,"workbuddy","one").title,null);assert.equal(rowFor(rows,"workbuddy","two").title,null);
+});

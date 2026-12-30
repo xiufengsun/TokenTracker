@@ -137,7 +137,7 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
     { label: copy("sessions.detail.subagents"), tokens: subagentTokens, cost: subagentCost, partial: descendants.costIsPartial },
   ];
   const title = session.agent_nickname || session.title || session.project_key || copy("sessions.project.unknown");
-  const duration = formatDuration(session.duration_ms);
+  const duration = formatDuration(session.duration_ms, { observed: session.metadata_activity_observed === true });
   const metaParts = [
     session.project_key && session.project_key !== title ? session.project_key : null,
     formatWhen(session.started_at, resolvedLocale),

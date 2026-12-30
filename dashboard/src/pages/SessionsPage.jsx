@@ -251,7 +251,7 @@ const SessionRow = React.memo(function SessionRow({
 }) {
   const { currency, rate } = useCurrency();
   const provider = String(session.source || "").toUpperCase();
-  const duration = formatDuration(session.duration_ms);
+  const duration = formatDuration(session.duration_ms, { observed: session.metadata_activity_observed === true });
   const command = session.resume_command;
   const projectLabel = session.project_key || copy("sessions.project.unknown");
   const isSubagent = nested || session.thread_kind === "subagent";

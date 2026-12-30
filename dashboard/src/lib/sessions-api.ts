@@ -96,10 +96,11 @@ export interface SessionRow {
   model_usage?: SessionModelUsage[];
   started_at: string | null;
   ended_at: string | null;
-  duration_ms: number;
+  duration_ms: number | null;
+  metadata_activity_observed?: boolean;
   usage_time_precision?: "event" | "half_hour" | "session_snapshot";
   account_identity?: null;
-  turns: number;
+  turns: number | null;
   edit_turns: number;
   retry_turns: number;
   subagent_calls: number;
