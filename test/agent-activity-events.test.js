@@ -77,8 +77,7 @@ test("writer normalizes legacy completion kind and rejects arbitrary event names
   const notify = path.join(dir, "notify.cjs");
   fs.writeFileSync(notify, buildNotifyHandler({ trackerDir: dir }), "utf8");
   fs.writeFileSync(path.join(dir, "sync.throttle"), String(Date.now() + 60_000), "utf8");
-  // The generated script must run its own embedded prune helpers without
-  // throwing: an expired file in the boundary bucket is removed on the next hook.
+  // Generated hooks must preserve historical files without reviving their activity.
   const now = Date.now();
   const boundaryBucket = path.join(dir, "agent-activity.d", bucketOf(now - 60 * 60_000));
   fs.mkdirSync(boundaryBucket, { recursive: true });
@@ -92,9 +91,9 @@ test("writer normalizes legacy completion kind and rejects arbitrary event names
     hook_event_name: "private-event-name",
     event: "private-event-name",
   })], { timeout: 5000 });
-  assert.ok(!fs.existsSync(expiredFile), "generated notify runtime pruned the expired event");
-  assert.ok(fs.existsSync(path.join(dir, "agent-activity.d", ".pruned")));
-  let events = eventFiles(dir).filter((file) => !path.basename(file).startsWith("."));
+  assert.ok(fs.existsSync(expiredFile), "generated notify must never reclaim historical files");
+  assert.ok(!fs.existsSync(path.join(dir, "agent-activity.d", ".pruned")));
+  let events = eventFiles(dir).filter((file) => !path.basename(file).startsWith(".") && file !== expiredFile);
   assert.equal(events.length, 1);
   let entry = JSON.parse(fs.readFileSync(events[0], "utf8"));
   assert.equal(entry.kind, "Stop");
@@ -107,7 +106,7 @@ test("writer normalizes legacy completion kind and rejects arbitrary event names
     input: JSON.stringify({ hook_event_name: "private-unknown-event", session_id: "s", prompt: "private-prompt" }),
     timeout: 5000,
   });
-  events = eventFiles(dir).filter((file) => !path.basename(file).startsWith("."));
+  events = eventFiles(dir).filter((file) => !path.basename(file).startsWith(".") && file !== expiredFile);
   assert.equal(events.length, 1);
   assert.ok(!eventFiles(dir).map((file) => fs.readFileSync(file, "utf8")).join("\n").includes("private-"));
 });
@@ -547,4 +546,124 @@ test("malformed activity timestamps neither affect summary nor are pruned", (t) 
   pruneActivityEvents(dir, FIXED_NOW + 2 * 60 * 60_000);
   assert.ok(!fs.existsSync(valid));
   assert.ok(files.every((file) => fs.existsSync(file)));
+});
+
+test("pruning preserves files when a listed bucket becomes a junction before descent", (t) => {
+  const root = trackerDir(t);
+  const outside = trackerDir(t);
+  const stamp = FIXED_NOW - 2 * 60 * 60_000;
+  const original = writeEvent(root, { t: stamp });
+  const bucket = path.dirname(original);
+  const foreign = path.join(outside, path.basename(original));
+  fs.copyFileSync(original, foreign);
+  const probe = path.join(root, "junction-probe");
+  try { fs.symlinkSync(outside, probe, "junction"); fs.rmdirSync(probe); }
+  catch (_) { t.skip("junction unavailable"); return; }
+  const readdir = fs.readdirSync;
+  const retired = bucket + "-retired";
+  let replaced = false;
+  t.mock.method(fs, "readdirSync", (...args) => {
+    const entries = readdir.apply(fs, args);
+    if (!replaced && path.resolve(String(args[0])) === path.dirname(bucket)) {
+      replaced = true;
+      fs.renameSync(bucket, retired);
+      fs.symlinkSync(outside, bucket, "junction");
+    }
+    return entries;
+  });
+  pruneActivityEvents(root, FIXED_NOW);
+  assert.ok(replaced);
+  assert.ok(fs.existsSync(foreign));
+  assert.ok(fs.existsSync(path.join(retired, path.basename(original))));
+});
+test("pruning preserves records if the observed bucket disappears between scan and unlink", (t) => {
+  const root = trackerDir(t);
+  const outside = trackerDir(t);
+  const original = writeEvent(root, { t: FIXED_NOW - 2 * 60 * 60_000 });
+  const bucket = path.dirname(original);
+  const foreign = path.join(outside, path.basename(original));
+  fs.copyFileSync(original, foreign);
+  const probe = path.join(root, "junction-probe");
+  try { fs.symlinkSync(outside, probe, "junction"); fs.rmdirSync(probe); }
+  catch (_) { t.skip("junction unavailable"); return; }
+  const close = fs.closeSync;
+  const read = fs.readFileSync;
+  let replaced = false;
+  const retired = bucket + "-retired";
+  const replace = () => {
+    if (replaced) return;
+    replaced = true;
+    fs.renameSync(bucket, retired);
+    fs.symlinkSync(outside, bucket, "junction");
+  };
+  t.mock.method(fs, "readFileSync", (...args) => {
+    const result = read.apply(fs, args);
+    // The pre-hardening implementation read by path. The hardened version uses
+    // a descriptor; replace after it closes instead (Windows supports rename).
+    if (typeof args[0] === "string" && path.resolve(args[0]) === original) replace();
+    return result;
+  });
+  t.mock.method(fs, "closeSync", (...args) => {
+    const result = close.apply(fs, args);
+    replace();
+    return result;
+  });
+  pruneActivityEvents(root, FIXED_NOW);
+  assert.ok(replaced);
+  assert.ok(fs.existsSync(foreign));
+  assert.ok(fs.existsSync(path.join(retired, path.basename(original))));
+});
+
+test("a multiply linked stale prune marker is never truncated", (t) => {
+  const root = trackerDir(t);
+  const outside = trackerDir(t);
+  writeEvent(root, { t: FIXED_NOW - 2 * 60 * 60_000 });
+  const external = path.join(outside, "external-note.txt");
+  const marker = path.join(root, "agent-activity.d", ".pruned");
+  fs.writeFileSync(external, "keep the outside content");
+  try { fs.linkSync(external, marker); }
+  catch (_) { t.skip("hard links unavailable"); return; }
+  const old = new Date(FIXED_NOW - 2 * 60 * 60_000);
+  fs.utimesSync(external, old, old);
+  pruneActivityEvents(root, FIXED_NOW);
+  assert.equal(fs.readFileSync(external, "utf8"), "keep the outside content");
+});
+
+test("automatic events stop at the durable write budget without reclaiming history", (t) => {
+  const dir = trackerDir(t);
+  const root = path.join(dir, "agent-activity.d");
+  fs.mkdirSync(root);
+  const budget = path.join(root, ".write-budget-v1");
+  fs.writeFileSync(budget, "TT_ACTIVITY_WRITE_BUDGET_V1\n" + "+".repeat(65535));
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "one" });
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "two" });
+  assert.equal(eventFiles(dir).filter(f => !path.basename(f).startsWith(".")).length, 1);
+  assert.equal(fs.readFileSync(budget, "utf8").length, "TT_ACTIVITY_WRITE_BUDGET_V1\n".length + 65536);
+  fs.writeFileSync(budget, "invalid");
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "three" });
+  assert.equal(fs.readFileSync(budget, "utf8"), "invalid");
+  assert.equal(eventFiles(dir).filter(f => !path.basename(f).startsWith(".")).length, 1);
+});
+
+test("concurrent writers cannot exceed the remaining event budget", async (t) => {
+  const dir = trackerDir(t);
+  const root = path.join(dir, "agent-activity.d");
+  fs.mkdirSync(root);
+  const budget = path.join(root, ".write-budget-v1");
+  const header = "TT_ACTIVITY_WRITE_BUDGET_V1\n";
+  fs.writeFileSync(budget, header + "+".repeat(65534));
+  const child = path.join(dir, "cap-writer.cjs");
+  fs.writeFileSync(child, "const { recordAgentActivity } = require(" + JSON.stringify(path.join(__dirname, "..", "src", "lib", "agent-activity.js")) + ");\nrecordAgentActivity(process.argv[2], 'claude', 'UserPromptSubmit', { session_id: process.argv[3] });");
+  await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise((resolve, reject) => {
+    const proc = cp.spawn(process.execPath, [child, dir, "cap-" + i], { stdio: "ignore", windowsHide: true });
+    proc.on("error", reject);
+    proc.on("close", code => code === 0 ? resolve() : reject(new Error("writer exit " + code)));
+  })));
+  const n = eventFiles(dir).filter(f => !path.basename(f).startsWith(".")).length;
+  assert.ok(n <= 2, "at most two publishes, got " + n);
+  const reservations = fs.statSync(budget).size - header.length;
+  assert.ok(reservations >= 65536 && reservations <= 65546);
+  const prior = fs.statSync(budget).size;
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "after-cap" });
+  assert.equal(fs.statSync(budget).size, prior);
 });

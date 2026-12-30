@@ -89,11 +89,22 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
 - Active state expires after 15 minutes without an event; finished-turn bubbles
   expire after 30 seconds. Waiting takes precedence over unrelated working
   sessions. The labels are observational, not a monitor for every AI operation.
-  Recognized event files become eligible for pruning after one hour. Cleanup runs opportunistically on later hook writes, at most once per minute; without another hook, files can remain on disk. Summary reads do not delete them.
-  Pruning deletes only schema-valid expired v3 events and abandoned canonical
-  temp files, removes empty buckets with non-recursive `rmdir`, preserves any
-  foreign or uncertain file, and never follows symlink/junction buckets or
-  entries.
+  Activity expires logically using the existing freshness windows. Automatic
+  hook writes deliberately do not delete historical event files or directories:
+  portable Node pathname unlink cannot atomically assert parent identity against
+  a concurrent same-user directory replacement. Only the current invocation's
+  own validated temporary entry may be reclaimed.
+  To bound storage without unsafe deletion, each store permits a maximum of
+  65,536 new event reservations. The hidden append-only file
+  .write-budget-v1 starts with TT_ACTIVITY_WRITE_BUDGET_V1 and a newline,
+  followed by one plus sign per reservation (failed writes can consume a slot).
+  This is a local, read-only audit record, not a user metric or payload log.
+  Concurrent reservations check the post-append count; extra reserved bytes
+  may be discarded, but no more than the cap can publish. Once full or invalid,
+  new activity stops safely, and existing recent activity expires normally.
+  Existing pre-upgrade event files are preserved and are not counted against
+  the new-write cap. There is no automatic reset or deletion; use only a
+  separately reviewed, explicitly authorized future maintenance workflow.
 - Legacy notify and modern Codex hooks can both report a completion. They
   update the same namespaced session instead of accumulating usage.
 

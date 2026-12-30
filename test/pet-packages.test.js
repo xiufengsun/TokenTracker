@@ -639,3 +639,41 @@ test("custom pets dir env override only falls back on empty string (no trimming)
     else process.env.TOKENTRACKER_PETS_DIR = previous;
   }
 });
+
+test("failed migration ledger persistence preserves a copied pet and blocks resurrection", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "ledger-retry");
+    const file = path.join(ttDir, ".migrated-v1-ids.json");
+    const rename = fs.renameSync;
+    fs.renameSync = function injectLedgerFailure(from, to, ...args) {
+      if (to === file) throw Object.assign(new Error("ledger write denied"), { code: "EACCES" });
+      return rename.call(fs, from, to, ...args);
+    };
+    try {
+      assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["ledger-retry"]);
+      assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+      assert.throws(() => pets.removeInstalledPet("ledger-retry"), /ledger unavailable/);
+      assert.ok(fs.existsSync(path.join(ttDir, "ledger-retry", "pet.json")));
+    } finally { fs.renameSync = rename; }
+    assert.equal(pets.removeInstalledPet("ledger-retry").id, "ledger-retry");
+    assert.deepEqual(pets.listInstalledPets(), []);
+    assert.ok(fs.existsSync(path.join(codexDir, "ledger-retry", "pet.json")));
+  });
+});
+test("corrupted ordinary migration ledger cannot resurrect a previously removed legacy id", async () => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    seedCodexPet(codexDir, "old-deleted");
+    seedCodexPet(codexDir, "avatar-healthy");
+    fs.mkdirSync(ttDir, { recursive: true });
+    const file = path.join(ttDir, ".migrated-v1-ids.json");
+    fs.writeFileSync(file, JSON.stringify(["old-deleted\n"]));
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["avatar-healthy"]);
+    fs.writeFileSync(file, "{corrupt");
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["avatar-healthy"]);
+    assert.equal(fs.readFileSync(file, "utf8"), "{corrupt");
+    assert.ok(!fs.existsSync(path.join(ttDir, ".migrated-v1")));
+    fs.writeFileSync(file, JSON.stringify(["old-deleted"]));
+    assert.deepEqual(pets.listInstalledPets().map(p => p.id), ["avatar-healthy"]);
+    assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
+  });
+});

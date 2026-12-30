@@ -601,6 +601,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var (root, privateRoot, legacyRoot) = PetCatalogPaths.Resolve(
             home, Environment.GetEnvironmentVariable);
         var migrationComplete = File.Exists(Path.Combine(root, ".migrated-v1"));
+        var migratedOrdinary = migrationComplete ? null : CustomPetCatalog.ReadMigratedIds(root, false);
         // The tray can build its menu before the embedded Node server migrates
         // legacy packages. Keep a read-only fallback until Node writes the marker.
         var roots = migrationComplete ? new[] { privateRoot, root } : new[] { privateRoot, root, legacyRoot };
@@ -617,6 +618,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 // split while retaining the ordinary legacy-pet fallback.
                 var privateAvatar = id.StartsWith("avatar-", StringComparison.Ordinal);
                 if ((sourceRoot == privateRoot) != privateAvatar) continue;
+                var legacyFallback = string.Equals(sourceRoot, legacyRoot, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceRoot, root, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceRoot, privateRoot, StringComparison.OrdinalIgnoreCase);
+                if (legacyFallback && !CustomPetCatalog.AllowsLegacyFallback(migratedOrdinary, id)) continue;
                 if (seen.Contains(id) || PetWindow.NormalizeCharacter(id) != id || id is PetWindow.CharacterClawd or PetWindow.CharacterBot or PetWindow.CharacterSprout or PetWindow.CharacterByte or PetWindow.CharacterEmber) continue;
                 var manifestPath = Path.Combine(directory, "pet.json");
                 var spritesheetPath = Path.Combine(directory, "spritesheet.webp");

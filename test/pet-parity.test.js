@@ -635,3 +635,11 @@ test("native pet catalogs honor Node's custom pets dir env overrides", () => {
   assert.match(macControllerSource, /root\.path \+ "-avatars"/);
   assert.match(windowsTraySource, /PetCatalogPaths\.Resolve/);
 });
+
+test("native migration ledger suppresses only fallback entries including retained macOS legacy cache", () => {
+  assert.match(macControllerSource, /PetMigrationLedger\.read\(root: root, privateAvatar: false\)/);
+  assert.match(macControllerSource, /PetMigrationLedger\.read\(root: privateRoot, privateAvatar: true\)/);
+  assert.match(macControllerSource, /!isLegacyFallback\(sourceRoot\) \|\| allowsLegacyFallback\(character.rawValue\)/);
+  assert.match(macControllerSource, /!isLegacyFallback\(failedRoot\) \|\| allowsLegacyFallback\(id\)/);
+  assert.match(windowsTraySource, /if \(legacyFallback && !CustomPetCatalog.AllowsLegacyFallback\(migratedOrdinary, id\)\) continue;/);
+});

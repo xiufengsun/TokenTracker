@@ -204,6 +204,7 @@ targets:
       - path: TokenTrackerBar/Services/QueueActivityMonitor.swift
       - path: TokenTrackerBar/Models/CompanionAnimationPolicy.swift
       - path: TokenTrackerBar/Models/AgentActivity.swift
+      - path: TokenTrackerBar/Models/PetMigrationLedger.swift
       - path: TokenTrackerBar/Models/ServerHealthCheckPolicy.swift
       - path: TokenTrackerBar/Utilities/DateHelpers.swift
       - path: TokenTrackerBar/Utilities/TokenFormatter.swift

@@ -53,6 +53,29 @@ public sealed class CustomPetCatalogTests
         Assert.Equal(new[] { @"C:\home\.tokentracker\pets\rocky" }, results);
     }
 
+    [Fact]
+    public void LegacyFallbackHonorsPerIdLedgerWithoutHidingNewLegacyPets()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tt-migration-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var initial = CustomPetCatalog.ReadMigratedIds(root, false);
+            Assert.True(CustomPetCatalog.AllowsLegacyFallback(initial, "new-legacy"));
+            var file = Path.Combine(root, ".migrated-v1-ids.json");
+            File.WriteAllText(file, "[\"removed-legacy\"]");
+            var migrated = CustomPetCatalog.ReadMigratedIds(root, false);
+            Assert.False(CustomPetCatalog.AllowsLegacyFallback(migrated, "removed-legacy"));
+            Assert.True(CustomPetCatalog.AllowsLegacyFallback(migrated, "new-legacy"));
+            File.WriteAllText(file, "[\"avatar-private\"]");
+            Assert.Null(CustomPetCatalog.ReadMigratedIds(root, false));
+            Assert.Contains("avatar-private", CustomPetCatalog.ReadMigratedIds(root, true)!);
+            File.WriteAllText(file, "{bad");
+            Assert.False(CustomPetCatalog.AllowsLegacyFallback(CustomPetCatalog.ReadMigratedIds(root, false), "new-legacy"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static IEnumerable<string> ThrowAfterFirst(string first)
     {
         yield return first;

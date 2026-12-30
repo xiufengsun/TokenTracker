@@ -720,6 +720,15 @@ final class PetCatalog: ObservableObject {
         let migrationComplete = FileManager.default.fileExists(
             atPath: root.appendingPathComponent(".migrated-v1").path
         )
+        let migratedOrdinary = migrationComplete ? nil : PetMigrationLedger.read(root: root, privateAvatar: false)
+        let migratedPrivate = migrationComplete ? nil : PetMigrationLedger.read(root: privateRoot, privateAvatar: true)
+        func allowsLegacyFallback(_ id: String) -> Bool {
+            let ids = id.hasPrefix("avatar-") ? migratedPrivate : migratedOrdinary
+            return ids?.contains(id) == false
+        }
+        func isLegacyFallback(_ sourceRoot: URL) -> Bool {
+            sourceRoot == legacyRoot && sourceRoot != root && sourceRoot != privateRoot
+        }
         // The native catalog initializes before the embedded Node server. Until
         // Node has copied legacy packages and written its marker, retain a read-only
         // fallback so an existing selection is not reset during the upgrade.
@@ -755,6 +764,7 @@ final class PetCatalog: ObservableObject {
                       !Self.builtins.contains(character),
                       // Native-only fallback for previews saved before Node moves them.
                       (sourceRoot != privateRoot || character.rawValue.hasPrefix("avatar-")),
+                      (!isLegacyFallback(sourceRoot) || allowsLegacyFallback(character.rawValue)),
                       !seen.contains(character.rawValue) else { continue }
                 let manifestURL = directory.appendingPathComponent("pet.json")
                 let atlasURL = directory.appendingPathComponent("spritesheet.webp")
@@ -793,6 +803,7 @@ final class PetCatalog: ObservableObject {
             for (id, existing) in metadata {
                 guard !seen.contains(id),
                       let character = PetCharacter(rawValue: id),
+                      (!isLegacyFallback(failedRoot) || allowsLegacyFallback(id)),
                       isWithinRoot(existing.atlasURL.path, failedRoot.path) else { continue }
                 seen.insert(id)
                 discovered.append((character, existing))

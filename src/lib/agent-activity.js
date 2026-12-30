@@ -9,6 +9,8 @@ const STALE_AFTER_MS = 15 * 60 * 1000;
 const COMPLETED_AFTER_MS = 30 * 1000;
 // v3 event files live for one hour, the same logical window the v2 snapshot had.
 const RETENTION_MS = 60 * 60 * 1000;
+const ACTIVITY_WRITE_BUDGET = 65536; // Per store, new immutable records plus failed writes.
+const ACTIVITY_BUDGET_HEADER = "TT_ACTIVITY_WRITE_BUDGET_V1\n";
 const SOURCES = ["claude", "codex", "gemini", "codebuddy", "workbuddy", "workbuddy-ai", "opencode", "acode", "every-code"];
 const TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "Task", "Agent", "mcp", "tool"];
 // Closed event-kind vocabulary. Legacy completion is normalized to "Stop" and
@@ -200,15 +202,53 @@ function publishActivityEvent(tmp, dest) {
   }
 }
 
-// Delete only recognizable expired v3 events and abandoned canonical temp
-// files, including in hourly buckets past retention. Empty buckets are removed
-// with non-recursive rmdir; buckets holding foreign, malformed or uncertain
-// files stay in place. Symlink/junction buckets and entries are never followed.
-// Runs at most once a minute per machine: the marker stat is cheap, the scan is
-// not.
+// Capture fresh canonical path and physical identity. A cached Dirent cannot
+// establish that the currently named directory is the one previously observed.
+function pruneDirectoryIdentity(target, parent) {
+  try {
+    const stat = fs.lstatSync(target, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) return null;
+    const real = fs.realpathSync.native(target);
+    if (parent) {
+      const expected = path.join(parent.real, path.basename(target));
+      if (process.platform === "win32"
+        ? real.toLowerCase() !== expected.toLowerCase()
+        : real !== expected) return null;
+    }
+    const current = fs.lstatSync(target, { bigint: true });
+    if (!current.isDirectory() || current.isSymbolicLink()
+        || current.dev !== stat.dev || current.ino !== stat.ino) return null;
+    return { real, dev: stat.dev, ino: stat.ino };
+  } catch (_) { return null; }
+}
+function matchesPruneDirectory(target, expected, parent) {
+  const actual = pruneDirectoryIdentity(target, parent);
+  return actual !== null && actual.dev === expected.dev
+    && actual.ino === expected.ino && actual.real === expected.real;
+}
+function pruneFileIdentity(target) {
+  try {
+    const stat = fs.lstatSync(target, { bigint: true });
+    return stat.isFile() && !stat.isSymbolicLink() && stat.ino !== 0n && stat.nlink === 1n ? stat : null;
+  } catch (_) { return null; }
+}
+function matchesPruneFile(actual, expected) {
+  return actual !== null && actual.isFile() && !actual.isSymbolicLink()
+    && actual.dev === expected.dev && actual.ino === expected.ino && actual.nlink === 1n
+    && actual.size === expected.size && actual.mtimeNs === expected.mtimeNs
+    && actual.ctimeNs === expected.ctimeNs;
+}
+
+// Recheck root/bucket before descent, read and unlink and verify the same file
+// by descriptor. Preserve uncertain entries. Portable Node pathname unlink
+// has no atomic directory-identity check, so do not promise same-user immunity.
 function pruneActivityEvents(trackerDir, nowMs) {
   const dir = activityDir(trackerDir);
-  if (!isRealDirectory(dir)) return;
+  const tracker = pruneDirectoryIdentity(trackerDir);
+  const root = tracker && pruneDirectoryIdentity(dir, tracker);
+  if (!root) return;
+  const rootIntact = () => matchesPruneDirectory(trackerDir, tracker)
+    && matchesPruneDirectory(dir, root, tracker);
   const marker = path.join(dir, ".pruned");
   try {
     const markerStat = fs.lstatSync(marker);
@@ -218,44 +258,112 @@ function pruneActivityEvents(trackerDir, nowMs) {
   try { buckets = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
   const cutoff = activityBucket(nowMs - RETENTION_MS);
   for (const bucketEntry of buckets) {
+    if (!rootIntact()) return;
     const bucket = bucketEntry.name;
-    if (!BUCKET_NAME_RE.test(bucket)) continue;
+    if (!BUCKET_NAME_RE.test(bucket) || bucket > cutoff || bucketEntry.isSymbolicLink()) continue;
     const bucketPath = path.join(dir, bucket);
-    if (!isRealDirectoryEntry(bucketEntry, bucketPath)) continue;
-    if (bucket > cutoff) continue;
+    const identity = pruneDirectoryIdentity(bucketPath, root);
+    if (!identity) continue;
+    const bucketIntact = () => rootIntact() && matchesPruneDirectory(bucketPath, identity, root);
+    if (!bucketIntact()) continue;
     let names = [];
     try { names = fs.readdirSync(bucketPath, { withFileTypes: true }); } catch (_) { continue; }
     for (const item of names) {
+      if (!bucketIntact()) break;
       const name = item.name;
+      const temporary = /^\.\d{15}-\d+-[0-9a-f]+\.json\.tmp$/.test(name);
+      if ((!temporary && !canonicalEventName(name)) || item.isSymbolicLink()) continue;
       const file = path.join(bucketPath, name);
-      if (/^\.\d{15}-\d+-[0-9a-f]+\.json\.tmp$/.test(name)) {
+      const initial = pruneFileIdentity(file);
+      if (!initial || !bucketIntact()) continue;
+      if (temporary) {
+        if (nowMs - Number(initial.mtimeMs) < RETENTION_MS) continue;
+      } else {
+        let descriptor;
         try {
-          const stat = fs.lstatSync(file);
-          if (stat.isFile() && !stat.isSymbolicLink() && nowMs - stat.mtimeMs >= RETENTION_MS) fs.unlinkSync(file);
-        } catch (_) {}
-        continue;
+          descriptor = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+          if (!matchesPruneFile(fs.fstatSync(descriptor, { bigint: true }), initial)) continue;
+          const entry = JSON.parse(fs.readFileSync(descriptor, "utf8"));
+          const at = ownedActivityTimestamp(entry);
+          if (at === null || at > nowMs || nowMs - at < RETENTION_MS
+              || !matchesPruneFile(fs.fstatSync(descriptor, { bigint: true }), initial)) continue;
+        } catch (_) { continue; }
+        finally { if (descriptor !== undefined) { try { fs.closeSync(descriptor); } catch (_) {} } }
       }
-      if (!canonicalEventName(name)) continue;
-      if (!isRegularFileEntry(item, file)) continue;
       try {
-        const entry = JSON.parse(fs.readFileSync(file, "utf8"));
-        const at = ownedActivityTimestamp(entry);
-        if (at !== null && at <= nowMs && nowMs - at >= RETENTION_MS) fs.unlinkSync(file);
+        if (bucketIntact() && matchesPruneFile(pruneFileIdentity(file), initial) && bucketIntact()) fs.unlinkSync(file);
       } catch (_) {}
     }
     try {
-      if (fs.readdirSync(bucketPath).length === 0) fs.rmdirSync(bucketPath);
+      if (bucketIntact() && fs.readdirSync(bucketPath).length === 0 && bucketIntact()) fs.rmdirSync(bucketPath);
     } catch (_) {}
   }
-  try {
-    let writable = true;
+  // Never truncate a marker through a link. Create exclusively, or update only
+  // the descriptor of an existing regular marker after validating identity.
+  if (rootIntact()) {
+    let fd;
     try {
-      const markerStat = fs.lstatSync(marker);
-      if (!markerStat.isFile() || markerStat.isSymbolicLink()) writable = false;
+      const initial = pruneFileIdentity(marker);
+      if (initial) {
+        fd = fs.openSync(marker, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0));
+        if (matchesPruneFile(fs.fstatSync(fd, { bigint: true }), initial) && rootIntact()) {
+          const now = new Date();
+          fs.futimesSync(fd, now, now);
+        }
+      } else {
+        fd = fs.openSync(marker, "wx", 0o600);
+      }
     } catch (_) {}
-    if (writable) fs.writeFileSync(marker, "");
-  } catch (_) {}
+    finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} } }
+  }
   if (typeof invalidateActivityCache === "function") invalidateActivityCache(trackerDir);
+}
+
+// Reserve a bounded, append-only slot before publishing. Every successful
+// writer appends one byte. Concurrent processes can consume/discard extra
+// reservations, but no more than the cap can pass the post-append check.
+// Missing/corrupt/replaced/unwritable counters fail closed. No historical
+// file or directory is removed by the hook.
+function reserveActivityWrite(rootPath) {
+  const trackerPath = path.dirname(rootPath);
+  const tracker = pruneDirectoryIdentity(trackerPath);
+  const root = tracker && pruneDirectoryIdentity(rootPath, tracker);
+  if (!root) return false;
+  const intact = () => matchesPruneDirectory(trackerPath, tracker)
+    && matchesPruneDirectory(rootPath, root, tracker);
+  const file = path.join(rootPath, ".write-budget-v1");
+  const header = Buffer.from(ACTIVITY_BUDGET_HEADER);
+  let fd;
+  try {
+    if (!intact()) return false;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+    } catch (error) {
+      if (error?.code !== "ENOENT") return false;
+      try {
+        fd = fs.openSync(file, "ax+", 0o600);
+        fs.writeSync(fd, header);
+      } catch (createError) {
+        if (createError?.code !== "EEXIST") return false;
+        fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+      }
+    }
+    const same = () => {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      const named = fs.lstatSync(file, { bigint: true });
+      return opened.isFile() && named.isFile() && !named.isSymbolicLink()
+        && opened.ino !== 0n && opened.nlink === 1n && named.nlink === 1n
+        && opened.dev === named.dev && opened.ino === named.ino;
+    };
+    if (!same() || !intact()) return false;
+    const bytes = Buffer.alloc(header.length);
+    if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || !bytes.equals(header)) return false;
+    const count = fs.fstatSync(fd).size - header.length;
+    if (count < 0 || count >= ACTIVITY_WRITE_BUDGET || !same() || !intact()) return false;
+    if (fs.writeSync(fd, Buffer.from("+")) !== 1) return false;
+    return same() && intact() && fs.fstatSync(fd).size - header.length <= ACTIVITY_WRITE_BUDGET;
+  } catch (_) { return false; }
+  finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} } }
 }
 
 // One immutable file per hook event. The destination name is unique
@@ -280,6 +388,8 @@ function recordAgentActivity(trackerDir, source, event, payload) {
   let rootPresent = false;
   try { fs.lstatSync(root); rootPresent = true; } catch (_) {}
   if (rootPresent && !isRealDirectory(root)) return;
+  try { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); } catch (_) { return; }
+  if (!reserveActivityWrite(root)) return;
   const bucket = path.join(root, activityBucket(now));
   const name = String(now).padStart(15, "0") + "-" + process.pid + "-" + crypto.randomBytes(6).toString("hex") + ".json";
   const tmp = path.join(bucket, "." + name + ".tmp");
@@ -289,22 +399,32 @@ function recordAgentActivity(trackerDir, source, event, payload) {
   } catch (_) {
     return;
   }
-  if (!isRealDirectory(bucket)) return;
+  const tracker = pruneDirectoryIdentity(trackerDir);
+  const rootIdentity = tracker && pruneDirectoryIdentity(root, tracker);
+  const bucketIdentity = rootIdentity && pruneDirectoryIdentity(bucket, rootIdentity);
+  const intact = () => bucketIdentity && matchesPruneDirectory(trackerDir, tracker)
+    && matchesPruneDirectory(root, rootIdentity, tracker)
+    && matchesPruneDirectory(bucket, bucketIdentity, rootIdentity);
+  if (!intact()) return;
+  let tmpIdentity;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(entry), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(entry), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    tmpIdentity = fs.lstatSync(tmp, { bigint: true });
+    if (!intact()) return;
     if (publishActivityEvent(tmp, dest) && typeof invalidateActivityCache === "function") invalidateActivityCache(trackerDir);
   } catch (_) {
   } finally {
+    // Only touch the random temporary entry created by this invocation.
     try {
-      fs.unlinkSync(tmp);
-    } catch (_) {
-      try {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        fs.unlinkSync(tmp);
-      } catch (_) {}
-    }
+      if (tmpIdentity && intact()) {
+        const current = fs.lstatSync(tmp, { bigint: true });
+        if (current.isFile() && !current.isSymbolicLink()
+            && current.dev === tmpIdentity.dev && current.ino === tmpIdentity.ino && intact()) fs.unlinkSync(tmp);
+      }
+    } catch (_) {}
   }
-  pruneActivityEvents(trackerDir, now);
+  // Logical expiry is reader-side. Do not run pathname-based history deletion
+  // from an automatic lifecycle hook.
 }
 
 // Same-millisecond ties are decided by event kind, then by immutable filename,
@@ -507,14 +627,15 @@ function buildAgentActivityRuntime() {
     "const TOOLS = " + JSON.stringify(TOOLS) + ";",
     "const KINDS = " + JSON.stringify(KINDS) + ";",
     "const STATES = " + JSON.stringify(STATES) + ";",
-    "const RETENTION_MS = " + RETENTION_MS + ";",
+    "const ACTIVITY_WRITE_BUDGET = " + ACTIVITY_WRITE_BUDGET + ";",
+    "const ACTIVITY_BUDGET_HEADER = " + JSON.stringify(ACTIVITY_BUDGET_HEADER) + ";",
     "const EVENT_NAME_RE = " + EVENT_NAME_RE.toString() + ";",
     "const BUCKET_NAME_RE = " + BUCKET_NAME_RE.toString() + ";",
     activityTool.toString(), activityEvent.toString(),
     activityBucket.toString(), activityDir.toString(), canonicalEventName.toString(),
     isRealDirectory.toString(), isRealDirectoryEntry.toString(), isRegularFileEntry.toString(),
-    parseCanonicalActivityTimestamp.toString(), ownedActivityTimestamp.toString(),
-    publishActivityEvent.toString(), pruneActivityEvents.toString(),
+    pruneDirectoryIdentity.toString(), matchesPruneDirectory.toString(),
+    publishActivityEvent.toString(), reserveActivityWrite.toString(),
     recordAgentActivity.toString(),
   ].join("\n");
 }
