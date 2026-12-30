@@ -89,6 +89,12 @@ export function MarketingLanding({
           </div>
           <div className="flex items-center justify-end gap-3 sm:gap-5 md:gap-6">
             <Link
+              to="/reset-radar"
+              className="hidden min-h-10 items-center text-sm font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:underline md:inline-flex"
+            >
+              {copy("tools.nav.reset_radar")}
+            </Link>
+            <Link
               to="/cloud"
               className="hidden min-h-10 items-center text-sm font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:underline sm:inline-flex"
             >
@@ -190,12 +196,21 @@ export function MarketingLanding({
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-6 px-4 text-sm text-oai-gray-400 sm:flex-row sm:px-6">
           <p>{copy("landing.v2.footer.line")}</p>
           <div className="flex flex-wrap items-center justify-center gap-6">
-            <Link to="/cloud" className="font-medium text-oai-gray-400 transition-colors hover:text-white">
+            <Link
+              to="/reset-radar"
+              className="tt-focus-ring rounded font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
+            >
+              {copy("tools.nav.reset_radar")}
+            </Link>
+            <Link
+              to="/cloud"
+              className="tt-focus-ring rounded font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
+            >
               {copy("cloud.nav")}
             </Link>
             <a
               href={STATUSPAGE_URL}
-              className="font-medium text-oai-gray-400 transition-colors hover:text-white"
+              className="tt-focus-ring rounded font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -204,7 +219,7 @@ export function MarketingLanding({
             <a
               href={REPO_URL}
               onClick={wrappedGithubClick}
-              className="font-medium text-oai-gray-400 transition-colors hover:text-white"
+              className="tt-focus-ring rounded font-medium text-oai-gray-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -214,7 +229,7 @@ export function MarketingLanding({
             {isLocalMode && (
               <Link
                 to={signInUrl}
-                className="font-medium text-[color:var(--lv3-accent-soft)] transition-colors hover:text-white"
+                className="tt-focus-ring rounded font-medium text-[color:var(--lv3-accent-soft)] transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
               >
                 {copy("landing.cta.primary")} &rarr;
               </Link>

@@ -29,16 +29,18 @@ function buildOverviewPeriodOptions() {
   }));
 }
 
-function buildLanguageOptions() {
+// Language choices use autonyms so users can recognize their language even
+// when the rest of the interface is in an unfamiliar language.
+export function buildLanguageOptions() {
   return [
     { value: SYSTEM_LOCALE, label: copy("settings.appearance.language.system") },
-    { value: EN_LOCALE, label: copy("settings.appearance.language.english") },
-    { value: ZH_CN_LOCALE, label: copy("settings.appearance.language.chinese") },
-    { value: ZH_TW_LOCALE, label: copy("settings.appearance.language.traditional_chinese") },
-    { value: JA_LOCALE, label: copy("settings.appearance.language.japanese") },
-    { value: KO_LOCALE, label: copy("settings.appearance.language.korean") },
-    { value: DE_LOCALE, label: copy("settings.appearance.language.german") },
-    { value: FR_LOCALE, label: copy("settings.appearance.language.french") },
+    { value: EN_LOCALE, label: "English" },
+    { value: ZH_CN_LOCALE, label: "简体中文" },
+    { value: ZH_TW_LOCALE, label: "繁體中文" },
+    { value: JA_LOCALE, label: "日本語" },
+    { value: KO_LOCALE, label: "한국어" },
+    { value: DE_LOCALE, label: "Deutsch" },
+    { value: FR_LOCALE, label: "Français" },
   ];
 }
 

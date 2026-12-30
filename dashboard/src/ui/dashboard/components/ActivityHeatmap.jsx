@@ -1,6 +1,6 @@
 import { cn } from "../../../lib/cn";
 import { useGlass } from "../../foundation/AppearanceProvider.jsx";
-import { GLASS_GROUP_TINT, TabList, Tab } from "../../components/GlassControls.jsx";
+import { TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useMemo, useRef, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { buildActivityHeatmap } from "../../../lib/activity-heatmap";
@@ -520,7 +520,8 @@ export function ActivityHeatmap({
               columnGap: colGap,
             }}
           >
-            <span />
+            {/* Covers a month label scrolling under the weekday column. */}
+            <span className="sticky left-0 z-10 bg-white dark:bg-oai-gray-900" />
             {monthMarkers.map((m) => (
               <span key={`${m.label}-${m.index}`} style={{ gridColumnStart: m.index + 2 }} className="whitespace-nowrap">
                 {m.label}
@@ -538,7 +539,7 @@ export function ActivityHeatmap({
           >
             {/* Day labels */}
             <div
-              className="grid text-[10px] text-oai-gray-500 dark:text-oai-gray-400 sticky left-0 bg-white dark:bg-oai-gray-900 pr-2"
+              className="grid text-[10px] text-oai-gray-500 dark:text-oai-gray-400 sticky left-0 bg-white dark:bg-oai-gray-900 pr-2 ring-1 ring-white dark:ring-oai-gray-900"
               style={{ gridTemplateRows: `repeat(7, ${cellSize}px)`, rowGap: colGap }}
             >
               {dayLabels.map((l) => (
@@ -816,7 +817,6 @@ export function ActivityHeatmap({
                 <div className="w-[1px] h-4 bg-oai-gray-200 dark:bg-oai-gray-800" />
 
                 <HeatmapActions
-                  kit={kit}
                   playing={modalAutoRotate}
                   onPlay={() => {
                     const next = !modalAutoRotate;
@@ -1018,31 +1018,11 @@ export function ActivityHeatmap({
   );
 }
 
-function HeatmapActions({ kit, playing, onPlay, onReset, accent }) {
+function HeatmapActions({ playing, onPlay, onReset, accent }) {
   const play = playing ? copy("heatmap.3d.modal.control.pause") : copy("heatmap.3d.modal.control.play");
   const reset = copy("heatmap.3d.modal.control.reset");
   const PlayIcon = playing ? Pause : Play;
-  if (kit) {
-    return (
-      <kit.GlassButtonGroup
-        aria-label={copy("heatmap.iso.aria")}
-        size="sm"
-        className={GLASS_GROUP_TINT}
-      >
-        <kit.GlassButtonGroupItem
-          aria-label={play} title={play} aria-pressed={playing} onClick={onPlay}
-          className={cn("w-7 !px-0", playing && accent)}
-        >
-          <PlayIcon aria-hidden />
-        </kit.GlassButtonGroupItem>
-        <kit.GlassButtonGroupSeparator />
-        <kit.GlassButtonGroupItem aria-label={reset} title={reset} onClick={onReset} className="w-7 !px-0">
-          <RotateCcw aria-hidden />
-        </kit.GlassButtonGroupItem>
-      </kit.GlassButtonGroup>
-    );
-  }
-  const button = "inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
+  const button = "tt-focus-ring inline-flex items-center justify-center p-1.5 rounded-full transition-all duration-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800";
   const idle = "text-oai-gray-500 dark:text-oai-gray-400 hover:text-oai-gray-600 dark:hover:text-oai-gray-250";
   return (
     <div className="flex items-center gap-1 pr-1">

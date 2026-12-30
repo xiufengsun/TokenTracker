@@ -73,6 +73,30 @@ The gate now accepts this predecessor in place of v85, with the same limits.
 Publish pricing changes with `npm run release:live`. An overlay leaves out
 other fixes already on main. v89 omitted the badge pacing fix in `139bde7e`.
 
+### Reconciled predecessor v92
+
+On 2026-12-26 two more out-of-band pricing changes replaced v90. v91 carried
+PR #1354 and v92 added PR #1353. The running leaderboard header still
+identified `a2e94933b380c4b0dab06d540c0120bb269eee81`.
+
+An offline build used that commit as the source and build revision, with
+`report-pricing.ts`, `report-refresh.ts` and `report-usage.ts` from
+`17af2c049a1c6ceacf8e4178bdcdcc2654c85ab6`. It produced 651,836 bytes. The
+live module is the same output plus one trailing newline, 651,837 bytes with
+SHA-256 `af773bbbecd4f8e6560fdb0a0d926b23dadad8dd166206a079dc01a49e7020ef`.
+Bindings, placement and compatibility matched v90.
+
+The gate now accepts this predecessor in place of v89, with the same limits.
+
+## Extend the session bridge
+
+`LEGACY_AUTH_EXPIRES_AT` ends the exchange of original InsForge sessions.
+Once it passes, unmigrated users must sign in again and a live build fails
+until the date is in the future. To move the date, set
+`TT_LEGACY_AUTH_EXPIRES_AT` to a later Unix time and run the ordinary release command with `--extend-legacy-auth`. The gate changes
+that binding only and still rejects any other difference. Keep the date no
+later than the planned InsForge shutdown.
+
 ## Trial and reverse Smart Placement
 
 Keep placement separate from code and schema changes. First verify the ordinary
@@ -142,7 +166,10 @@ requests, 5xx, scheduled invocations and four account allowances. The
 forecasts use median daily usage over seven and fourteen complete UTC
 days for the remaining time, plus all actual cycle usage including bulk
 writes. An overrun on one horizon produces a warning. Both forecasts over
-budget or an exhausted allowance fail the check. Growth estimates need
+budget or an exhausted allowance fail the check, unless the usual daily
+pace fits a full cycle. In that case an earlier import caused the overrun,
+and it stays a warning until renewal. A day that uses a tenth of a monthly
+allowance and three times the usual volume fails for one day. Growth estimates need
 seven days with comparable storage samples.
 Treat these as estimates and reconcile against Billing before a bulk load.
 The job emits only fixed messages. It does not publish account usage,

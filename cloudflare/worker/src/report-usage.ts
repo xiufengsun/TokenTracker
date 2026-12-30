@@ -226,8 +226,17 @@ export function archiveRange(from: string, to: string) {
     AND h.hour_us<=(SELECT t FROM hourly_clock WHERE stamp<${to} ORDER BY stamp DESC LIMIT 1)`;
 }
 const hourTotals = "h.hour_start,h.source,h.model,h.total_tokens";
-const pricingTier = `CASE WHEN (instr(lower(model),'deepseek-v4-flash')>0 OR instr(lower(model),'deepseek-v4-pro')>0)
-  AND substr(hour_start,12,2) NOT IN ('01','02','03','06','07','08','09') THEN 'off_peak' ELSE 'peak' END`;
+// Same calendar as getRowPricing in report-pricing.ts, which trusts this tier
+// and doesn't check it again. Weekends are Beijing weekends, off-peak since
+// 2026-08-22T16:00Z.
+export function pricingTierSql(model: string, time: string) {
+  return `CASE WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4.1-flash')>0
+    OR instr(lower(${model}),'deepseek-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
+  AND (substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09')
+    OR (${time}>='2026-08-22T16' AND strftime('%w',${time},'+8 hours') IN ('0','6')))
+  THEN 'off_peak' ELSE 'peak' END`;
+}
+const pricingTier = pricingTierSql("model", "hour_start");
 function rollingQuery(
   db: Pick<D1Database, "prepare">,
   userId: string,

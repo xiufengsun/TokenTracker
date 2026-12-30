@@ -165,6 +165,10 @@ actor APIClient {
         return response.subscriptions ?? []
     }
 
+    func fetchResetRadar() async throws -> ResetRadarResponse {
+        try await fetch("/functions/tokentracker-reset-radar")
+    }
+
     func triggerSync(drain: Bool = false, auto: Bool = false) async throws -> SyncResponse {
         let body: Data
         if drain {

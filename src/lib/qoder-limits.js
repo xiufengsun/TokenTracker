@@ -3083,6 +3083,39 @@ function publishingOwnerPath(lockPath) {
 }
 
 
+// Windows 64-bit file indexes (dev/ino) can exceed Number.MAX_SAFE_INTEGER;
+// default numeric stat rounds them, so two distinct lock files can collapse
+// onto one identity. Every lock identity check, diag and path token uses
+// bigint stat and exact decimal strings instead.
+function qoderStatDev(st) {
+  return st && typeof st.dev === "bigint" ? st.dev.toString() : String(st && st.dev);
+}
+function qoderStatIno(st) {
+  return st && typeof st.ino === "bigint" ? st.ino.toString() : String(st && st.ino);
+}
+function qoderSameInode(a, b) {
+  if (!a || !b) return false;
+  const exact = (value) => typeof value === "bigint" ||
+    (typeof value === "string" && /^-?\d+$/.test(value)) ||
+    Number.isSafeInteger(value);
+  return [a.dev, a.ino, b.dev, b.ino].every(exact) &&
+    qoderStatDev(a) === qoderStatDev(b) && qoderStatIno(a) === qoderStatIno(b);
+}
+
+// Coordination path names must remain compatible with older processes sharing
+// the same cache. These keys are not identity checks; comparisons above use
+// exact stat values. Rounded coordination keys may serialize extra contenders.
+function qoderLockCoordinationKey(st) {
+  return `${Number(st.dev)}-${Number(st.ino)}`;
+}
+function qoderStatMtimeMs(st) {
+  return st ? Number(st.mtimeMs) : NaN;
+}
+function qoderStatAgeMs(st) {
+  const ms = qoderStatMtimeMs(st);
+  return Number.isFinite(ms) ? Date.now() - ms : null;
+}
+
 let lastStaleLockRetireReason = "";
 function lastStaleLockRetireDiagnostic() {
   return lastStaleLockRetireReason || "";
@@ -3110,14 +3143,14 @@ function listLockSiblings(lockPath) {
     return fs.readdirSync(dir).map((name) => {
       const child = path.join(dir, name);
       try {
-        const st = fs.statSync(child);
+        const st = fs.statSync(child, { bigint: true });
         return {
           name,
           isDir: st.isDirectory(),
-          dev: String(st.dev),
-          ino: String(st.ino),
-          size: st.isDirectory() ? null : st.size,
-          mtimeAgeMs: Number.isFinite(st.mtimeMs) ? Date.now() - st.mtimeMs : null,
+          dev: qoderStatDev(st),
+          ino: qoderStatIno(st),
+          size: st.isDirectory() ? null : Number(st.size),
+          mtimeAgeMs: qoderStatAgeMs(st),
         };
       } catch (error) {
         return { name, error: error.code || error.message };
@@ -3133,7 +3166,7 @@ function publishingDirDiag(lockPath) {
     return fs.readdirSync(dir).map((name) => {
       const child = path.join(dir, name);
       const info = { name };
-      try { info.size = fs.statSync(child).size; } catch (_error) {}
+      try { info.size = Number(fs.statSync(child, { bigint: true }).size); } catch (_error) {}
       if (name === "owner" || name.startsWith("owner-")) {
         try { info.alive = fileOwnerAlive(child); } catch (_error) {}
         try { info.text = fs.readFileSync(child, "utf8").slice(0, 80); } catch (_error) {}
@@ -3149,7 +3182,7 @@ function exclusivePublishInProgress(lockPath) {
   const dir = publishingDirPath(lockPath);
   let dirStat = null;
   try {
-    dirStat = fs.statSync(dir);
+    dirStat = fs.statSync(dir, { bigint: true });
     if (!dirStat.isDirectory()) return false;
   } catch (_error) {
     return false;
@@ -3173,7 +3206,7 @@ function exclusivePublishInProgress(lockPath) {
       return false;
     }
   } catch (_error) {}
-  return Number.isFinite(dirStat.mtimeMs) && Date.now() - dirStat.mtimeMs <= 10_000;
+  return Number.isFinite(qoderStatMtimeMs(dirStat)) && Date.now() - qoderStatMtimeMs(dirStat) <= 10_000;
 }
 
 function retireStalePublishingDir(lockPath) {
@@ -3183,48 +3216,48 @@ function retireStalePublishingDir(lockPath) {
   let dirStat = null;
   let ownerStat = null;
   try {
-    dirStat = fs.statSync(dir);
+    dirStat = fs.statSync(dir, { bigint: true });
     if (!dirStat.isDirectory()) return false;
   } catch (_error) {
     return false;
   }
-  try { ownerStat = fs.statSync(ownerPath); } catch (_error) {}
+  try { ownerStat = fs.statSync(ownerPath, { bigint: true }); } catch (_error) {}
   if (fileOwnerAlive(ownerPath)) return false;
-  if (Number.isFinite(dirStat.mtimeMs) && Date.now() - dirStat.mtimeMs <= 10_000) return false;
-  if (ownerStat && Number.isFinite(ownerStat.mtimeMs) && Date.now() - ownerStat.mtimeMs <= 10_000) {
+  if (Number.isFinite(qoderStatMtimeMs(dirStat)) && Date.now() - qoderStatMtimeMs(dirStat) <= 10_000) return false;
+  if (ownerStat && Number.isFinite(qoderStatMtimeMs(ownerStat)) && Date.now() - qoderStatMtimeMs(ownerStat) <= 10_000) {
     return false;
   }
   try {
-    const currentDir = fs.statSync(dir);
-    if (currentDir.ino !== dirStat.ino || currentDir.dev !== dirStat.dev) return false;
+    const currentDir = fs.statSync(dir, { bigint: true });
+    if (!qoderSameInode(currentDir, dirStat)) return false;
   } catch (_error) {
     return false;
   }
   if (ownerStat) {
     try {
-      const currentOwner = fs.statSync(ownerPath);
-      if (currentOwner.ino !== ownerStat.ino || currentOwner.dev !== ownerStat.dev) return false;
+      const currentOwner = fs.statSync(ownerPath, { bigint: true });
+      if (!qoderSameInode(currentOwner, ownerStat)) return false;
     } catch (_error) {
       ownerStat = null;
     }
     if (fileOwnerAlive(ownerPath)) return false;
   } else {
     try {
-      fs.statSync(ownerPath);
+      fs.statSync(ownerPath, { bigint: true });
       return false;
     } catch (_error) {}
   }
   if (ownerStat) unlinkPathIfSameInode(ownerPath, ownerStat);
   try {
-    const currentDir = fs.statSync(dir);
-    if (currentDir.ino !== dirStat.ino || currentDir.dev !== dirStat.dev) return false;
+    const currentDir = fs.statSync(dir, { bigint: true });
+    if (!qoderSameInode(currentDir, dirStat)) return false;
     for (const name of fs.readdirSync(dir)) {
       if (name === "owner" || !name.startsWith("owner-")) continue;
       const child = path.join(dir, name);
       if (fileOwnerAlive(child)) return false;
       let childStat = null;
-      try { childStat = fs.statSync(child); } catch (_error) { continue; }
-      if (Number.isFinite(childStat.mtimeMs) && Date.now() - childStat.mtimeMs <= 10_000) {
+      try { childStat = fs.statSync(child, { bigint: true }); } catch (_error) { continue; }
+      if (Number.isFinite(qoderStatMtimeMs(childStat)) && Date.now() - qoderStatMtimeMs(childStat) <= 10_000) {
         return false;
       }
       unlinkPathIfSameInode(child, childStat);
@@ -3273,7 +3306,7 @@ function beginExclusivePublish(lockPath) {
       0o600,
     );
     writeLockOwner(ownerFd);
-    uniqueStat = fs.fstatSync(ownerFd);
+    uniqueStat = fs.fstatSync(ownerFd, { bigint: true });
   } catch (error) {
     releaseLockOwnerFd(ownerFd);
     try { fs.unlinkSync(uniquePath); } catch (_error) {}
@@ -3356,7 +3389,7 @@ function lockStillAbandoned(fd, lockPath, st) {
   }
   let current;
   try {
-    current = fs.fstatSync(fd);
+    current = fs.fstatSync(fd, { bigint: true });
   } catch (error) {
     lastStaleLockRetireReason = `lockStillAbandoned:fstat ${staleLockDiagJson({
       code: error && error.code,
@@ -3364,19 +3397,19 @@ function lockStillAbandoned(fd, lockPath, st) {
     })}`;
     return false;
   }
-  if (st && (current.ino !== st.ino || current.dev !== st.dev)) {
+  if (st && (!qoderSameInode(current, st))) {
     lastStaleLockRetireReason = `lockStillAbandoned:inode-changed ${staleLockDiagJson({
-      expectedDev: String(st.dev),
-      expectedIno: String(st.ino),
-      currentDev: String(current.dev),
-      currentIno: String(current.ino),
+      expectedDev: qoderStatDev(st),
+      expectedIno: qoderStatIno(st),
+      currentDev: qoderStatDev(current),
+      currentIno: qoderStatIno(current),
     })}`;
     return false;
   }
-  if (!Number.isFinite(current.mtimeMs) || Date.now() - current.mtimeMs <= 10_000) {
+  if (!Number.isFinite(qoderStatMtimeMs(current)) || Date.now() - qoderStatMtimeMs(current) <= 10_000) {
     lastStaleLockRetireReason = `lockStillAbandoned:mtime-fresh ${staleLockDiagJson({
-      mtimeMs: current.mtimeMs,
-      ageMs: Number.isFinite(current.mtimeMs) ? Date.now() - current.mtimeMs : null,
+      mtimeMs: qoderStatMtimeMs(current),
+      ageMs: qoderStatAgeMs(current),
     })}`;
     return false;
   }
@@ -3416,9 +3449,9 @@ function acquireExclusiveLockFile(lockPath) {
         fd = fs.openSync(lockPath, flags, 0o600);
         try {
           writeLockOwner(fd);
-          const fdStat = fs.fstatSync(fd);
-          const pathStat = fs.lstatSync(lockPath);
-          if (fdStat.ino !== pathStat.ino || fdStat.dev !== pathStat.dev) {
+          const fdStat = fs.fstatSync(fd, { bigint: true });
+          const pathStat = fs.lstatSync(lockPath, { bigint: true });
+          if (!qoderSameInode(fdStat, pathStat)) {
             const mismatch = new Error("exclusive lock inode mismatch");
             mismatch.code = "EEXIST";
             throw mismatch;
@@ -3428,7 +3461,7 @@ function acquireExclusiveLockFile(lockPath) {
           const failedFd = fd;
           fd = null;
           try {
-            const rst = fs.fstatSync(failedFd);
+            const rst = fs.fstatSync(failedFd, { bigint: true });
             unlinkPathIfSameInode(lockPath, rst, failedFd);
           } catch (_error) {
             try { fs.closeSync(failedFd); } catch (_error2) {}
@@ -3493,17 +3526,17 @@ function claimStaleLockInode(lockPath, rst) {
   // The claim is a distinct inode, published with its owner record already
   // present. Takeover renames an abandoned claim aside rather than unlinking
   // a pathname another waiter may have just acquired.
-  const claimPath = `${lockPath}.retiring-${rst.dev}-${rst.ino}`;
+  const claimPath = `${lockPath}.retiring-${qoderLockCoordinationKey(rst)}`;
   const publish = () => {
     const fd = acquireExclusiveLockFile(claimPath);
     let st = null;
     try {
-      try { st = fs.fstatSync(fd); } catch (_error) {
-        try { st = fs.statSync(claimPath); } catch (_error2) {}
+      try { st = fs.fstatSync(fd, { bigint: true }); } catch (_error) {
+        try { st = fs.statSync(claimPath, { bigint: true }); } catch (_error2) {}
       }
       if (st) {
         rememberHeldLockFd(claimPath, fd);
-        return { path: claimPath, dev: st.dev, ino: st.ino };
+        return { path: claimPath, dev: qoderStatDev(st), ino: qoderStatIno(st) };
       }
       releaseOwnedLockPath(claimPath, fd, st);
       return staleLockClaimFail("publish-no-stat", { claimPath });
@@ -3566,14 +3599,14 @@ function claimStaleLockInode(lockPath, rst) {
       });
     }
     try {
-      const existing = fs.fstatSync(inspectFd);
-      if (!Number.isFinite(existing.mtimeMs) || Date.now() - existing.mtimeMs <= 10_000) {
+      const existing = fs.fstatSync(inspectFd, { bigint: true });
+      if (!Number.isFinite(qoderStatMtimeMs(existing)) || Date.now() - qoderStatMtimeMs(existing) <= 10_000) {
         return staleLockClaimFail("claim-mtime-fresh", {
           claimPath,
-          dev: String(existing.dev),
-          ino: String(existing.ino),
-          mtimeMs: existing.mtimeMs,
-          ageMs: Number.isFinite(existing.mtimeMs) ? Date.now() - existing.mtimeMs : null,
+          dev: qoderStatDev(existing),
+          ino: qoderStatIno(existing),
+          mtimeMs: qoderStatMtimeMs(existing),
+          ageMs: qoderStatAgeMs(existing),
         });
       }
       let ownerText = "";
@@ -3603,7 +3636,7 @@ function claimStaleLockInode(lockPath, rst) {
       // mkdir is exclusive. Only the waiter that occupies this token may
       // unlink the abandoned claim pathname, so a later unlink cannot
       // remove another waiter's newly published claim.
-      const tokenDir = `${claimPath}.takeover-${existing.dev}-${existing.ino}`;
+      const tokenDir = `${claimPath}.takeover-${qoderLockCoordinationKey(existing)}`;
       const occupy = () => {
         const tmpDir = `${tokenDir}.tmp-${process.pid}-${process.hrtime.bigint()}`;
         fs.mkdirSync(tmpDir);
@@ -3618,7 +3651,7 @@ function claimStaleLockInode(lockPath, rst) {
             | (exclusive ? fs.constants.O_NONBLOCK : 0);
           ownerFd = fs.openSync(tmpOwnerPath, flags, 0o600);
           writeLockOwner(ownerFd);
-          const ownerStat = fs.fstatSync(ownerFd);
+          const ownerStat = fs.fstatSync(ownerFd, { bigint: true });
           // Windows cannot rename a directory while this process still has a
           // file open inside it (EPERM). Close first, then reopen after the
           // token directory is published. Do not truncate via
@@ -3662,18 +3695,18 @@ function claimStaleLockInode(lockPath, rst) {
           if (liveOwnerPath && fileOwnerAlive(liveOwnerPath)) {
             return staleLockClaimFail("leftover-live-owner", { liveOwnerPath, tokenDir });
           }
-          const tokenStat = fs.statSync(tokenDir);
+          const tokenStat = fs.statSync(tokenDir, { bigint: true });
           // Ignore mtime when no live owner is present. Leftover residue is
           // only owner.stale-* files, and Windows may not honor utimes() on
           // directories, so a 10s grace would block recovery permanently.
           if (liveOwnerPath && (
-            !Number.isFinite(tokenStat.mtimeMs) || Date.now() - tokenStat.mtimeMs <= 10_000
+            !Number.isFinite(qoderStatMtimeMs(tokenStat)) || Date.now() - qoderStatMtimeMs(tokenStat) <= 10_000
           )) {
             return staleLockClaimFail("leftover-mtime-fresh", {
               liveOwnerPath,
               tokenDir,
-              mtimeMs: tokenStat.mtimeMs,
-              ageMs: Number.isFinite(tokenStat.mtimeMs) ? Date.now() - tokenStat.mtimeMs : null,
+              mtimeMs: qoderStatMtimeMs(tokenStat),
+              ageMs: qoderStatAgeMs(tokenStat),
             });
           }
           // Never rename the live token pathname aside: that can vacate a
@@ -3683,35 +3716,35 @@ function claimStaleLockInode(lockPath, rst) {
           // so rmdir fails and leaves it in place.
           const ownerPath = takeoverOwnerPath(tokenDir);
           try {
-            const ownerStat = fs.statSync(ownerPath);
+            const ownerStat = fs.statSync(ownerPath, { bigint: true });
             if (fileOwnerAlive(ownerPath)) {
               return staleLockClaimFail("leftover-owner-alive-on-retire", { ownerPath, tokenDir });
             }
             retireFileIfSameInode(ownerPath, ownerStat, path.dirname(tokenDir), tokenStat);
           } catch (_error) {}
           try {
-            const current = fs.statSync(tokenDir);
-            if (current.ino !== tokenStat.ino || current.dev !== tokenStat.dev) {
+            const current = fs.statSync(tokenDir, { bigint: true });
+            if (!qoderSameInode(current, tokenStat)) {
               return staleLockClaimFail("leftover-inode-changed", {
                 tokenDir,
-                expectedDev: String(tokenStat.dev),
-                expectedIno: String(tokenStat.ino),
-                currentDev: String(current.dev),
-                currentIno: String(current.ino),
+                expectedDev: qoderStatDev(tokenStat),
+                expectedIno: qoderStatIno(tokenStat),
+                currentDev: qoderStatDev(current),
+                currentIno: qoderStatIno(current),
               });
             }
             removeStaleTakeoverResidues(tokenDir);
             try {
               fs.rmdirSync(tokenDir);
             } catch (_error) {
-              const still = fs.statSync(tokenDir);
-              if (still.ino !== tokenStat.ino || still.dev !== tokenStat.dev) {
+              const still = fs.statSync(tokenDir, { bigint: true });
+              if (!qoderSameInode(still, tokenStat)) {
                 return staleLockClaimFail("leftover-inode-changed-after-rmdir", {
                   tokenDir,
-                  expectedDev: String(tokenStat.dev),
-                  expectedIno: String(tokenStat.ino),
-                  currentDev: String(still.dev),
-                  currentIno: String(still.ino),
+                  expectedDev: qoderStatDev(tokenStat),
+                  expectedIno: qoderStatIno(tokenStat),
+                  currentDev: qoderStatDev(still),
+                  currentIno: qoderStatIno(still),
                 });
               }
               const liveOwner = takeoverOwnerPath(tokenDir);
@@ -3742,10 +3775,10 @@ function claimStaleLockInode(lockPath, rst) {
       let occupiedOwner = publishedTakeover?.ownerStat || null;
       let occupiedOwnerPath = publishedTakeover?.ownerPath || null;
       try {
-        try { occupied = fs.statSync(tokenDir); } catch (_error) {}
+        try { occupied = fs.statSync(tokenDir, { bigint: true }); } catch (_error) {}
         if (!occupiedOwnerPath) occupiedOwnerPath = takeoverOwnerPath(tokenDir);
         if (!occupiedOwner && occupiedOwnerPath) {
-          try { occupiedOwner = fs.statSync(occupiedOwnerPath); } catch (_error) {}
+          try { occupiedOwner = fs.statSync(occupiedOwnerPath, { bigint: true }); } catch (_error) {}
         }
         try {
           if (exclusivePublishInProgress(claimPath)) {
@@ -3776,8 +3809,8 @@ function claimStaleLockInode(lockPath, rst) {
           const ownerStat = occupiedOwner || publishedTakeover.ownerStat;
           closeHeldLockFd(ownerPath);
           try {
-            const current = fs.statSync(tokenDir);
-            if (!occupied || (current.ino === occupied.ino && current.dev === occupied.dev)) {
+            const current = fs.statSync(tokenDir, { bigint: true });
+            if (!occupied || (qoderSameInode(current, occupied))) {
               retireFileIfSameInode(ownerPath, ownerStat, path.dirname(tokenDir), occupied || current);
               removeStaleTakeoverResidues(tokenDir);
               try { fs.rmdirSync(tokenDir); } catch (_error) {}
@@ -3807,8 +3840,8 @@ function claimStaleLockInode(lockPath, rst) {
 function unlinkPathIfSameInode(lockPath, rst, fd = null) {
   const tryUnlink = () => {
     try {
-      const current = fs.statSync(lockPath);
-      if (rst && current.ino === rst.ino && current.dev === rst.dev) {
+      const current = fs.statSync(lockPath, { bigint: true });
+      if (rst && qoderSameInode(current, rst)) {
         fs.unlinkSync(lockPath);
       }
     } catch (error) {
@@ -3861,15 +3894,15 @@ function retireFileIfSameInode(filePath, rst, asideDirectory = path.dirname(file
   if (!rst) return;
   if (parentRst) {
     try {
-      const parent = fs.statSync(path.dirname(filePath));
-      if (parent.ino !== parentRst.ino || parent.dev !== parentRst.dev) return;
+      const parent = fs.statSync(path.dirname(filePath), { bigint: true });
+      if (!qoderSameInode(parent, parentRst)) return;
     } catch (_error) {
       return;
     }
   }
   const aside = path.join(
     asideDirectory,
-    `${path.basename(filePath)}.stale-${rst.dev}-${rst.ino}-${process.pid}-${process.hrtime.bigint()}`,
+    `${path.basename(filePath)}.stale-${qoderStatDev(rst)}-${qoderStatIno(rst)}-${process.pid}-${process.hrtime.bigint()}`,
   );
   // Hard-link the inspected inode aside instead of renaming the pathname.
   // A rename would vacate a replacement published at this path, and rolling
@@ -3880,15 +3913,15 @@ function retireFileIfSameInode(filePath, rst, asideDirectory = path.dirname(file
     if (!error || !["EOPNOTSUPP", "ENOSYS", "ENOTSUP", "EPERM"].includes(error.code)) return;
     if (parentRst) {
       try {
-        const parent = fs.statSync(path.dirname(filePath));
-        if (parent.ino !== parentRst.ino || parent.dev !== parentRst.dev) return;
+        const parent = fs.statSync(path.dirname(filePath), { bigint: true });
+        if (!qoderSameInode(parent, parentRst)) return;
       } catch (_error) {
         return;
       }
     }
     try {
-      const current = fs.statSync(filePath);
-      if (current.ino === rst.ino && current.dev === rst.dev) {
+      const current = fs.statSync(filePath, { bigint: true });
+      if (qoderSameInode(current, rst)) {
         try { fs.unlinkSync(filePath); } catch (_error) {}
       }
     } catch (_error) {}
@@ -3896,22 +3929,22 @@ function retireFileIfSameInode(filePath, rst, asideDirectory = path.dirname(file
     return;
   }
   try {
-    const snapshot = fs.statSync(aside);
-    if (snapshot.ino !== rst.ino || snapshot.dev !== rst.dev) {
+    const snapshot = fs.statSync(aside, { bigint: true });
+    if (!qoderSameInode(snapshot, rst)) {
       try { fs.unlinkSync(aside); } catch (_error) {}
       return;
     }
     if (parentRst) {
       try {
-        const parent = fs.statSync(path.dirname(filePath));
-        if (parent.ino !== parentRst.ino || parent.dev !== parentRst.dev) return;
+        const parent = fs.statSync(path.dirname(filePath), { bigint: true });
+        if (!qoderSameInode(parent, parentRst)) return;
       } catch (_error) {
         return;
       }
     }
     try {
-      const current = fs.statSync(filePath);
-      if (current.ino === rst.ino && current.dev === rst.dev) {
+      const current = fs.statSync(filePath, { bigint: true });
+      if (qoderSameInode(current, rst)) {
         try { fs.unlinkSync(filePath); } catch (_error) {}
       }
     } catch (_error) {}
@@ -3968,14 +4001,14 @@ function retireStaleQoderLock(lockPath) {
         });
       }
       try {
-        const rst = fs.fstatSync(inspectFd);
-        if (!Number.isFinite(rst.mtimeMs) || Date.now() - rst.mtimeMs <= 10_000) {
+        const rst = fs.fstatSync(inspectFd, { bigint: true });
+        if (!Number.isFinite(qoderStatMtimeMs(rst)) || Date.now() - qoderStatMtimeMs(rst) <= 10_000) {
           return staleLockRetireFail("recovery-mtime-fresh", {
             recoveryPath,
-            dev: String(rst.dev),
-            ino: String(rst.ino),
-            mtimeMs: rst.mtimeMs,
-            ageMs: Number.isFinite(rst.mtimeMs) ? Date.now() - rst.mtimeMs : null,
+            dev: qoderStatDev(rst),
+            ino: qoderStatIno(rst),
+            mtimeMs: qoderStatMtimeMs(rst),
+            ageMs: qoderStatAgeMs(rst),
             siblings: listLockSiblings(lockPath),
           });
         }
@@ -4024,8 +4057,8 @@ function retireStaleQoderLock(lockPath) {
   if (recoveryFd == null) return staleLockRetireFail("recovery-fd-null", { recoveryPath });
   let recoveryOwned = null;
   try {
-    try { recoveryOwned = fs.fstatSync(recoveryFd); } catch (_error) {
-      try { recoveryOwned = fs.statSync(recoveryPath); } catch (_error2) {}
+    try { recoveryOwned = fs.fstatSync(recoveryFd, { bigint: true }); } catch (_error) {
+      try { recoveryOwned = fs.statSync(recoveryPath, { bigint: true }); } catch (_error2) {}
     }
     let fd = null;
     try {
@@ -4039,7 +4072,7 @@ function retireStaleQoderLock(lockPath) {
       });
     }
     try {
-      const st = fs.fstatSync(fd);
+      const st = fs.fstatSync(fd, { bigint: true });
       if (exclusivePublishInProgress(lockPath)) {
         return staleLockRetireFail("exclusive-before-lock-claim", {
           lockPath,
@@ -4047,13 +4080,13 @@ function retireStaleQoderLock(lockPath) {
           siblings: listLockSiblings(lockPath),
         });
       }
-      if (!Number.isFinite(st.mtimeMs) || Date.now() - st.mtimeMs <= 10_000) {
+      if (!Number.isFinite(qoderStatMtimeMs(st)) || Date.now() - qoderStatMtimeMs(st) <= 10_000) {
         return staleLockRetireFail("lock-mtime-fresh", {
           lockPath,
-          dev: String(st.dev),
-          ino: String(st.ino),
-          mtimeMs: st.mtimeMs,
-          ageMs: Number.isFinite(st.mtimeMs) ? Date.now() - st.mtimeMs : null,
+          dev: qoderStatDev(st),
+          ino: qoderStatIno(st),
+          mtimeMs: qoderStatMtimeMs(st),
+          ageMs: qoderStatAgeMs(st),
         });
       }
       if (fileOwnerAlive(lockPath)) {
@@ -4089,8 +4122,8 @@ function releaseOwnedLockPath(lockPath, fd, owned) {
   const tryUnlinkIfSame = () => {
     if (!owned) return false;
     try {
-      const current = fs.statSync(lockPath);
-      if (current.ino !== owned.ino || current.dev !== owned.dev) return true;
+      const current = fs.statSync(lockPath, { bigint: true });
+      if (!qoderSameInode(current, owned)) return true;
       fs.unlinkSync(lockPath);
       return true;
     } catch (error) {
@@ -4114,9 +4147,9 @@ function releaseOwnedLockPath(lockPath, fd, owned) {
   if (tryUnlinkIfSame()) return;
   if (owned) {
     try {
-      const current = fs.statSync(lockPath);
-      if (current.ino !== owned.ino || current.dev !== owned.dev) return;
-      const aside = `${lockPath}.released-${owned.dev}-${owned.ino}-${process.pid}-${process.hrtime.bigint()}`;
+      const current = fs.statSync(lockPath, { bigint: true });
+      if (!qoderSameInode(current, owned)) return;
+      const aside = `${lockPath}.released-${qoderStatDev(owned)}-${qoderStatIno(owned)}-${process.pid}-${process.hrtime.bigint()}`;
       fs.renameSync(lockPath, aside);
       try { fs.unlinkSync(aside); } catch (_error) {}
       return;
@@ -4157,8 +4190,8 @@ function withQoderCacheLock(cachePath, fn) {
   }
   if (fd == null) return undefined;
   try {
-    try { owned = fs.fstatSync(fd); } catch (_error) {
-      try { owned = fs.statSync(lockPath); } catch (_error2) {}
+    try { owned = fs.fstatSync(fd, { bigint: true }); } catch (_error) {
+      try { owned = fs.statSync(lockPath, { bigint: true }); } catch (_error2) {}
     }
     return fn();
   } finally {
@@ -8381,6 +8414,8 @@ module.exports = {
   readQoderActivityRecord,
   incomingActivityEstablishesDiskOrganization,
   QODER_ACTIVITY_CACHE_MAX_AGE_MS,
+  qoderSameInode,
+  qoderLockCoordinationKey,
   withQoderCacheLock,
   retireStaleQoderLock,
   lastStaleLockRetireDiagnostic,

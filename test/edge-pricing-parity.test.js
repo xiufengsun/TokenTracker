@@ -502,6 +502,10 @@ test("all edge pricing implementations leave unresolved AStudio routers unpriced
     for (const [model, expected] of [
       ["xsparkx2agent", curatedPricing.source_exact.acode.xsparkx2],
       ["xopglm53", curatedPricing.source_exact.acode.xopglm53],
+      ["spark-x2.6", { input: 0.13, output: 0.5, cache_read: 0.01, cache_write: 0.13 }],
+      ["Spark-X2.6", { input: 0.13, output: 0.5, cache_read: 0.01, cache_write: 0.13 }],
+      ["spark-x2.6-4b", { input: 0, output: 0, cache_read: 0, cache_write: 0 }],
+      ["spark-x2.6-1.7b", { input: 0, output: 0, cache_read: 0, cache_write: 0 }],
     ]) {
       assert.deepEqual(
         JSON.parse(JSON.stringify(getModelPricing(model, "acode"))),
@@ -512,6 +516,7 @@ test("all edge pricing implementations leave unresolved AStudio routers unpriced
     assert.deepEqual(getModelPricing("gpt-5.4", "acode"), getModelPricing("gpt-5.4"), name);
     assert.ok(getModelPricing("gpt-5.4", "acode").input > 0, name);
     assert.equal(getModelPricing("auto", "cursor").input, 1.25, name);
+    assert.deepEqual(JSON.parse(JSON.stringify(getModelPricing("spark-x2.6", "cursor"))), { input: 0, output: 0, cache_read: 0, cache_write: 0 }, name);
   }
 });
 

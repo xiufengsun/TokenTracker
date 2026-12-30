@@ -121,16 +121,65 @@ struct DashboardView: View {
     }
 }
 
-/// Popover backdrop. On macOS 26+ the content stays transparent so the system
-/// `NSPopover` chrome's automatic Liquid Glass shows through (the popover hosts the
-/// content over `NSGlassEffectView` — see `StatusBarController.setupPopover`). Older
-/// systems keep the classic `.regularMaterial`.
+/// Adaptive progressive Liquid Glass backdrop for the menu-bar popover.
+///
+/// Anchors the top header (Clawd companion + bubble) with a soft adaptive veil
+/// that melts via the same 16-segment quintic smoothstep curve into clear
+/// Liquid Glass toward the lower body. On macOS 26+ this layers gently over the
+/// system `NSPopover` chrome's native `NSGlassEffectView` without mounting a
+/// duplicate blur; older macOS versions back it with `.ultraThinMaterial`.
 private struct PopoverSurfaceBackground: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content
+        content
+            .background {
+                progressiveBackdrop
+                    .ignoresSafeArea()
+            }
+    }
+
+    @ViewBuilder
+    private var progressiveBackdrop: some View {
+        if reduceTransparency {
+            Color(nsColor: .windowBackgroundColor)
         } else {
-            content.background(.regularMaterial)
+            let isDark = colorScheme == .dark
+            let baseTint: Color = isDark ? .black : .white
+            let stops = ProgressiveLiquidGlassCurve.stops(
+                glassDegree: ProgressiveLiquidGlassCurve.defaultPopoverGlassDegree,
+                topAlpha: isDark ? 0.40 : 0.46,
+                bottomAlpha: 0.0,
+                fadeFraction: 0.72
+            ).map {
+                Gradient.Stop(color: baseTint.opacity(Double($0.alpha)), location: $0.location)
+            }
+
+            ZStack {
+                if #available(macOS 26, *) {
+                    Color.clear
+                } else {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+
+                // Progressive vertical veil: grounded header fading smoothly into clear glass.
+                LinearGradient(
+                    gradient: Gradient(stops: stops),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // Subtle specular rim near the top edge to accentuate the glass refraction.
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isDark ? 0.09 : 0.36),
+                        Color.clear
+                    ],
+                    startPoint: .top,
+                    endPoint: UnitPoint(x: 0.5, y: 0.24)
+                )
+            }
         }
     }
 }

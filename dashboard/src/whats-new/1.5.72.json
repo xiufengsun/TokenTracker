@@ -1,0 +1,45 @@
+{
+  "version": "1.5.72",
+  "items": [
+    {
+      "type": "improve",
+      "en": "Liquid Glass now appears only on menus and moving tabs. Buttons, fields and navigation are flat and easier to read.",
+      "zh": "液态玻璃只保留在菜单和滑动标签上，按钮、输入框和导航改为平面样式，更清楚易读。",
+      "zh-TW": "液態玻璃只保留在選單和滑動標籤上，按鈕、輸入框和導覽改為平面樣式，更清楚易讀。",
+      "ja": "Liquid Glass はメニューと動くタブだけに残し、ボタン、入力欄、ナビゲーションは平面的で読みやすい表示にしました。",
+      "ko": "Liquid Glass는 메뉴와 움직이는 탭에만 남기고 버튼, 입력란, 탐색 메뉴는 평면 스타일로 바꿔 더 읽기 쉽습니다.",
+      "de": "Liquid Glass erscheint nur noch bei Menüs und bewegten Tabs. Schaltflächen, Felder und Navigation sind flach und besser lesbar.",
+      "fr": "Liquid Glass ne concerne plus que les menus et les onglets en mouvement. Boutons, champs et navigation sont plats et plus lisibles."
+    },
+    {
+      "type": "improve",
+      "en": "Tool cards on the dashboard show tokens and cost directly, and table numbers are right-aligned.",
+      "zh": "仪表盘的工具卡片直接显示用量和费用，明细表的数字改为右对齐。",
+      "zh-TW": "儀表板的工具卡片直接顯示用量和費用，明細表的數字改為靠右對齊。",
+      "ja": "ダッシュボードのツールカードにトークン数と費用を直接表示し、表の数値を右揃えにしました。",
+      "ko": "대시보드 도구 카드에 토큰과 비용이 바로 표시되고, 표의 숫자는 오른쪽으로 정렬됩니다.",
+      "de": "Werkzeugkarten im Dashboard zeigen Tokens und Kosten direkt, Zahlen in Tabellen sind rechtsbündig.",
+      "fr": "Les cartes d’outils affichent directement les tokens et le coût, et les nombres des tableaux sont alignés à droite."
+    },
+    {
+      "type": "improve",
+      "en": "The macOS menu bar panel lines up its limit bars and highlights quotas that are nearly used up.",
+      "zh": "macOS 菜单栏面板的限额进度条统一对齐，快用完的额度会突出显示。",
+      "zh-TW": "macOS 選單列面板的限額進度條統一對齊，快用完的額度會突顯顯示。",
+      "ja": "macOS のメニューバーパネルで制限バーの位置を揃え、残りわずかな枠を強調表示するようにしました。",
+      "ko": "macOS 메뉴 막대 패널의 한도 막대를 가지런히 맞추고, 거의 소진된 한도를 강조합니다.",
+      "de": "Im macOS-Menüleistenfenster sind die Limitbalken bündig, fast aufgebrauchte Kontingente werden hervorgehoben.",
+      "fr": "Dans le panneau de la barre des menus macOS, les barres de limites sont alignées et les quotas presque épuisés sont mis en évidence."
+    },
+    {
+      "type": "fix",
+      "en": "Fixed heatmap cells showing beside the weekday labels while scrolling.",
+      "zh": "修复热力图滚动时格子从星期标签旁边露出来的问题。",
+      "zh-TW": "修復熱力圖捲動時格子從星期標籤旁邊露出來的問題。",
+      "ja": "ヒートマップのスクロール時に、曜日ラベルの横にセルがはみ出す問題を修正しました。",
+      "ko": "히트맵을 스크롤할 때 요일 표시 옆으로 칸이 보이던 문제를 수정했습니다.",
+      "de": "Beim Scrollen der Heatmap ragen keine Felder mehr neben den Wochentagen hervor.",
+      "fr": "Les cases de la carte d’activité ne dépassent plus à côté des jours de la semaine pendant le défilement."
+    }
+  ]
+}

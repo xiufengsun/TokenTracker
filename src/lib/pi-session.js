@@ -15,7 +15,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { physicalJsonlRecords } = require("./jsonl-lines");
-const { resolvePiAgentDir, piAgentDirCollidesWithOmp, piSourceForProvider } = require("./rollout");
+const {
+  resolvePiAgentDir,
+  piAgentDirCollidesWithOmp,
+  piSourceForProvider,
+  readPiSideUsage,
+  piRouteFromEntry,
+} = require("./rollout");
 const { sessionIdFromFilename } = require("./omp-session");
 
 // Same ceiling as the hourly pi parser: tool results can be enormous and carry
@@ -512,6 +518,7 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
       // parent's open-turn edit attribution (or vice versa).
       closeTurn();
       turnModel = "pi-unknown";
+      let route = null;
       let input;
       try {
         input = fs.createReadStream(filePath);
@@ -561,6 +568,8 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
             continue;
           }
 
+          route = piRouteFromEntry(entry) || route;
+
           // model_change names the backend for the turns that follow it, so a
           // usage row without its own model still lands on the right price.
           if (entry.type === "model_change") {
@@ -571,8 +580,11 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
             continue;
           }
 
-          if (entry.type !== "message") continue;
-          const message = entry.message && typeof entry.message === "object" ? entry.message : null;
+          // Compaction, branch summaries and `usage` entries (cache warming):
+          // tokens to count, but no turn, edit attribution or activity time.
+          const side = readPiSideUsage(entry);
+          if (entry.type !== "message" && !side) continue;
+          const message = side || (entry.message && typeof entry.message === "object" ? entry.message : null);
           if (!message) continue;
 
           // Entry-id dedup applies to activity metrics as well as tokens: pi
@@ -587,7 +599,7 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
           if (entryId) seenEntryIds.add(entryId);
 
           const ts = entryTimestampMs(entry, message);
-          if (ts != null) times.add(ts);
+          if (ts != null && !side) times.add(ts);
 
           if (message.role === "user") {
             closeTurn();
@@ -606,9 +618,10 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
             continue;
           }
 
-          if (message.role !== "assistant") continue;
+          if (!side && message.role !== "assistant") continue;
+          if (side && !side.model) Object.assign(side, route);
           const delta = piUsage(message.usage);
-          const model = modelAlias(message.model) || turnModel || "pi-unknown";
+          const model = modelAlias(message.model) || (!side && turnModel) || "pi-unknown";
           // The hourly parser only counts assistants that carry an entry id.
           if (delta && entryId && ts != null) {
             const modelRow = modelUsage.get(model) || { model, ...emptyUsage(), usage_events: 0 };
@@ -628,7 +641,7 @@ async function readPiSessionFiles(mainFiles, { seenEntryIds = new Set(), maxDept
             bucket.usage_events += 1;
             modelUsage.set(model, modelRow);
             buckets.set(key, bucket);
-            turnModel = model;
+            if (!side) turnModel = model;
           }
 
           const content = Array.isArray(message.content) ? message.content : [];

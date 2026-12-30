@@ -1,4 +1,4 @@
-import { Control, useCanvasControls } from "../ui/components/GlassControls.jsx";
+import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { copy } from "../lib/copy";
 import { isLocalDashboardHost } from "../lib/host-mode";
@@ -171,7 +171,6 @@ const TAG_CLASSES = {
 export default function IpCheckPage() {
   const containerRef = useRef(null);
   const [maskOn, setMaskOn] = useState(false);
-  const controls = useCanvasControls();
 
   useEffect(() => {
     const root = containerRef.current;
@@ -1140,20 +1139,16 @@ export default function IpCheckPage() {
               <span className="text-xs font-medium text-oai-gray-500 group-hover:text-oai-gray-700 dark:text-oai-gray-400 dark:group-hover:text-oai-gray-200 transition-colors duration-200">
                 {copy("ipcheck.mask.toggle")}
               </span>
-              {controls ? (
-                <controls.Switch label="" size="sm" checked={maskOn} onChange={handleMaskToggle} />
-              ) : (
-                <span className="relative inline-block w-9 h-5">
-                  <input
-                    type="checkbox"
-                    checked={maskOn}
-                    onChange={(e) => handleMaskToggle(e.target.checked)}
-                    className="peer sr-only"
-                  />
-                  <span className="absolute inset-0 rounded-full bg-oai-gray-200 dark:bg-oai-gray-800 peer-checked:bg-oai-brand-500 transition-colors duration-200" />
-                  <span className="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 peer-checked:translate-x-4" />
-                </span>
-              )}
+              <span className="relative inline-block w-9 h-5">
+                <input
+                  type="checkbox"
+                  checked={maskOn}
+                  onChange={(e) => handleMaskToggle(e.target.checked)}
+                  className="peer sr-only"
+                />
+                <span className="tt-focus-ring-peer absolute inset-0 rounded-full bg-oai-gray-200 dark:bg-oai-gray-800 peer-checked:bg-oai-brand-500 transition-colors duration-200" />
+                <span className="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 peer-checked:translate-x-4" />
+              </span>
             </label>
           </div>
 

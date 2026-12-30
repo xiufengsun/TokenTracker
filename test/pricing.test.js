@@ -925,7 +925,7 @@ test("index: getModelPricing resolves GLM-5.2 from CURATED for ZCode rows", asyn
 test("index: iFlytek MaaS 使用附件中的完整来源级价格表", () => {
   pricing.resetPricingForTests();
   const iFlytekMaasPricing = curatedPricing.source_exact.acode;
-  assert.equal(Object.keys(iFlytekMaasPricing).length, 64);
+  assert.equal(Object.keys(iFlytekMaasPricing).length, 67);
   assert.equal(curatedPricing.source_alias?.acode, undefined);
   for (const [model, value] of Object.entries(iFlytekMaasPricing)) {
     for (const field of ["input", "output", "cache_read", "cache_write"]) {
@@ -946,6 +946,10 @@ test("index: iFlytek MaaS 使用附件中的完整来源级价格表", () => {
     ["spark-x2.5", { input: 0.13, output: 0.5, cache_read: 0.02, cache_write: 0.13 }],
     ["Spark-X2.5", { input: 0.13, output: 0.5, cache_read: 0.02, cache_write: 0.13 }],
     ["spark-x2.5-4b", { input: 0, output: 0, cache_read: 0, cache_write: 0 }],
+    ["spark-x2.6", { input: 0.13, output: 0.5, cache_read: 0.01, cache_write: 0.13 }],
+    ["Spark-X2.6", { input: 0.13, output: 0.5, cache_read: 0.01, cache_write: 0.13 }],
+    ["spark-x2.6-4b", { input: 0, output: 0, cache_read: 0, cache_write: 0 }],
+    ["spark-x2.6-1.7b", { input: 0, output: 0, cache_read: 0, cache_write: 0 }],
   ];
   for (const [model, expected] of cases) {
     assert.deepEqual(pricing.getModelPricing(model, { source: "acode" }), expected);
@@ -962,9 +966,37 @@ test("index: iFlytek MaaS 使用附件中的完整来源级价格表", () => {
     pricing.ZERO_PRICING,
   );
 
+  // Verify Spark-X2.6 billing math & units (cache_read/cache_write included, reasoning not double-billed for acode)
+  const sparkX26Cost = pricing.computeRowCost({
+    source: "acode",
+    model: "spark-x2.6",
+    input_tokens: 1_000_000,
+    output_tokens: 1_000_000,
+    cached_input_tokens: 1_000_000,
+    cache_creation_input_tokens: 1_000_000,
+    reasoning_output_tokens: 500_000,
+  });
+  assert.ok(Math.abs(sparkX26Cost - 0.77) < 1e-12, `expected 0.77 USD, got ${sparkX26Cost}`);
+  for (const freeModel of ["spark-x2.6-4b", "spark-x2.6-1.7b"]) {
+    assert.equal(
+      pricing.computeRowCost({
+        source: "acode",
+        model: freeModel,
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cached_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 1_000_000,
+      }),
+      0,
+      freeModel,
+    );
+  }
+
   // AStudio source-specific prices must not override public prices for same-named
-  // models from other sources.
+  // models from other sources, and Spark-X2.6 remains acode-scoped.
   assert.deepEqual(pricing.getModelPricing("GLM-5.2"), { input: 1.4, output: 4.4, cache_read: 0.26 });
+  assert.deepEqual(pricing.getModelPricing("spark-x2.6"), pricing.ZERO_PRICING);
+  assert.deepEqual(pricing.getModelPricing("spark-x2.6", { source: "cursor" }), pricing.ZERO_PRICING);
 });
 
 test("index: unresolved AStudio routers stay unpriced without affecting other sources", () => {

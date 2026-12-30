@@ -6,7 +6,7 @@ const { parseBearerToken } = require("./bearer-token");
 const WINDOWS = [
   ["primary_window", "weekly", "weekly", "Weekly"],
   ["secondary_window", "5h", "session", "5-hour"],
-  ["tertiary_window", "total", "other", "Total"],
+  ["tertiary_window", "total", "other", "Monthly"],
 ];
 
 function tokenDigest(value) {

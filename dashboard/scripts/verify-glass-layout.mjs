@@ -13,18 +13,14 @@ try {
   await periods.waitFor();
   assert.equal(await page.locator(".tt-sidebar-header [data-glass-host]").count(), 0);
 
-  // The kit controls its own shading at rest and during interaction.
-  const groups = page.locator('.tt-period-actions [role="group"]');
-  const glass = groups.locator(":scope > canvas");
-  await glass.first().waitFor({ state: "attached" });
-  assert.equal(await groups.count(), 2);
-  assert.equal(await glass.count(), 2);
-  const usesDefaultPaint = () => glass.evaluateAll(nodes => nodes.every(el =>
-    getComputedStyle(el).opacity === "1" && !getComputedStyle(el).getPropertyValue("--glass-tint")
-  ));
-  assert.ok(await usesDefaultPaint());
-  await groups.first().getByRole("button").hover();
-  assert.ok(await usesDefaultPaint());
+  // Glass belongs to floating and moving layers. Nothing resting on the page
+  // may paint a lens: toolbar actions, navigation, fields and closed triggers.
+  const restingGlass = () => page.locator("[data-glass-host] > canvas").evaluateAll(nodes => nodes.filter(el =>
+    el.offsetWidth && el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  ).length);
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator(".tt-period-actions canvas, .tt-navigation-pill canvas, .tt-sidebar-star canvas").count(), 0);
+  assert.equal(await restingGlass(), 0, "A resting control still paints glass");
 
   // The moving highlight grows vertically beyond its 32px track. Checking
   // the tab at rest alone misses a clipping horizontal scroll container.
@@ -71,7 +67,7 @@ try {
   await page.goto(new URL("/cloud", base).href, { waitUntil: "domcontentloaded" });
   const free = page.getByRole("button", { name: "Use the free app" });
   await free.waitFor();
-  await page.locator('html[data-appearance="glass"] .tt-plan-card button[data-glass-host].w-full').first().waitFor();
+  await page.locator('html[data-appearance="glass"] .tt-plan-card button.tt-glass-control.w-full').first().waitFor();
   const billing = page.locator(".tt-pro-period-control .tt-glass-segments");
   assert.ok(await billing.evaluate(el =>
     getComputedStyle(el, "::before").content === "none" &&
@@ -81,11 +77,9 @@ try {
     buttons.map(button => ({
       height: button.offsetHeight,
       radius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
-      glass: button.hasAttribute("data-glass-host"),
     }))
   );
   assert.equal(actions.length, 2);
-  assert.equal(actions[0].glass, false);
   assert.equal(actions[0].height, actions[1].height);
   assert.ok(actions.every(action => action.radius >= action.height / 2), "Both plan actions must be pills");
   // An offscreen CTA may keep its old canvas width until it scrolls into view.
@@ -105,7 +99,7 @@ try {
     assert.ok(await search.evaluate(el => el.clientWidth >= 180), "Skills search collapsed at " + width);
     assert.ok(await page.locator("#app-main-content").evaluate(el => el.scrollWidth === el.clientWidth));
   }
-  console.log("OK: glass paint, period animation, plain identity, borderless tabs, sticky columns, plans and Skills search.");
+  console.log("OK: no resting glass, period animation, plain identity, borderless tabs, sticky columns, plans and Skills search.");
 } finally {
   await browser.close();
 }

@@ -22,6 +22,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { computeRowCost } = require("./pricing");
+const { baseSource } = require("./profile-source");
 
 function resolveOutcomesPath() {
   return path.join(os.homedir(), ".tokentracker", "tracker", "outcomes.jsonl");
@@ -186,10 +187,47 @@ function combine(costMap, outMap) {
   return rows;
 }
 
+// An outcome covers the usage of its model in its tool. Automatic outcomes carry
+// the session's label, which is coarser than the queue's: "claude" stands for
+// split profiles ("claude@work") too, and "pi" for its backends ("pi-anthropic").
+// Without a tool, an outcome covers its model everywhere. A session that used
+// several models is recorded as "mixed" while its spend sits under each of them,
+// so its outcomes cover all of the tool's models.
+function coversUsage(outcome, usage) {
+  if (outcome.model !== "mixed" && outcome.model !== usage.model) return false;
+  return (
+    outcome.tool === "unknown" ||
+    outcome.tool === usage.tool ||
+    outcome.tool === baseSource(usage.tool) ||
+    (outcome.tool === "pi" && usage.tool.startsWith("pi-"))
+  );
+}
+
+// Totals over the usage that has outcomes. Usage without any is reported as
+// `unmeasured` and outcomes without usage as `unmatched`: neither belongs in a
+// ratio, and neither may disappear.
+function computeTotals(usageGroups, outcomeGroups) {
+  const measured = { cost_usd: 0, total_tokens: 0 };
+  const unmeasured = { cost_usd: 0, total_tokens: 0 };
+  const matched = { accepted: 0, outcomes: 0 };
+  const unmatched = { accepted: 0, outcomes: 0 };
+  for (const usage of usageGroups) {
+    const target = outcomeGroups.some((o) => coversUsage(o, usage)) ? measured : unmeasured;
+    target.cost_usd += usage.cost_usd;
+    target.total_tokens += usage.total_tokens;
+  }
+  for (const outcome of outcomeGroups) {
+    const target = usageGroups.some((u) => coversUsage(outcome, u)) ? matched : unmatched;
+    target.accepted += outcome.accepted;
+    target.outcomes += outcome.outcomes;
+  }
+  return { ...combineRow("__all__", measured, matched), unmeasured, unmatched };
+}
+
 /**
  * Join outcomes to token/$ rows by model + tool, within an optional [from,to]
  * day window. Returns per-model and per-tool quality-per-dollar / ET, plus
- * totals. Pure: no I/O, no mutation of inputs.
+ * totals over the usage that has outcomes. Pure: no I/O, no mutation of inputs.
  *
  * @param {Array} queueRows  already-parsed queue rows ({ source, model, hour_start, …token fields })
  * @param {Array} outcomes   sanitized outcome records (from readOutcomesData)
@@ -198,6 +236,7 @@ function combine(costMap, outMap) {
 function computeQualityPerDollar(queueRows, outcomes, { from = "", to = "" } = {}) {
   const modelCost = new Map();
   const toolCost = new Map();
+  const usageGroups = new Map();
   for (const row of queueRows || []) {
     if (!row || typeof row !== "object") continue; // tolerate a stray null/garbage line
     const day = dayOf(row.hour_start);
@@ -208,37 +247,33 @@ function computeQualityPerDollar(queueRows, outcomes, { from = "", to = "" } = {
     const tokens = Number((row && row.total_tokens) || 0);
     bumpCost(modelCost, model, cost, tokens);
     bumpCost(toolCost, tool, cost, tokens);
+    if (cost > 0 || tokens > 0) {
+      const key = JSON.stringify([tool, model]);
+      bumpCost(usageGroups, key, cost, tokens);
+      Object.assign(usageGroups.get(key), { tool, model });
+    }
   }
 
   const modelOut = new Map();
   const toolOut = new Map();
+  const outcomeGroups = new Map();
   for (const o of outcomes || []) {
     const day = dayOf(o && o.timestamp);
     if ((from || to) && !inWindow(day, from, to)) continue;
-    bumpOutcome(modelOut, (o && o.model) || "unknown", !!(o && o.accepted));
-    bumpOutcome(toolOut, (o && o.tool) || "unknown", !!(o && o.accepted));
+    const model = (o && o.model) || "unknown";
+    const tool = (o && o.tool) || "unknown";
+    const accepted = !!(o && o.accepted);
+    bumpOutcome(modelOut, model, accepted);
+    bumpOutcome(toolOut, tool, accepted);
+    const key = JSON.stringify([tool, model]);
+    bumpOutcome(outcomeGroups, key, accepted);
+    Object.assign(outcomeGroups.get(key), { tool, model });
   }
 
   const by_model = combine(modelCost, modelOut);
   const by_tool = combine(toolCost, toolOut);
 
-  let totalCost = 0;
-  let totalTokens = 0;
-  for (const v of modelCost.values()) {
-    totalCost += v.cost_usd;
-    totalTokens += v.total_tokens;
-  }
-  let totalAccepted = 0;
-  let totalOutcomes = 0;
-  for (const v of modelOut.values()) {
-    totalAccepted += v.accepted;
-    totalOutcomes += v.outcomes;
-  }
-  const totals = combineRow(
-    "__all__",
-    { cost_usd: totalCost, total_tokens: totalTokens },
-    { accepted: totalAccepted, outcomes: totalOutcomes },
-  );
+  const totals = computeTotals([...usageGroups.values()], [...outcomeGroups.values()]);
 
   return { available: outcomes && outcomes.length > 0, by_model, by_tool, totals };
 }
