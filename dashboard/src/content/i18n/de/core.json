@@ -759,6 +759,7 @@
   "sessions.platforms.account_only": "Nur Konto- oder Kontingentdaten",
   "sessions.platforms.request_only": "Nur Anfragezähler",
   "sessions.platforms.routed": "In pi-Routing enthalten",
+  "sessions.platforms.alias": "Unter seiner kanonischen Quelle enthalten",
   "sessions.platforms.reconciliation_required": "Sitzungszuordnung nicht implementiert",
   "sessions.platforms.snapshot_time": "Kumulative Momentaufnahme: Tagesverteilung und Geschwindigkeit sind nicht aufgezeichnet.",
   "sessions.platforms.bucket_time": "Nutzung in Halbstundenintervallen; Geschwindigkeit und genaue Ereigniszeit fehlen.",

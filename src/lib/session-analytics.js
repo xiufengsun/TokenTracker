@@ -115,7 +115,11 @@ const {
 // minute bucket, so a session that reaches one model through Anthropic and
 // GitHub Copilot bills each part by its own rate. Older pi rows carry no
 // backend and must be rescanned to get one.
-const SIDECAR_VERSION = 34;
+// v35 adds observed title / user-turn / active-time metadata for the
+// additional harness adapters (CodeBuddy, WorkBuddy, pi-derived tools) and
+// extends parent-child thread linking to AStudio, Every Code, Kilo CLI, Mimo
+// and DuMate. Bump so cached rows are rebuilt with the new fields.
+const SIDECAR_VERSION = 35;
 // The version before this one, whose rows this version still reads: v33 only
 // added to the row. A rescan after a bump can end incomplete — an unreadable
 // sessions directory, one unreadable transcript — and the fallbacks below
@@ -124,8 +128,8 @@ const SIDECAR_VERSION = 34;
 // are served as they are: the whole inventory at its historical prices beats
 // none, and the rescan is retried until it replaces them. Rows older than
 // that are not read.
-const PREVIOUS_SIDECAR_VERSION = 33;
-const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION, 32]);
+const PREVIOUS_SIDECAR_VERSION = 34;
+const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION, 33, 32]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
@@ -1078,13 +1082,18 @@ async function scanCodexSession(filePath, { source = "codex" } = {}) {
   // metadata, keyed by session id). Null when Codex never named the thread —
   // the UI then falls back to the project name.
   const title = codexTitleFor(filePaths, parsed.sessionId);
+  // Only a non-empty string is a reliable parent identifier. Numeric or
+  // malformed metadata is ignored rather than coerced into a fake link.
+  const parentSessionId = [parsed.forkedFromId, parsed.parentThreadId]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean) || null;
   return defineSkippedFileCount(finalizeRecord({
     version: SIDECAR_VERSION,
     session_hash: sessionHash(source, parsed.sessionId || primaryFilePath),
     session_id: parsed.sessionId || null,
     // Local-only lineage. Codex v2 normally writes forked_from_id; keep
     // parent_thread_id as a compatibility fallback, but reject disagreement.
-    parent_session_id: parsed.forkedFromId || parsed.parentThreadId || null,
+    parent_session_id: parentSessionId,
     parent_link_conflict: Boolean(
       parsed.forkedFromId
       && parsed.parentThreadId
@@ -3085,7 +3094,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       if (source === "omo") ownership = await scanClaudeOwnership(discovered.claude.flat(), incompleteDirs);
       const rows = await additionalSessions.scanAdditionalSessions(source, files, additional.env, ownership);
       return defineSkippedFileCount(rows.map(({ identity, files: sessionFiles, ...row }) => finalizeRecord({
-        ...row, ...(row.usage_precision === "unavailable" && row.total_tokens > 0 ? { usage_precision: "reported_incomplete", usage_is_incomplete: true } : {}), ...(row.provenance === "kiro-cli:partial" || row.provenance?.unavailable_events > 0 ? { usage_is_incomplete: true } : {}), source, version: SIDECAR_VERSION, session_hash: sessionHash(source, identity),
+        ...row, ...(row.title !== undefined ? { title: cleanSessionTitle(row.title) } : {}), ...(row.usage_precision === "unavailable" && row.total_tokens > 0 ? { usage_precision: "reported_incomplete", usage_is_incomplete: true } : {}), ...(row.provenance === "kiro-cli:partial" || row.provenance?.unavailable_events > 0 ? { usage_is_incomplete: true } : {}), source, version: SIDECAR_VERSION, session_hash: sessionHash(source, identity),
         project_key: row.project_ref ? projectKey(row.project_ref, sessionFiles[0]) : "unknown",
         ...sessionStorageUsage(sessionFiles),
       })), rows.skippedFiles);
@@ -4163,6 +4172,16 @@ function mergeSessionFragments(rows) {
 // usage ledger. ZCode joins the same lineage pass: its subagent/workflow
 // children carry parent_session_id from the session table, so the browser can
 // nest them under their parent and count them as its subagents.
+// Sources whose rows carry a reliable vendor parent identifier: Codex-format
+// rollouts (codex + AStudio/Every Code), OpenCode-family SQLite databases
+// (opencode, ZCode, Kilo CLI, Mimo, DuMate), DeepSeek Harness and Antigravity.
+// A parent id is only expanded when the parent row exists in the same source;
+// otherwise the child stays an orphan (never rewritten as a root session).
+const THREAD_LINK_SOURCES = new Set([
+  "codex", "zcode", "opencode", "dsh", "antigravity",
+  "acode", "every-code", "kilo-cli", "mimo", "dumate",
+]);
+
 function annotateThreadUsage(rows) {
   const byId = new Map();
   const childrenById = new Map();
@@ -4174,7 +4193,7 @@ function annotateThreadUsage(rows) {
   );
 
   for (const row of rows || []) {
-    if ((row?.source !== "codex" && row?.source !== "zcode" && row?.source !== "opencode" && row?.source !== "dsh" && row?.source !== "antigravity") || typeof row.session_id !== "string" || !row.session_id) continue;
+    if (!THREAD_LINK_SOURCES.has(row?.source) || typeof row.session_id !== "string" || !row.session_id) continue;
     const existing = byId.get(identity(row));
     if (existing && existing !== row) {
       existing.parent_link_conflict = true;
@@ -4252,8 +4271,7 @@ function annotateThreadUsage(rows) {
   }
 
   for (const row of rows || []) {
-    const threadAware = (row.source === "codex" || row.source === "zcode"
-      || row.source === "opencode" || row.source === "dsh" || row.source === "antigravity")
+    const threadAware = THREAD_LINK_SOURCES.has(row.source)
       && typeof row.session_id === "string" && row.session_id;
     row.own_total_tokens = finite(row.total_tokens);
     row.own_cost_usd = finite(row.cost_usd);

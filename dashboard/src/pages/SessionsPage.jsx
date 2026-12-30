@@ -71,7 +71,7 @@ function SessionPlatformCoverage({ health }) {
             <div key={id} className="flex items-start justify-between gap-2 border-b border-oai-gray-100 pb-1 dark:border-oai-gray-800">
               <span className="font-medium">{name}</span>
               <span className="text-right text-oai-gray-500 dark:text-oai-gray-400">
-                {copy(current === "observed" ? "sessions.platforms.observed" : current === "partial" ? "sessions.platforms.partial" : current === "not_observed" ? "sessions.platforms.not_observed" : current === "account_only" ? "sessions.platforms.account_only" : current === "request_only" ? "sessions.platforms.request_only" : current === "routed" ? "sessions.platforms.routed" : "sessions.platforms.reconciliation_required")}
+                {copy(current === "observed" ? "sessions.platforms.observed" : current === "partial" ? "sessions.platforms.partial" : current === "not_observed" ? "sessions.platforms.not_observed" : current === "account_only" ? "sessions.platforms.account_only" : current === "request_only" ? "sessions.platforms.request_only" : current === "routed" ? "sessions.platforms.routed" : current === "alias" ? "sessions.platforms.alias" : "sessions.platforms.reconciliation_required")}
               </span>
             </div>
           );

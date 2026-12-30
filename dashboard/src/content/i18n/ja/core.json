@@ -761,6 +761,7 @@
   "sessions.platforms.account_only": "アカウント・上限情報のみ",
   "sessions.platforms.request_only": "リクエスト数のみ",
   "sessions.platforms.routed": "pi のルーティングに含む",
+  "sessions.platforms.alias": "正規のソースに含まれます",
   "sessions.platforms.reconciliation_required": "セッションへの帰属は未実装",
   "sessions.platforms.snapshot_time": "累積スナップショット：過去の日別配分や速度は記録されていません。",
   "sessions.platforms.bucket_time": "使用量は30分単位です。速度や正確なイベント時刻は記録されていません。",

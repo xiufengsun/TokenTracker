@@ -13,6 +13,7 @@
     "screenshot": "node scripts/capture-dashboard-screenshot.mjs",
     "compare:baselines": "node scripts/compare-visual-baselines.mjs",
     "verify:session-controls": "node scripts/verify-session-controls.mjs",
+    "verify:harness-sessions": "node scripts/verify-harness-sessions.mjs",
     "verify:share-clipboard": "node scripts/verify-share-clipboard.mjs",
     "test": "vitest run",
     "test:watch": "vitest"

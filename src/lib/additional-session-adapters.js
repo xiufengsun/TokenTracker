@@ -35,6 +35,47 @@ const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 function optionalJson(file) {
   try { return json(file); } catch (error) { if (error.code === "ENOENT") return {}; throw error; }
 }
+// Activity time uses the same 30-minute idle gap as the dedicated session
+// scanners: it describes observed activity span, never request latency.
+const ACTIVE_GAP_MS = 30 * 60 * 1000;
+const PI_MIN_TIMESTAMP_MS = Date.UTC(2020, 0, 1);
+const PI_MAX_TIMESTAMP_MS = 8.64e15;
+function activeMsFromTimes(times) {
+  const ordered = [...new Set(times)].filter(Number.isFinite).sort((a, b) => a - b);
+  let ms = 0;
+  for (let i = 1; i < ordered.length; i++) {
+    const gap = ordered[i] - ordered[i - 1];
+    if (gap > 0 && gap <= ACTIVE_GAP_MS) ms += gap;
+  }
+  return ms;
+}
+async function forEachJsonLine(file, visit) {
+  const input = fs.createReadStream(file, { encoding: "utf8" });
+  const reader = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+    let lineNo = 0;
+    for await (const line of reader) {
+      lineNo++;
+      let item;
+      try { item = JSON.parse(line); } catch { continue; }
+      if (item && typeof item === "object" && !Array.isArray(item)) visit(item, lineNo);
+    }
+  } finally { reader.close(); input.destroy(); }
+}
+function epochMs(value) {
+  const valueIso = epoch(value);
+  const ms = valueIso ? Date.parse(valueIso) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+function piTimestampMs(entry, message) {
+  const direct = Number(message?.timestamp);
+  if (Number.isFinite(direct) && direct >= PI_MIN_TIMESTAMP_MS && direct <= PI_MAX_TIMESTAMP_MS) return direct;
+  if (typeof entry?.timestamp === "string" && entry.timestamp) {
+    const parsed = Date.parse(entry.timestamp);
+    if (Number.isFinite(parsed) && parsed >= PI_MIN_TIMESTAMP_MS) return parsed;
+  }
+  return null;
+}
 function canonicalFiles(files) {
   const seen = new Set();
   return files.map((file) => typeof file === "string" ? file : (file.filePath || file.path)).filter(Boolean).sort().filter((file) => {
@@ -165,6 +206,87 @@ async function firstJsonLine(file) {
     return {};
   } finally { reader.close(); input.destroy(); }
 }
+// CodeBuddy records may open with a topic line that has no sessionId; scan
+// until the first real sessionId/cwd instead of trusting only line 1.
+async function codebuddyIdentity(file) {
+  let sessionId = null, cwd = null;
+  const input = fs.createReadStream(file, { encoding: "utf8" });
+  const reader = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of reader) {
+      let item;
+      try { item = JSON.parse(line); } catch { continue; }
+      if (!item || typeof item !== "object") continue;
+      if (!sessionId && typeof item.sessionId === "string" && item.sessionId.trim()) sessionId = item.sessionId.trim();
+      if (!cwd && typeof item.cwd === "string" && item.cwd.trim()) cwd = item.cwd.trim();
+      if (sessionId && cwd) break;
+    }
+  } finally { reader.close(); input.destroy(); }
+  return { id: sessionId || path.basename(file, ".jsonl"), project: cwd };
+}
+// CodeBuddy / WorkBuddy transcripts carry agent-authored titles (`topic`) and
+// user turns. Request latency is not recorded, so performance stays empty.
+async function claudeForkMetadata(files) {
+  const userKeys = new Set();
+  const times = [];
+  let title = null, titleRank = -Infinity;
+  for (const file of files) {
+    await forEachJsonLine(file, (item) => {
+      const tsMs = epochMs(item.timestamp);
+      if (item.type === "topic") {
+        const text = string(item.topic) || string(item.title);
+        if (text) {
+          const rank = tsMs ?? -Infinity;
+          if (title === null || rank >= titleRank) { title = text; titleRank = rank; }
+        }
+        return;
+      }
+      if (item.type === "message" && (item.role === "user" || item.message?.role === "user")) {
+        const key = string(item.id) || string(item.uuid) || (tsMs ? `ts:${tsMs}` : null);
+        if (key) userKeys.add(key);
+        if (tsMs) times.push(tsMs);
+        return;
+      }
+      if (tsMs && (item.type === "message" || item.type === "function_call" || item.providerData?.rawUsage)) times.push(tsMs);
+    });
+  }
+  return { title, turns: userKeys.size, active_ms: activeMsFromTimes(times) };
+}
+// pi-derived tools use the pi JSONL format: `session_info` is the agent's
+// display name and main-transcript user messages are turns. Entry ids are
+// deduplicated across copied files; nested subagent transcripts are not part
+// of the collector's main-file token rows and are not counted here either.
+async function piFamilyMetadata(files) {
+  const userKeys = new Set();
+  const times = [];
+  let title = null;
+  for (const file of files) {
+    await forEachJsonLine(file, (entry, lineNo) => {
+      if (entry.type === "session") {
+        const ts = piTimestampMs(entry, null);
+        if (ts) times.push(ts);
+        return;
+      }
+      if (entry.type === "session_info") {
+        const name = typeof entry.name === "string" ? entry.name.trim() : "";
+        title = name || null;
+        return;
+      }
+      if (entry.type === "model_change") {
+        const ts = piTimestampMs(entry, entry);
+        if (ts) times.push(ts);
+        return;
+      }
+      if (entry.type !== "message") return;
+      const message = entry.message && typeof entry.message === "object" ? entry.message : null;
+      if (!message) return;
+      const ts = piTimestampMs(entry, message);
+      if (ts) times.push(ts);
+      if (message.role === "user") userKeys.add(string(entry.id) || `${file}#${lineNo}`);
+    });
+  }
+  return { title, turns: userKeys.size, active_ms: activeMsFromTimes(times) };
+}
 async function metadata(source, file) {
   if (["deepai", "free-pi", "prime-agent"].includes(source)) {
     const obj = await firstJsonLine(file);
@@ -174,10 +296,7 @@ async function metadata(source, file) {
     const dir = path.basename(path.dirname(file));
     return { id: /session_([^/]+)$/.exec(dir)?.[1] || null };
   }
-  if (source === "codebuddy") {
-    const obj = await firstJsonLine(file);
-    return { id: string(obj.sessionId) || path.basename(file, ".jsonl"), project: string(obj.cwd) };
-  }
+  if (source === "codebuddy") return codebuddyIdentity(file);
   if (source === "gemini") {
     const obj = file.endsWith(".jsonl") ? await firstJsonLine(file) : json(file);
     return { id: string(obj.sessionId), project: string(obj.cwd), started: iso(obj.startTime), ended: iso(obj.lastUpdated) };
@@ -242,8 +361,10 @@ function toSummary(source, meta, rows, files, eventCount) {
     identity: meta.identity || meta.id, files, session_id: meta.id,
     project_ref: meta.project || null, model: usage.length === 1 ? usage[0].model : "mixed",
     started_at: started, ended_at: ended, tokens, total_tokens: tokens.total_tokens,
+    ...(Object.prototype.hasOwnProperty.call(meta, "title") ? { title: meta.title || null } : {}),
+    ...(Number.isFinite(meta.turns) ? { turns: meta.turns } : {}),
     model_usage: usage, ...(meta.snapshot ? {} : { usage_buckets: buckets }),
-    active_ms: 0, usage_events: eventCount || 0, usage_precision: "reported",
+    active_ms: Number.isFinite(meta.active_ms) ? meta.active_ms : 0, usage_events: eventCount || 0, usage_precision: "reported",
     usage_time_precision: meta.snapshot ? "session_snapshot" : "half_hour",
     cost_source: "model_pricing",
     provenance: { source: "local-session-log", content_retained: false, usage: "collector-normalized", retry_confidence: "unavailable" },
@@ -351,6 +472,16 @@ async function scanWorkbuddy(source, files) {
   const groups = new Map();
   const seen = new Set();
   const snapshots = new Map();
+  const userKeys = new Map();
+  const activityTimes = new Map();
+  const titles = new Map();
+  const addTime = (id, timestamp) => {
+    const ms = timestamp ? Date.parse(timestamp) : NaN;
+    if (!Number.isFinite(ms)) return;
+    const set = activityTimes.get(id) || new Set();
+    set.add(ms);
+    activityTimes.set(id, set);
+  };
   const collect = (id, cwd, file, updated, fallback, kind, row, started) => {
     group(id, cwd, file);
     const list = snapshots.get(id) || [];
@@ -371,10 +502,34 @@ async function scanWorkbuddy(source, files) {
       for await (const line of reader) {
         let item;
         try { item = JSON.parse(line); } catch { continue; }
-        const p = item?.providerData;
-        if (!p?.rawUsage) continue;
+        if (!item || typeof item !== "object") continue;
         const id = string(item.sessionId) || path.basename(file, ".jsonl");
         const timestamp = epoch(item.timestamp);
+        // Agent-authored topic title and user turns are metadata on the same
+        // session id; they never touch the response-id usage dedupe set.
+        if (item.type === "topic") {
+          const text = string(item.topic) || string(item.title);
+          if (text) {
+            const rank = timestamp ? Date.parse(timestamp) : -Infinity;
+            const previous = titles.get(id);
+            if (!previous || rank >= previous.rank) titles.set(id, { text, rank });
+          }
+          continue;
+        }
+        if (item.type === "message" && (item.role === "user" || item.message?.role === "user")) {
+          const key = string(item.id) || string(item.uuid) || (timestamp ? `ts:${timestamp}` : null);
+          if (key) {
+            const set = userKeys.get(id) || new Set();
+            set.add(key);
+            userKeys.set(id, set);
+          }
+          if (timestamp) addTime(id, timestamp);
+          // A user record normally carries no usage; keep counting it as
+          // usage if a future/odd record does carry providerData.rawUsage.
+          if (!item.providerData?.rawUsage) continue;
+        }
+        const p = item?.providerData;
+        if (!p?.rawUsage) continue;
         const response = string(p.messageId) || string(item.uuid) || string(item.id) || (timestamp ? id + ":" + timestamp : null);
         if (!timestamp || !response || seen.has(response)) continue;
         seen.add(response);
@@ -382,6 +537,7 @@ async function scanWorkbuddy(source, files) {
         const delta = rollout.workbuddyUsageDelta(p.rawUsage);
         if (!delta.total_tokens) continue;
         group(id, string(item.cwd), file).rows.push({ model: p.model || p.requestModelId || item.model || "unknown", hour_start: timestamp, ...delta });
+        addTime(id, timestamp);
       }
     } finally { reader.close(); input.destroy(); }
   }
@@ -425,6 +581,23 @@ async function scanWorkbuddy(source, files) {
       collect(id, string(meta.get(id)?.cwd), file, timestamp, timestamp, "db", { model: meta.get(id)?.model || "unknown", hour_start: timestamp, input_tokens: snapshot.input, cached_input_tokens: snapshot.cacheRead, cache_creation_input_tokens: snapshot.cacheCreation, output_tokens: snapshot.output, reasoning_output_tokens: snapshot.reasoning, total_tokens: snapshot.input + snapshot.cacheRead + snapshot.cacheCreation + snapshot.output + snapshot.reasoning });
     }
   }
+  for (const [id, entry] of titles) {
+    const target = groups.get(id);
+    if (target) target.meta.title = entry.text;
+  }
+  for (const [id, target] of groups) {
+    // Detailed JSONL rows were fully read: zero user records is an observed
+    // zero, and an absent topic is an explicit unknown title. Snapshot-only
+    // rows never fabricate a turn count or a title.
+    if (target.rows.length > 0) {
+      if (!Object.prototype.hasOwnProperty.call(target.meta, "title")) target.meta.title = null;
+      target.meta.turns = userKeys.get(id)?.size ?? 0;
+      target.meta.active_ms = activeMsFromTimes([...(activityTimes.get(id) || [])]);
+    } else {
+      if (userKeys.has(id)) target.meta.turns = userKeys.get(id).size;
+      if (activityTimes.has(id)) target.meta.active_ms = activeMsFromTimes([...activityTimes.get(id)]);
+    }
+  }
   const same = (a,b) => COUNTERS.every(key => number(a[key]) === number(b[key]));
   for (const [id, candidates] of snapshots) {
     const target = groups.get(id);
@@ -458,7 +631,7 @@ async function scanWorkbuddy(source, files) {
   }
   return [...groups.values()].map(({ meta, files, rows }) => {
     const row = toSummary(source, meta, rows, files, meta.snapshot ? 0 : rows.length) ||
-      (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, tokens: empty(), total_tokens: 0, model_usage: [], active_ms: 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
+      (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, ...(meta.title ? { title: meta.title } : {}), ...(Number.isFinite(meta.turns) ? { turns: meta.turns } : {}), tokens: empty(), total_tokens: 0, model_usage: [], active_ms: Number.isFinite(meta.active_ms) ? meta.active_ms : 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
     if (row && meta.partial) { row.usage_is_incomplete = true; row.provenance.unavailable_events = 1; }
     if (row && meta.modelAmbiguous) { row.provenance.model_attribution = "ambiguous"; row.usage_precision = "reported_incomplete"; }
     if (row && !meta.snapshot) row.usage_time_precision = "event";
@@ -730,7 +903,15 @@ async function scanSafeAdditionalSessions(source, files, env, context) {
         const paths = selected.map((entry) => entry.file);
         const result = await replay(source, paths, env, scratch, [...seenMuse]);
         for (const id of result.seen) seenMuse.add(id);
-        const row = toSummary(source, selected[0].meta, result.rows, paths, result.count);
+        let meta = selected[0].meta;
+        if (source === "codebuddy") {
+          const extra = await claudeForkMetadata(paths);
+          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms };
+        } else if (["deepai", "free-pi", "prime-agent"].includes(source)) {
+          const extra = await piFamilyMetadata(paths);
+          meta = { ...meta, title: extra.title, turns: extra.turns, active_ms: extra.active_ms };
+        }
+        const row = toSummary(source, meta, result.rows, paths, result.count);
         if (row) summaries.push(row);
       } catch { skipped++; }
     }

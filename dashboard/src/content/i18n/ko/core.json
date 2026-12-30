@@ -761,6 +761,7 @@
   "sessions.platforms.account_only": "계정 또는 할당량 데이터만",
   "sessions.platforms.request_only": "요청 카운터만",
   "sessions.platforms.routed": "pi 라우팅에 포함",
+  "sessions.platforms.alias": "정규 소스에 포함됨",
   "sessions.platforms.reconciliation_required": "세션 귀속 미구현",
   "sessions.platforms.snapshot_time": "누적 스냅샷: 과거 일별 배분 및 속도를 기록하지 않았습니다.",
   "sessions.platforms.bucket_time": "사용량은 30분 단위이며 속도와 정확한 이벤트 시각은 기록되지 않습니다.",

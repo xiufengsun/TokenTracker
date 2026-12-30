@@ -1062,6 +1062,7 @@
   "sessions.platforms.account_only": "仅账号或额度数据",
   "sessions.platforms.request_only": "仅请求计数",
   "sessions.platforms.routed": "归入 pi 路由",
+  "sessions.platforms.alias": "归入其规范来源",
   "sessions.platforms.reconciliation_required": "尚未实现会话归属",
   "sessions.platforms.snapshot_time": "会话累计快照：未记录历史每日分配和速度。",
   "sessions.platforms.bucket_time": "用量按半小时归档；未记录速度和精确事件时间。",

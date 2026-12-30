@@ -2560,6 +2560,7 @@ sessions.platforms.not_observed,ui,SessionsPage,SessionPlatformCoverage,not_obse
 sessions.platforms.account_only,ui,SessionsPage,SessionPlatformCoverage,account_only,"Account / quota data only",,active
 sessions.platforms.request_only,ui,SessionsPage,SessionPlatformCoverage,request_only,"Request counters only",,active
 sessions.platforms.routed,ui,SessionsPage,SessionPlatformCoverage,routed,"Included under pi routing",,active
+sessions.platforms.alias,ui,SessionsPage,SessionPlatformCoverage,alias,"Included under its canonical source",,active
 sessions.platforms.reconciliation_required,ui,SessionsPage,SessionPlatformCoverage,reconciliation_required,"Session attribution not implemented",,active
 sessions.platforms.snapshot_time,ui,SessionsPage,SessionPlatformCoverage,snapshot_time,"Lifetime snapshot: historical daily allocation and speed are not recorded.",,active
 sessions.platforms.bucket_time,ui,SessionsPage,SessionPlatformCoverage,bucket_time,"Usage times are half-hour buckets; speed and exact event timing are not recorded.",,active

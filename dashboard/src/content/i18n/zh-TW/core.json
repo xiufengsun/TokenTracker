@@ -1003,6 +1003,7 @@
   "sessions.platforms.account_only": "僅帳號或額度資料",
   "sessions.platforms.request_only": "僅請求計數",
   "sessions.platforms.routed": "歸入 pi 路由",
+  "sessions.platforms.alias": "歸入其規範來源",
   "sessions.platforms.reconciliation_required": "尚未實作工作階段歸屬",
   "sessions.platforms.snapshot_time": "工作階段累計快照：未記錄歷史每日分配和速度。",
   "sessions.platforms.bucket_time": "用量按半小時彙整；未記錄速度和精確事件時間。",

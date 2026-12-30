@@ -45,6 +45,16 @@ describe("session statistics", () => {
     expect(parseSessionFilters("?source=omp")).toEqual({ source: "omp", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=pi")).toEqual({ source: "pi", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=zcode")).toEqual({ source: "zcode", model: "all", from: "", to: "" });
+    for (const source of ["acode", "every-code", "kilo-cli", "kilo-code", "mimo", "dumate", "codebuddy", "workbuddy", "workbuddy-ai", "free-pi", "deepai", "prime-agent", "omo"]) {
+      expect(parseSessionFilters(`?source=${source}`)).toEqual({ source, model: "all", from: "", to: "" });
+    }
+    // Backward-compatible aliases resolve to the canonical source that emits rows.
+    expect(parseSessionFilters("?source=kimi-code")).toEqual({ source: "kimi", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=kimi_code")).toEqual({ source: "kimi", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=kilocode")).toEqual({ source: "kilo-code", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=dots")).toEqual({ source: "pi", model: "all", from: "", to: "" });
+    // Request-only sources are not session filters.
+    expect(parseSessionFilters("?source=claude-science")).toEqual({ source: "all", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=other&from=2026-02-30&to=wrong")).toEqual({ source: "all", model: "all", from: "", to: "" });
   });
 

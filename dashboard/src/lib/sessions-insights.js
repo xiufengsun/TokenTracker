@@ -1,6 +1,17 @@
 import sessionPlatforms from "../../../src/lib/session-platforms.json";
 export const SESSION_PLATFORMS = sessionPlatforms;
 export const SESSION_SUPPORTED_SOURCES = new Set(sessionPlatforms.filter(([, , status]) => status === "supported").map(([id]) => id));
+// Backward-compatible aliases: sync source ids / legacy names resolve to the
+// canonical session source that actually emits the rows.
+export const SESSION_SOURCE_ALIASES = new Map(sessionPlatforms
+  .filter(([, , status, aliasOf]) => (status === "alias" || status === "routed") && aliasOf)
+  .map(([id, , , aliasOf]) => [id, aliasOf]));
+SESSION_SOURCE_ALIASES.set("kimi_code", "kimi");
+export function resolveSessionSource(source) {
+  const raw = typeof source === "string" ? source.trim() : "";
+  const resolved = SESSION_SOURCE_ALIASES.get(raw) || raw;
+  return SESSION_SUPPORTED_SOURCES.has(resolved) ? resolved : "all";
+}
 export function sessionOwnTokens(session) {
   return finiteValue(session?.own_total_tokens ?? session?.total_tokens);
 }
@@ -204,7 +215,7 @@ export function parseSessionFilters(search) {
   const to = dateValue("to");
   const sort = params.get("sort");
   return {
-    source: SESSION_SUPPORTED_SOURCES.has(source) ? source : "all",
+    source: resolveSessionSource(source),
     model: params.get("model") || "all",
     from,
     to,
