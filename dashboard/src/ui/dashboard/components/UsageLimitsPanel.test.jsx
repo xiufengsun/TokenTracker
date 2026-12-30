@@ -555,7 +555,7 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("Kimi")).toBeInTheDocument();
     expect(screen.getByText("Weekly")).toBeInTheDocument();
     expect(screen.getByText("5h")).toBeInTheDocument();
-    expect(screen.getByText("Total")).toBeInTheDocument();
+    expect(screen.getByText("Monthly")).toBeInTheDocument();
     expect(screen.getByText("Parallel: 20")).toBeInTheDocument();
     expect(screen.getByText("64%")).toBeInTheDocument();
     expect(screen.getByText("4%")).toBeInTheDocument();
