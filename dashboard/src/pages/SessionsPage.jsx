@@ -657,7 +657,7 @@ export function SessionsPage() {
       }
     }
     return scopeSessionsToRange(allSessions, fromMs, toMs);
-  }, [allSessions, rangeFilter, customFrom, customTo]);
+  }, [allSessions, rangeFilter, customFrom, customTo, dayTick]);
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();

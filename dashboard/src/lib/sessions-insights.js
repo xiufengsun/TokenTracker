@@ -25,6 +25,10 @@ export function scopeSessionsToRange(sessions, startMs = 0, endMs = Infinity) {
       return ms >= startMs && ms <= endMs;
     });
     const models = new Map();
+    const modelMetadata = new Map();
+    for (const model of session.model_usage || []) {
+      if (!modelMetadata.has(model.model)) modelMetadata.set(model.model, model);
+    }
     const totals = Object.fromEntries([...USAGE_FIELDS, ...PRICING_FIELDS].map((key) => [key, 0]));
     let tokens = 0;
     let cost = 0;
@@ -32,7 +36,7 @@ export function scopeSessionsToRange(sessions, startMs = 0, endMs = Infinity) {
       tokens += finiteValue(bucket.total_tokens);
       cost += finiteValue(bucket.cost_usd);
       const row = models.get(bucket.model) || {
-        ...(session.model_usage || []).find((model) => model.model === bucket.model),
+        ...modelMetadata.get(bucket.model),
         model: bucket.model, ...Object.fromEntries([...USAGE_FIELDS, ...PRICING_FIELDS].map((key) => [key, 0])), cost_usd: 0,
         selected_models: [], reroute_reasons: [], model_attribution: "selected",
       };
@@ -48,9 +52,17 @@ export function scopeSessionsToRange(sessions, startMs = 0, endMs = Infinity) {
       if (bucket.model_attribution === "effective") row.model_attribution = "effective";
       models.set(bucket.model, row);
     }
-    return { ...session, ...totals, total_tokens: tokens, own_total_tokens: tokens,
+    return { ...session, ...totals, usage_buckets: buckets, total_tokens: tokens, own_total_tokens: tokens,
       cost_usd: cost, own_cost_usd: cost, model_usage: [...models.values()] };
-  }).filter((row) => !Array.isArray(row.usage_buckets) || sessionOwnTokens(row) > 0);
+  }).filter((row) => {
+    if (!Array.isArray(row.usage_buckets) || row.usage_buckets.length > 0) return true;
+    // Metadata-only sessions must remain visible in an overlapping range;
+    // zero measured usage is not the same as no session / no observation.
+    if (row.usage_precision !== "unavailable") return false;
+    const started = Date.parse(row.started_at || row.ended_at || "");
+    const ended = Date.parse(row.ended_at || row.started_at || "");
+    return Number.isFinite(started) && Number.isFinite(ended) && started <= endMs && ended >= startMs;
+  });
   const children = new Map();
   for (const row of rows) {
     if (!row.parent_session_hash) continue;

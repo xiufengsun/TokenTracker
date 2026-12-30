@@ -524,12 +524,17 @@ describe("SessionsPage", () => {
     const session = {
       ...response.sessions[0], source: "antigravity", session_hash: "empty-antigravity",
       title: "Empty CLI conversation", total_tokens: 0, cost_usd: 0,
+      started_at: daysAgo(1), ended_at: daysAgo(1), usage_buckets: [],
       input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_creation_input_tokens: 0,
       reasoning_output_tokens: 0, model: "unknown", usage_precision: "unavailable",
       usage_is_incomplete: true, resume_command: null,
     };
     getSessions.mockResolvedValue({ ...response, sessions: [session] });
     render(<SessionsPage />);
+    expect(await screen.findByText(session.title)).toBeInTheDocument();
+    expect(screen.getAllByText("Not recorded").length).toBeGreaterThanOrEqual(2);
+    await chooseSelect("Filter by date range", "7d");
+    await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(session.title)).toBeInTheDocument();
     expect(screen.getAllByText("Not recorded").length).toBeGreaterThanOrEqual(2);
     fireEvent.click(screen.getByRole("button", { name: `View statistics for ${session.title}` }));
