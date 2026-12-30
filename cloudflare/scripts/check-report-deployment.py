@@ -36,15 +36,17 @@ ALLOWANCES = {
 BASELINE = "3abb7aa5f91e18fe47cd981e467e8f92bb1a36da5e4b0d3ad5b03af7ad88b1a1"
 # The verified v81 module serving 03d21ad3 before migrations 0085/0086.
 PRE_HOURLY_STORAGE = "9654fd649c72a16065710206ccf261262e4a376b83bbbd43680fcb96158120f9"
-# v89 had no Git annotation. An offline build of v88 plus the two Worker
-# pricing sources from PR #1330 reproduced all 647,658 bytes. The public
-# leaderboard still reported the base revision. See worker-release.md.
-OVERLAY_VERSION = 89
-OVERLAY_BASE = "150cf3b44e073d8ea2d6b968eb38d924083e4870"
-OVERLAY_PRICING = "82b263e3b27fa00fad5784c83d3c0ded488c6635"
-OVERLAY_DIGEST = "52654a78250f9b83cff4d23a94ba4bc7c77c527cadef72a479753afe73190d56"
-OVERLAY_MESSAGE = ("PR #1330 Kimi K3.2 Flash + OpenAI gpt-6.2-cyber/gpt-6-cyber/gpt-5.6-cyber "
-                   "pricing overlay on v88 150cf3b4 (smart placement preserved)")
+# v91 and v92 had no Git annotation. An offline build of v90 plus the three
+# Worker sources from PR #1354 and PR #1353, with one trailing newline added,
+# reproduced all 651,837 bytes. The public leaderboard still reported the base
+# revision. See worker-release.md.
+OVERLAY_VERSION = 92
+OVERLAY_BASE = "a2e94933b380c4b0dab06d540c0120bb269eee81"
+OVERLAY_PRICING = "17af2c049a1c6ceacf8e4178bdcdcc2654c85ab6"
+OVERLAY_SOURCES = ("worker/src/report-pricing.ts", "worker/src/report-refresh.ts", "worker/src/report-usage.ts")
+OVERLAY_DIGEST = "af773bbbecd4f8e6560fdb0a0d926b23dadad8dd166206a079dc01a49e7020ef"
+OVERLAY_MESSAGE = "PR #1353 DeepSeek off-peak calendar overlay on v91 9e81437d (smart placement preserved)"
+LEGACY_EXPIRY = "LEGACY_AUTH_EXPIRES_AT"
 FEATURES = {
     "incremental rollups": ["report_day_stage", "report_changed_accounts", "report_total_parts", "total-build"],
     "aggregates": ["community_aggregate_cache", "community_platform_counts", "community_refresh_guard"],
@@ -332,12 +334,11 @@ def check_provenance(live, previous, candidate):
                 "Untracked production change. The reviewed pricing overlay differs.")
         git("merge-base", "--is-ancestor", OVERLAY_BASE, OVERLAY_PRICING)
         git("merge-base", "--is-ancestor", OVERLAY_PRICING, "HEAD")
-        require(not git("diff", "--name-only", OVERLAY_PRICING, "HEAD", "--",
-                        "worker/src/report-pricing.ts", "worker/src/report-public-pricing.ts"),
+        require(not git("diff", "--name-only", OVERLAY_PRICING, "HEAD", "--", *OVERLAY_SOURCES),
                 "Recheck changes to the reconciled pricing sources.")
-        require(all(key in candidate for key in (b"kimi-k3.2-flash", b"gpt-6.2-cyber", b"gpt-6-cyber", b"gpt-5.6-cyber")),
+        require(all(key in candidate for key in (b"spark-x2.6-1.7b", b"deepseek-v4.1-flash", b"'2026-08-22T16'")),
                 "Missing reconciled pricing in the candidate.")
-        print("Verified the exact v89 pricing overlay and Git ancestry.")
+        print("Verified the exact v92 pricing overlay and Git ancestry.")
     elif digest != BASELINE:
         tag = live["annotations"].get("workers/message", "")
         match = re.fullmatch(r"git:([0-9a-f]{40}) sha256:([0-9a-f]{64})", tag)
@@ -346,7 +347,15 @@ def check_provenance(live, previous, candidate):
     return digest
 
 
-def check_live(expected, code, config=None):
+def check_expiry_extension(bindings, value):
+    # Only a later end date for the bridge that is already provisioned.
+    current = bindings.get(LEGACY_EXPIRY, {}).get("text", "")
+    require(re.fullmatch(r"\d{10}", current) and re.fullmatch(r"\d{10}", value) and int(value) > int(current),
+            "Expected a later end date for the existing session bridge.")
+    print("Session bridge end date changes to", datetime.fromtimestamp(int(value), timezone.utc).isoformat())
+
+
+def check_live(expected, code, config=None, extend_legacy_auth=False):
     check_head(expected)
     live, previous = version(expected)
     digest = check_provenance(live, previous, code)
@@ -361,7 +370,9 @@ def check_live(expected, code, config=None):
         require(config["env"]["DB"]["id"] == db, "Candidate uses a different D1 database.")
         for name, item in config["env"].items():
             require(name in bindings, "Unprovisioned binding: " + name)
-            if item["type"] == "text":
+            if name == LEGACY_EXPIRY and extend_legacy_auth:
+                check_expiry_extension(bindings, item["value"])
+            elif item["type"] == "text":
                 require(bindings[name].get("text") == item["value"], "Live binding drift: " + name)
         require(all(name in config["env"] for name,b in bindings.items() if b["type"] != "secret_text"),
                 "Candidate omitted an active binding.")
@@ -415,7 +426,7 @@ def placement_mode(version_info):
     return "smart"
 
 
-def deploy(sha, live, code, placement=None):
+def deploy(sha, live, code, placement=None, legacy_expiry=None):
     # Inherit secrets and operational settings. Never update triggers or bindings
     # as a side effect of a code-only release.
     tag = f"git:{sha} sha256:{hashlib.sha256(code).hexdigest()}"
@@ -431,6 +442,12 @@ def deploy(sha, live, code, placement=None):
     if target == "smart":
         meta["placement"] = {"mode": "smart"}
     meta["bindings"] = [{"name": b["name"], "type": "inherit"} for b in live["bindings"]]
+    expected = dict(live)
+    if legacy_expiry:
+        changed = {"name": LEGACY_EXPIRY, "type": "plain_text", "text": legacy_expiry}
+        meta["bindings"] = [changed if b["name"] == LEGACY_EXPIRY else b for b in meta["bindings"]]
+        expected["bindings"] = [{**b, "text": legacy_expiry} if b["name"] == LEGACY_EXPIRY else b
+                                for b in live["bindings"]]
     meta["annotations"] = {"workers/message": tag}
     boundary = uuid.uuid4().hex
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n'
@@ -443,7 +460,7 @@ def deploy(sha, live, code, placement=None):
     require(actual == code and uploaded["annotations"].get("workers/message") == tag, "Uploaded code or provenance mismatch.")
     require(placement_mode(uploaded) == target, "Uploaded placement differs from the reviewed target.")
     for key in ("main_module", "bindings", "compatibility_date", "compatibility_flags"):
-        require(uploaded[key] == live[key], "Uploaded settings changed: " + key)
+        require(uploaded[key] == expected[key], "Uploaded settings changed: " + key)
     # Neither a cron edit nor a D1 schema change necessarily creates a Worker version.
     bindings = {item["name"]: item for item in live["bindings"]}
     check_schedules(bindings)
@@ -467,6 +484,8 @@ def main():
     parser.add_argument("--deploy", action="store_true")
     parser.add_argument("--placement", choices=("smart", "off"),
                         help="Change placement only. A normal code release preserves the live mode.")
+    parser.add_argument("--extend-legacy-auth", action="store_true",
+                        help="Move the live session bridge end date to TT_LEGACY_AUTH_EXPIRES_AT. No other binding may change.")
     parser.add_argument("--health", action="store_true", help="Read D1 metrics and scheduled outcomes without querying D1.")
     parser.add_argument("--billing-day", type=int, help="Include cycle usage starting on this UTC renewal day (1-31).")
     parser.add_argument("--reserve-writes", type=int, default=0,
@@ -477,6 +496,8 @@ def main():
     require(args.reserve_writes == 0 or (args.billing_day is not None and args.reserve_writes > 0),
             "--reserve-writes requires --billing-day and a non-negative number of rows.")
     require(not args.placement or args.deploy, "--placement requires an explicit release.")
+    require(not args.extend_legacy_auth or not (args.offline or args.candidate or args.health or args.placement),
+            "--extend-legacy-auth requires a complete live check or release.")
     if args.health:
         require(not (args.offline or args.deploy or args.candidate or args.expected_version),
                 "--health is a standalone read-only check.")
@@ -498,10 +519,11 @@ def main():
     if args.offline:
         print("Verified production build contract.")
         return
-    live = check_live(args.expected_version, code, config)
+    live = check_live(args.expected_version, code, config, args.extend_legacy_auth)
     if args.deploy:
         require(sha.encode() in code, "Missing source revision in Worker bundle.")
-        deploy(sha, live, code, args.placement)
+        deploy(sha, live, code, args.placement,
+               config["env"][LEGACY_EXPIRY]["value"] if args.extend_legacy_auth else None)
 
 
 if __name__ == "__main__":

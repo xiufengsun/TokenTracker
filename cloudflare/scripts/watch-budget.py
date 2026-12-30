@@ -173,6 +173,10 @@ def assess_account(data, end, day):
         for key in keys:
             daily = {r["dimensions"]["date"]: numeric(r["sum"][key]) for r in rows}
             previous[key] = (median(daily[date] for date in dates), median(daily.values()))
+            # Medians hide a single import. Fail for the day after it instead.
+            latest = daily[max(dates)]
+            if latest * 10 >= release.ALLOWANCES[key][1] and latest >= 3 * previous[key][1]:
+                issues.append(release.ALLOWANCES[key][0] + " used a tenth of the monthly allowance in one day")
     for key, (label, limit) in release.ALLOWANCES.items():
         group = "cost" if key in ("rowsRead", "rowsWritten") else "workers"
         used = 0
@@ -181,10 +185,13 @@ def assess_account(data, end, day):
             used = numeric(data[group][0]["sum"][key])
         days_left = (renewal - end).total_seconds() / 86400
         short, long = (used + pace * days_left for pace in previous[key])
+        # An earlier import cannot be undone. While the usual pace fits a full
+        # cycle, keep reporting its cost without masking new failures.
+        findings = warnings if max(previous[key]) * 31 <= limit else issues
         if used >= limit:
-            issues.append(label + " allowance exhausted")
+            findings.append(label + " allowance exhausted")
         elif min(short, long) > limit:
-            issues.append(label + " forecast is over the current cycle allowance on both trends")
+            findings.append(label + " forecast is over the current cycle allowance on both trends")
         elif short > limit:
             warnings.append(label + " seven-day pace is over budget. Check recent spikes or imports")
         elif long > limit:

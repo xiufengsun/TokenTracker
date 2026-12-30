@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
 
-// Each renderer owns one off-DOM WebGL canvas. Its loss events do not reach
-// document. Keep the user preference intact while selectors and switches
+// The renderer owns one off-DOM WebGL canvas. Its loss events do not reach
+// document. Keep the user preference intact while tabs and popups
 // temporarily fall back to their ordinary, accessible controls.
 const listeners = new Set();
-const available = { surface: true, controls: true };
+const available = { surface: true };
 
 function update(renderer, ready) {
   if (available[renderer] === ready) return;

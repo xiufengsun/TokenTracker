@@ -24,6 +24,39 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// theme before the page has loaded and can report it.
     private static let chromeThemeKey = "DashboardChromeTheme"
 
+    /// Posted by `contentReadyScript` once React has painted into `#root`.
+    private static let contentReadyMessage = "dashboardContentReady"
+
+    /// `didFinish` waits for the load event, which any slow remote image (an
+    /// avatar, a badge) can hold back long after the dashboard is usable.
+    private static let contentReadyScript = """
+    (function(){
+      var root = document.getElementById('root');
+      if (!root) return;
+      function report() {
+        if (!root.textContent.trim() || !root.getBoundingClientRect().height) return false;
+        window.webkit.messageHandlers.\(contentReadyMessage).postMessage(true);
+        return true;
+      }
+      if (report()) return;
+      var observer = new MutationObserver(function(){ if (report()) observer.disconnect(); });
+      observer.observe(root, { childList: true, subtree: true, characterData: true });
+    })();
+    """
+
+    /// Disable text selection and leave top spacing for the transparent titlebar.
+    private static let nativeChromeStyleScript = """
+    (function(){
+      document.documentElement.classList.add('native-app');
+      var s = document.createElement('style');
+      s.textContent = '* { -webkit-user-select: none !important; } ' +
+        'input, textarea { -webkit-user-select: text !important; } ' +
+        '.native-app header { padding-top: 36px !important; } ' +
+        '::-webkit-scrollbar { display: none !important; }';
+      document.head.appendChild(s);
+    })();
+    """
+
     private var window: NSWindow?
     /// True when `theme === "system"`: leave the window `appearance` nil to follow the system; otherwise pin light/dark.
     private var chromeFollowsSystem = false
@@ -41,6 +74,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// ServerManager has replaced the listener on the fixed dashboard port.
     private var dashboardNavigationAllowed = false
     private var pendingDashboardURL: URL?
+    /// Route URL queued by `showRoute(_:)` before `presentWindow()` runs so the
+    /// initial window creation loads the target route directly without first
+    /// loading the root `?app=1` page and cancelling it immediately.
+    private var pendingRouteURL: URL?
+    /// Most recent local URL requested in this window so retries after a
+    /// provisional error preserve the intended deep-link route.
+    private var lastRequestedURL: URL?
     /// Preserve the WebView's sessionStorage only while a native OAuth round trip
     /// needs its PKCE verifier. Normal dashboard closes release the browser runtime.
     private var oauthInFlight = false
@@ -85,6 +125,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if let routeURL = pendingRouteURL {
+                pendingRouteURL = nil
+                dismissLoadFailureOverlay()
+                retryCount = 0
+                loadDashboard(routeURL)
+                return
+            }
             // Reopening a window that never loaded must start a new attempt,
             // otherwise the user keeps landing on the same dead overlay.
             if loadFailureOverlay != nil {
@@ -104,6 +151,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         }
         contentController.add(self, name: "nativeOAuth")
         contentController.add(self, name: "nativeBridge")
+        contentController.add(self, name: Self.contentReadyMessage)
         // Earliest paint: transparent root so NSVisualEffectView is visible (index.html also sets native-app via nativeBridge).
         let transparencyBootstrap = """
         (function(){
@@ -122,6 +170,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
             forMainFrameOnly: true
         )
         contentController.addUserScript(bootstrapScript)
+        for source in [Self.nativeChromeStyleScript, Self.contentReadyScript] {
+            contentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+        }
         let webConfig = WKWebViewConfiguration()
         webConfig.userContentController = contentController
         webConfig.processPool = Self.sharedProcessPool
@@ -211,10 +264,16 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         // avoiding an async round trip to know the current system light/dark value when switching light -> system.
         registerEffectiveAppearanceObserverIfNeeded()
 
-        // Load dashboard
+        // Load dashboard directly to any pending deep-link route (avoiding a
+        // double load of root `?app=1` followed by an immediate redirect).
         retryCount = 0
-        if let url = URL(string: Constants.serverBaseURL + "?app=1") {
-            loadDashboard(url)
+        let initialURL = pendingRouteURL ?? DashboardRouteURLBuilder.buildURL(
+            baseURLString: Constants.serverBaseURL,
+            route: "/"
+        )
+        pendingRouteURL = nil
+        if let initialURL {
+            loadDashboard(initialURL)
         }
 
         // Show window after switching to regular app (shows dock icon).
@@ -239,6 +298,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     }
 
     private func loadDashboard(_ url: URL) {
+        lastRequestedURL = url
         guard dashboardNavigationAllowed else {
             pendingDashboardURL = url
             return
@@ -469,8 +529,14 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         }
         let delay = min(Double(retryCount) * 2, 10)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let url = URL(string: Constants.serverBaseURL + "?app=1") else { return }
-            self.loadDashboard(url)
+            guard let self else { return }
+            let retryURL = self.lastRequestedURL ?? DashboardRouteURLBuilder.buildURL(
+                baseURLString: Constants.serverBaseURL,
+                route: "/"
+            )
+            if let retryURL {
+                self.loadDashboard(retryURL)
+            }
         }
     }
 
@@ -518,6 +584,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
             webView.uiDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "nativeOAuth")
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "nativeBridge")
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.contentReadyMessage)
             webView.removeFromSuperview()
         }
         if NativeQAProfile.current == nil { NativeBridge.shared.webView = nil }
@@ -528,6 +595,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         loadFailureOverlay = nil
         loadFailureHostingController = nil
         pendingDashboardURL = nil
+        lastRequestedURL = nil
         self.webView = nil
         self.window = nil
     }
@@ -580,6 +648,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     }
 
     private func handleScriptMessage(name: String, body: Any, sourceURL: URL?, mainFrame: Bool, sender: WKWebView?) {
+        if name == Self.contentReadyMessage {
+            guard mainFrame, let sourceURL, isLocalDashboardURL(sourceURL), let sender, sender === webView else { return }
+            revealDashboard(sender)
+            return
+        }
         if name == "nativeBridge", let message = body as? [String: Any],
            ["saveCloudUsageExport", "saveLocalUsageExport"].contains(message["type"] as? String ?? ""), let sender {
             let expected = NativeQAProfile.current?.baseURL ?? URL(string: Constants.serverBaseURL)!
@@ -636,9 +709,24 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
 
     /// Open the dashboard and navigate directly to the Settings page.
     func showSettings() {
+        showRoute("/settings")
+    }
+
+    /// Open the dashboard and navigate directly to a specific SPA route.
+    func showRoute(_ path: String) {
+        guard let url = DashboardRouteURLBuilder.buildURL(
+            baseURLString: Constants.serverBaseURL,
+            route: path
+        ) else { return }
+        pendingRouteURL = url
+        let hadWindow = (window != nil)
         DashboardPresentationCoordinator.shared.showDashboard()
-        if let url = URL(string: Constants.serverBaseURL + "/settings?app=1") {
-            loadDashboard(url)
+        // If the window already existed and presentWindow() didn't run
+        // synchronously, ensure navigation still occurs without double-loading
+        // when presentWindow() already consumed `pendingRouteURL`.
+        if hadWindow, let remaining = pendingRouteURL {
+            pendingRouteURL = nil
+            loadDashboard(remaining)
         }
     }
 
@@ -777,20 +865,15 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         if oauthInFlight && completedNativeOAuth {
             completeNativeOAuth()
         }
-        // Disable text selection and leave top spacing for the transparent titlebar.
-        let css = """
-            * { -webkit-user-select: none !important; } \
-            input, textarea { -webkit-user-select: text !important; } \
-            .native-app header { padding-top: 36px !important; } \
-            ::-webkit-scrollbar { display: none !important; }
-            """
-        let escapedCSS = css
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\n", with: " ")
-        let js = "document.documentElement.classList.add('native-app');var s=document.createElement('style');s.textContent='\(escapedCSS)';document.head.appendChild(s);"
-        webView.evaluateJavaScript(js)
+        // The load event can fire before React paints, so `contentReadyMessage`
+        // normally reveals the page. This only covers one that never reports.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak webView] in
+            guard let self, let webView, webView === self.webView, self.loadingOverlay != nil else { return }
+            self.revealDashboard(webView)
+        }
+    }
 
+    private func revealDashboard(_ webView: WKWebView) {
         // Wait for next animation frame so the page has actually painted before dismissing overlay
         let waitForPaint = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => 'ready')"
         webView.evaluateJavaScript(waitForPaint) { [weak self] _, _ in

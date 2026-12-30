@@ -77,7 +77,7 @@ function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled
   const name = character.nameKey ? copy(character.nameKey) : character.displayName;
   return (
     <div className="group relative">
-      <Control tile onIntent={!selected}
+      <Control tile
         type="button"
         onClick={onSelect}
         aria-pressed={selected}
@@ -245,14 +245,14 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
       <div className="relative border-t border-oai-gray-200/70 bg-white/85 px-3 py-2 dark:border-oai-gray-800 dark:bg-oai-gray-950/85">
         <div className="grid grid-cols-3 gap-1" aria-label={copy("pet.preview.states")}>
           {PREVIEW_STATES.map((previewState) => (
-            <Control tile onIntent={state !== previewState.id}
+            <Control tile
               key={previewState.id}
               type="button"
               onClick={() => onStateChange(previewState.id)}
               aria-pressed={state === previewState.id}
               className={cn(
                 "flex min-h-10 flex-col items-center justify-center gap-1 rounded-lg px-1.5 text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-oai-brand-500",
-                kit && (state === previewState.id ? "bg-white dark:bg-neutral-700" : "hover:bg-white/70 dark:hover:bg-neutral-700/70"),
+                kit && (state === previewState.id ? "bg-black/[0.06] dark:bg-white/10" : "hover:bg-black/[0.04] dark:hover:bg-white/5"),
                 state === previewState.id
                   ? "font-semibold text-oai-black dark:text-white"
                   : "font-medium text-oai-gray-500 hover:text-oai-black dark:text-oai-gray-400 dark:hover:text-white",

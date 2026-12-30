@@ -163,7 +163,7 @@ struct UsageTrendChart: View {
 		let currentData = chartData
 		let currentInterpolation = trendInterpolation(for: currentData)
 
-		VStack(alignment: .leading, spacing: 14) {
+		VStack(alignment: .leading, spacing: 10) {
 			SectionHeader(title: Strings.trendTitle) {
 				HStack(spacing: 10) {
 					if let hovered {
@@ -177,7 +177,7 @@ struct UsageTrendChart: View {
 			}
 
 			if currentData.isEmpty {
-				PlaceholderBlock(height: 140, hint: Strings.hintTrend)
+				PlaceholderBlock(height: 128, hint: Strings.hintTrend)
 			} else {
 				Chart {
 					ForEach(currentData, id: \.date) { point in
@@ -234,30 +234,37 @@ struct UsageTrendChart: View {
 							}
 					}
 				}
+				// Horizontal hairlines carry the scale. Vertical rules only
+				// competed with the line, so dates stand on their own.
 				.chartXAxis {
 					if period == .day, !dayAxisValues.isEmpty {
 						AxisMarks(values: dayAxisValues) { _ in
-							AxisGridLine()
 							AxisValueLabel(format: xAxisFormat)
+								.font(.system(size: 10))
+								.foregroundStyle(Color.secondary)
 						}
 					} else {
 						AxisMarks(values: .stride(by: xStride, count: xStrideCount)) { _ in
-							AxisGridLine()
 							AxisValueLabel(format: xAxisFormat)
+								.font(.system(size: 10))
+								.foregroundStyle(Color.secondary)
 						}
 					}
 				}
 				.chartYAxis {
-					AxisMarks { value in
+					AxisMarks(values: .automatic(desiredCount: 4)) { value in
 						AxisGridLine()
+							.foregroundStyle(Color.primary.opacity(0.08))
 						AxisValueLabel {
 							if let intVal = value.as(Int.self) {
 								Text(TokenFormatter.formatCompact(intVal))
+									.font(.system(size: 10).monospacedDigit())
+									.foregroundStyle(Color.secondary)
 							}
 						}
 					}
 				}
-				.frame(height: 140)
+				.frame(height: 128)
 				.accessibilityLabel(Strings.trendAccessibilityLabel)
 			}
 		}

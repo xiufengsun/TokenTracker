@@ -60,6 +60,7 @@ final class StatusBarController: NSObject {
     private var agentActivityRecheck: Task<Void, Never>?
     private let confettiController = ScreenConfettiOverlayController()
     private var cancellables = Set<AnyCancellable>()
+    private var notificationObservers: [NSObjectProtocol] = []
     /// While the status-item menu is open, refreshes the “Check for Updates” row when download/check status changes.
     private var updateMenuStatusObserver: NSObjectProtocol?
     private weak var trackedStatusMenu: NSMenu?
@@ -105,18 +106,35 @@ final class StatusBarController: NSObject {
         scheduleDebugLimitResetCelebrationIfRequested()
     }
 
+    deinit {
+        for observer in notificationObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let updateMenuStatusObserver {
+            NotificationCenter.default.removeObserver(updateMenuStatusObserver)
+        }
+    }
+
     // MARK: - Limit-reset celebration
 
     /// Listen for reset detection and present the independently enabled feedback.
     private func observeWeeklyLimitReset() {
-        NotificationCenter.default.addObserver(
+        notificationObservers.append(NotificationCenter.default.addObserver(
             forName: .weeklyLimitReset,
             object: nil,
             queue: .main
         ) { [weak self] note in
             let event = note.object as? LimitResetEvent
             MainActor.assumeIsolated { self?.celebrateLimitReset(event: event) }
-        }
+        })
+        notificationObservers.append(NotificationCenter.default.addObserver(
+            forName: .resetRadarConfirmed,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let event = note.object as? ResetRadarEvent
+            MainActor.assumeIsolated { self?.celebrateResetRadar(event: event) }
+        })
     }
 
     private func celebrateLimitReset(event: LimitResetEvent?) {
@@ -127,6 +145,19 @@ final class StatusBarController: NSObject {
         confettiController.play(
             message: Strings.limitResetCelebration(provider: name, window: event?.windowLabel),
             provider: event?.provider,
+            showsToast: showsToast,
+            showsConfetti: showsConfetti
+        )
+    }
+
+    private func celebrateResetRadar(event: ResetRadarEvent?) {
+        guard let event else { return }
+        let showsToast = WeeklyLimitResetDetector.toastEnabled()
+        let showsConfetti = WeeklyLimitResetDetector.confettiEnabled()
+        guard showsToast || showsConfetti else { return }
+        confettiController.play(
+            message: Strings.resetRadarCelebrationToast(provider: event.provider, kind: event.kind),
+            provider: event.provider.isEmpty ? nil : event.provider,
             showsToast: showsToast,
             showsConfetti: showsConfetti
         )

@@ -17,22 +17,6 @@ vi.mock("../foundation/AppearanceProvider.jsx", () => ({
   useGlass: () => mockUseGlass(),
 }));
 
-function createMockGlassKit() {
-  return {
-    GlassButton: ({ material, className, children, ...props }) => (
-      <button
-        type="button"
-        data-glass-host=""
-        data-material={material}
-        className={className}
-        {...props}
-      >
-        {children}
-      </button>
-    ),
-  };
-}
-
 function renderWithLocale(ui, locale = "en") {
   window.localStorage.setItem("tokentracker-locale", locale);
   setCopyLocale(locale);
@@ -115,8 +99,8 @@ describe("WhatsNewModal", () => {
     expect(dot.className).not.toContain("top-2");
   });
 
-  it("keeps the secondary footer action off Liquid Glass while the primary stays on the kit", () => {
-    mockUseGlass.mockReturnValue(createMockGlassKit());
+  it("keeps the secondary footer action a plain text control beside the filled primary", () => {
+    mockUseGlass.mockReturnValue({});
     try {
       renderWithLocale(
         <WhatsNewModal
@@ -129,8 +113,8 @@ describe("WhatsNewModal", () => {
 
       const viewAll = screen.getByRole("button", { name: /View all releases/i });
       const gotIt = screen.getByRole("button", { name: "Got it" });
-      expect(gotIt).toHaveAttribute("data-glass-host");
-      expect(viewAll).not.toHaveAttribute("data-glass-host");
+      expect(gotIt).toHaveClass("tt-glass-control", "bg-oai-black");
+      expect(gotIt).not.toHaveAttribute("data-glass-host");
       // Plain text control — no filled capsule / border container.
       expect(viewAll.className).not.toContain("tt-filled-secondary");
       expect(viewAll.className).toContain("tt-text-action");
