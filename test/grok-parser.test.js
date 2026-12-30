@@ -265,7 +265,7 @@ test("parseGrokBuildIncremental prefers turn_completed.usage over context-window
   });
 
   assert.equal(result.eventsAggregated, 2);
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
 
   const snap = cursors.grok.sessionSnapshots[fixture.sessionId];
   assert.ok(snap);
@@ -308,7 +308,8 @@ test("Grok consumes a complete unterminated turn only once, including project us
   });
   t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
   const updatePath = path.join(fixture.sessionDir, "updates.jsonl");
-  fs.truncateSync(updatePath, fs.statSync(updatePath).size - 1);
+  const fd = fs.openSync(updatePath, "r+");
+  try { fs.ftruncateSync(fd, fs.fstatSync(fd).size - 1); } finally { fs.closeSync(fd); }
   const queuePath = path.join(fixture.root, "queue.jsonl");
   const projectQueuePath = path.join(fixture.root, "project.queue.jsonl");
   const cursors = {};
@@ -334,6 +335,34 @@ test("Grok consumes a complete unterminated turn only once, including project us
   assert.equal(readQueue(projectQueuePath).at(-1).total_tokens, 100);
   assert.equal(cursors.grok.updateOffsets[updatePath].size, consumed + 1);
   assert.equal(cursors.grok.projectUpdateOffsets[updatePath].size, consumed + 1);
+
+  // Saved v6 had already charged this valid tail, but both cursors were left
+  // at its beginning. The v7 migration replays full history, not additive tails.
+  cursors.grok.version = 6;
+  cursors.grok.updateOffsets[updatePath].size = 0;
+  cursors.grok.projectUpdateOffsets[updatePath].size = 0;
+  const incomplete = structuredClone(cursors);
+  incomplete.grok.sessionSnapshots["missing-v6-session"] = { source: "turn_usage", totalTokens: 10 };
+  const stateBefore = JSON.stringify(incomplete);
+  const globalBefore = fs.readFileSync(queuePath, "utf8");
+  const projectBefore = fs.readFileSync(projectQueuePath, "utf8");
+  await assert.rejects(parseGrokBuildIncremental({
+    sessions: resolveGrokBuildSessions(fixture.env), cursors: incomplete, queuePath, projectQueuePath,
+  }), /complete global and project history required/);
+  assert.equal(JSON.stringify(incomplete), stateBefore);
+  assert.equal(fs.readFileSync(queuePath, "utf8"), globalBefore);
+  assert.equal(fs.readFileSync(projectQueuePath, "utf8"), projectBefore);
+  await assert.rejects(parseGrokBuildIncremental({
+    sessions: resolveGrokBuildSessions(fixture.env), cursors, queuePath,
+  }), /complete global and project history required/);
+  await sync();
+  assert.equal(cursors.grok.version, 7);
+  assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 100);
+  assert.equal(readQueue(queuePath).at(-1).total_tokens, 100);
+  assert.equal(readQueue(projectQueuePath).at(-1).total_tokens, 100);
+  assert.equal(cursors.grok.updateOffsets[updatePath].size, consumed + 1);
+  assert.equal(cursors.grok.projectUpdateOffsets[updatePath].size, consumed + 1);
+  assert.equal((await sync()).eventsAggregated, 0);
 });
 
 test("Grok defers an incomplete JSON tail until it becomes a complete turn", async (t) => {
@@ -466,7 +495,7 @@ test("parseGrokBuildIncremental falls back to context watermark only without tur
   assert.equal(rows[0].usage_precision, "estimated");
 });
 
-test("v4 -> v6 migration rebuilds Grok rows with mutually exclusive token columns", async () => {
+test("v4 -> current migration rebuilds Grok rows with mutually exclusive token columns", async () => {
   const fixture = makeSession({
     turns: [
       {
@@ -547,7 +576,7 @@ test("v4 -> v6 migration rebuilds Grok rows with mutually exclusive token column
     env: fixture.env,
   });
 
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
   assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 81_000);
   const rows = dedupeQueue(readQueue(queuePath));
   const row = rows.find((r) => r.model === "grok-4.5");
@@ -609,7 +638,7 @@ test("parseGrokBuildIncremental backfills project usage from session cwd", async
   });
   const globalRowsBefore = readQueue(queuePath).length;
   assert.ok(globalRowsBefore > 0);
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
   assert.equal(fs.existsSync(projectQueuePath), false);
 
   const result = await parseGrokBuildIncremental({
@@ -621,7 +650,7 @@ test("parseGrokBuildIncremental backfills project usage from session cwd", async
   });
   assert.equal(readQueue(queuePath).length, globalRowsBefore, "project backfill must not re-emit global usage");
   assert.equal(result.projectBucketsQueued, 1);
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
 
   const projectRows = readQueue(projectQueuePath);
   assert.equal(projectRows.length, 1);
@@ -764,7 +793,7 @@ test("parseGrokBuildIncremental skips project attribution when cwd has no git", 
   assert.ok(first.bucketsQueued > 0);
   assert.equal(first.projectBucketsQueued, 0);
   assert.equal(fs.existsSync(projectQueuePath), false);
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
   const updatesPath = path.join(fixture.sessionDir, "updates.jsonl");
   assert.equal(cursors.grok.projectUpdateOffsets?.[updatesPath], undefined);
 
@@ -915,7 +944,7 @@ test("top-level Grok costs allocate only the unreported remainder with explicit 
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-test("Grok v6 coverage migration retains prior snapshots and version when a log cannot be read", async () => {
+test("Grok coverage migration retains prior snapshots and version when a log cannot be read", async () => {
   const fixture = makeSession({ turns: [{ usage: { inputTokens: 100, costUsd: 1 } }] });
   try {
     const queuePath = path.join(fixture.root, "queue.jsonl");
@@ -944,7 +973,7 @@ test("Grok v6 coverage migration retains prior snapshots and version when a log 
     const stable = fs.readFileSync(queuePath, "utf8");
     await parseGrokBuildIncremental({ sessions: [session], cursors, queuePath });
     assert.equal(fs.readFileSync(queuePath, "utf8"), stable, "retry then repeated scan remains idempotent");
-    assert.equal(cursors.grok.version, 6);
+    assert.equal(cursors.grok.version, 7);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
@@ -1005,7 +1034,7 @@ test("Grok v5 sync counts new sessions with an archived predecessor and rebuilds
   fs.renameSync(archiveDir, history.sessionDir);
   const rebuilt = await parseGrokBuildIncremental({ ...options, sessions: [oldSession, newSession] });
   assert.equal(rebuilt.historicalRebuildDeferred, undefined);
-  assert.equal(cursors.grok.version, 6);
+  assert.equal(cursors.grok.version, 7);
   for (const file of [queuePath, projectQueuePath]) {
     const row = readQueue(file).at(-1);
     assert.equal(row.total_tokens, 123);
@@ -1016,7 +1045,7 @@ test("Grok v5 sync counts new sessions with an archived predecessor and rebuilds
   assert.deepEqual([queuePath, projectQueuePath].map((file) => fs.readFileSync(file, "utf8")), afterRebuild);
 });
 
-test("Grok v6 coverage migration retains prior snapshots when a counted log is truncated", async () => {
+test("Grok coverage migration retains prior snapshots when a counted log is truncated", async () => {
   const fixture = makeSession({ turns: [
     { usage: { inputTokens: 100, costUsd: 1 } },
     { usage: { inputTokens: 100, costUsd: 1 } },
@@ -1038,7 +1067,7 @@ test("Grok v6 coverage migration retains prior snapshots when a counted log is t
     assert.equal(fs.readFileSync(queuePath, "utf8"), queued);
     fs.writeFileSync(updatesPath, complete);
     await parseGrokBuildIncremental({ sessions: [session], cursors, queuePath });
-    assert.equal(cursors.grok.version, 6);
+    assert.equal(cursors.grok.version, 7);
     assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 200);
     assert.equal(readQueue(queuePath).at(-1).total_tokens, 200);
     const stable = fs.readFileSync(queuePath, "utf8");
@@ -1047,7 +1076,7 @@ test("Grok v6 coverage migration retains prior snapshots when a counted log is t
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-test("Grok v6 coverage migration does not double-count a hook session already in inventory", async () => {
+test("Grok coverage migration does not double-count a hook session already in inventory", async () => {
   const fixture = makeSession({ turns: [{ usage: { inputTokens: 100, costUsd: 1 } }] });
   try {
     const queuePath = path.join(fixture.root, "queue.jsonl");
@@ -1058,7 +1087,7 @@ test("Grok v6 coverage migration does not double-count a hook session already in
     cursors.grok.version = 5;
     const hook = { ...session, sessionId: fixture.sessionId };
     await parseGrokBuildIncremental({ sessions: [hook, session], cursors, queuePath });
-    assert.equal(cursors.grok.version, 6);
+    assert.equal(cursors.grok.version, 7);
     assert.equal(cursors.grok.sessionSnapshots[fixture.sessionId].totalTokens, 100);
     assert.equal(readQueue(queuePath).at(-1).total_tokens, 100);
     const stable = fs.readFileSync(queuePath, "utf8");
@@ -1068,7 +1097,7 @@ test("Grok v6 coverage migration does not double-count a hook session already in
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-test("Grok v6 coverage migration retains project history when checkout attribution is lost", async () => {
+test("Grok coverage migration retains project history when checkout attribution is lost", async () => {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-lost-checkout-"));
   writeGitOrigin(repoDir, "https://github.com/acme/grok-project.git");
   const fixture = makeSession({ cwd: repoDir, summaryInfo: { cwd: repoDir }, turns: [{ usage: { inputTokens: 200, costUsd: 2 } }] });
@@ -1090,13 +1119,13 @@ test("Grok v6 coverage migration retains project history when checkout attributi
     assert.equal(fs.readFileSync(projectQueuePath, "utf8"), project);
     writeGitOrigin(repoDir, "https://github.com/acme/grok-project.git");
     await parseGrokBuildIncremental(options);
-    assert.equal(cursors.grok.version, 6);
+    assert.equal(cursors.grok.version, 7);
     assert.equal(cursors.grok.projectSessionSnapshots[fixture.sessionId].totalTokens, 200);
     assert.equal(readQueue(projectQueuePath).at(-1).total_tokens, 200);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); fs.rmSync(repoDir, { recursive: true, force: true }); }
 });
 
-test("Grok v5-to-v6 migration rebuilds project evidence without mixing old bucket costs", async () => {
+test("Grok v5-to-current migration rebuilds project evidence without mixing old bucket costs", async () => {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-covered-project-"));
   writeGitOrigin(repoDir, "https://github.com/acme/grok-project.git");
   const fixture = makeSession({ cwd: repoDir, summaryInfo: { cwd: repoDir }, turns: [{ usage: { inputTokens: 100, costUsd: 0.5 } }] });
