@@ -160,7 +160,7 @@
   "limits.label.kiro_tracked_credits": "Utilisation locale : {{credits}} crédits · {{count}} tours",
   "limits.label.kimi_weekly": "Hebdo",
   "limits.label.kimi_5h": "5h",
-  "limits.label.kimi_total": "Total",
+  "limits.label.kimi_total": "Mensuel",
   "limits.label.kimi_parallel": "Parallèle : {{count}}",
   "limits.explain.used": "{{label}} : {{used}}% utilisés",
   "limits.explain.on_track": "{{label}} : dans les temps, ~{{pct}}% à la réinitialisation",
