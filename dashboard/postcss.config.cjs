@@ -19,7 +19,7 @@ module.exports = {
         // Both Tailwind versions supply transform utilities and internal
         // variable names. A v4 translate plus v3 transform doubles offsets
         // on unrelated content (including the landing page counter).
-        const host = ":is([data-glass-host],[data-glass-popup],.tt-glass-switch,.tt-glass-checkbox,.tt-glass-select,.tt-glass-actions)";
+        const host = ":is([data-glass-host],[data-glass-popup],.tt-glass-select)";
         const onlyKit = ":where(" + host + "," + host + " *)";
         root.walkAtRules("layer", (layer) => {
           if (layer.params !== "tt-kit") return;

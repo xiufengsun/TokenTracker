@@ -45,7 +45,7 @@ for (const env of ["development", "production"]) {
   test(`kit dark variants are unlayered so they beat the app's Tailwind 3 (${env})`, { skip: !fs.existsSync(path.join(dashboard, "node_modules/postcss")) && "dashboard dependencies are not installed" }, async () => {
     const [layer, rest] = splitKitLayer(await compile(env));
     assert.doesNotMatch(layer, DARK, "a layered dark: rule loses to an unlayered light utility");
-    assert.match(rest, /\.dark\\:bg-neutral-900\\\/70:where\(\.dark,\s*\.dark \*\)/, "the input's dark fill is emitted");
+    assert.match(rest, /\.dark\\:bg-neutral-700:where\(\.dark,\s*\.dark \*\)/, "the tab highlight's dark fill is emitted");
     assert.match(rest, /@media\s*\(hover:\s*hover\)\s*\{[^}]*dark\\:hover\\:text-white/, "hover variants keep their media query");
   });
 }

@@ -3079,6 +3079,49 @@ describe("normalizeKimiUsageResponse", () => {
     });
   });
 
+  it("reads the monthly plan from usages and ignores the legacy weekly placeholder", () => {
+    const result = normalizeKimiUsageResponse({
+      usage: { limit: "100", remaining: "100", resetTime: "2027-01-01T04:51:39.912522Z" },
+      limits: [
+        {
+          window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+          detail: { limit: "100", used: "100", resetTime: "2026-12-30T05:51:39.912522Z" },
+        },
+      ],
+      usages: {
+        limit_5h: { used_ratio: 1, reset_time: "2026-12-30T05:51:39Z" },
+        limit_month_total: { used_ratio: 0.5, reset_time: "2027-01-21T04:51:39Z" },
+        limit_month_code: { used_ratio: 0.25, reset_time: "2027-01-21T04:51:39Z" },
+      },
+    });
+
+    assert.equal(result.primary_window, null);
+    assert.deepEqual(result.secondary_window, {
+      used_percent: 100,
+      reset_at: "2026-12-30T05:51:39.000Z",
+    });
+    assert.deepEqual(result.tertiary_window, {
+      used_percent: 50,
+      reset_at: "2027-01-21T04:51:39.000Z",
+    });
+  });
+
+  it("keeps the weekly window for plans that report limit_7d", () => {
+    const result = normalizeKimiUsageResponse({
+      usages: {
+        limit_5h: { used_ratio: 0, reset_time: "2026-12-30T05:51:39Z" },
+        limit_7d: { used_ratio: "0.25", reset_time: "2027-01-01T04:51:39Z" },
+      },
+    });
+
+    assert.deepEqual(result.primary_window, {
+      used_percent: 25,
+      reset_at: "2027-01-01T04:51:39.000Z",
+    });
+    assert.equal(result.secondary_window.used_percent, 0);
+    assert.equal(result.tertiary_window, null);
+  });
+
   it("returns null windows for invalid or zero limits", () => {
     const result = normalizeKimiUsageResponse({
       usage: { limit: "0", used: "12", remaining: "0" },

@@ -15,6 +15,15 @@ nothing about TokenTracker changes.
 - **Effective Tokens (ET)** = the share of tokens that produced accepted work
   vs. rework (`total_tokens × acceptance_rate`).
 
+**Totals count only what was measured.** The card's total and `totals` in the
+endpoint add up the usage of each tool and model that has at least one outcome in
+the period. The rest is shown next to it, not mixed in: usage with no outcomes
+(`totals.unmeasured`) and outcomes with no matching usage (`totals.unmatched`). A
+model's row still adds up all the tools it was used in. Outcomes from a
+session that used several models are recorded as `mixed` and count for all the
+models of their tool. Outcomes with no model recorded (`unknown`) match only usage
+that has none either.
+
 Costs come entirely from TokenTracker's existing pricing. The sidecar only
 supplies the *accepted/total* counts.
 
@@ -33,7 +42,7 @@ Location: `~/.tokentracker/tracker/outcomes.jsonl` (next to `queue.jsonl`, but
 |-------|----------|---------|
 | `timestamp` | yes | ISO‑8601; used to join to the token/$ rows by day window |
 | `model` | no (defaults `unknown`) | model id, matched to the same pricing as queue rows |
-| `tool` | no (falls back to `source`, then `unknown`) | the agent/tool (`claude`, `codex`, `cursor`, …) |
+| `tool` | no (falls back to `source`, then `unknown`) | the agent/tool, named as in TokenTracker (`claude`, `codex`, `cursor`, …). `claude` also covers split profiles such as `claude@work`, and `pi` its backends such as `pi-anthropic`. Left out, the outcome counts for the model in every tool |
 | `accepted` | no (defaults `false`) | **strictly** `true` for a gate-passing outcome; anything else = rework |
 | `task_type` | no | optional low-cardinality label (`feature`, `bugfix`, …) |
 
@@ -72,7 +81,9 @@ includes them. TokenTracker records token counts only; this keeps that promise.
 2. In the dashboard, open **Settings → Labs → Quality per dollar** and turn it on.
 
 The card appears in the dashboard **only when both** the toggle is on **and**
-outcome data exists. With the toggle on but no data, nothing new renders.
+outcome data exists for the period. With the toggle on but no data, nothing new
+renders. When no outcome has a model, the card has no table, only what was left
+out of the total.
 
 ## How it works (read-time join, never the hot path)
 

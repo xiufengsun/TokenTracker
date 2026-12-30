@@ -1,0 +1,45 @@
+{
+  "version": "1.5.73",
+  "items": [
+    {
+      "type": "improve",
+      "en": "The macOS dashboard window opens faster. It no longer waits for unrelated images to download.",
+      "zh": "macOS 打开仪表盘更快，不再等待无关的外网图片下载完成。",
+      "zh-TW": "macOS 開啟儀表板更快，不再等待無關的外部圖片下載完成。",
+      "ja": "macOS のダッシュボードがより速く開くようになりました。無関係な外部画像の読み込みを待ちません。",
+      "ko": "macOS 대시보드 창이 더 빨리 열립니다. 관련 없는 외부 이미지 다운로드를 기다리지 않습니다.",
+      "de": "Das Dashboard-Fenster unter macOS öffnet schneller und wartet nicht mehr auf unbeteiligte externe Bilder.",
+      "fr": "La fenêtre du tableau de bord s’ouvre plus vite sur macOS, sans attendre le téléchargement d’images externes sans rapport."
+    },
+    {
+      "type": "fix",
+      "en": "Quality per dollar totals now leave out spend that has no recorded outcomes, and show it separately.",
+      "zh": "修复每美元质量的合计计入了没有结果记录的花费，这部分现在单独列出。",
+      "zh-TW": "修復每美元品質的合計計入了沒有結果記錄的花費，這部分現在單獨列出。",
+      "ja": "1 ドルあたりの品質の合計から、成果の記録がない費用を除外し、別に表示するようにしました。",
+      "ko": "달러당 품질 합계에서 결과 기록이 없는 비용을 제외하고 따로 표시합니다.",
+      "de": "Die Summen für Qualität pro Dollar enthalten keine Ausgaben ohne erfasste Ergebnisse mehr. Diese werden separat angezeigt.",
+      "fr": "Les totaux de qualité par dollar excluent les dépenses sans résultat enregistré, désormais affichées à part."
+    },
+    {
+      "type": "fix",
+      "en": "The language menu shows every language in its own name.",
+      "zh": "语言菜单里的每种语言都用它自己的名称显示。",
+      "zh-TW": "語言選單中的每種語言都以其自身的名稱顯示。",
+      "ja": "言語メニューの各言語を、その言語自身の名称で表示するようにしました。",
+      "ko": "언어 메뉴의 각 언어가 해당 언어의 고유 이름으로 표시됩니다.",
+      "de": "Im Sprachmenü steht jede Sprache in ihrer eigenen Bezeichnung.",
+      "fr": "Le menu des langues affiche chaque langue dans son propre nom."
+    },
+    {
+      "type": "fix",
+      "en": "Fixed Qoder limit cache locks being mixed up on Windows.",
+      "zh": "修复 Windows 上 Qoder 限额缓存锁可能认错文件的问题。",
+      "zh-TW": "修復 Windows 上 Qoder 限額快取鎖可能認錯檔案的問題。",
+      "ja": "Windows で Qoder の制限キャッシュのロックが取り違えられることがある問題を修正しました。",
+      "ko": "Windows에서 Qoder 한도 캐시 잠금이 뒤바뀔 수 있던 문제를 수정했습니다.",
+      "de": "Unter Windows werden Sperren des Qoder-Limit-Caches nicht mehr verwechselt.",
+      "fr": "Correction d’une confusion possible entre les verrous du cache des limites Qoder sous Windows."
+    }
+  ]
+}

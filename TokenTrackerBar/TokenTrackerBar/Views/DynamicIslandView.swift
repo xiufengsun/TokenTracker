@@ -14,6 +14,7 @@ import SwiftUI
 struct DynamicIslandView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @ObservedObject var state: DynamicIslandState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     /// Reports the measured wing width (max of both labels + breathing room)
     /// so the controller can shrink the hit-test pill to hug the text.
     let onWingWidthChanged: (CGFloat) -> Void
@@ -99,9 +100,10 @@ struct DynamicIslandView: View {
             hasNotch: geo.hasNotch,
             isDismissing: state.isVisibilityDismissing
         )
+        let bodyBottomRadius: CGFloat = expanded ? 22 : min(12, geo.collapsedHeight / 2.5)
         let shape = IslandRoundedRectangle(
             topShoulderRadius: shoulderRadius,
-            bottomRadius: expanded ? 22 : min(12, geo.collapsedHeight / 2.5)
+            bottomRadius: bodyBottomRadius
         )
 
         return VStack(spacing: 0) {
@@ -112,6 +114,7 @@ struct DynamicIslandView: View {
                 expandedHeaderRow
                     .transition(.opacity)
                 expandedContent
+                    .shadow(color: .black.opacity(0.42), radius: 1.5, x: 0, y: 0.5)
                     .transition(.opacity)
             }
         }
@@ -125,9 +128,12 @@ struct DynamicIslandView: View {
         .fixedSize(horizontal: false, vertical: expanded)
         .clipShape(shape)
         .background(
-            shape.fill(Color.black)
-                .shadow(color: .black.opacity(expanded ? 0.25 : 0), radius: expanded ? 10 : 0, x: 0, y: expanded ? 5 : 0)
-                .shadow(color: .black.opacity(expanded ? 0.15 : 0), radius: expanded ? 3 : 0, x: 0, y: expanded ? 1 : 0)
+            islandShellBackground(
+                shape: shape,
+                bottomRadius: bodyBottomRadius,
+                shoulderRadius: shoulderRadius,
+                expanded: expanded
+            )
         )
         .overlay(
             Group {
@@ -136,14 +142,14 @@ struct DynamicIslandView: View {
                         .stroke(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(0.18),
-                                    Color.white.opacity(0.05),
-                                    Color.white.opacity(0.08)
+                                    Color.white.opacity(!reduceTransparency ? 0.24 : 0.18),
+                                    Color.white.opacity(0.06),
+                                    Color.white.opacity(!reduceTransparency ? 0.14 : 0.08)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.5
+                            lineWidth: !reduceTransparency ? 0.6 : 0.5
                         )
                 }
             }
@@ -159,15 +165,76 @@ struct DynamicIslandView: View {
         .onPreferenceChange(IslandRenderedHeightKey.self) { h in
             onExpandedHeightChanged(h)
         }
-        // Reveal from the center without scaling the contents.
-        .mask(alignment: .center) {
-            Rectangle()
-                .frame(width: revealWidth)
-        }
         // Top-align inside the always-expanded panel so height/width springs
         // grow downward / outward instead of from the view's center (which
         // would pull the top edge away from the screen and flash wallpaper).
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Only mount the reveal mask during show/hide transitions; keeping a
+        // mask node attached at rest forces offscreen rasterization and degrades
+        // macOS 26 Liquid Glass refraction into flat frosted blur.
+        .modifier(
+            IslandRevealMaskModifier(
+                active: state.isVisibilityAnimating,
+                revealWidth: revealWidth,
+                panelHeight: state.panelSize.height
+            )
+        )
+    }
+
+    /// Expanded shell backdrop: keeps the primary `shape` structurally stable
+    /// across collapsed and expanded states so `.spring` frames interpolate
+    /// smoothly without rebuilding the shell. Once the expand spring settles
+    /// (`state.isGlassSettled`), the lower apron eases from solid black into
+    /// native macOS 26 clear Liquid Glass (`NSGlassEffectView`) or translucent
+    /// material on macOS 12-25, avoiding AppKit view frame jumps mid-spring and
+    /// avoiding any resting `.mask` that would degrade Liquid Glass refraction.
+    private func islandShellBackground(
+        shape: IslandRoundedRectangle,
+        bottomRadius: CGFloat,
+        shoulderRadius: CGFloat,
+        expanded: Bool
+    ) -> some View {
+        let glassActive = expanded && state.isGlassSettled && !reduceTransparency
+        let gradientStops = ProgressiveLiquidGlassCurve.stops(
+            glassDegree: ProgressiveLiquidGlassCurve.defaultIslandGlassDegree,
+            topAlpha: 1.0,
+            bottomAlpha: glassActive ? 0.46 : 1.0,
+            fadeFraction: 0.72
+        ).map { Gradient.Stop(color: Color.black.opacity(Double($0.alpha)), location: $0.location) }
+
+        return ZStack {
+            if glassActive {
+                IslandExteriorShadow(shape: shape, bleed: DynamicIslandLayoutPolicy.shadowBleed)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                if #available(macOS 26, *) {
+                    IslandClearLiquidGlassView(cornerRadius: bottomRadius)
+                        .padding(.horizontal, shoulderRadius)
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                }
+            }
+            shape.fill(
+                LinearGradient(
+                    gradient: Gradient(stops: gradientStops),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .shadow(
+                color: .black.opacity(expanded && !glassActive ? 0.25 : 0),
+                radius: expanded && !glassActive ? 10 : 0,
+                x: 0,
+                y: expanded && !glassActive ? 5 : 0
+            )
+            .shadow(
+                color: .black.opacity(expanded && !glassActive ? 0.15 : 0),
+                radius: expanded && !glassActive ? 3 : 0,
+                x: 0,
+                y: expanded && !glassActive ? 1 : 0
+            )
+        }
     }
 
     // MARK: - Collapsed wings
@@ -778,6 +845,88 @@ struct IslandRoundedRectangle: Shape {
             control2: CGPoint(x: rect.minX + shoulder * 0.55, y: rect.minY)
         )
         path.closeSubpath()
+        return path
+    }
+}
+
+@available(macOS 26, *)
+private struct IslandClearLiquidGlassView: NSViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> NSGlassEffectView {
+        let view = NSGlassEffectView(frame: .zero)
+        // Aqua appearance + variant 6 gives subtle micro-softening (`blurRadius = 3`,
+        // `blurOpacity = 0.5`) with strong edge lensing (`innerRefraction = -57.7`)
+        // and zero gray floor (`black = 0`), keeping white text legible over bright
+        // pages without turning into heavy radius-10 frosted blur.
+        view.appearance = NSAppearance(named: .aqua)
+        view.style = .clear
+        view.cornerRadius = cornerRadius
+        let variantSelector = NSSelectorFromString("set_variant:")
+        if view.responds(to: variantSelector) {
+            view.setValue(6, forKey: "_variant")
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
+        if nsView.cornerRadius != cornerRadius {
+            nsView.cornerRadius = cornerRadius
+        }
+    }
+}
+
+private struct IslandRevealMaskModifier: ViewModifier {
+    let active: Bool
+    let revealWidth: CGFloat
+    let panelHeight: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.mask(alignment: .top) {
+                Rectangle()
+                    .frame(width: revealWidth, height: panelHeight)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Pure exterior drop shadow that traces `shape` without obscuring the
+/// translucent Liquid Glass interior or inheriting NSGlassEffectView's
+/// rectangular backing bounds.
+private struct IslandExteriorShadow<S: Shape>: View {
+    let shape: S
+    let bleed: CGFloat
+
+    var body: some View {
+        shape
+            .fill(Color.black)
+            .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
+            .shadow(color: .black.opacity(0.12), radius: 3, x: 0, y: 1)
+            .padding(bleed)
+            .mask(
+                IslandExteriorShadowCutout(inner: shape, inset: bleed)
+                    .fill(style: FillStyle(eoFill: true))
+            )
+            .padding(-bleed)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct IslandExteriorShadowCutout<S: Shape>: Shape {
+    let inner: S
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let innerRect = rect.insetBy(dx: inset, dy: inset)
+        if innerRect.width > 0 && innerRect.height > 0 {
+            path.addPath(inner.path(in: innerRect))
+        }
         return path
     }
 }

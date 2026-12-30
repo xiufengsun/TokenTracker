@@ -173,6 +173,13 @@ final class DynamicIslandLayoutPolicyTests: XCTestCase {
         )
     }
 
+    func testShowCompletionIncludesCompositorSettleDelay() {
+        XCTAssertEqual(
+            DynamicIslandVisibilityPolicy.showCompletionDelay,
+            DynamicIslandVisibilityPolicy.showDuration + DynamicIslandVisibilityPolicy.showSettleDelay
+        )
+    }
+
     func testHideCompletionIncludesCompositorSettleDelay() {
         XCTAssertEqual(
             DynamicIslandVisibilityPolicy.hideCompletionDelay,

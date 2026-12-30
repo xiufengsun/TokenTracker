@@ -88,8 +88,16 @@ struct DynamicIslandGeometry: Equatable {
 @MainActor
 final class DynamicIslandState: ObservableObject {
     @Published var isExpanded = false
+    /// True once the expand spring has settled so the clear Liquid Glass layer
+    /// can fade in at its final frame without blocking spring interpolation.
+    @Published var isGlassSettled = false
     /// 0 = hidden, 1 = fully revealed through a centered mask.
     @Published var visibilityProgress: CGFloat = 0
+    /// True only while a show/hide reveal transition is in flight so the
+    /// centered reveal mask stays mounted across the whole animation and is
+    /// detached once the island comes to rest (restoring native Liquid Glass
+    /// lensing without mid-animation subtree rebuilds).
+    @Published var isVisibilityAnimating = false
     /// Selects the center-point endpoint while closing.
     @Published var isVisibilityDismissing = false
     @Published var geometry = DynamicIslandGeometry.simulated
@@ -134,6 +142,7 @@ final class DynamicIslandController: NSObject {
     /// hit-test wrapper).
     private var hostingController: NSHostingController<DynamicIslandView>?
     private var collapseWorkItem: DispatchWorkItem?
+    private var glassSettleWorkItem: DispatchWorkItem?
     private var visibilityWorkItem: DispatchWorkItem?
     private var visibilityTransitions = DynamicIslandVisibilityTransitionTracker()
     /// Keeps the transparent panel click-through during transitions.
@@ -221,6 +230,7 @@ final class DynamicIslandController: NSObject {
     }
 
     deinit {
+        glassSettleWorkItem?.cancel()
         visibilityWorkItem?.cancel()
         fullscreenSettleWorkItem?.cancel()
         presentationObservation?.invalidate()
@@ -265,6 +275,8 @@ final class DynamicIslandController: NSObject {
         let transition = beginVisibilityTransition()
 
         // Always reveal from the compact, non-interactive state.
+        cancelGlassSettle()
+        state.isGlassSettled = false
         state.isVisibilityDismissing = false
         state.isExpanded = false
         state.isPanelVisible = true
@@ -272,6 +284,7 @@ final class DynamicIslandController: NSObject {
         repositionPanel()
 
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            state.isVisibilityAnimating = false
             state.visibilityProgress = 1
             panel.alphaValue = 1
             panel.orderFrontRegardless()
@@ -280,6 +293,7 @@ final class DynamicIslandController: NSObject {
             return
         }
 
+        state.isVisibilityAnimating = true
         if !wasVisible {
             // Avoid a full-width flash before SwiftUI renders the start mask.
             state.visibilityProgress = 0
@@ -298,10 +312,11 @@ final class DynamicIslandController: NSObject {
                 self.state.visibilityProgress = 1
             }
             self.scheduleVisibilityCompletion(
-                after: DynamicIslandVisibilityPolicy.showDuration,
+                after: DynamicIslandVisibilityPolicy.showCompletionDelay,
                 transition: transition
             ) { controller in
                 guard controller.shouldShowPanel else { return }
+                controller.state.isVisibilityAnimating = false
                 controller.acceptsIslandInteraction = true
                 controller.panel?.updateHitRegion()
             }
@@ -311,12 +326,15 @@ final class DynamicIslandController: NSObject {
     func hide() {
         collapseWorkItem?.cancel()
         collapseWorkItem = nil
+        cancelGlassSettle()
+        state.isGlassSettled = false
         let transition = beginVisibilityTransition()
         acceptsIslandInteraction = false
         panel?.updateHitRegion()
         state.isVisibilityDismissing = true
 
         guard let panel, state.isPanelVisible, panel.isVisible else {
+            state.isVisibilityAnimating = false
             state.isExpanded = false
             state.visibilityProgress = 0
             state.isPanelVisible = false
@@ -325,6 +343,7 @@ final class DynamicIslandController: NSObject {
         }
 
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            state.isVisibilityAnimating = false
             state.isExpanded = false
             state.visibilityProgress = 0
             state.isPanelVisible = false
@@ -332,17 +351,27 @@ final class DynamicIslandController: NSObject {
             return
         }
 
-        withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: DynamicIslandVisibilityPolicy.hideDuration)) {
-            state.isExpanded = false
-            state.visibilityProgress = 0
-        }
-        scheduleVisibilityCompletion(
-            after: DynamicIslandVisibilityPolicy.hideCompletionDelay,
-            transition: transition
-        ) { controller in
-            guard !controller.shouldShowPanel else { return }
-            controller.state.isPanelVisible = false
-            controller.panel?.orderOut(nil)
+        // Mount the reveal mask at the current width before animating down to 0
+        // so SwiftUI interpolates smoothly across the entire dismissal.
+        state.isVisibilityAnimating = true
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel,
+                  self.visibilityTransitions.owns(transition),
+                  !self.shouldShowPanel
+            else { return }
+            withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: DynamicIslandVisibilityPolicy.hideDuration)) {
+                self.state.isExpanded = false
+                self.state.visibilityProgress = 0
+            }
+            self.scheduleVisibilityCompletion(
+                after: DynamicIslandVisibilityPolicy.hideCompletionDelay,
+                transition: transition
+            ) { controller in
+                guard !controller.shouldShowPanel else { return }
+                controller.state.isVisibilityAnimating = false
+                controller.state.isPanelVisible = false
+                panel.orderOut(nil)
+            }
         }
     }
 
@@ -430,23 +459,42 @@ final class DynamicIslandController: NSObject {
         if state.isPanelVisible { state.localUsageRevision &+= 1 }
     }
 
+    private func cancelGlassSettle() {
+        glassSettleWorkItem?.cancel()
+        glassSettleWorkItem = nil
+    }
+
     private func expand() {
         guard !state.isExpanded else { return }
         refreshLocalUsage()
+        cancelGlassSettle()
         // Panel frame stays put — only the black shape springs open from the
         // top. Resizing the window mid-animation was what opened the seam.
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             state.isExpanded = true
+            state.isGlassSettled = true
         } else {
+            state.isGlassSettled = false
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 state.isExpanded = true
             }
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, self.state.isExpanded, self.state.isPanelVisible else { return }
+                self.glassSettleWorkItem = nil
+                withAnimation(.easeOut(duration: 0.16)) {
+                    self.state.isGlassSettled = true
+                }
+            }
+            glassSettleWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
         }
         panel?.updateHitRegion()
     }
 
     private func collapse() {
         guard state.isExpanded else { return }
+        cancelGlassSettle()
+        state.isGlassSettled = false
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             state.isExpanded = false
         } else {

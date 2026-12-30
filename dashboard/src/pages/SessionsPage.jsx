@@ -367,7 +367,7 @@ const SessionRow = React.memo(function SessionRow({
           <dd className="mt-1 min-h-5 text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 md:mt-0"><SessionPerformance performance={session.performance} /></dd>
         </div>
       </dl>
-      <Control onIntent
+      <Control quiet
         type="button"
         onClick={handleCopy}
         disabled={!command}

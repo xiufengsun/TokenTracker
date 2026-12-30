@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { copy } from "../../../lib/copy";
 import { PROVIDER_LIMIT_SPECS } from "./usage-limits-provider-specs.js";
 
 describe("PROVIDER_LIMIT_SPECS.antigravity", () => {
@@ -17,6 +18,20 @@ describe("PROVIDER_LIMIT_SPECS.antigravity", () => {
       ["claude-weekly", "limits.label.antigravity_claude_weekly", 89],
       ["gemini-5h", "limits.label.antigravity_gemini_5h", 100],
       ["gemini-weekly", "limits.label.antigravity_gemini_weekly", 26],
+    ]);
+  });
+});
+
+describe("PROVIDER_LIMIT_SPECS.kimi", () => {
+  it("labels the third window as monthly and leaves weekly empty for monthly plans", () => {
+    const rows = PROVIDER_LIMIT_SPECS.kimi.windows({
+      primary_window: null,
+      secondary_window: { used_percent: 100 },
+      tertiary_window: { used_percent: 7.44 },
+    });
+    expect(rows.filter((row) => row.window).map(({ key, labelKey }) => [key, copy(labelKey)])).toEqual([
+      ["5h", "5h"],
+      ["total", "Monthly"],
     ]);
   });
 });

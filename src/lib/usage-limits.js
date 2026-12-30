@@ -2258,18 +2258,43 @@ function kimiWindowFromUsage(data) {
   });
 }
 
-function normalizeKimiUsageResponse(body) {
+function kimiWindowFromRatio(entry) {
+  const ratio = kimiNumber(entry?.used_ratio);
+  if (ratio === null) return null;
+  return buildWindow({ usedPercent: ratio * 100, resetAt: kimiResetTime(entry.reset_time) });
+}
+
+// `usages` is what Kimi Code's own /usage reads: each plan reports only the
+// windows it has (5h + weekly, or 5h + monthly). Monthly plans still get a
+// legacy `usage` block pinned at 100 remaining, so once `usages` exists the
+// legacy fields must not fill in a missing window.
+// limit_month_code is Code's share of limit_month_total, not a separate quota.
+function kimiQuotaWindows(body) {
+  const usages = body?.usages;
+  if (usages && typeof usages === "object" && !Array.isArray(usages)) {
+    return {
+      primary_window: kimiWindowFromRatio(usages.limit_7d),
+      secondary_window: kimiWindowFromRatio(usages.limit_5h),
+      tertiary_window: kimiWindowFromRatio(usages.limit_month_total),
+    };
+  }
   const firstLimit = Array.isArray(body?.limits) ? body.limits[0] : null;
   const detail = firstLimit?.detail && typeof firstLimit.detail === "object" ? firstLimit.detail : firstLimit;
+  return {
+    primary_window: kimiWindowFromUsage(body?.usage),
+    secondary_window: kimiWindowFromUsage(detail),
+    tertiary_window: kimiWindowFromUsage(body?.totalQuota),
+  };
+}
+
+function normalizeKimiUsageResponse(body) {
   const parallelLimit = kimiNumber(body?.parallel?.limit);
 
   return {
     membership_level: typeof body?.user?.membership?.level === "string" ? body.user.membership.level : null,
     subscription_type: typeof body?.subType === "string" ? body.subType : null,
     parallel_limit: parallelLimit !== null ? parallelLimit : null,
-    primary_window: kimiWindowFromUsage(body?.usage),
-    secondary_window: kimiWindowFromUsage(detail),
-    tertiary_window: kimiWindowFromUsage(body?.totalQuota),
+    ...kimiQuotaWindows(body),
   };
 }
 
