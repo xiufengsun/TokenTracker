@@ -38,6 +38,14 @@ public sealed class PetCatalogPathsTests
     }
 
     [Fact]
+    public void TrailingSeparatorKeepsPrivateRootAsSibling()
+    {
+        var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => @"D:\data\pets\");
+        Assert.Equal(@"D:\data\pets", root);
+        Assert.Equal(@"D:\data\pets-avatars", privateRoot);
+    }
+
+    [Fact]
     public void EmptyOverrideFallsBackToHomeDefault()
     {
         var (root, privateRoot, _) = PetCatalogPaths.Resolve(Home, _ => "");

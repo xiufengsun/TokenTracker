@@ -195,7 +195,7 @@ final class NativeBridge {
             let payload: [String: Any] = [
                 "showStats": false, "menuBarItems": [], "menuBarAvailableItems": [], "menuBarMaxItems": 3,
                 "menuBarIconStyle": "static", "animatedIcon": false, "toastOnReset": false,
-                "confettiOnReset": false, "autoUpdateEnabled": false, "openAfterUpdate": false,
+                "confettiOnReset": false, "resetRadarAlertsEnabled": false, "autoUpdateEnabled": false, "openAfterUpdate": false,
                 "openAfterUpdateSupported": false, "launchAtLogin": false,
                 "launchAtLoginSupported": false, "launchSilently": false,
                 "launchSilentlySupported": false, "dynamicIslandEnabled": false,
@@ -335,6 +335,7 @@ final class NativeBridge {
             "animatedIcon": ![MenuBarIconStyle.static, .none].contains(MenuBarIconStyle.current()),
             "toastOnReset": WeeklyLimitResetDetector.toastEnabled(),
             "confettiOnReset": WeeklyLimitResetDetector.confettiEnabled(),
+            "resetRadarAlertsEnabled": ResetRadarAlertTracker.alertsEnabled(),
             "autoUpdateEnabled": UpdateChecker.shared.autoUpdateEnabled,
             "openAfterUpdate": UpdateChecker.shared.openAfterUpdateEnabled,
             "openAfterUpdateSupported": true,
@@ -416,6 +417,11 @@ final class NativeBridge {
         case "confettiOnReset":
             if let bool = value as? Bool {
                 UserDefaults.standard.set(bool, forKey: WeeklyLimitResetDetector.confettiEnabledKey)
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "resetRadarAlertsEnabled":
+            if let bool = value as? Bool {
+                UserDefaults.standard.set(bool, forKey: ResetRadarAlertTracker.alertsEnabledKey)
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
             }
         case "autoUpdateEnabled":

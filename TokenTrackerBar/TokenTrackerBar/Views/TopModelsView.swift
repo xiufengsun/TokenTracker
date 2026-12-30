@@ -5,33 +5,32 @@ struct TopModelsView: View {
 
     var body: some View {
         if !models.isEmpty {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 4) {
                 SectionHeader(title: Strings.topModelsTitle)
                 ForEach(Array(models.enumerated()), id: \.element.id) { index, model in
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(Color.modelDot(index: index))
-                            .frame(width: 5, height: 5)
+                    HStack(spacing: 8) {
                         Text(model.name)
-                            .font(.system(.caption, design: .default))
+                            .font(.system(size: 12))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
                         Text(TokenFormatter.formatCompact(model.tokens))
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(.secondary)
                         Text(model.percent + "%")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 38, alignment: .trailing)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, alignment: .trailing)
                     }
-                    // Proportional backdrop so share-of-total scans visually,
-                    // not just as a number column.
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    // The bar is the share, so one hue is enough: rank colours
+                    // meant nothing elsewhere in the popover.
                     .background(alignment: .leading) {
                         GeometryReader { geo in
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.modelDot(index: index).opacity(0.12))
-                                .frame(width: geo.size.width * CGFloat(min(max((Double(model.percent) ?? 0) / 100, 0), 1)))
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color.accentColor.opacity(index == 0 ? 0.18 : 0.11))
+                                .frame(width: max(5, geo.size.width * CGFloat(min(max((Double(model.percent) ?? 0) / 100, 0), 1))))
                         }
                     }
                     .accessibilityElement(children: .combine)

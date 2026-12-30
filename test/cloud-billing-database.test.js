@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { PGlite } = require("@electric-sql/pglite");
+const { addUtcMonths } = require("./helpers/add-utc-months");
 
 let db;
 let waffoDb;
@@ -266,7 +267,7 @@ test("Paddle subscription events grant no unpaid time and cancellation preserves
   const id = await user();
   const o = await order(id, "paddle", "cloud_usd_monthly");
   const start = new Date();
-  const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + 1);
+  const end = addUtcMonths(start, 1);
   const event = payment(o, { subscription_id: "sub_test", starts_at: start.toISOString(), ends_at: end.toISOString(), amount_cents: 719 });
   const subscription = { event_id: randomUUID(), action_id: randomUUID(), kind: "subscription", order_id: o.id,
     subscription_id: "sub_test", occurred_at: new Date(start.getTime() - 1000).toISOString(), status: "active", cancel_at_period_end: false };
@@ -328,7 +329,7 @@ async function attachWaffo(o, session = `cs_${randomUUID()}`, price = `PRD_${o.s
 }
 function waffoPayment(o, overrides = {}) {
   const start = new Date();
-  const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + o.term_months);
+  const end = addUtcMonths(start, o.term_months);
   const externalOrder = `ORD_${randomUUID().replaceAll('-', '')}`;
   return payment(o, {
     action_id: `PAY_${randomUUID().replaceAll('-', '')}`, waffo_order_id: externalOrder,
@@ -457,7 +458,7 @@ test('Waffo cannot treat a session or external order as a payment, or a fixed te
 test('Waffo recurring charges retain the first payment identity and use each verified billing period once', async () => {
   const id = await waffoUser(); const o = await waffoOrder(id,'cloud_usd_monthly'); await attachWaffo(o);
   const first = waffoPayment(o); await recordWaffoPeriod(first); await applyWaffo([first]);
-  const nextEnd = new Date(first.ends_at); nextEnd.setUTCMonth(nextEnd.getUTCMonth()+1);
+  const nextEnd = addUtcMonths(first.ends_at, 1);
   const renewal = {...first,event_id:randomUUID(),action_id:`PAY_${randomUUID().replaceAll('-','')}`,
     starts_at:first.ends_at,ends_at:nextEnd.toISOString(),period_number:2};
   await recordWaffoPeriod(renewal);
@@ -616,7 +617,7 @@ test('Waffo migration changes sellable catalog prices without repricing historic
     const reused = (await historical.query("SELECT cloud_create_order($1,'sandbox','paddle','cloud_usd_monthly',$2) AS r",[id,requestId])).rows[0].r;
     assert.equal(reused.id,oldOrder.id); assert.equal(reused.amount_cents,599); assert.equal(reused.billing_mode,'recurring');
     assert.equal((await historical.query("SELECT amount_cents FROM tokentracker_cloud_catalog WHERE sku='cloud_usd_monthly'")).rows[0].amount_cents,499);
-    const start = new Date(); const end = new Date(start); end.setUTCMonth(end.getUTCMonth()+1);
+    const start = new Date(); const end = addUtcMonths(start, 1);
     const paid = payment(reused,{subscription_id:'sub_historical',starts_at:start.toISOString(),ends_at:end.toISOString()});
     await historical.query("SELECT cloud_apply_event('paddle','sandbox',$1)",[JSON.stringify(paid)]);
     assert.equal((await historical.query('SELECT amount_cents FROM tokentracker_cloud_payments WHERE order_id=$1',[oldOrder.id])).rows[0].amount_cents,599);
@@ -900,7 +901,7 @@ test('each Waffo ORD keeps its own period evidence even when replacement periods
   const o = await attemptOrder(undefined,'cloud_usd_monthly');
   const first = await registerAttempt(o); const second = await registerAttempt(o);
   const one = waffoPayment(o,{waffo_order_id:first.waffo_order_id,subscription_id:first.waffo_order_id});
-  const start = new Date(Date.parse(one.starts_at)+7*86400_000); const end = new Date(start); end.setUTCMonth(end.getUTCMonth()+1);
+  const start = new Date(Date.parse(one.starts_at)+7*86400_000); const end = addUtcMonths(start, 1);
   const two = waffoPayment(o,{waffo_order_id:second.waffo_order_id,subscription_id:second.waffo_order_id,starts_at:start.toISOString(),ends_at:end.toISOString()});
   await attemptPeriod(one); await attemptPeriod(two);
   const periods = (await attemptsDb.query('SELECT * FROM tokentracker_cloud_waffo_periods WHERE order_id=$1',[o.id])).rows;
@@ -936,7 +937,7 @@ test('Waffo fixed double charges within one ORD are retained while recurring ren
   assert.ok((await attemptStored(fixed)).retry_payment_conflict_at instanceof Date);
   const recurring = await attemptOrder(undefined,'cloud_usd_monthly'); const recurringAttempt = await registerAttempt(recurring);
   const paid = waffoPayment(recurring,{waffo_order_id:recurringAttempt.waffo_order_id,subscription_id:recurringAttempt.waffo_order_id});
-  const end = new Date(paid.ends_at);end.setUTCMonth(end.getUTCMonth()+1);
+  const end = addUtcMonths(paid.ends_at, 1);
   const renewal = {...paid,event_id:randomUUID(),action_id:`PAY_${randomUUID().replaceAll('-','')}`,
     starts_at:paid.ends_at,ends_at:end.toISOString(),period_number:2};
   await attemptPeriod(paid); await attemptPeriod(renewal); await attemptApply([paid,renewal]);
@@ -1177,7 +1178,7 @@ test('a future payment cannot extend an already-started refunded membership read
     const price='PROD_futureGrace';const external='ORD_futureGrace';
     await isolated.query('SELECT cloud_attach_waffo_checkout($1,$2,NULL,$3,NULL)',[owner,o.id,price]);
     await isolated.query("SELECT cloud_register_waffo_attempt($1,'sandbox',$2,$3,'recurring')",[o.id,external,price]);
-    const start=new Date(Date.now()-86400_000);const end=new Date(start);end.setUTCMonth(end.getUTCMonth()+1);
+    const start=new Date(Date.now()-86400_000);const end=addUtcMonths(start, 1);
     const current={...payment(o),action_id:'PAY_currentGrace',waffo_order_id:external,provider_price_id:price,
       subscription_id:external,period_number:1,starts_at:start.toISOString(),ends_at:end.toISOString()};
     await isolated.query("SELECT cloud_record_waffo_period($1,'sandbox',$2,$3,1,$4,$5)",[o.id,external,price,current.starts_at,current.ends_at]);

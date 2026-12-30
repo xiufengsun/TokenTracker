@@ -70,11 +70,6 @@ enum AgentActivity {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
-    private static let isoPlain: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
     private static let utcCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -247,8 +242,10 @@ enum AgentActivity {
     }
 
     private static func parseDate(_ value: String) -> Date? {
-        if let date = isoFractional.date(from: value) { return date }
-        return isoPlain.date(from: value)
+        guard value.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#, options: .regularExpression) != nil,
+              let date = isoFractional.date(from: value),
+              isoFractional.string(from: date) == value else { return nil }
+        return date
     }
 
     private static func bucket(for date: Date) -> String {

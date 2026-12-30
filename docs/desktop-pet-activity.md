@@ -89,7 +89,7 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
 - Active state expires after 15 minutes without an event; finished-turn bubbles
   expire after 30 seconds. Waiting takes precedence over unrelated working
   sessions. The labels are observational, not a monitor for every AI operation.
-  Event files are retained for one hour and pruned at most once per minute.
+  Recognized event files become eligible for pruning after one hour. Cleanup runs opportunistically on later hook writes, at most once per minute; without another hook, files can remain on disk. Summary reads do not delete them.
   Pruning deletes only schema-valid expired v3 events and abandoned canonical
   temp files, removes empty buckets with non-recursive `rmdir`, preserves any
   foreign or uncertain file, and never follows symlink/junction buckets or

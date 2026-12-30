@@ -35,7 +35,7 @@ internal static class PetCatalogPaths
     private static string ResolvePath(string? custom, string fallback)
     {
         if (string.IsNullOrEmpty(custom)) return fallback;
-        try { return Path.GetFullPath(custom); }
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(custom)); }
         catch { return fallback; }
     }
 }

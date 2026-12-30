@@ -25,7 +25,7 @@ export const FALLBACK_MENU_BAR_ITEMS = [
   { id: "geminiLite", label: "Gemini Lite Limit", shortLabel: "Gm Lite", category: "limits" },
   { id: "kimiWeekly", label: "Kimi Weekly Limit", shortLabel: "Km Wk", category: "limits" },
   { id: "kimi5h", label: "Kimi 5h Limit", shortLabel: "Km 5h", category: "limits" },
-  { id: "kimiTotal", label: "Kimi Total Limit", shortLabel: "Km Tot", category: "limits" },
+  { id: "kimiTotal", label: "Kimi Monthly Limit", shortLabel: "Km Mo", category: "limits" },
   { id: "kiroMonth", label: "Kiro Monthly Limit", shortLabel: "Kr Mo", category: "limits" },
   { id: "kiroBonus", label: "Kiro Bonus Limit", shortLabel: "Kr Bn", category: "limits" },
   { id: "copilotPremium", label: "Copilot Premium Limit", shortLabel: "Co Prem", category: "limits" },

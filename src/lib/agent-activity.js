@@ -154,6 +154,13 @@ function isRegularFileEntry(entry, target) {
   }
 }
 
+// The writer emits canonical UTC ISO strings at millisecond precision.
+function parseCanonicalActivityTimestamp(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) && new Date(at).toISOString() === value ? at : null;
+}
+
 // Only a fully schema-valid v3 event with closed fields is recognized as ours
 // for deletion. Anything uncertain is preserved.
 function ownedActivityTimestamp(entry) {
@@ -164,9 +171,8 @@ function ownedActivityTimestamp(entry) {
   if (!/^[0-9a-f]{64}$/.test(entry.k.slice(entry.src.length + 1))) return null;
   if (typeof entry.kind !== "string" || !KINDS.includes(entry.kind)) return null;
   if (typeof entry.s !== "string" || !STATES.includes(entry.s)) return null;
-  if (typeof entry.t !== "string") return null;
-  const at = Date.parse(entry.t);
-  if (!Number.isFinite(at)) return null;
+  const at = parseCanonicalActivityTimestamp(entry.t);
+  if (at === null) return null;
   if (entry.tool !== undefined && (typeof entry.tool !== "string" || !TOOLS.includes(entry.tool))) return null;
   for (const key of Object.keys(entry)) {
     if (key !== "v" && key !== "k" && key !== "src" && key !== "kind" && key !== "s" && key !== "t" && key !== "tool") return null;
@@ -319,9 +325,8 @@ function parseActivityEvent(entry) {
   if (!HEX64_RE.test(entry.k.slice(entry.src.length + 1))) return null;
   if (typeof entry.kind !== "string" || !KINDS.includes(entry.kind)) return null;
   if (typeof entry.s !== "string" || !STATES.includes(entry.s)) return null;
-  if (typeof entry.t !== "string") return null;
-  const at = Date.parse(entry.t);
-  if (!Number.isFinite(at)) return null;
+  const at = parseCanonicalActivityTimestamp(entry.t);
+  if (at === null) return null;
   const tool = typeof entry.tool === "string" && TOOLS.includes(entry.tool) ? entry.tool : null;
   return { k: entry.k, src: entry.src, kind: entry.kind, s: entry.s, at, tool };
 }
@@ -508,7 +513,7 @@ function buildAgentActivityRuntime() {
     activityTool.toString(), activityEvent.toString(),
     activityBucket.toString(), activityDir.toString(), canonicalEventName.toString(),
     isRealDirectory.toString(), isRealDirectoryEntry.toString(), isRegularFileEntry.toString(),
-    ownedActivityTimestamp.toString(),
+    parseCanonicalActivityTimestamp.toString(), ownedActivityTimestamp.toString(),
     publishActivityEvent.toString(), pruneActivityEvents.toString(),
     recordAgentActivity.toString(),
   ].join("\n");

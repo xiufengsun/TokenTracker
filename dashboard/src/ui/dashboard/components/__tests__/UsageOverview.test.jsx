@@ -81,7 +81,19 @@ describe("UsageOverview", () => {
     const notice = screen.getByRole("status");
     const label = screen.getByText("Total tokens");
     expect(notice.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(notice.parentElement).toBe(label.parentElement.parentElement);
+    expect(notice.parentElement).toContainElement(label);
+    expect(notice).not.toContainElement(label);
+  });
+  it.each([[2, 3], [4, 5], [5, 3], [7, 4], [9, 5]])("lays out %i tools plus All without a ragged last row", (tools, columns) => {
+    const fleetData = Array.from({ length: tools }, (_, i) => ({
+      source: `tool-${i}`, label: `TOOL-${i}`, totalPercent: "10.00", totalPercentValue: 10, usage: 2_000_000, usd: 3.5,
+      models: [{ id: `m${i}`, name: `m${i}`, share: 100, usage: 2_000_000, cost: 3.5 }],
+    }));
+    render(<UsageOverview periods={[]} summaryLabel="Total" summaryValue="1" fleetData={fleetData} />);
+    const card = document.querySelector('[aria-controls="provider-details-TOOL-0"]');
+    expect(card).toHaveTextContent("10.0%");
+    expect(card).toHaveTextContent("2M · $3.50");
+    expect(card.parentElement.style.getPropertyValue("--card-cols")).toBe(String(columns));
   });
   it("labels account-scope data on the usage card", () => {
     render(

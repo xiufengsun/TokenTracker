@@ -66,7 +66,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .geminiLite: return "Gm Lite"
         case .kimiWeekly: return "Km Wk"
         case .kimi5h: return "Km 5h"
-        case .kimiTotal: return "Km Tot"
+        case .kimiTotal: return "Km Mo"
         case .kiroMonth: return "Kr Mo"
         case .kiroBonus: return "Kr Bn"
         // Preference id stays `grokMonth` for storage stability; label is period-agnostic
@@ -115,7 +115,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .geminiLite: return "Gemini Lite Limit"
         case .kimiWeekly: return "Kimi Weekly Limit"
         case .kimi5h: return "Kimi 5h Limit"
-        case .kimiTotal: return "Kimi Total Limit"
+        case .kimiTotal: return "Kimi Monthly Limit"
         case .kiroMonth: return "Kiro Monthly Limit"
         case .kiroBonus: return "Kiro Bonus Limit"
         case .grokMonth: return "Grok Build Limit"

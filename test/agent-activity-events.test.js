@@ -533,3 +533,18 @@ test("cross-process writers all land as immutable files", async (t) => {
     assert.match(path.basename(file), /^\d{15}-\d+-[0-9a-f]+\.json$/);
   }
 });
+
+test("malformed activity timestamps neither affect summary nor are pruned", (t) => {
+  const dir = trackerDir(t);
+  const malformed = ["11/29/2026 20:59:59 GMT", "2026-02-30T20:59:59.000Z", "2026-11-29T20:59:59Z"];
+  const files = malformed.map((time, i) => writeEvent(dir, {
+    t: FIXED_NOW - 1000 - i,
+    raw: { v: 3, k: keyOf("claude", "malformed-" + i), src: "claude", kind: "UserPromptSubmit", s: "working", t: time },
+  }));
+  assert.equal(readAgentActivitySummary(dir, FIXED_NOW).activeSessions, 0);
+  const valid = writeEvent(dir, { id: "valid", kind: "UserPromptSubmit", state: "working", t: FIXED_NOW - 4000 });
+  assert.equal(readAgentActivitySummary(dir, FIXED_NOW).activeSessions, 1);
+  pruneActivityEvents(dir, FIXED_NOW + 2 * 60 * 60_000);
+  assert.ok(!fs.existsSync(valid));
+  assert.ok(files.every((file) => fs.existsSync(file)));
+});

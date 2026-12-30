@@ -377,6 +377,46 @@ const ROUTE_SEO_PAGES = [
       </p>
     </main>`,
   },
+  {
+    file: "reset-radar.html",
+    url: "https://www.tokentracker.cc/reset-radar",
+    title: "Reset Radar — Live Codex, Claude Code & Antigravity Quota Reset Alerts",
+    description:
+      "Live official Codex, Claude Code, and Antigravity quota reset announcements and verified reset history powered by Reset Beacon, Claude Resets, and Antigravity Resets.",
+    jsonld: {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://www.tokentracker.cc/#organization",
+          name: "Token Tracker",
+          url: "https://www.tokentracker.cc/",
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://www.tokentracker.cc/reset-radar#webpage",
+          url: "https://www.tokentracker.cc/reset-radar",
+          name: "Reset Radar",
+          isPartOf: { "@id": "https://www.tokentracker.cc/#website" },
+          description:
+            "Live official Codex, Claude Code, and Antigravity quota reset announcements and verified history.",
+        },
+        {
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Home", item: "https://www.tokentracker.cc/" },
+            { "@type": "ListItem", position: 2, name: "Reset Radar", item: "https://www.tokentracker.cc/reset-radar" },
+          ],
+        },
+      ],
+    },
+    seed: `<main class="aeo-seed-content" aria-label="Reset Radar summary">
+      <h1>Reset Radar</h1>
+      <p>
+        Live official Codex, Claude Code, and Antigravity quota reset announcements and verified reset history from Reset Beacon, Claude Resets, and Antigravity Resets.
+      </p>
+    </main>`,
+  },
 ];
 
 function routeSeoPagesPlugin() {
@@ -1163,6 +1203,50 @@ async function handleLocalApi(req, res, url) {
       });
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(publicUsageLimitsSnapshot(data)));
+    } catch (e) {
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: e?.message || "Unknown error" }));
+    }
+    return true;
+  }
+
+  // 处理 reset-radar（零凭证公共源 + 本机只读两阶段验证）
+  if (pathname === "/functions/tokentracker-reset-radar") {
+    try {
+      const esmRequire = createRequire(import.meta.url);
+      const { getLocalResetRadar } = esmRequire("../src/lib/reset-radar");
+      const { getUsageLimits, publicUsageLimitsSnapshot } = esmRequire("../src/lib/usage-limits");
+      const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+      const trackerDir = path.join(os.homedir(), ".tokentracker", "tracker");
+
+      let timeoutId;
+      const currentLimits = await Promise.race([
+        getUsageLimits({
+          home: os.homedir(),
+          trackerDir,
+          env: process.env,
+          platform: process.platform,
+          forceRefresh: false,
+          devinEnabled: false,
+          allowCustomCredits: false,
+        })
+          .then((limitsData) => publicUsageLimitsSnapshot(limitsData))
+          .catch(() => null),
+        new Promise((resolve) => {
+          timeoutId = setTimeout(() => resolve(null), 250);
+        }),
+      ]).finally(() => {
+        clearTimeout(timeoutId);
+      });
+
+      const data = await getLocalResetRadar({
+        trackerDir,
+        currentLimits,
+        forceRefresh,
+      });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(data));
     } catch (e) {
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");

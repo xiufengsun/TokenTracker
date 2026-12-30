@@ -103,12 +103,8 @@ struct UsageLimitsView: View {
                         }
                     } else {
                         ForEach(Array(visibleGroups.enumerated()), id: \.offset) { index, group in
-                            if index > 0 {
-                                Divider()
-                                    .opacity(0.4)
-                                    .padding(.vertical, 2)
-                            }
                             group
+                                .padding(.top, index > 0 ? 6 : 0)
                         }
                     }
                 }
@@ -290,8 +286,7 @@ struct UsageLimitsView: View {
                         .frame(width: 14, height: 14)
                 }
                 Text(LimitsSettingsStore.displayNames[id] ?? id)
-                    .font(.system(.caption, design: .default))
-                    .modifier(FontWeightModifier(weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
                 subscriptionBadge(subscription)
                 Spacer()
             }
@@ -372,8 +367,7 @@ struct UsageLimitsView: View {
                         .frame(width: 14, height: 14)
                 }
                 Text(title)
-                    .font(.system(.caption, design: .default))
-                    .modifier(FontWeightModifier(weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
                 if let sub = subscription {
                     subscriptionBadge(sub)
                 }
@@ -873,8 +867,8 @@ struct UsageLimitsView: View {
             .animation(reduceMotion ? .none : .easeOut(duration: 0.5), value: displayValue)
 
             Text(displayPercentLabel(displayValue))
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(percentStyle(usedFraction: usedFraction, fill: fillColor))
                 .lineLimit(1)
                 .frame(width: Self.percentColumnWidth, alignment: .trailing)
 
@@ -882,7 +876,7 @@ struct UsageLimitsView: View {
                 Text(reset)
                     .font(.system(.caption2, design: .default))
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     // Never wrap: the column grows to the widest reset label,
                     // so a long "已过期" stays on one line instead of raising
@@ -892,11 +886,21 @@ struct UsageLimitsView: View {
                         Color.clear.preference(key: LimitResetWidthKey.self, value: proxy.size.width)
                     })
                     .frame(width: resetColumnWidth > 0 ? effectiveResetColumnWidth : nil, alignment: .trailing)
+            } else if resetColumnWidth > 0 {
+                // A window without a reset time still holds the column, so its
+                // bar ends where every other bar does.
+                Color.clear.frame(width: effectiveResetColumnWidth, height: 1)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([accessibilityLabel, creditsDetail].compactMap { $0 }.joined(separator: ", "))
         .help(creditsDetail ?? "")
+    }
+
+    /// Unused windows recede, nearly spent ones take the bar's warning colour.
+    private func percentStyle(usedFraction: Double, fill: Color) -> Color {
+        if usedFraction >= 0.7 { return fill }
+        return usedFraction == 0 ? .secondary : .primary
     }
 
     /// Dot + name + share for each slice of a segmented bar, aligned under the

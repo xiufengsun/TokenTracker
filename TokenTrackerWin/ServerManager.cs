@@ -693,6 +693,13 @@ internal sealed class ServerManager : IDisposable
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["NODE_ENV"] = "production";
         psi.Environment["TOKENTRACKER_APP_SHELL"] = "windows";
+        // The embedded server starts in a temp directory; pass the same absolute
+        // pet paths as the tray so relative overrides cannot split the catalog.
+        var pets = PetCatalogPaths.Resolve(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetEnvironmentVariable);
+        psi.Environment["TOKENTRACKER_PETS_DIR"] = pets.Root;
+        psi.Environment["TOKENTRACKER_CODEX_PETS_DIR"] = pets.LegacyRoot;
         // The tray host owns the five-minute background sync timer and receives
         // completion events for the UI. Disable the embedded server's own
         // one-minute fallback to avoid sync.lock contention and stale totals.

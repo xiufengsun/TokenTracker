@@ -44,8 +44,9 @@ function Row({ row }) {
  * Opt-in quality-per-dollar / Effective-Tokens card.
  *
  * Renders ONLY when both (a) the Labs toggle is on AND (b) the outcomes sidecar
- * actually has data (available && rows). Otherwise returns null so the
- * dashboard looks exactly as it does today. See GitHub issue 229.
+ * actually has data for the period (available && rows, or outcomes and usage
+ * that were left out of the total). Otherwise returns null so the dashboard
+ * looks exactly as it does today. See GitHub issue 229.
  */
 export function QualityPerDollarCard({ from, to, deviceId = null }) {
   const { formatTokens, formatTokensTooltip } = useTokenFormat();
@@ -56,10 +57,17 @@ export function QualityPerDollarCard({ from, to, deviceId = null }) {
   const models = (data && data.available && Array.isArray(data.by_model) ? data.by_model : []).filter(
     (r) => r.outcomes > 0 && r.key !== "unknown",
   );
-  if (!models.length) return null; // toggle on but no data → render nothing new
+  const totals = (data && data.available && data.totals) || {};
+  const { unmeasured, unmatched } = totals;
+  const hasUnmeasured = unmeasured?.cost_usd > 0 || unmeasured?.total_tokens > 0;
+  const hasUnmatched = unmatched?.outcomes > 0;
+  const hasRows = models.length > 0;
+  const hasTotal = hasRows || totals.outcomes > 0;
+  // Outcomes without a model have no row, but what they leave out still shows.
+  const hasNotice = hasUnmatched || (hasUnmeasured && hasTotal);
+  if (!hasRows && !hasNotice) return null; // toggle on but no data → render nothing new
 
   const top = models.slice(0, 6);
-  const totals = data.totals || {};
   const subtitle = `${copy("qpd.card.subtitle")}${loading ? ` ${copy("qpd.card.updating")}` : ""}`;
 
   return (
@@ -72,42 +80,60 @@ export function QualityPerDollarCard({ from, to, deviceId = null }) {
       </div>
       <p className="mb-3 text-xs text-oai-gray-500 dark:text-oai-gray-400">{subtitle}</p>
 
-      <div className="w-full overflow-x-auto oai-scrollbar">
-        <table className="w-full text-xs min-w-[340px] sm:min-w-0">
-          <thead>
-            <tr className="text-[10px] uppercase tracking-wide text-oai-gray-400 dark:text-oai-gray-500">
-              <th className="pb-1.5 pr-2 text-left font-medium">{copy("qpd.card.col_model")}</th>
-              <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_cost")}</th>
-              <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_accepted")}</th>
-              <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_rate")}</th>
-              <th className="pb-1.5 pl-2 pr-2 text-right font-medium" title={copy("qpd.card.qpd_tooltip")}>{copy("qpd.card.col_qpd")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {top.map((row) => (
-              <Row key={row.key} row={row} />
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {hasRows && (
+        <div className="w-full overflow-x-auto oai-scrollbar">
+          <table className="w-full text-xs min-w-[340px] sm:min-w-0">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wide text-oai-gray-400 dark:text-oai-gray-500">
+                <th className="pb-1.5 pr-2 text-left font-medium">{copy("qpd.card.col_model")}</th>
+                <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_cost")}</th>
+                <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_accepted")}</th>
+                <th className="pb-1.5 px-1.5 text-right font-medium">{copy("qpd.card.col_rate")}</th>
+                <th className="pb-1.5 pl-2 pr-2 text-right font-medium" title={copy("qpd.card.qpd_tooltip")}>{copy("qpd.card.col_qpd")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {top.map((row) => (
+                <Row key={row.key} row={row} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
-      <div className="mt-3 flex items-center justify-between border-t border-oai-gray-200 dark:border-oai-gray-800 pt-2.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
-        <span>
-          {copy("qpd.card.totals", {
-            accepted: totals.accepted ?? 0,
-            outcomes: totals.outcomes ?? 0,
-            cost: money(totals.cost_usd),
-          })}
-        </span>
-        <span title={`${copy("qpd.card.et_tooltip")} · ${formatTokensTooltip(totals.effective_tokens)}`}>
-          {copy("qpd.card.et", {
-            tokens: formatTokens(totals.effective_tokens),
-            rate: pct(totals.acceptance_rate),
-          })}
-        </span>
-      </div>
+      {hasTotal && (
+        <div className="mt-3 flex items-center justify-between border-t border-oai-gray-200 dark:border-oai-gray-800 pt-2.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+          <span>
+            {copy("qpd.card.totals", {
+              accepted: totals.accepted ?? 0,
+              outcomes: totals.outcomes ?? 0,
+              cost: money(totals.cost_usd),
+            })}
+          </span>
+          <span title={`${copy("qpd.card.et_tooltip")} · ${formatTokensTooltip(totals.effective_tokens)}`}>
+            {copy("qpd.card.et", {
+              tokens: formatTokens(totals.effective_tokens),
+              rate: pct(totals.acceptance_rate),
+            })}
+          </span>
+        </div>
+      )}
 
-      {totals.outcomes < 15 && (
+      {hasUnmeasured && (
+        <p className="mt-1.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+          {copy("qpd.card.unmeasured", {
+            cost: money(unmeasured.cost_usd),
+            tokens: formatTokens(unmeasured.total_tokens),
+          })}
+        </p>
+      )}
+      {hasUnmatched && (
+        <p className="mt-1.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400">
+          {copy("qpd.card.unmatched", { accepted: unmatched.accepted, outcomes: unmatched.outcomes })}
+        </p>
+      )}
+
+      {hasTotal && totals.outcomes < 15 && (
         <p className="mt-3 text-[10px] text-oai-gray-400 dark:text-oai-gray-500 italic border-t border-oai-gray-100 dark:border-oai-gray-800/40 pt-2">
           * {copy("qpd.card.sparse_notice", "Tip: Spark outcomes dataset might skew Quality/$ ratios. For precise metrics, select a narrower time window.")}
         </p>

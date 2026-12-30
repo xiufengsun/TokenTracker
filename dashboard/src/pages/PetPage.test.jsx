@@ -6,6 +6,7 @@ import { PetPage } from "./PetPage.jsx";
 
 const petApiMocks = vi.hoisted(() => ({
   importCodexPets: vi.fn(),
+  importAvatarImage: vi.fn(),
   importPetPackage: vi.fn(),
   installPetFromUrl: vi.fn(),
   listCodexImportable: vi.fn(),
@@ -13,6 +14,10 @@ const petApiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../lib/pets-api.js", () => petApiMocks);
+const avatarOrigin = vi.hoisted(() => ({ local: true }));
+vi.mock("../lib/pet-avatar.js", () => ({
+  isLocalAvatarOrigin: () => avatarOrigin.local,
+}));
 
 vi.mock("../ui/foundation/ClawdAnimated.jsx", () => ({
   ClawdAnimated: ({ state, character }) => <div data-state={state} data-character={character} />,
@@ -57,6 +62,7 @@ function installWindowsBridge() {
 }
 
 beforeEach(() => {
+  avatarOrigin.local = true;
   for (const mock of Object.values(petApiMocks)) mock.mockReset();
   // Most page tests do not exercise reverse import. Keeping discovery pending
   // avoids unrelated post-assertion state updates while the component remains mounted.
@@ -73,6 +79,27 @@ afterEach(() => {
 });
 
 describe("PetPage", () => {
+  it("keeps the local avatar input keyboard-reachable, described and connected to upload", async () => {
+    const user = userEvent.setup();
+    petApiMocks.importAvatarImage.mockResolvedValue({ ok: true });
+    render(<PetPage />);
+    const input = screen.getByLabelText(copy("pet.import.avatar"));
+    expect(input).toHaveAccessibleDescription(copy("pet.import.avatar_hint"));
+    expect(input).not.toBeDisabled();
+    expect(input.closest("label")).toHaveClass("focus-within:ring-2");
+    input.focus();
+    expect(input).toHaveFocus();
+    const photo = new File(["fixture"], "avatar.png", { type: "image/png" });
+    await user.upload(input, photo);
+    await waitFor(() => expect(petApiMocks.importAvatarImage).toHaveBeenCalledWith(photo));
+  });
+
+  it("does not render avatar import controls on a hosted dashboard", () => {
+    avatarOrigin.local = false;
+    render(<PetPage />);
+    expect(screen.queryByLabelText(copy("pet.import.avatar"))).not.toBeInTheDocument();
+  });
+
   it("uses the page title without the redundant desktop companion eyebrow", () => {
     render(<PetPage />);
 
