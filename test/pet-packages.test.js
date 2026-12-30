@@ -980,3 +980,68 @@ test("a downloaded package must match the requested id and malformed extended ca
     assert.equal(fs.existsSync(ttDir), false);
   });
 });
+
+test("rejected downloads release real unconsumed HTTP response sockets", async () => {
+  const http = require("node:http");
+  // The production URL is still validated. The injected fetch routes exclusively
+  // to a synthetic loopback server that never finishes rejected response bodies.
+  for (const scenario of [
+    { status: 200, length: pets.MAX_PACKAGE_BYTES + 1, error: /exceeds 12 MB/ },
+    { status: 503, length: 1024, error: /HTTP 503/ },
+    { status: 200, length: 1024, finalUrl: "https://untrusted.invalid/package.zip", error: /response crossed/ },
+  ]) {
+    await withCodexEnv(async ({ ttDir }) => {
+      let response, signal;
+      let onClosed;
+      const closed = new Promise(resolve => { onClosed = resolve; });
+      const server = http.createServer((req, res) => {
+        req.socket.once("close", () => onClosed(true));
+        res.writeHead(scenario.status, {
+          "Content-Type": "application/zip",
+          "Content-Length": String(scenario.length),
+        });
+        res.write("x");
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", resolve);
+        });
+        const fetchImpl = async (trustedUrl, options) => {
+          signal = options.signal;
+          response = await fetch(`http://127.0.0.1:${server.address().port}/synthetic`, options);
+          Object.defineProperty(response, "url", { value: scenario.finalUrl || trustedUrl });
+          return response;
+        };
+        await assert.rejects(pets.installFromCodexPets("fixture", fetchImpl), scenario.error);
+        assert.equal(fs.existsSync(ttDir), false);
+        let timer;
+        const didClose = await Promise.race([
+          closed,
+          new Promise(resolve => { timer = setTimeout(() => resolve(false), 1000); }),
+        ]);
+        clearTimeout(timer);
+        assert.equal(signal.aborted, true, "early rejection must abort the unconsumed response");
+        assert.equal(didClose, true, "loopback server's unfinished response socket must close");
+      } finally {
+        // Ensure baseline failures cannot leave the test runner or sockets open.
+        try { await response?.body?.cancel(); } catch {}
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
+    });
+  }
+});
+
+test("a successful consumed remote package does not abort its reusable connection", async () => {
+  await withCodexEnv(async ({ ttDir }) => {
+    let signal;
+    const pet = await pets.installFromCodexPets("network-fixture", async (_url, options) => {
+      signal = options.signal;
+      return downloadFixture("network-fixture");
+    });
+    assert.equal(pet.id, "network-fixture");
+    assert.equal(signal.aborted, false);
+    assert.ok(fs.existsSync(path.join(ttDir, "network-fixture", "spritesheet.webp")));
+  });
+});

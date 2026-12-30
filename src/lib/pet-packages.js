@@ -705,6 +705,7 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000);
   timeout.unref?.();
+  let bodyConsumed = false;
   try {
     const origin = "https://codex-pets.net";
     let url = new URL(`/api/pets/${encodeURIComponent(id)}/download`, origin);
@@ -738,6 +739,7 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
       if (total > MAX_PACKAGE_BYTES) throw new Error("Pet package exceeds 12 MB");
       chunks.push(Buffer.from(chunk));
     }
+    bodyConsumed = true;
     const entries = await readZipEntries(Buffer.concat(chunks));
     const manifestBuffer = entries.get(PET_MANIFEST);
     const atlas = entries.get(PET_SPRITESHEET);
@@ -745,6 +747,10 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
     if (manifest.id !== id) throw new Error("Codex Pets package id does not match the requested pet");
     return installValidatedPackage(manifestBuffer, atlas);
   } finally {
+    // A rejection before consuming the response (e.g. oversized headers or
+    // an HTTP error) must not keep an indefinitely streaming socket alive
+    // after its deadline is cleared. Completed downloads can reuse connections.
+    if (!bodyConsumed) controller.abort();
     clearTimeout(timeout);
   }
 }
