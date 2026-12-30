@@ -24,3 +24,20 @@ enum PetMigrationLedger {
         }
     }
 }
+
+// Foundation-only cache eligibility: a sibling pets-avatars path is not a
+// descendant of pets. Higher-priority roots enter seen before lower ones.
+enum PetCatalogRootCache {
+    static func eligibleIDs<Metadata>(
+        metadata: [String: Metadata], root: URL, seen: Set<String>,
+        atlasURL: (Metadata) -> URL, permits: (String) -> Bool
+    ) -> [String] {
+        let rootPath = root.standardizedFileURL.path
+        let boundary = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        return metadata.compactMap { id, value in
+            guard !seen.contains(id), permits(id),
+                  atlasURL(value).standardizedFileURL.path.hasPrefix(boundary) else { return nil }
+            return id
+        }.sorted()
+    }
+}

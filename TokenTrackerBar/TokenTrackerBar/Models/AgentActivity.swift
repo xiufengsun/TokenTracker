@@ -248,6 +248,12 @@ enum AgentActivity {
         return date
     }
 
+    // Writers use canonical UTC hourly directories. Only these buckets can
+    // receive an event that is inside the reader's one-hour retention window.
+    static func retentionBucketNames(now: Date) -> Set<String> {
+        [bucket(for: now), bucket(for: now.addingTimeInterval(-retention))]
+    }
+
     private static func bucket(for date: Date) -> String {
         let parts = utcCalendar.dateComponents([.year, .month, .day, .hour], from: date)
         return String(format: "%04d%02d%02d%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0)

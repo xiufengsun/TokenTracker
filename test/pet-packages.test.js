@@ -677,3 +677,28 @@ test("corrupted ordinary migration ledger cannot resurrect a previously removed 
     assert.ok(fs.existsSync(path.join(ttDir, ".migrated-v1")));
   });
 });
+
+test("known ordinary and private assets survive failure to enumerate the migration root", async (t) => {
+  await withCodexEnv(({ ttDir, codexDir }) => {
+    fs.mkdirSync(ttDir, { recursive: true });
+    seedCodexPet(ttDir, "ordinary-readable");
+    seedCodexPet(ttDir + "-avatars", "avatar-readable");
+    seedCodexPet(ttDir, "avatar-unmigrated");
+    fs.writeFileSync(path.join(ttDir, ".migrated-v1"), "fixture marker");
+    const readdir = fs.readdirSync;
+    const mocked = t.mock.method(fs, "readdirSync", function (candidate, ...args) {
+      if (path.resolve(String(candidate)) === path.resolve(ttDir)) {
+        throw Object.assign(new Error("injected directory enumeration failure"), { code: "EACCES" });
+      }
+      return readdir.call(this, candidate, ...args);
+    });
+    try {
+      assert.equal(pets.resolvePetAsset("ordinary-readable").manifest.id, "ordinary-readable");
+      assert.equal(pets.resolvePetAsset("avatar-readable").manifest.id, "avatar-readable");
+      assert.equal(pets.resolvePetAsset("avatar-unmigrated"), null, "ordinary avatar namespace stays private");
+      assert.ok(fs.existsSync(path.join(ttDir, "avatar-unmigrated")));
+    } finally { mocked.mock.restore(); }
+    assert.equal(pets.resolvePetAsset("avatar-unmigrated").manifest.id, "avatar-unmigrated");
+    assert.ok(!fs.existsSync(path.join(ttDir, "avatar-unmigrated")));
+  });
+});

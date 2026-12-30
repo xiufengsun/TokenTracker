@@ -588,9 +588,10 @@ test("desktop pet tooltips stay readable and use native macOS glass when availab
 test("macOS catalog retains per-root last-known-good only on real read failures", () => {
   assert.match(macControllerSource, /NSFileReadNoSuchFileError/);
   assert.match(macControllerSource, /NSFileReadInvalidFileNameError/);
-  assert.match(macControllerSource, /failedRoots\.insert\(sourceRoot\.path\)/);
-  assert.match(macControllerSource, /func isWithinRoot\(_ atlasPath: String, _ rootPath: String\)/);
-  assert.match(macControllerSource, /for failedRoot in roots where failedRoots\.contains\(failedRoot\.path\)/);
+  // Restore on the failed root's catch branch, before inspecting a later
+  // root's directory entries, so a lower-priority same-id cannot win.
+  assert.match(macControllerSource, /if missing \{ continue \}[\s\S]*?PetCatalogRootCache\.eligibleIDs\([\s\S]*?seen\.insert\(id\)[\s\S]*?continue[\s\S]*?for directory in directories/);
+  assert.doesNotMatch(macControllerSource, /for failedRoot in roots/);
   assert.doesNotMatch(macControllerSource, /existing\.atlasURL\.path\.hasPrefix\(\$0\)/);
   assert.doesNotMatch(macControllerSource, /guard FileManager\.default\.fileExists\(atPath: sourceRoot\.path/);
   assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
@@ -640,6 +641,6 @@ test("native migration ledger suppresses only fallback entries including retaine
   assert.match(macControllerSource, /PetMigrationLedger\.read\(root: root, privateAvatar: false\)/);
   assert.match(macControllerSource, /PetMigrationLedger\.read\(root: privateRoot, privateAvatar: true\)/);
   assert.match(macControllerSource, /!isLegacyFallback\(sourceRoot\) \|\| allowsLegacyFallback\(character.rawValue\)/);
-  assert.match(macControllerSource, /!isLegacyFallback\(failedRoot\) \|\| allowsLegacyFallback\(id\)/);
+  assert.match(macControllerSource, /!isLegacyFallback\(sourceRoot\) \|\| allowsLegacyFallback\(id\)/);
   assert.match(windowsTraySource, /if \(legacyFallback && !CustomPetCatalog.AllowsLegacyFallback\(migratedOrdinary, id\)\) continue;/);
 });

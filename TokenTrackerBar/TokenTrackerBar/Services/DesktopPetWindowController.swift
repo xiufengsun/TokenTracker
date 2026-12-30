@@ -735,7 +735,6 @@ final class PetCatalog: ObservableObject {
         let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
-        var failedRoots = Set<String>()
         for sourceRoot in roots {
             // Read directly instead of pre-checking fileExists: a false result can
             // also mean the parent directory denied access, which is a real failure.
@@ -754,7 +753,23 @@ final class PetCatalog: ObservableObject {
                     && (ns.code == NSFileReadNoSuchFileError
                         || ns.code == NSFileReadInvalidFileNameError)
                 if missing { continue }
-                failedRoots.insert(sourceRoot.path)
+                // Restore this root's last-known-good entries *now*, before
+                // lower-priority roots can claim the same id. A real absence
+                // is authoritative; only read errors take this path.
+                let cached = PetCatalogRootCache.eligibleIDs(
+                    metadata: metadata, root: sourceRoot, seen: seen,
+                    atlasURL: { $0.atlasURL },
+                    permits: { id in
+                        (sourceRoot != privateRoot || id.hasPrefix("avatar-"))
+                            && (!isLegacyFallback(sourceRoot) || allowsLegacyFallback(id))
+                    }
+                )
+                for id in cached {
+                    guard let existing = metadata[id], let character = PetCharacter(rawValue: id),
+                          !Self.builtins.contains(character) else { continue }
+                    seen.insert(id)
+                    discovered.append((character, existing))
+                }
                 continue
             }
             for directory in directories {
@@ -786,27 +801,6 @@ final class PetCatalog: ObservableObject {
                     atlasURL: atlasURL,
                     atlasCacheKey: "\(character.rawValue)-\(modified)-\(size)"
                 )))
-            }
-        }
-        // Per-root last-known-good: keep entries whose root failed to read,
-        // without freezing the entire catalog when a single root is unreadable.
-        // Match on standardized path components with a trailing separator so
-        // sibling `pets` / `pets-avatars` roots never match each other, and walk
-        // roots in priority order (private > ordinary > legacy) for same-name ids.
-        func isWithinRoot(_ atlasPath: String, _ rootPath: String) -> Bool {
-            let standardizedRoot = URL(fileURLWithPath: rootPath).standardizedFileURL.path
-            let standardizedAtlas = URL(fileURLWithPath: atlasPath).standardizedFileURL.path
-            let boundary = standardizedRoot.hasSuffix("/") ? standardizedRoot : standardizedRoot + "/"
-            return standardizedAtlas.hasPrefix(boundary)
-        }
-        for failedRoot in roots where failedRoots.contains(failedRoot.path) {
-            for (id, existing) in metadata {
-                guard !seen.contains(id),
-                      let character = PetCharacter(rawValue: id),
-                      (!isLegacyFallback(failedRoot) || allowsLegacyFallback(id)),
-                      isWithinRoot(existing.atlasURL.path, failedRoot.path) else { continue }
-                seen.insert(id)
-                discovered.append((character, existing))
             }
         }
         discovered.sort { $0.1.displayName.localizedCaseInsensitiveCompare($1.1.displayName) == .orderedAscending }

@@ -103,8 +103,24 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
   may be discarded, but no more than the cap can publish. Once full or invalid,
   new activity stops safely, and existing recent activity expires normally.
   Existing pre-upgrade event files are preserved and are not counted against
-  the new-write cap. There is no automatic reset or deletion; use only a
-  separately reviewed, explicitly authorized future maintenance workflow.
+  the new-write cap. There is no automatic reset or deletion.
+
+  **Explicit recovery after the write budget is exhausted:** close TokenTracker
+  (including the tray/menu bar process) and stop every running harness that
+  can invoke its activity hooks. In your configured tracker directory (normally
+  `~/.tokentracker`), locate the real `agent-activity.d` directory; if it is a
+  symlink, junction, has unexpected ownership or is not a normal directory,
+  stop and investigate instead of moving it. Move that whole directory to a
+  new, uniquely named archive alongside it (do not overwrite any existing
+  archive), keeping all files and the budget marker intact. Before reopening
+  TokenTracker or running hooks, create a new empty real `agent-activity.d`
+  directory in its place with access limited to your account. The empty v3
+  directory prevents any old v2 snapshot from reappearing. The next normal
+  event initializes a fresh budget; your old archive is not read by the
+  runtime. No usage queue, provider log, settings, legacy snapshot or pet
+  package is moved. This is a manual, offline maintenance action, not automatic
+  pruning or a periodic reset. Keep the archive until you decide otherwise;
+  the runtime never deletes it.
 - Legacy notify and modern Codex hooks can both report a completion. They
   update the same namespaced session instead of accumulating usage.
 

@@ -557,8 +557,15 @@ test("pruning preserves files when a listed bucket becomes a junction before des
   const foreign = path.join(outside, path.basename(original));
   fs.copyFileSync(original, foreign);
   const probe = path.join(root, "junction-probe");
-  try { fs.symlinkSync(outside, probe, "junction"); fs.rmdirSync(probe); }
+  try { fs.symlinkSync(outside, probe, "junction"); }
   catch (_) { t.skip("junction unavailable"); return; }
+  // Junction cleanup is not a capability probe. On POSIX a junction request
+  // creates a symlink; unlink it rather than trying to remove a directory.
+  try { fs.unlinkSync(probe); }
+  catch (error) {
+    if (process.platform !== "win32") throw error;
+    fs.rmdirSync(probe);
+  }
   const readdir = fs.readdirSync;
   const retired = bucket + "-retired";
   let replaced = false;
@@ -584,8 +591,15 @@ test("pruning preserves records if the observed bucket disappears between scan a
   const foreign = path.join(outside, path.basename(original));
   fs.copyFileSync(original, foreign);
   const probe = path.join(root, "junction-probe");
-  try { fs.symlinkSync(outside, probe, "junction"); fs.rmdirSync(probe); }
+  try { fs.symlinkSync(outside, probe, "junction"); }
   catch (_) { t.skip("junction unavailable"); return; }
+  // Junction cleanup is not a capability probe. On POSIX a junction request
+  // creates a symlink; unlink it rather than trying to remove a directory.
+  try { fs.unlinkSync(probe); }
+  catch (error) {
+    if (process.platform !== "win32") throw error;
+    fs.rmdirSync(probe);
+  }
   const close = fs.closeSync;
   const read = fs.readFileSync;
   let replaced = false;
@@ -666,4 +680,35 @@ test("concurrent writers cannot exceed the remaining event budget", async (t) =>
   const prior = fs.statSync(budget).size;
   recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "after-cap" });
   assert.equal(fs.statSync(budget).size, prior);
+});
+
+test("explicit offline archive recovery starts a fresh bounded store without deleting old activity", (t) => {
+  const dir = trackerDir(t);
+  const root = path.join(dir, "agent-activity.d");
+  const historical = writeEvent(dir, { t: FIXED_NOW - 60_000 });
+  const historicalBytes = fs.readFileSync(historical);
+  fs.writeFileSync(path.join(dir, "agent-activity.json"), JSON.stringify({
+    version: 2,
+    sessions: { [keyOf("claude", "legacy")]: { source: "claude", active: true, at: new Date(FIXED_NOW - 60_000).toISOString() } },
+  }));
+  const header = "TT_ACTIVITY_WRITE_BUDGET_V1\n";
+  const exhausted = header + "+".repeat(65536);
+  const budget = path.join(root, ".write-budget-v1");
+  fs.writeFileSync(budget, exhausted);
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "before-archive" });
+  assert.equal(eventFiles(dir).filter(f => !path.basename(f).startsWith(".")).length, 1);
+
+  // Model a user's explicit offline archive, never an automatic hook action.
+  // Create the empty replacement before application/hook readers resume.
+  const archive = path.join(dir, "agent-activity-archive-fixture");
+  fs.renameSync(root, archive);
+  fs.mkdirSync(root, { mode: 0o700 });
+  assert.equal(Object.keys(foldActivitySessions(dir, FIXED_NOW)).length, 0);
+  assert.equal(readAgentActivitySummary(dir, FIXED_NOW).activeSessions, 0, "empty v3 blocks the old snapshot");
+  recordAgentActivity(dir, "claude", "UserPromptSubmit", { session_id: "after-archive" });
+  assert.equal(fs.readFileSync(budget, "utf8"), header + "+");
+  assert.equal(readAgentActivitySummary(dir, Date.now()).activeSessions, 1);
+  assert.equal(eventFiles(dir).filter(f => !path.basename(f).startsWith(".")).length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(archive, path.relative(root, historical))), historicalBytes);
+  assert.equal(fs.readFileSync(path.join(archive, ".write-budget-v1"), "utf8"), exhausted);
 });

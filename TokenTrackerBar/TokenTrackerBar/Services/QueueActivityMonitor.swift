@@ -155,8 +155,9 @@ final class QueueActivityMonitor {
 }
 
 /// Watches the v3 activity event tree: the `agent-activity.d` root plus every
-/// hourly bucket directory. Event files are created inside buckets, so watching
-/// the root alone would miss them; buckets are added/removed as the root changes.
+/// live UTC hourly bucket directory. Event files are created inside buckets,
+/// so watching the root alone would miss them. Retain only the current and
+/// previous hour; keeping descriptors for expired history can exhaust file limits.
 /// While the tree does not exist yet, the parent tracker directory is watched so
 /// the first hook event arms the monitor.
 @MainActor
@@ -170,6 +171,8 @@ final class AgentActivityMonitor {
     private let settleDelayNanoseconds: UInt64
     private let retryDelay: TimeInterval
     private let publishInitialState: Bool
+    private let now: () -> Date
+    private var hourTimer: Timer?
     private var hasPublishedInitialState = false
     private var hasScanned = false
 
@@ -177,16 +180,18 @@ final class AgentActivityMonitor {
         directoryURL: URL,
         settleDelay: TimeInterval = 0.2,
         retryDelay: TimeInterval = 60,
-        publishInitialState: Bool = false
+        publishInitialState: Bool = false,
+        now: @escaping () -> Date = Date.init
     ) {
         self.directoryURL = directoryURL
         settleDelayNanoseconds = UInt64(max(0, settleDelay) * 1_000_000_000)
         self.retryDelay = max(0, retryDelay)
         self.publishInitialState = publishInitialState
+        self.now = now
     }
 
     func start() {
-        guard sources.isEmpty, retryTimer == nil else { return }
+        guard sources.isEmpty, retryTimer == nil, hourTimer == nil else { return }
         scan(publish: publishInitialState && !hasPublishedInitialState)
     }
 
@@ -196,6 +201,8 @@ final class AgentActivityMonitor {
         }
         sources.removeAll()
         hasScanned = false
+        hourTimer?.invalidate()
+        hourTimer = nil
         retryTimer?.invalidate()
         retryTimer = nil
         settleTask?.cancel()
@@ -206,11 +213,6 @@ final class AgentActivityMonitor {
         case directory
         case absent
         case blocked
-    }
-
-    private func itemType(_ path: String) -> FileAttributeType? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-        return attributes[.type] as? FileAttributeType
     }
 
     private func rootState(_ path: String) -> RootState {
@@ -234,17 +236,20 @@ final class AgentActivityMonitor {
         switch rootState(rootPath) {
         case .directory:
             wanted.append(rootPath)
-            if let entries = try? FileManager.default.contentsOfDirectory(atPath: rootPath) {
-                for name in entries where name.count == 10 && name.allSatisfy({ $0.isASCII && $0.isNumber }) {
-                    let bucketPath = directoryURL.appendingPathComponent(name).path
-                    if itemType(bucketPath) == .typeDirectory {
-                        wanted.append(bucketPath)
-                    }
+            // Derive the two canonical names instead of listing historical
+            // buckets. A root watch still discovers new buckets immediately.
+            for name in AgentActivity.retentionBucketNames(now: now()).sorted() {
+                let bucketPath = directoryURL.appendingPathComponent(name).path
+                switch rootState(bucketPath) {
+                case .directory: wanted.append(bucketPath)
+                case .absent: break
+                case .blocked: needsRetry = true
                 }
-            } else {
-                needsRetry = true
             }
+            scheduleHourBoundary()
         case .absent:
+            hourTimer?.invalidate()
+            hourTimer = nil
             let parentPath = directoryURL.deletingLastPathComponent().path
             if rootState(parentPath) == .directory {
                 wanted.append(parentPath)
@@ -252,6 +257,8 @@ final class AgentActivityMonitor {
                 needsRetry = true
             }
         case .blocked:
+            hourTimer?.invalidate()
+            hourTimer = nil
             // Never open or enumerate a link/non-directory root. Watching a real
             // parent allows recovery when a link is replaced by a directory; a
             // retry covers permission changes that emit no parent event.
@@ -308,6 +315,22 @@ final class AgentActivityMonitor {
         hasScanned = true
         if publish || recoveredRoot {
             noteActivity()
+        }
+    }
+
+    // Close expired descriptors at the next UTC hour even if the entire tree
+    // is quiet, and attach an already-existing newly live bucket. No history
+    // is modified and no rapid periodic polling is introduced.
+    private func scheduleHourBoundary() {
+        guard hourTimer == nil else { return }
+        let seconds = now().timeIntervalSince1970
+        let nextHour = (floor(seconds / 3600) + 1) * 3600
+        hourTimer = Timer.scheduledTimer(withTimeInterval: max(1, nextHour - seconds), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.hourTimer != nil else { return }
+                self.hourTimer = nil
+                self.scan(publish: true)
+            }
         }
     }
 

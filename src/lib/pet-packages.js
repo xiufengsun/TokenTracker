@@ -554,10 +554,16 @@ function resolvePetAsset(id) {
   // Native hosts can ask for the persisted custom pet before the dashboard has
   // listed the catalog. Migrate first so an upgrade does not turn that first
   // request into a 404 and reset the user's selection.
-  migratePrivateAvatars();
-  migrateLegacyCodexPets();
   const normalized = normalizePetId(id);
   if (!PET_ID_RE.test(normalized) || BUILTIN_IDS.has(normalized)) return null;
+  try {
+    migratePrivateAvatars();
+    migrateLegacyCodexPets();
+  } catch (_) {
+    // An enumeration failure can coexist with readable known paths. Do not
+    // mark migration complete here; retry on the next access. Lookup below
+    // still selects only the authoritative private/ordinary namespace.
+  }
   try { return loadPetDirectory(path.join(isPrivateAvatarId(normalized) ? resolvePrivateAvatarsDir() : resolvePetsDir(), normalized), normalized); } catch { return null; }
 }
 
