@@ -128,10 +128,10 @@ function withManualLimitsLock(trackerDir, task, {
       const result = withQoderCacheLock(filePath, () => {
         ran = true;
         return task();
-      });
+      }, { propagateAcquireErrors: true });
       if (ran) return result;
     } catch (error) {
-      if (ran) throw error;
+      throw error;
     }
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for manual limits lock: ${lockPath}`);

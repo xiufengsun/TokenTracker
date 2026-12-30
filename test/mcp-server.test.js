@@ -569,6 +569,27 @@ test("manual limits recover a stale lock whose PID was reused by a live process"
   assert.equal(fs.existsSync(lockPath), false);
 });
 
+test("manual limits propagate lock-acquisition errors instead of waiting for contention", (t) => {
+  const trackerDir = tempDir("tt-mcp-manual-eacces-");
+  t.after(() => fs.rmSync(trackerDir, { recursive: true, force: true }));
+  const origOpen = fs.openSync;
+  fs.openSync = function patchedOpen(p, ...args) {
+    if (String(p).includes(".lock.owner-")) {
+      const error = new Error("EACCES: permission denied");
+      error.code = "EACCES";
+      throw error;
+    }
+    return origOpen.call(fs, p, ...args);
+  };
+  t.after(() => { fs.openSync = origOpen; });
+  const started = Date.now();
+  assert.throws(
+    () => setManualLimit({ trackerDir, provider: "muse", remaining: 10, limit: 100 }),
+    (error) => error.code === "EACCES",
+  );
+  assert.ok(Date.now() - started < 1_000);
+});
+
 test("get_usage_limits reconciles Qoder percentages, organization expiry and exhaustion state", () => {
   const payload = buildLimitsPayload({
     qoder: {
