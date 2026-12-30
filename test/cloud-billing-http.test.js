@@ -4,6 +4,7 @@ const { installCloudBillingSchema }=require("./helpers/cloud-billing-schema-fixt
 const http=require("node:http");
 const {randomUUID,createHmac}=require("node:crypto");
 const {PGlite}=require("@electric-sql/pglite");
+const { addUtcMonths } = require("./helpers/add-utc-months");
 const load=require("./helpers/load-cloud-module");
 const handlers={billing:load("../tokentracker-billing").default,webhook:load("../tokentracker-paddle-webhook").default};
 const {createPaddleCheckout}=load("paddle");
@@ -128,7 +129,7 @@ async function legacyCheckout(user){
     [user,order.id,checkout.transactionId,checkout.priceId,checkout.checkoutUrl])).rows[0].r;
 }
 function paid(data){
-  const start=new Date();const end=new Date(start);end.setUTCMonth(end.getUTCMonth()+1);
+  const start=new Date();const end=addUtcMonths(start, 1);
   return {...data,status:"completed",subscription_id:"sub_"+randomUUID(),customer_id:"ctm_local",updated_at:start.toISOString(),
     billing_period:{starts_at:start.toISOString(),ends_at:end.toISOString()},
     details:{totals:{currency_code:"USD",subtotal:"599",discount:"0",credit:"0",grand_total:"719"}}};

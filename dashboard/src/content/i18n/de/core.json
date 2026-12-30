@@ -135,7 +135,7 @@
   "limits.label.kiro_tracked_credits": "Lokale Nutzung: {{credits}} Credits · {{count}} Turns",
   "limits.label.kimi_weekly": "Woche",
   "limits.label.kimi_5h": "5h",
-  "limits.label.kimi_total": "Gesamt",
+  "limits.label.kimi_total": "Monat",
   "limits.label.kimi_parallel": "Parallel: {{count}}",
   "limits.label.copilot_premium": "Premium",
   "limits.label.copilot_chat": "Chat",

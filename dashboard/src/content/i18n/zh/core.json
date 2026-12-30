@@ -160,7 +160,7 @@
   "limits.label.kiro_tracked_credits": "本地用量：{{credits}} 积分 · {{count}} 个回合",
   "limits.label.kimi_weekly": "周",
   "limits.label.kimi_5h": "5h",
-  "limits.label.kimi_total": "总量",
+  "limits.label.kimi_total": "月",
   "limits.label.kimi_parallel": "并发：{{count}}",
   "limits.explain.used": "{{label}}：已用 {{used}}%",
   "limits.explain.on_track": "{{label}}：节奏正常，预计用到 {{pct}}%",
