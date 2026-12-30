@@ -388,11 +388,20 @@ export function PetPage() {
     : (importError ? { kind: "error", text: importError } : null);
   const hasCodexImportable = codexImportable.length !== 0;
 
+  // A missing HTTP entry is not a user choice. The native catalog can still
+  // resolve a private avatar even when the HTTP catalog is partial or offline.
+  // selectedPet provides the visual fallback without persisting it. User-initiated
+  // selection, import and removal remain the only dashboard writes to that preference.
   useEffect(() => {
-    if (!catalogLoading && pets.length > 0 && !pets.some((pet) => pet.id === selectedCharacter)) {
-      setSetting("character", "clawd");
-    }
-  }, [catalogLoading, pets, selectedCharacter, setSetting]);
+    const retryCatalog = () => {
+      if (!catalogLoading && !importBusy && !codexBusy
+          && (!catalogAvailable || !pets.some((pet) => pet.id === selectedCharacter))) {
+        refresh();
+      }
+    };
+    window.addEventListener("focus", retryCatalog);
+    return () => window.removeEventListener("focus", retryCatalog);
+  }, [catalogLoading, catalogAvailable, importBusy, codexBusy, pets, selectedCharacter, refresh]);
 
   async function runImport(operation, successMessage = copy("pet.import.success")) {
     setImportBusy(true);
