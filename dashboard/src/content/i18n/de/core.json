@@ -750,5 +750,17 @@
   "whats_new.retry": "Erneut versuchen",
   "shared.github.stars_count": "GitHub-Sterne",
   "shared.github.star_aria": "Auf GitHub mit Stern markieren",
-  "shared.github.open_github": "GitHub öffnen"
+  "shared.github.open_github": "GitHub öffnen",
+  "sessions.platforms.coverage": "Sitzungsabdeckung: {{supported}} von {{total}} Plattformen",
+  "sessions.platforms.scope": "Es werden nur lokale Sitzungsmetadaten verwendet. Verfügbarkeit belegt weder eine Kontoidentität noch einen vollständigen Verlauf. Aus Summen werden keine Sitzungen erfunden.",
+  "sessions.platforms.observed": "Lokale Sitzungen erkannt",
+  "sessions.platforms.partial": "Teilweiser Scan",
+  "sessions.platforms.not_observed": "Keine lokalen Sitzungen erkannt",
+  "sessions.platforms.account_only": "Nur Konto- oder Kontingentdaten",
+  "sessions.platforms.request_only": "Nur Anfragezähler",
+  "sessions.platforms.routed": "In pi-Routing enthalten",
+  "sessions.platforms.reconciliation_required": "Sitzungszuordnung nicht implementiert",
+  "sessions.platforms.snapshot_time": "Kumulative Momentaufnahme: Tagesverteilung und Geschwindigkeit sind nicht aufgezeichnet.",
+  "sessions.platforms.bucket_time": "Nutzung in Halbstundenintervallen; Geschwindigkeit und genaue Ereigniszeit fehlen.",
+  "sessions.platforms.event_time": "Nutzung nach aufgezeichneten Ereigniszeiten; Geschwindigkeit nicht aufgezeichnet."
 }

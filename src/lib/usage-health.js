@@ -1,5 +1,6 @@
 "use strict";
 
+const platforms = require("./session-platforms.json");
 const { getPricingHealth } = require("./pricing");
 function iso(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
@@ -22,6 +23,7 @@ function sessionHealth(sessions, { from = "", to = "" } = {}) {
     checked_at: iso(observed?.checked_at), latest_event_at: latest,
     // Latest observed event is not a completeness watermark.
     complete_through: null, malformed_records: null, skipped_units: skipped, discovery_failed_units: discoveryFailures, sources,
+    session_platforms: platforms.map(([source, name, status]) => ({ source, name, status })),
     range: { from: /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : null, to: /^\d{4}-\d{2}-\d{2}$/.test(to) ? to : null },
     pricing: getPricingHealth(),
     comparison: { local: "local_session_inventory", cloud_account: "deduplicated_uploaded_account", leaderboard: "eligible_public_snapshot",

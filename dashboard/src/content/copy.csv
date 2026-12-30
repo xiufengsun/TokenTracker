@@ -2551,3 +2551,16 @@ radar.alert.body_confirmed,ui,ResetRadarPage,ResetRadarPage,alert_confirmed,"You
 radar.alert.body_rolling,ui,ResetRadarPage,ResetRadarPage,alert_rolling,"A global {{provider}} quota reset is rolling out now.",,active
 radar.alert.body_announced,ui,ResetRadarPage,ResetRadarPage,alert_announced,"A global {{provider}} quota reset was just announced.",,active
 radar.sidebar.active_aria,ui,*,Sidebar,sidebar_active_radar,"Active reset signal",,active
+
+sessions.platforms.coverage,ui,SessionsPage,SessionPlatformCoverage,coverage,"Session coverage: {{supported}} of {{total}} platforms",,active
+sessions.platforms.scope,ui,SessionsPage,SessionPlatformCoverage,scope,"Only local session metadata is used. Availability does not prove an account identity or complete history. No session is fabricated from aggregate usage.",,active
+sessions.platforms.observed,ui,SessionsPage,SessionPlatformCoverage,observed,"Local sessions observed",,active
+sessions.platforms.partial,ui,SessionsPage,SessionPlatformCoverage,partial,"Partial scan",,active
+sessions.platforms.not_observed,ui,SessionsPage,SessionPlatformCoverage,not_observed,"No local sessions observed",,active
+sessions.platforms.account_only,ui,SessionsPage,SessionPlatformCoverage,account_only,"Account / quota data only",,active
+sessions.platforms.request_only,ui,SessionsPage,SessionPlatformCoverage,request_only,"Request counters only",,active
+sessions.platforms.routed,ui,SessionsPage,SessionPlatformCoverage,routed,"Included under pi routing",,active
+sessions.platforms.reconciliation_required,ui,SessionsPage,SessionPlatformCoverage,reconciliation_required,"Session attribution not implemented",,active
+sessions.platforms.snapshot_time,ui,SessionsPage,SessionPlatformCoverage,snapshot_time,"Lifetime snapshot: historical daily allocation and speed are not recorded.",,active
+sessions.platforms.bucket_time,ui,SessionsPage,SessionPlatformCoverage,bucket_time,"Usage times are half-hour buckets; speed and exact event timing are not recorded.",,active
+sessions.platforms.event_time,ui,SessionsPage,SessionPlatformCoverage,event_time,"Usage is attributed to recorded event timestamps; speed is not recorded.",,active

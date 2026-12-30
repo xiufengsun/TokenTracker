@@ -250,6 +250,19 @@ describe("SessionsPage", () => {
     window.history.replaceState(null, "", "/sessions");
   });
 
+  it("shows expanded source coverage and filters a real supported platform", async () => {
+    const row = { ...response.sessions[0], session_hash: "workbuddy-demo", source: "workbuddy", title: "WorkBuddy fixture", session_id: "fixture", resume_command: null, usage_time_precision: "event" };
+    getSessions.mockResolvedValue({ ...response, session_count: 4, returned_count: 4, sessions: [...response.sessions, row], data_health: { sources: [{ source: "workbuddy", status: "observed" }] } });
+    window.history.replaceState(null, "", "/sessions?source=workbuddy");
+    render(<SessionsPage />);
+    await screen.findByText("WorkBuddy fixture");
+    expect(screen.queryByText("Fix authentication flow")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText(/Session coverage:/));
+    expect(within(screen.getByText(/Session coverage:/).closest("details")).getByText("WorkBuddy", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getAllByText("Account / quota data only").length).toBeGreaterThan(0);
+    await chooseSelect("Filter by session source", "All tools");
+    expect(screen.getByText("Fix authentication flow")).toBeInTheDocument();
+  });
   it("loads local sessions and filters them by source and search", async () => {
     getSessions.mockResolvedValue({
       ...response,

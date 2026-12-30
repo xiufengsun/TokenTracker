@@ -1,3 +1,6 @@
+import sessionPlatforms from "../../../src/lib/session-platforms.json";
+export const SESSION_PLATFORMS = sessionPlatforms;
+export const SESSION_SUPPORTED_SOURCES = new Set(sessionPlatforms.filter(([, , status]) => status === "supported").map(([id]) => id));
 export function sessionOwnTokens(session) {
   return finiteValue(session?.own_total_tokens ?? session?.total_tokens);
 }
@@ -201,7 +204,7 @@ export function parseSessionFilters(search) {
   const to = dateValue("to");
   const sort = params.get("sort");
   return {
-    source: ["claude", "codex", "grok", "zcode", "opencode", "kimi", "omp", "dsh", "pi", "antigravity"].includes(source) ? source : "all",
+    source: SESSION_SUPPORTED_SOURCES.has(source) ? source : "all",
     model: params.get("model") || "all",
     from,
     to,

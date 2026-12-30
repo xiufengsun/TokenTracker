@@ -752,5 +752,17 @@
   "whats_new.retry": "再試行",
   "shared.github.stars_count": "GitHub スター",
   "shared.github.star_aria": "GitHub でスターを付ける",
-  "shared.github.open_github": "GitHub を開く"
+  "shared.github.open_github": "GitHub を開く",
+  "sessions.platforms.coverage": "セッション対応：{{total}} プラットフォーム中 {{supported}}",
+  "sessions.platforms.scope": "ローカルのセッションメタデータのみを使用します。利用可能でもアカウントの本人確認や履歴の完全性を保証しません。集計値からセッションを捏造しません。",
+  "sessions.platforms.observed": "ローカルセッションを検出",
+  "sessions.platforms.partial": "部分的なスキャン",
+  "sessions.platforms.not_observed": "ローカルセッション未検出",
+  "sessions.platforms.account_only": "アカウント・上限情報のみ",
+  "sessions.platforms.request_only": "リクエスト数のみ",
+  "sessions.platforms.routed": "pi のルーティングに含む",
+  "sessions.platforms.reconciliation_required": "セッションへの帰属は未実装",
+  "sessions.platforms.snapshot_time": "累積スナップショット：過去の日別配分や速度は記録されていません。",
+  "sessions.platforms.bucket_time": "使用量は30分単位です。速度や正確なイベント時刻は記録されていません。",
+  "sessions.platforms.event_time": "記録されたイベント時刻に使用量を帰属します。速度は未記録です。"
 }

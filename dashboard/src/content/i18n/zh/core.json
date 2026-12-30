@@ -1053,5 +1053,17 @@
   "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登录（推荐）：在下方运行登录命令。TokenTracker 会直接复用该登录，无需重启。",
   "limits.openkodo.setupHint.step2": "或在此保存 API 密钥 — TokenTracker 仅将其用于查询用量。",
   "limits.openkodo.setupHint.snippet_login": "ok auth login",
-  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}"
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}",
+  "sessions.platforms.coverage": "会话覆盖：{{total}} 个平台中的 {{supported}} 个",
+  "sessions.platforms.scope": "仅使用本地会话元数据。可用不等于已确认账号身份或完整历史，不会把汇总用量伪造成会话。",
+  "sessions.platforms.observed": "已发现本地会话",
+  "sessions.platforms.partial": "部分扫描",
+  "sessions.platforms.not_observed": "未发现本地会话",
+  "sessions.platforms.account_only": "仅账号或额度数据",
+  "sessions.platforms.request_only": "仅请求计数",
+  "sessions.platforms.routed": "归入 pi 路由",
+  "sessions.platforms.reconciliation_required": "尚未实现会话归属",
+  "sessions.platforms.snapshot_time": "会话累计快照：未记录历史每日分配和速度。",
+  "sessions.platforms.bucket_time": "用量按半小时归档；未记录速度和精确事件时间。",
+  "sessions.platforms.event_time": "按已记录的事件时间归属用量，未记录速度。"
 }
