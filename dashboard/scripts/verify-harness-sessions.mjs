@@ -241,6 +241,16 @@ async function verifyViewport(page, { label, viewport, mobile }) {
   await page.getByRole("option", { name: "Most tokens", exact: true }).click();
   await waitPickerClosed(page);
   await sort.getByText("Most tokens", { exact: true }).waitFor();
+  // Grouping is a second stationary control in the scrolling session list.
+  const group = page.getByRole("combobox", { name: "Group sessions" });
+  await group.click();
+  await page.getByRole("option", { name: "By project", exact: true }).click();
+  await waitPickerClosed(page);
+  await group.getByText("By project", { exact: true }).waitFor();
+  await group.click();
+  await page.getByRole("option", { name: "By date", exact: true }).click();
+  await waitPickerClosed(page);
+  await group.getByText("By date", { exact: true }).waitFor();
   await assertNoHorizontalOverflow(page, `${label} sorted`);
   await page.screenshot({ path: path.join(screenshotDir, `${label}-05-sorted-mobile.png`), fullPage: true });
 }
