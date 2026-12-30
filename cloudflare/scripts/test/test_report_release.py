@@ -49,8 +49,8 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Production changed"):
                 release.check_head("reviewed")
 
-    def test_v89_reconciliation_requires_exact_module_and_unchanged_pricing_sources(self):
-        live = {"number": 89, "annotations": {"workers/message": release.OVERLAY_MESSAGE}}
+    def test_v92_reconciliation_requires_exact_module_and_unchanged_pricing_sources(self):
+        live = {"number": 92, "annotations": {"workers/message": release.OVERLAY_MESSAGE}}
         prior = b"fixture " + release.OVERLAY_BASE.encode()
         code = (release.OUTPUT / "bundle/index.js").read_bytes()
         digest = release.hashlib.sha256(prior).hexdigest()
@@ -59,13 +59,14 @@ class ReleaseChecks(unittest.TestCase):
             self.assertEqual(git.call_count, 3)
             self.assertEqual(git.call_args_list[0].args, ("merge-base", "--is-ancestor", release.OVERLAY_BASE, release.OVERLAY_PRICING))
             self.assertEqual(git.call_args_list[1].args, ("merge-base", "--is-ancestor", release.OVERLAY_PRICING, "HEAD"))
-            for metadata, module in ((live, prior + b" "), ({**live, "number": 90}, prior),
+            for metadata, module in ((live, prior + b" "), ({**live, "number": 93}, prior),
                                      ({**live, "annotations": {"workers/message": "other"}}, prior)):
                 with self.assertRaisesRegex(SystemExit, "Untracked"):
                     release.check_provenance(metadata, module, code)
             with self.assertRaisesRegex(SystemExit, "Missing reconciled pricing"):
-                release.check_provenance(live, prior, code.replace(b"gpt-6.2-cyber", b"absent"))
-            git.return_value = "worker/src/report-pricing.ts"
+                release.check_provenance(live, prior, code.replace(b"spark-x2.6-1.7b", b"absent"))
+            self.assertEqual(git.call_args_list[2].args[-3:], release.OVERLAY_SOURCES)
+            git.return_value = "worker/src/report-usage.ts"
             with self.assertRaisesRegex(SystemExit, "Recheck changes"):
                 release.check_provenance(live, prior, code)
 
@@ -78,6 +79,69 @@ class ReleaseChecks(unittest.TestCase):
             git.assert_called_once_with("merge-base", "--is-ancestor", release.OVERLAY_PRICING, "HEAD")
             with self.assertRaisesRegex(SystemExit, "Untracked"):
                 release.check_provenance(live, b"candidate modified", b"next")
+
+    def test_session_bridge_only_moves_to_a_later_date(self):
+        now = int(datetime.now(timezone.utc).timestamp())
+        live = {release.LEGACY_EXPIRY: {"text": str(now - 86400)}}
+        release.check_expiry_extension(live, str(now + 30 * 86400))
+        for bindings, value in ((live, str(now - 86400)), (live, str(now - 90000)), (live, "soon"), ({}, str(now + 86400)),
+                                ({release.LEGACY_EXPIRY: {"text": str(now + 2 * 86400)}}, str(now + 86400))):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                release.check_expiry_extension(bindings, value)
+
+    def live_check(self, current, value, extend, origin="https://legacy"):
+        live = {"number": 93, "compatibility_date": "d", "compatibility_flags": [], "bindings": [
+            {"name": "DB", "type": "d1", "id": "db"},
+            {"name": release.LEGACY_EXPIRY, "type": "plain_text", "text": current},
+            {"name": "LEGACY_AUTH_ORIGIN", "type": "plain_text", "text": "https://legacy"}]}
+        config = {"compatibilityDate": "d", "compatibilityFlags": [], "env": {
+            "DB": {"type": "d1", "id": "db"}, release.LEGACY_EXPIRY: {"type": "text", "value": value},
+            "LEGACY_AUTH_ORIGIN": {"type": "text", "value": origin}}}
+        with patch.dict(os.environ, {"TT_PRODUCTION_D1_ID": "db"}), patch.multiple(release,
+                check_head=lambda *_: None, version=lambda _: (live, b""), check_provenance=lambda *_: release.BASELINE,
+                check_schedules=lambda _: 8, check_config=lambda _: None, check_schema=lambda _: None):
+            return release.check_live("v", b"code", config, extend)
+
+    def test_live_check_accepts_a_new_bridge_date_only_when_requested(self):
+        now = int(datetime.now(timezone.utc).timestamp())
+        old, new = str(now - 60), str(now + 86400)
+        self.live_check(old, new, True)
+        with self.assertRaisesRegex(SystemExit, "drift: LEGACY_AUTH_EXPIRES_AT"):
+            self.live_check(old, new, False)
+        with self.assertRaisesRegex(SystemExit, "drift: LEGACY_AUTH_ORIGIN"):
+            self.live_check(old, new, True, origin="https://other")
+
+    def test_extension_uploads_one_changed_binding_and_inherits_the_rest(self):
+        now = int(datetime.now(timezone.utc).timestamp())
+        new = str(now + 86400)
+        live = {"id": "00000000-0000-0000-0000-000000000001", "main_module": "index.js", "compatibility_date": "d",
+                "compatibility_flags": [], "placement": {"mode": "smart"}, "annotations": {"workers/message": "old"},
+                "bindings": [{"name": "DB", "type": "d1", "id": "db"},
+                             {"name": release.LEGACY_EXPIRY, "type": "plain_text", "text": str(now - 60)}]}
+        for tampered in (False, True):
+            posts = []
+
+            def request(path, data=None, content_type="application/json"):
+                posts.append((path, data))
+                return {"id": "00000000-0000-0000-0000-000000000002"}
+
+            def uploaded(_):
+                body = posts[0][1].decode()
+                meta = json.loads(body.split("\r\n\r\n", 1)[1].split("\r\n--", 1)[0])
+                self.assertEqual(meta["bindings"], [{"name": "DB", "type": "inherit"},
+                    {"name": release.LEGACY_EXPIRY, "type": "plain_text", "text": new}])
+                bindings = [{**live["bindings"][0], "id": "other" if tampered else "db"}, {**live["bindings"][1], "text": new}]
+                return {**live, "annotations": meta["annotations"], "bindings": bindings}, b"code"
+
+            with patch.multiple(release, request=request, version=uploaded, check_head=lambda *_: None, probe=lambda *_: None,
+                    check_schedules=lambda _: 8, check_schema=lambda _: None, main_head=lambda: "a" * 40):
+                if tampered:
+                    with self.assertRaisesRegex(SystemExit, "Uploaded settings changed: bindings"):
+                        release.deploy("a" * 40, live, b"code", legacy_expiry=new)
+                    self.assertEqual(len(posts), 1)
+                else:
+                    release.deploy("a" * 40, live, b"code", legacy_expiry=new)
+                    self.assertTrue(posts[-1][0].endswith("/deployments"))
 
     def test_missing_database_objects_block_release(self):
         with patch.object(release, "request", return_value=[{"results": []}] * 5):

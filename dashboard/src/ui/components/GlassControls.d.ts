@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode
 
 export function Control(props: ButtonHTMLAttributes<HTMLButtonElement> & {
   material?: "clear" | "tinted";
-  onIntent?: boolean;
+  quiet?: boolean;
   tile?: boolean;
 }): ReactElement;
 
@@ -14,10 +14,3 @@ export function GlassTextField(props: InputHTMLAttributes<HTMLInputElement> & {
 }): ReactElement;
 
 export const GLASS_GROUP_TINT: string;
-
-export function DownloadAction(props: {
-  children: ReactNode;
-  onDownload: () => Promise<boolean>;
-  disabled: boolean;
-  resetKey: string;
-}): ReactElement;

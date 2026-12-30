@@ -190,6 +190,141 @@ test("pi session totals match the hourly sync parser for the same assistant rows
   assert.equal(queued[0].cache_creation_input_tokens, row.tokens.cache_creation_input_tokens);
 });
 
+// The usage pi records outside its assistant messages, in the shape
+// SessionManager writes it. `reasoning` is a subset of `output`.
+function sideUsage(input, output) {
+  return { input, output, cacheRead: 0, cacheWrite: 0, reasoning: output, totalTokens: input + output, cost: { total: 0 } };
+}
+
+function entry(type, id, seconds, fields) {
+  return { type, id, parentId: "parent", timestamp: new Date(T0 + seconds * 1000).toISOString(), ...fields };
+}
+
+async function syncPi(home, file, cursors = {}) {
+  const queuePath = path.join(home, "queue.jsonl");
+  const result = await parsePiIncremental({
+    sessionFiles: [file],
+    cursors,
+    queuePath,
+    env: { HOME: home, TOKENTRACKER_PI_AGENT_DIR: path.join(home, ".pi", "agent") },
+  });
+  const lines = fs.existsSync(queuePath) ? fs.readFileSync(queuePath, "utf8").trim().split("\n") : [];
+  // Append-only queue: the latest line of a bucket is its value.
+  const latest = new Map();
+  for (const row of lines.filter(Boolean).map((line) => JSON.parse(line))) {
+    latest.set(`${row.source}|${row.model}|${row.hour_start}`, row);
+  }
+  return { result, rows: [...latest.values()] };
+}
+
+test("pi counts compaction, branch summary and usage entries the same in Usage and Sessions", async (t) => {
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    user("u1"),
+    assistant({ id: "a1", input: 100, output: 20, totalTokens: 120, tools: ["edit"] }),
+    entry("compaction", "c1", 3, { summary: SECRET, usage: sideUsage(40, 10) }),
+    // A fork replays the entry under the same id.
+    entry("compaction", "c1", 3, { summary: SECRET, usage: sideUsage(40, 10) }),
+    entry("branch_summary", "b1", 4, { summary: SECRET, usage: sideUsage(15, 5) }),
+    entry("usage", "w1", 5, { kind: "cache_warm", provider: "openai", model: "gpt-5", usage: sideUsage(2, 1) }),
+    // Written by older pi versions.
+    entry("compaction", "c2", 6, { summary: SECRET }),
+  ]);
+  const row = await scanPiSession(file);
+  const { rows } = await syncPi(home, file);
+
+  assert.deepEqual(
+    rows.map((queued) => [queued.source, queued.model, queued.total_tokens, queued.conversation_count]).sort(),
+    [["pi-anthropic", "claude-sonnet-4-5", 190, 1], ["pi-openai", "gpt-5", 3, 0]],
+  );
+  assert.equal(row.total_tokens, 193);
+  assert.deepEqual(row.model_usage.map((usage) => [usage.model, shares(usage)]), [
+    ["claude-sonnet-4-5", [["anthropic", "pi-anthropic", 190]]],
+    ["gpt-5", [["openai", "pi-openai", 3]]],
+  ]);
+  assert.equal(row.tokens.reasoning_output_tokens, 0);
+  assert.equal(rows.reduce((sum, queued) => sum + queued.reasoning_output_tokens, 0), 0);
+  assert.equal(row.turns, 1);
+  assert.equal(row.model_usage.find((usage) => usage.model === "claude-sonnet-4-5").edit_turns, 1);
+  assert.equal(JSON.stringify(row).includes(SECRET), false);
+});
+
+test("pi bills a compaction that a later sync reads to the model the session was on", async (t) => {
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "a1", input: 100, output: 20, totalTokens: 120 }),
+  ]);
+  const cursors = {};
+  await syncPi(home, file, cursors);
+  fs.appendFileSync(file, `${JSON.stringify(entry("compaction", "c1", 3, { usage: sideUsage(40, 10) }))}\n`);
+  const second = await syncPi(home, file, cursors);
+  assert.deepEqual(second.rows.map((row) => [row.source, row.model, row.total_tokens, row.conversation_count]), [
+    ["pi-anthropic", "claude-sonnet-4-5", 170, 1],
+  ]);
+  const third = await syncPi(home, file, cursors);
+  assert.equal(third.result.eventsAggregated, 0);
+  assert.equal((await scanPiSession(file)).total_tokens, 170);
+});
+
+test("pi does not count a subagent's usage again when the parent session reports it", async (t) => {
+  // pi-subagents repeats the child's tokens in the parent as a `usage` entry,
+  // and the child transcript is counted already.
+  const home = fixture(t);
+  const file = writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "a1", input: 100, output: 20, totalTokens: 120, tools: ["subagent"] }),
+    entry("usage", "s1", 6, { kind: "subagent", provider: "openai", model: "gpt-5", usage: sideUsage(40, 10) }),
+  ], {
+    nested: [{
+      name: "deadbeef/run-1/session.jsonl",
+      records: [
+        header({ id: "child-session" }),
+        assistant({ id: "k1", provider: "openai", model: "gpt-5", input: 40, output: 10, totalTokens: 50, time: T0 + 5000 }),
+      ],
+    }],
+  });
+  assert.equal((await scanPiSession(file)).total_tokens, 170);
+  const { rows } = await syncPi(home, file);
+  assert.deepEqual(rows.map((row) => [row.source, row.total_tokens]), [["pi-anthropic", 120]]);
+});
+
+test("pi cache warming while idle does not extend the session", async (t) => {
+  const home = fixture(t);
+  const turn = [header(), user("u1"), assistant({ id: "a1", totalTokens: 120, time: T0 + 60_000 })];
+  const warm = [5, 10, 15].map((minute) => entry("usage", `w${minute}`, minute * 60, {
+    kind: "cache_warm", provider: "anthropic", model: "claude-sonnet-4-5", usage: sideUsage(0, 1),
+  }));
+  const row = await scanPiSession(writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [...turn, ...warm]));
+  assert.equal(row.total_tokens, 123);
+  assert.equal(row.active_ms, 60_000);
+  assert.equal(row.ended_at, new Date(T0 + 60_000).toISOString());
+});
+
+test("stale pi session cache rebuilds once when pi_usage_version is missing", async (t) => {
+  const home = fixture(t);
+  writeSession(home, `2026-10-10T12-00-00-000Z_${SESSION_ID}.jsonl`, [
+    header(),
+    assistant({ id: "a1", totalTokens: 120 }),
+    entry("compaction", "c1", 3, { usage: sideUsage(40, 10) }),
+  ]);
+  await buildSessionAnalytics({ home, force: true });
+
+  const sidecarPath = resolveSessionSidecarPath(home);
+  const cachedRows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  for (const row of cachedRows) row.total_tokens = 120;
+  fs.writeFileSync(sidecarPath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+  const metaPath = `${sidecarPath}.meta.json`;
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  delete meta.pi_usage_version;
+  fs.writeFileSync(metaPath, `${JSON.stringify(meta)}\n`);
+
+  const rebuilt = await buildSessionAnalytics({ home });
+  assert.equal(rebuilt.find((row) => row.source === "pi").total_tokens, 170);
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, "utf8")).pi_usage_version, 1);
+});
+
 // What one Anthropic-routed turn of this fixture costs at the API rate, by the
 // source the hourly queue gives that backend.
 function anthropicCost(input = 10, output = 5, total = 15) {

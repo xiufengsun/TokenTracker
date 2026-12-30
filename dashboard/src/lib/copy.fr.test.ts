@@ -9,6 +9,10 @@ describe("French copy coverage for newer dashboard features", () => {
   });
   afterEach(() => setCopyLocale(previousLocale));
 
+  it("preserves the newly added upstream Reset Radar translation", () => {
+    expect(copy("tools.nav.reset_radar")).toBe("Radar de reset");
+  });
+
   it("localizes the usage profile selector", () => {
     expect(copy("dashboard.profile_filter.all")).toBe("Tous les profils");
     expect(copy("dashboard.profile_filter.default", { provider: "Claude" })).toBe("Claude (par défaut)");

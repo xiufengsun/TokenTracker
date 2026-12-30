@@ -118,7 +118,7 @@ enum Strings {
     }
     static var kimiWeeklyLabel: String { t("Weekly", "周", "周", "週間", "주간", "Hebdomadaire") }
     static var kimiFiveHourLabel: String { t("5h", "5h", "5h", "5h", "5h", "5h") }
-    static var kimiTotalLabel: String { t("Total", "总量", "總量", "合計", "총량", "Total") }
+    static var kimiTotalLabel: String { t("Monthly", "月", "月", "月間", "월간", "Mensuel") }
     static var kiroMonthLabel: String { t("Month", "本月", "本月", "今月", "이번 달", "Mois") }
     static var kiroBonusLabel: String { t("Bonus", "奖励", "獎勵", "ボーナス", "보너스", "Bonus") }
     // Qoder / Qoder CN plan and bonus windows — shared by the menu-bar panel
@@ -819,5 +819,256 @@ enum Strings {
                 "Fait ! +\(delta) tokens avalés 🚀"
             ])
         return pool.randomElement() ?? "AI Model · +\(delta)"
+    }
+
+    // MARK: - Reset Radar
+
+    private static func resetRadarProviderName(_ provider: String) -> String {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "", "unknown": return "AI"
+        case "codex": return "Codex"
+        case "claude": return "Claude"
+        case "antigravity": return "Antigravity"
+        default:
+            return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+        }
+    }
+
+    static func resetRadarBubble(provider: String, stage: String, kind: String) -> String {
+        let name = resetRadarProviderName(provider)
+        switch kind {
+        case "banked_reset_credit":
+            switch stage {
+            case "confirmed":
+                return t(
+                    "\(name) reset credit arrived! Tap to view",
+                    "\(name) 赠送的重置券已到账！点我查看",
+                    "\(name) 贈送的重置券已到帳！點我查看",
+                    "\(name) のリセット特典が届きました！タップで確認",
+                    "\(name) 리셋 크레딧이 도착했어요! 눌러서 확인",
+                    "Crédit de réinitialisation \(name) reçu ! Cliquez pour voir"
+                )
+            case "rolling_out":
+                return t(
+                    "\(name) reset credits may be rolling out, tap to check",
+                    "\(name) 可能正在发放重置券，点我查看",
+                    "\(name) 可能正在發放重置券，點我查看",
+                    "\(name) のリセット特典が順次配布中です。タップで確認",
+                    "\(name) 리셋 크레딧이 순차 지급 중일 수 있어요. 눌러서 확인",
+                    "Des crédits de réinitialisation \(name) arrivent, cliquez pour voir"
+                )
+            default:
+                return t(
+                    "\(name) announced a bonus reset credit, tap to view",
+                    "\(name) 宣布赠送重置券，点我查看",
+                    "\(name) 宣布贈送重置券，點我查看",
+                    "\(name) がリセット特典の付与を発表しました。タップで確認",
+                    "\(name) 리셋 크레딧 지급이 예고됐어요. 눌러서 확인",
+                    "\(name) a annoncé un crédit de réinitialisation, cliquez pour voir"
+                )
+            }
+        case "limit_boost":
+            switch stage {
+            case "confirmed":
+                return t(
+                    "\(name) quota boost is live! Tap to view",
+                    "\(name) 额度提升已生效！点我查看",
+                    "\(name) 額度提升已生效！點我查看",
+                    "\(name) の上限アップが適用されました！タップで確認",
+                    "\(name) 한도 상향이 적용됐어요! 눌러서 확인",
+                    "La hausse de quota \(name) est active ! Cliquez pour voir"
+                )
+            case "rolling_out":
+                return t(
+                    "\(name) quota boost is rolling out, tap to check",
+                    "\(name) 额度提升正在推送中，点我查看",
+                    "\(name) 額度提升正在推送中，點我查看",
+                    "\(name) の上限アップが順次展開中です。タップで確認",
+                    "\(name) 한도 상향이 순차 적용 중이에요. 눌러서 확인",
+                    "Une hausse de quota \(name) est en cours, cliquez pour voir"
+                )
+            default:
+                return t(
+                    "\(name) announced a quota boost, tap to view",
+                    "\(name) 宣布提升额度，点我查看",
+                    "\(name) 宣布提升額度，點我查看",
+                    "\(name) が上限アップを発表しました。タップで確認",
+                    "\(name) 한도 상향이 발표됐어요. 눌러서 확인",
+                    "\(name) a annoncé une hausse de quota, cliquez pour voir"
+                )
+            }
+        default:
+            switch stage {
+            case "confirmed":
+                return t(
+                    "\(name) quota has globally reset! Tap to view",
+                    "\(name) 额度已全局重置！点我查看",
+                    "\(name) 額度已全域重置！點我查看",
+                    "\(name) の上限がグローバルリセットされました！タップで確認",
+                    "\(name) 한도가 전역 초기화됐어요! 눌러서 확인",
+                    "Réinitialisation globale du quota \(name) ! Cliquez pour voir"
+                )
+            case "rolling_out":
+                return t(
+                    "\(name) may be resetting quotas, tap to check",
+                    "\(name) 可能正在重置额度，点我查看",
+                    "\(name) 可能正在重設額度，點我查看",
+                    "\(name) の上限がリセット中のようです。タップで確認",
+                    "\(name) 한도가 리셋되는 중일 수 있어요. 눌러서 확인",
+                    "\(name) réinitialise peut-être les quotas, cliquez pour voir"
+                )
+            default:
+                return t(
+                    "\(name) global reset coming soon, tap to view",
+                    "\(name) 即将全局重置，点我查看",
+                    "\(name) 即將全域重置，點我查看",
+                    "\(name) のグローバルリセットが間もなく始まります。タップで確認",
+                    "\(name) 전역 초기화가 곧 시작돼요. 눌러서 확인",
+                    "Réinitialisation globale \(name) bientôt, cliquez pour voir"
+                )
+            }
+        }
+    }
+
+    static func resetRadarNotificationTitle(provider: String) -> String {
+        let name = resetRadarProviderName(provider)
+        return t(
+            "\(name) Reset Radar",
+            "\(name) 重置雷达",
+            "\(name) 重置雷達",
+            "\(name) リセットレーダー",
+            "\(name) 리셋 레이더",
+            "Radar de réinitialisation \(name)"
+        )
+    }
+
+    static func resetRadarNotificationBody(provider: String, stage: String, kind: String) -> String {
+        let name = resetRadarProviderName(provider)
+        switch kind {
+        case "banked_reset_credit":
+            switch stage {
+            case "confirmed":
+                return t(
+                    "A bonus \(name) reset credit has arrived in your account.",
+                    "你的 \(name) 账号已收到赠送的重置券。",
+                    "你的 \(name) 帳號已收到贈送的重置券。",
+                    "\(name) アカウントにリセット特典が付与されました。",
+                    "\(name) 계정에 증정 리셋 크레딧이 도착했습니다.",
+                    "Un crédit de réinitialisation bonus \(name) est arrivé sur votre compte."
+                )
+            case "rolling_out":
+                return t(
+                    "\(name) bonus reset credits are rolling out now. Click to view details.",
+                    "\(name) 正在推送赠送重置券，点击查看详情。",
+                    "\(name) 正在推送贈送重置券，點擊查看詳情。",
+                    "\(name) のリセット特典が順次配布されています。クリックして詳細を確認。",
+                    "\(name) 리셋 크레딧이 순차 지급 중입니다. 클릭하여 자세히 보기.",
+                    "Les crédits de réinitialisation \(name) sont en cours de distribution. Cliquez pour voir les détails."
+                )
+            default:
+                return t(
+                    "\(name) just announced a bonus reset credit. Click to view details.",
+                    "\(name) 刚刚宣布赠送重置券，点击查看详情。",
+                    "\(name) 剛剛宣布贈送重置券，點擊查看詳情。",
+                    "\(name) がリセット特典の配布を発表しました。クリックして詳細を確認。",
+                    "\(name)에서 리셋 크레딧 지급을 발표했습니다. 클릭하여 자세히 보기.",
+                    "\(name) vient d'annoncer un crédit de réinitialisation. Cliquez pour voir les détails."
+                )
+            }
+        case "limit_boost":
+            switch stage {
+            case "confirmed":
+                return t(
+                    "Your local \(name) quota boost is now active.",
+                    "你的本地 \(name) 额度提升已确认生效。",
+                    "你的本機 \(name) 額度提升已確認生效。",
+                    "ローカルの \(name) 上限アップが確認されました。",
+                    "로컬 \(name) 한도 상향이 확인되었습니다.",
+                    "Votre hausse de quota locale \(name) est maintenant active."
+                )
+            case "rolling_out":
+                return t(
+                    "A \(name) quota boost is rolling out now. Click to view details.",
+                    "\(name) 额度提升正在推送中，点击查看详情。",
+                    "\(name) 額度提升正在推送中，點擊查看詳情。",
+                    "\(name) の上限アップが順次展開されています。クリックして詳細を確認。",
+                    "\(name) 한도 상향이 순차 적용 중입니다. 클릭하여 자세히 보기.",
+                    "Une hausse de quota \(name) est en cours de déploiement. Cliquez pour voir les détails."
+                )
+            default:
+                return t(
+                    "A \(name) quota boost was just announced. Click to view details.",
+                    "\(name) 刚刚宣布额度提升，点击查看详情。",
+                    "\(name) 剛剛宣布額度提升，點擊查看詳情。",
+                    "\(name) の上限アップが発表されました。クリックして詳細を確認。",
+                    "\(name) 한도 상향이 발표되었습니다. 클릭하여 자세히 보기.",
+                    "Une hausse de quota \(name) vient d'être annoncée. Cliquez pour voir les détails."
+                )
+            }
+        default:
+            switch stage {
+            case "confirmed":
+                return t(
+                    "Your local \(name) quota just recovered from a global reset.",
+                    "你的本地 \(name) 额度已在本次全局重置中恢复。",
+                    "你的本機 \(name) 額度已在本次全域重置中恢復。",
+                    "ローカルの \(name) 上限がグローバルリセットで回復しました。",
+                    "로컬 \(name) 한도가 전역 초기화로 복구되었습니다.",
+                    "Votre quota local \(name) vient d'être restauré après une réinitialisation globale."
+                )
+            case "rolling_out":
+                return t(
+                    "A global \(name) quota reset is rolling out now. Click to view details.",
+                    "\(name) 全局额度正在重置中，点击查看详情。",
+                    "\(name) 全域額度正在重設中，點擊查看詳情。",
+                    "\(name) のグローバル上限をリセット中です。クリックして詳細を確認。",
+                    "\(name) 전역 한도가 리셋 중입니다. 클릭하여 자세히 보기.",
+                    "Une réinitialisation globale du quota \(name) est en cours. Cliquez pour voir les détails."
+                )
+            default:
+                return t(
+                    "A global \(name) quota reset was just announced. Click to view details.",
+                    "\(name) 刚刚宣布全局额度重置，点击查看详情。",
+                    "\(name) 剛剛宣布全域額度重置，點擊查看詳情。",
+                    "\(name) のグローバル上限リセットが発表されました。クリックして詳細を確認。",
+                    "\(name) 전역 한도 초기화가 발표되었습니다. 클릭하여 자세히 보기.",
+                    "Une réinitialisation globale du quota \(name) vient d'être annoncée. Cliquez pour voir les détails."
+                )
+            }
+        }
+    }
+
+    static func resetRadarCelebrationToast(provider: String, kind: String) -> String {
+        let name = resetRadarProviderName(provider)
+        switch kind {
+        case "banked_reset_credit":
+            return t(
+                "\(name) bonus reset credit arrived",
+                "\(name) 赠送重置券已到账",
+                "\(name) 贈送重置券已到帳",
+                "\(name) のリセット特典が届きました",
+                "\(name) 증정 리셋 크레딧 도착",
+                "Crédit de réinitialisation \(name) reçu"
+            )
+        case "limit_boost":
+            return t(
+                "\(name) quota boost is live",
+                "\(name) 额度提升已生效",
+                "\(name) 額度提升已生效",
+                "\(name) の上限アップが適用されました",
+                "\(name) 한도 상향 적용 완료",
+                "Hausse de quota \(name) active"
+            )
+        default:
+            return t(
+                "\(name) global quota reset confirmed",
+                "\(name) 全局额度重置已到账",
+                "\(name) 全域額度重置已到帳",
+                "\(name) のグローバル上限リセットを確認",
+                "\(name) 전역 한도 초기화 확인",
+                "Réinitialisation globale \(name) confirmée"
+            )
+        }
     }
 }

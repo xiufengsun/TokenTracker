@@ -152,7 +152,7 @@ function AgentDot({ target, state, busy, disabled, disabledLabel, onToggle }) {
       : copy("skills.dot.off_aria", { agent: target.label });
   const label = disabled && disabledLabel ? `${stateLabel} — ${disabledLabel}` : stateLabel;
   return (
-    <Control onIntent
+    <Control quiet
       type="button"
       title={label}
       aria-label={label}

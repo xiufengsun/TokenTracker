@@ -3,6 +3,7 @@ import { dispatchAuth } from "./auth-router";
 import { dispatchDevice } from "./devices";
 import { dispatchBilling } from "./billing";
 import { dispatchReports } from "./reports";
+import { dispatchResetRadar } from "./reset-radar";
 import { dispatchUsageMirror, mirrorUsage } from "./usage-mirror";
 let previous: { payload: string; etag: string } | undefined;
 async function communitySnapshotResponse(
@@ -120,7 +121,8 @@ const api: ExportedHandler<Env> = {
         (await dispatchAuth(request, env)) ??
         (await dispatchDevice(request, env)) ??
         (await dispatchBilling(request, env)) ??
-        (await dispatchReports(request, env, ctx));
+        (await dispatchReports(request, env, ctx)) ??
+        (await dispatchResetRadar(request, env, ctx));
       if (routed) return routed;
     } catch {
       return Response.json(

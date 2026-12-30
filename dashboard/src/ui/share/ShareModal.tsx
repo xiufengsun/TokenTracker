@@ -1,4 +1,4 @@
-import { Control, DownloadAction, GlassTextField } from "../components/GlassControls.jsx";
+import { Control, GlassTextField } from "../components/GlassControls.jsx";
 import { Dialog } from "@base-ui/react/dialog";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -290,7 +290,7 @@ export function ShareModal({ open, onClose, data }: {
                   </div>
                   <div role="group" aria-labelledby="poster-style" className="grid grid-cols-3 gap-2">
                     {SHARE_VARIANTS.map((v) => (
-                      <Control tile onIntent={variant !== v.id}
+                      <Control tile
                         key={v.id}
                         type="button"
                         onClick={() => setVariant(v.id)}
@@ -347,21 +347,19 @@ export function ShareModal({ open, onClose, data }: {
                     </span>
                   </ActionButton>
 
-                  <DownloadAction resetKey={variant} disabled={Boolean(busy) && busy !== "download"} onDownload={handleDownload}>
-                    <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
-                      <span className="flex items-center gap-3">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                          <polyline points="7 10 12 15 17 10" />
-                          <line x1="12" y1="15" x2="12" y2="3" />
-                        </svg>
-                        <span className="font-medium text-sm">
-                          {copy("share.modal.action.download")}
-                        </span>
+                  <ActionButton onClick={handleDownload} disabled={Boolean(busy)}>
+                    <span className="flex items-center gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                      <span className="font-medium text-sm">
+                        {copy("share.modal.action.download")}
                       </span>
-                      <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
-                    </ActionButton>
-                  </DownloadAction>
+                    </span>
+                    <span className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400">PNG</span>
+                  </ActionButton>
 
                   <ActionButton onClick={handleCopy} disabled={Boolean(busy)}>
                     <span className="flex items-center gap-3">
