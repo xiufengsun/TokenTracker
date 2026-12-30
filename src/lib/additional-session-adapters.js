@@ -445,12 +445,22 @@ async function scanWorkbuddy(source, files) {
     target.meta.started = latest.started || latest.updated || latest.fallback;
     target.meta.ended = latest.updated || latest.fallback;
     if (ambiguous) { target.meta.partial = true; continue; }
-    target.rows.push(latest.row);
+    // Equal counters are independently confirmed, but conflicting model
+    // labels cannot be used to price them. Treat incomparable candidates
+    // likewise; no traversal order can resolve ambiguous attribution.
+    const attributionPeers = comparable ? tied : candidates;
+    const modelConflict = new Set(attributionPeers.map(c => c.row.model)).size > 1;
+    if (modelConflict) {
+      target.meta.partial = true;
+      target.meta.modelAmbiguous = true;
+      target.rows.push({ ...latest.row, model: "unknown" });
+    } else target.rows.push(latest.row);
   }
   return [...groups.values()].map(({ meta, files, rows }) => {
     const row = toSummary(source, meta, rows, files, meta.snapshot ? 0 : rows.length) ||
       (meta.partial ? { identity: meta.id, session_id: meta.id, files, project_ref: meta.project, model: "unknown", started_at: meta.started, ended_at: meta.ended, tokens: empty(), total_tokens: 0, model_usage: [], active_ms: 0, usage_events: 0, usage_precision: "unavailable", usage_time_precision: "session_snapshot", provenance: { source: "local-session-log", content_retained: false } } : null);
     if (row && meta.partial) { row.usage_is_incomplete = true; row.provenance.unavailable_events = 1; }
+    if (row && meta.modelAmbiguous) { row.provenance.model_attribution = "ambiguous"; row.usage_precision = "reported_incomplete"; }
     if (row && !meta.snapshot) row.usage_time_precision = "event";
     return row;
   }).filter(Boolean);

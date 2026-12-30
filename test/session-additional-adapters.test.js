@@ -393,3 +393,25 @@ test("WorkBuddy timestamp-less trace mirrors use mtime, never sum snapshots; det
     assert.equal(row.total_tokens,40);assert.equal(row.usage_is_incomplete,true);assert.equal(row.usage_time_precision,"event");
   }
 });
+test("WorkBuddy tied model attribution is unpriced while reported counters survive both enumeration orders",async t=>{
+  const home=fixture(t);
+  const writeTrace=(rel,model)=>write(home,rel,{trace:{sessionId:"s",startedAt:time,updatedAt:time+1000,modelInfo:{model,totalInputTokens:100,totalOutputTokens:10}}});
+  const a=writeTrace(".workbuddy/traces/p/trace_a.json","gpt-5");
+  const b=writeTrace(".workbuddy/traces/p/trace_b.json","claude-opus-4-6");
+  for (const files of [[a,b],[b,a]]) {
+    const [row]=await scanAdditionalSessions("workbuddy",files,{HOME:home});
+    assert.equal(row.total_tokens,110);
+    assert.equal(row.model,"unknown");
+    assert.equal(row.usage_is_incomplete,true);
+    assert.equal(row.provenance.model_attribution,"ambiguous");
+    assert.deepEqual(row.model_usage.map(m=>m.model),["unknown"]);
+  }
+  // Exercise actual source discovery and pricing pipeline as well.
+  const rows=await buildSessionAnalytics({home,force:true});
+  const row=rows.find(r=>r.source==="workbuddy");
+  assert.ok(row);
+  assert.equal(row.total_tokens,110);
+  assert.equal(row.model,"unknown");
+  assert.equal(row.cost_usd,0);
+  assert.equal(row.cost_is_partial,true);
+});
