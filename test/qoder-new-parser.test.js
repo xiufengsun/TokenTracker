@@ -1684,6 +1684,126 @@ test("#1285 sync replaces Qoder CN turn totals after hover without duplicating c
   assert.equal(latest().conversation_count, 2);
 });
 
+test("#1285 a vanished main.sqlite between schema and totals reads returns null", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "main.sqlite");
+  runSql(db, `
+    CREATE TABLE chat_session_messages (turn_credits_request_set_id TEXT, turn_total_tokens INTEGER);
+    INSERT INTO chat_session_messages VALUES ('A', 90085);
+  `);
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map([["A", 90085]]));
+
+  runSql(db, "DELETE FROM chat_session_messages");
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map(), "a successful empty query stays an empty Map");
+
+  runSql(db, "INSERT INTO chat_session_messages VALUES ('A', 90085)");
+  const origExists = fs.existsSync.bind(fs);
+  let dbExistsChecks = 0;
+  t.mock.method(fs, "existsSync", (p) => {
+    if (p === db) {
+      dbExistsChecks += 1;
+      // 1: reader entry, 2: schema existence check, 3: totals existence check.
+      if (dbExistsChecks >= 3) {
+        try { fs.unlinkSync(db); } catch (_e) { /* already gone */ }
+        return false;
+      }
+    }
+    return origExists(p);
+  });
+  assert.equal(await readQoderCnTurnTotals(db), null);
+  assert.equal(origExists(db), false);
+});
+
+test("#1285 latest JSONL rewrite wins when a later fragment shares its request ID", async (t) => {
+  const { dir, queuePath } = tempQueue();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const session = path.join(dir, "main.jsonl");
+  const usage = (output_tokens) => ({
+    billable: true, credits: 1, request_id: "A-1", input_tokens: 0, output_tokens,
+  });
+  writeJsonl(session, [
+    { type: "user", uuid: "user", requestSetId: "set-A" },
+    { ...qRec(usage(50), { id: "thinking" }), parentUuid: "user" },
+    { ...qRec(usage(50), { id: "text" }), parentUuid: "thinking" },
+    { ...qRec(usage(100), { id: "thinking" }), parentUuid: "user" },
+  ]);
+  await parseQoderNewIncremental({
+    sessionFiles: [session], queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew", cursors: {},
+  });
+  const row = queueRows(queuePath).at(-1);
+  assert.equal(row.total_tokens, 100);
+  assert.equal(row.output_tokens, 100);
+  assert.equal(row.conversation_count, 1);
+});
+
+test("#1285 provisional fragments do not mark the whole snapshot partial on Git config failure", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const projectQueuePath = path.join(dir, "project.queue.jsonl");
+  const goodRepo = path.join(tmp, "good-repo");
+  const badRepo = path.join(tmp, "bad-repo");
+  for (const repo of [goodRepo, badRepo]) {
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "config"),
+      `[remote "origin"]\nurl = https://example.com/fixture/${path.basename(repo)}.git\n`);
+  }
+  const goodFile = path.join(tmp, "good.jsonl");
+  const siblingFile = path.join(tmp, "sibling.jsonl");
+  const writeGood = (tokens) => writeJsonl(goodFile, [{
+    ...qRec({ input_tokens: tokens }, { id: "good", sessionId: "good-sess" }), cwd: goodRepo,
+  }]);
+  const empty = { billable: false, credits: 0, request_id: "B-1", input_tokens: 0, output_tokens: 0 };
+  writeGood(10);
+  writeJsonl(siblingFile, [
+    { type: "user", uuid: "user", sessionId: "sib-sess", requestSetId: "bad-set" },
+    { ...qRec(empty, { id: "thinking", sessionId: "sib-sess" }), parentUuid: "user", cwd: badRepo },
+    { ...qRec({ input_tokens: 7 }, { id: "text", sessionId: "sib-sess" }), parentUuid: "thinking", cwd: goodRepo },
+  ]);
+  const cursors = {};
+  const parse = (files, cnTurnTotals) => parseQoderNewIncremental({
+    sessionFiles: files, cursors, queuePath, projectQueuePath,
+    sourceKey: "qoder-cn", cursorKey: "qoderCnNew", cnTurnTotals,
+  });
+  await parse([goodFile], null);
+  assert.equal(queueRows(queuePath).at(-1).total_tokens, 10);
+
+  const badConfig = path.join(badRepo, ".git", "config");
+  const fsp = require("node:fs/promises");
+  for (const method of ["readFile", "stat"]) {
+    const original = fsp[method];
+    t.mock.method(fsp, method, async (p, ...args) => {
+      if (p === badConfig) throw Object.assign(new Error("config access denied"), { code: "EPERM", path: p });
+      return original(p, ...args);
+    });
+  }
+  writeGood(20);
+  const updated = await parse([goodFile, siblingFile], new Map([["bad-set", 999]]));
+  assert.equal(updated.unreadableFiles, 0, "a discarded provisional fragment must not fail the snapshot");
+  assert.equal(latestQoderTokens(queuePath, "qoder-cn"), 27, "readable sessions still publish corrected counts");
+
+  t.mock.restoreAll();
+  const creditedOnly = path.join(tmp, "credited.jsonl");
+  writeJsonl(creditedOnly, [
+    { type: "user", uuid: "u2", sessionId: "credit-sess", requestSetId: "credit-set" },
+    { ...qRec(empty, { id: "only", sessionId: "credit-sess" }), parentUuid: "u2", cwd: badRepo },
+  ]);
+  for (const method of ["readFile", "stat"]) {
+    const original = fsp[method];
+    t.mock.method(fsp, method, async (p, ...args) => {
+      if (p === badConfig) throw Object.assign(new Error("config access denied"), { code: "EPERM", path: p });
+      return original(p, ...args);
+    });
+  }
+  const blocked = await parse([goodFile, siblingFile, creditedOnly], new Map([["bad-set", 999], ["credit-set", 50]]));
+  assert.ok(blocked.unreadableFiles > 0, "an attributed fragment still requires project verification");
+  assert.equal(latestQoderTokens(queuePath, "qoder-cn"), 27, "partial attributed lookup preserves prior totals");
+});
+
 test("#1242 full sync preserves both sources' project history through a Git config access failure", async (t) => {
   const { home, trackerDir, sync } = qoderSyncFixture(t);
   const repo = path.join(home, "repo");

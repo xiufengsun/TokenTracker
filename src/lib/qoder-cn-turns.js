@@ -46,6 +46,10 @@ async function readQoderCnTurnTotals(dbPath) {
       FROM chat_session_messages
       WHERE turn_total_tokens BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
     `, options);
+    // readSqliteJsonRowsAsync returns [] when the file vanished, even with
+    // throwOnReadFailure. An empty successful query is an empty Map; a query
+    // that never ran must stay null so prior unsplit totals are preserved.
+    if (!rows.length && !fs.existsSync(dbPath)) return null;
     const totals = new Map();
     for (const row of rows) {
       const id = typeof row.request_set_id === "string" && row.request_set_id.trim();

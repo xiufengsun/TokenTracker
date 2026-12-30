@@ -7997,24 +7997,32 @@ async function parseQoderNewIncremental({
       };
       let projectKey = null;
       let projectRef = null;
+      let pendingProjectCwd = "";
       if (projectEnabled) {
         const rawCwd = typeof record?.cwd === "string" ? record.cwd.trim() : "";
         if (rawCwd) {
-          const startDir = wsl.mapWslCwdToUnc(rawCwd, filePath);
-          const context = await resolveProjectContextForPath({
-            startDir,
-            projectMetaCache,
-            publicRepoCache,
-            publicRepoResolver,
-            projectState,
-          });
-          if (context?.configError) {
-            const { path: configPath, code } = context.configError;
-            unreadableFiles.push({ path: configPath || startDir, code });
-            break;
+          // Turn-only CN fragments may be discarded after the request-set
+          // match. Defer their Git lookup so an unreadable config on a
+          // provisional row cannot mark the whole snapshot partial.
+          if (turnOnly) {
+            pendingProjectCwd = rawCwd;
+          } else {
+            const startDir = wsl.mapWslCwdToUnc(rawCwd, filePath);
+            const context = await resolveProjectContextForPath({
+              startDir,
+              projectMetaCache,
+              publicRepoCache,
+              publicRepoResolver,
+              projectState,
+            });
+            if (context?.configError) {
+              const { path: configPath, code } = context.configError;
+              unreadableFiles.push({ path: configPath || startDir, code });
+              break;
+            }
+            projectKey = context?.projectKey || null;
+            projectRef = context?.projectRef || null;
           }
-          projectKey = context?.projectKey || null;
-          projectRef = context?.projectRef || null;
         }
       }
       // Same sessionId+msgId can appear in both the main transcript and a
@@ -8028,8 +8036,12 @@ async function parseQoderNewIncremental({
       const existing = currentByKey.get(messageKey);
       if (existing?.isMainSession && !isMainSession) continue;
       if (turnOnly && existing && !existing.turnOnly) continue;
+      // Map.set keeps the first insertion position. Delete first so a later
+      // rewrite of an earlier fragment is visited after its siblings.
+      currentByKey.delete(messageKey);
       currentByKey.set(messageKey, {
         ...(requestSetId ? { requestSetId, requestId: normalizeMessageKeyPart(usage.request_id), turnTokens, turnOnly } : {}),
+        ...(pendingProjectCwd ? { pendingProjectCwd } : {}),
         totals,
         bucketStart,
         model,
@@ -8052,6 +8064,27 @@ async function parseQoderNewIncremental({
 
   if (sourceKey === "qoder-cn") {
     applyQoderCnTurnTotals(currentByKey);
+    if (projectEnabled) {
+      for (const cur of currentByKey.values()) {
+        if (!cur.pendingProjectCwd) continue;
+        const startDir = wsl.mapWslCwdToUnc(cur.pendingProjectCwd, cur.filePath);
+        const context = await resolveProjectContextForPath({
+          startDir,
+          projectMetaCache,
+          publicRepoCache,
+          publicRepoResolver,
+          projectState,
+        });
+        if (context?.configError) {
+          const { path: configPath, code } = context.configError;
+          unreadableFiles.push({ path: configPath || startDir, code });
+          break;
+        }
+        cur.projectKey = context?.projectKey || null;
+        cur.projectRef = context?.projectRef || null;
+        delete cur.pendingProjectCwd;
+      }
+    }
   }
   let messagesProcessed = currentByKey.size;
   let eventsAggregated = 0;
