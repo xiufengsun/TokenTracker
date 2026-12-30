@@ -219,11 +219,13 @@ function classifyHelpResult(help) {
 // First launch on macOS can spend ~20s verifying the binary. Let only the
 // capability check finish in the background. The caller stops waiting after
 // 8s and no late completion can start a quota query or write quota data.
-async function probeUsage(commandRunner, binary, fingerprint, options, timeout, now) {
+async function probeUsage(commandRunner, binary, fingerprint, options, timeout, now, persistCapability = true) {
   if (!fingerprint || options.platform !== "darwin" || timeout < HELP_WAIT_MS) {
     const help = await runCommand(commandRunner, binary, ["usage", "--help"], { ...options, timeout });
     const supported = classifyHelpResult(help);
-    if (supported !== null && !options.signal?.aborted) writeCapabilityCache(fingerprint, supported, now());
+    if (persistCapability && supported !== null && !options.signal?.aborted) {
+      writeCapabilityCache(fingerprint, supported, now());
+    }
     return supported;
   }
 
@@ -235,7 +237,7 @@ async function probeUsage(commandRunner, binary, fingerprint, options, timeout, 
     }).then(classifyHelpResult, () => null).then((supported) => {
       if (controller.signal.aborted) return null;
       pendingHelp.delete(fingerprint);
-      if (supported !== null) writeCapabilityCache(fingerprint, supported, now());
+      if (persistCapability && supported !== null) writeCapabilityCache(fingerprint, supported, now());
       return supported;
     });
     probe = { controller, result };
@@ -506,6 +508,12 @@ async function queryAntigravityUsage({
     killProcessGroup: true,
     windowsHide: true,
   };
+  // Capability is a property of the binary, not the selected home. Probe
+  // extra accounts with the host environment and never record their result
+  // in the shared cache a later main-account lookup would consume.
+  const helpOptions = profileHome
+    ? { ...options, env: resolvedCliEnvironment(binary, { env, platform }) }
+    : options;
 
   try {
     // Older CLIs can interpret a positional argument as a prompt. Confirm
@@ -513,7 +521,9 @@ async function queryAntigravityUsage({
     if (capability !== "supported") {
       const timeout = Math.min(HELP_WAIT_MS, remaining());
       if (timeout <= 0) return { status: "unavailable" };
-      const supported = await probeUsage(commandRunner, binary, fingerprint, options, timeout, now);
+      const supported = await probeUsage(
+        commandRunner, binary, fingerprint, helpOptions, timeout, now, !profileHome,
+      );
       if (superseded() || supported === null) return { status: "unavailable" };
       if (!supported) return { status: "unsupported" };
     }
@@ -529,7 +539,7 @@ async function queryAntigravityUsage({
       const status = usageErrorStatus(output);
       if (status !== "unavailable") return { status };
       if (isExplicitUnsupportedCommandOutput(output)) {
-        writeCapabilityCache(fingerprint, false, done);
+        if (!profileHome) writeCapabilityCache(fingerprint, false, done);
         return { status: "unsupported" };
       }
       return { status: "unavailable" };

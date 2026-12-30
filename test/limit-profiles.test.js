@@ -6,7 +6,7 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const { createLimitProfiles, ProfileError } = require("../src/lib/limit-profiles");
-const { fetchAntigravityLimits, CLI_CACHE_FILE } = require("../src/lib/antigravity-cli-limits");
+const { fetchAntigravityLimits, resetAntigravityCliCache, CLI_CACHE_FILE } = require("../src/lib/antigravity-cli-limits");
 const { recordAntigravityStatusline } = require("../src/lib/antigravity-statusline");
 const { fetchTraeCnLimits, normalizeEntitlements } = require("../src/lib/trae-cn-limits");
 const { createLocalApiHandler } = require("../src/lib/local-api");
@@ -81,7 +81,16 @@ test("Antigravity homes isolate four windows, CLI environments, refreshes and si
     assert.equal(options.env.GEMINI_HOME, path.join(root, ".gemini"));
     assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
     assert.equal(options.env.AGY_ADC_AUTH, undefined);
-    assert.doesNotMatch(JSON.stringify(options.env), /private/);
+    assert.equal(options.env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+    assert.equal(options.env.GEMINI_API_KEY, undefined);
+    assert.notEqual(options.env.HOME, home);
+    assert.notEqual(options.env.USERPROFILE, home);
+    for (const value of Object.values(options.env)) {
+      assert.notEqual(value, "private");
+      assert.notEqual(value, env.GOOGLE_APPLICATION_CREDENTIALS);
+      assert.notEqual(value, env.GEMINI_API_KEY);
+      assert.notEqual(value, env.GEMINI_HOME);
+    }
   }
   time += 30000;
   profiles.change("rename", { id: a.id, name: "Work" });
@@ -239,4 +248,156 @@ test("TRAE CN stays off without opt-in and distinguishes sign-in errors from inv
   assert.equal(data.primary_window.limit_credits, 1350);
   assert.deepEqual(data.grants.map(item => item.remaining_credits), [95, 904.5]);
   assert.equal(normalizeEntitlements({ user_entitlement_pack_list: [pack(100, null, 500)] }, 100000), null);
+});
+
+function idToken(sub) {
+  const payload = Buffer.from(JSON.stringify({ sub, email: sub + "@example.test" })).toString("base64url");
+  return "hdr." + payload + ".sig";
+}
+
+function writeAntigravityLogin(root, sub, accessToken = "secret-access") {
+  const dir = path.join(root, ".gemini", "antigravity-cli");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "antigravity-oauth-token"), JSON.stringify({
+    token: { access_token: accessToken, refresh_token: "secret-refresh", token_type: "Bearer" },
+    auth_method: "consumer",
+    id_token: idToken(sub),
+  }));
+}
+
+function antigravityUsage(remaining, time) {
+  const buckets = ["3p-weekly", "3p-5h", "gemini-weekly", "gemini-5h"].map((id, i) => ({
+    id, remaining_fraction: remaining - i / 100,
+    reset_time: new Date(time + 600000).toISOString(),
+  }));
+  return { status: 0, stdout: JSON.stringify({ status: "SUCCESS",
+    command: { name: "usage", data: { groups: [{ buckets }] } } }) };
+}
+
+test("Antigravity profile cache follows the file login and reuses an unchanged login", async t => {
+  resetAntigravityCliCache();
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  writeAntigravityLogin(work, "account-a");
+  const binary = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
+  fs.writeFileSync(binary, "", { mode: 0o755 });
+  const env = { HOME: home, USERPROFILE: home, TOKENTRACKER_ANTIGRAVITY_CLI_PATH: binary };
+  const calls = [];
+  let remaining = 0.4;
+  const time = Date.parse("2026-12-20T10:00:00Z");
+  const commandRunner = (command, args, options) => {
+    calls.push({ command, args, home: options.env.HOME });
+    if (args.includes("--help")) return { status: 0, stderr: "Usage: agy usage [flags]" };
+    if (!fs.existsSync(path.join(options.env.HOME, ".gemini", "antigravity-cli", "antigravity-oauth-token"))) {
+      return { status: 1, stderr: "Not signed in" };
+    }
+    return antigravityUsage(remaining, time);
+  };
+  const profiles = createLimitProfiles({ home, env, trackerDir: home, commandRunner, now: () => time });
+  const [{ id }] = profiles.change("add", { provider: "antigravity", root: work, name: "Work" });
+  const first = await profiles.refresh(id);
+  assert.equal(first.status, "ok");
+  assert.equal(first.primary_window.used_percent, 60);
+  const afterFirst = calls.filter(call => call.args.includes("--json")).length;
+  writeAntigravityLogin(work, "account-a", "rotated-access");
+  remaining = 0.1;
+  assert.deepEqual(await profiles.refresh(id), first, "an unchanged login reuses the cached quota");
+  assert.equal(calls.filter(call => call.args.includes("--json")).length, afterFirst);
+
+  writeAntigravityLogin(work, "account-b");
+  remaining = 0.2;
+  const switched = await profiles.refresh(id);
+  assert.equal(switched.status, "ok");
+  assert.equal(switched.primary_window.used_percent, 80);
+  assert.equal(calls.filter(call => call.args.includes("--json")).length, afterFirst + 1);
+  assert.doesNotMatch(JSON.stringify([profiles.list(), first, switched]), /secret-|account-|example\.test|id_token/);
+
+  fs.rmSync(path.join(work, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+  assert.deepEqual(await profiles.refresh(id), { status: "signin" });
+});
+
+test("a registry with an unknown provider still loads known profiles", async t => {
+  const home = fs.realpathSync(temp(t));
+  const root = path.join(home, "codex");
+  fs.mkdirSync(root);
+  const known = {
+    id: "11111111-1111-4111-8111-111111111111",
+    provider: "codex",
+    name: "Personal",
+    root,
+  };
+  const future = {
+    id: "22222222-2222-4222-8222-222222222222",
+    provider: "future-cli",
+    name: "Later",
+    root,
+  };
+  fs.writeFileSync(path.join(home, "limit-profiles.json"), JSON.stringify([known, future]));
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  assert.deepEqual(profiles.list(), [{ id: known.id, provider: "codex", name: "Personal" }]);
+  profiles.change("rename", { id: known.id, name: "Renamed" });
+  const saved = JSON.parse(fs.readFileSync(path.join(home, "limit-profiles.json"), "utf8"));
+  assert.equal(saved.some(profile => profile.provider === "future-cli"), true);
+  assert.equal(saved.find(profile => profile.id === known.id).name, "Renamed");
+});
+
+test("Antigravity profiles stay out of the shared registry an older reader loads", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  const codex = path.join(home, "codex");
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(codex);
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  profiles.change("add", { provider: "codex", root: codex, name: "Codex" });
+  profiles.change("add", { provider: "antigravity", root: work, name: "Work" });
+  const shared = JSON.parse(fs.readFileSync(path.join(home, "limit-profiles.json"), "utf8"));
+  const olderProviders = new Set(["codex", "qoder", "qoderCn"]);
+  assert.equal(shared.every(profile => olderProviders.has(profile.provider) &&
+    /^[0-9a-f-]{36}$/.test(profile.id) && typeof profile.name === "string" && path.isAbsolute(profile.root)), true);
+  assert.deepEqual(profiles.list().map(profile => profile.provider).sort(), ["antigravity", "codex"]);
+  const sidecar = JSON.parse(fs.readFileSync(path.join(home, "limit-profiles-antigravity.json"), "utf8"));
+  assert.equal(sidecar.length, 1);
+  assert.equal(sidecar[0].provider, "antigravity");
+});
+
+test("a leftover Antigravity row in the shared registry is migrated without dropping Codex", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  const codex = path.join(home, "codex");
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(codex);
+  fs.writeFileSync(path.join(home, "limit-profiles.json"), JSON.stringify([
+    { id: "11111111-1111-4111-8111-111111111111", provider: "codex", name: "Codex", root: fs.realpathSync(codex) },
+    { id: "33333333-3333-4333-8333-333333333333", provider: "antigravity", name: "Work", root: fs.realpathSync(work) },
+  ]));
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  assert.deepEqual(profiles.list().map(profile => profile.name), ["Codex", "Work"]);
+  const shared = JSON.parse(fs.readFileSync(path.join(home, "limit-profiles.json"), "utf8"));
+  assert.deepEqual(shared.map(profile => profile.provider), ["codex"]);
+});
+
+test("a profile unsupported CLI result does not poison the main-account capability cache", async t => {
+  resetAntigravityCliCache();
+  t.after(() => resetAntigravityCliCache());
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  const binary = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
+  fs.writeFileSync(binary, "", { mode: 0o755 });
+  const env = { HOME: home, USERPROFILE: home, TOKENTRACKER_ANTIGRAVITY_CLI_PATH: binary };
+  const time = Date.parse("2026-12-20T10:00:00Z");
+  const commandRunner = (command, args, options) => {
+    if (args.includes("--help")) return { status: 0, stderr: "Usage: agy usage [flags]" };
+    if (options.env.HOME === work) return { status: 1, stderr: "unknown command usage" };
+    return antigravityUsage(0.5, time);
+  };
+  const profiles = createLimitProfiles({ home, env, trackerDir: home, commandRunner, now: () => time });
+  const [{ id }] = profiles.change("add", { provider: "antigravity", root: work, name: "Work" });
+  assert.deepEqual(await profiles.refresh(id, true), { status: "unsupported" });
+  const main = await fetchAntigravityLimits({ home, env, trackerDir: home, commandRunner, nowMs: time });
+  assert.equal(main.configured, true);
+  assert.equal(main.primary_window.used_percent, 50);
+  assert.notEqual(main.limits_status, "unavailable");
 });

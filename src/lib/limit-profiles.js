@@ -18,6 +18,7 @@ const PROVIDERS = new Set(["codex", "qoder", "qoderCn", "antigravity"]);
 const WINDOWS = ["primary_window", "secondary_window", "tertiary_window", "quaternary_window", "credit_window", "spark_primary_window", "spark_secondary_window"];
 const CACHE_MS = 120000;
 const TIMEOUT_MS = 15000;
+const PROFILE_ID = /^[0-9a-f-]{36}$/;
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
 
 class ProfileError extends Error {}
@@ -50,6 +51,58 @@ function checkAntigravityHome(root, home) {
   }
 }
 
+function jwtPayload(token) {
+  if (typeof token !== "string") return null;
+  const part = token.split(".")[1];
+  if (!part) return null;
+  try {
+    return JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function loginIdentity(doc) {
+  if (!doc || typeof doc !== "object") return "";
+  const payload = jwtPayload(doc.id_token);
+  const sub = typeof payload?.sub === "string" ? payload.sub.trim() : "";
+  const email = typeof payload?.email === "string" ? payload.email.trim() : "";
+  const project = typeof doc.project_id === "string" ? doc.project_id.trim() : "";
+  const method = typeof doc.auth_method === "string" ? doc.auth_method.trim() : "";
+  return [method, sub || email, project].filter(Boolean).join("\0");
+}
+
+// Hash a stable non-secret identity from the file-based login. Token refresh
+// must not look like an account switch, and raw credentials never leave this
+// function.
+function antigravityLoginFingerprint(root) {
+  const dir = path.join(root, ".gemini", "antigravity-cli");
+  const unified = fs.existsSync(path.join(dir, "antigravity-oauth-token-unified-session"));
+  const names = unified
+    ? ["antigravity-oauth-token-unified"]
+    : ["antigravity-oauth-token", "jetski-standalone-oauth-token", "antigravity-oauth-token-unified"];
+  for (const name of names) {
+    let raw;
+    try { raw = fs.readFileSync(path.join(dir, name)); }
+    catch { continue; }
+    let identity = "";
+    try { identity = loginIdentity(JSON.parse(raw.toString("utf8"))); }
+    catch { /* opaque token file */ }
+    return hash(JSON.stringify([name, identity || hash(raw)]));
+  }
+  return "missing";
+}
+
+function validProfile(profile) {
+  return PROVIDERS.has(profile?.provider) && PROFILE_ID.test(profile.id) &&
+    typeof profile.name === "string" && path.isAbsolute(profile.root);
+}
+
+function unknownProvider(profile) {
+  return Boolean(profile && typeof profile === "object" && typeof profile.provider === "string" &&
+    profile.provider && !PROVIDERS.has(profile.provider));
+}
+
 function publicWindow(raw) {
   if (!raw || !Number.isFinite(raw.used_percent)) return null;
   const result = {};
@@ -68,25 +121,64 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
   env: hostEnv = process.env, commandRunner,
   readCodex = readCodexAuthBundle, readQoder = readQoderCliCredentials, readQoderCn = readQoderCnCliCredentials } = {}) {
   const file = path.join(trackerDir, "limit-profiles.json");
+  // Keep Antigravity rows out of the shared registry so a previous reader
+  // that rejects unknown providers can still load Codex and Qoder profiles.
+  const antigravityFile = path.join(trackerDir, "limit-profiles-antigravity.json");
   const cache = new Map();
   const inFlight = new Map();
-  function load() {
+
+  function readList(filePath) {
     try {
-      const list = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (!Array.isArray(list) || list.some(p => !PROVIDERS.has(p?.provider) ||
-          !/^[0-9a-f-]{36}$/.test(p.id) || typeof p.name !== "string" || !path.isAbsolute(p.root))) {
-        throw new Error("Invalid profiles");
-      }
+      const list = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (!Array.isArray(list)) throw new Error("Invalid profiles");
       return list;
     } catch (error) {
       if (error.code === "ENOENT") return [];
       throw error;
     }
   }
+
+  function partition(list) {
+    const known = [];
+    const unknown = [];
+    for (const profile of list) {
+      if (unknownProvider(profile)) {
+        unknown.push(profile);
+        continue;
+      }
+      if (!validProfile(profile)) throw new Error("Invalid profiles");
+      known.push(profile);
+    }
+    return { known, unknown };
+  }
+
+  function persist(mainKnown, unknown, antigravity) {
+    writeJsonAtomicSync(file, [...mainKnown, ...unknown]);
+    writeJsonAtomicSync(antigravityFile, antigravity);
+  }
+
+  function loadState() {
+    const main = partition(readList(file));
+    const extra = partition(readList(antigravityFile));
+    const migrated = main.known.filter(profile => profile.provider === "antigravity");
+    const mainKnown = main.known.filter(profile => profile.provider !== "antigravity");
+    const antigravity = extra.known.filter(profile => profile.provider === "antigravity");
+    for (const profile of migrated) {
+      if (!antigravity.some(existing => existing.id === profile.id)) antigravity.push(profile);
+    }
+    if (migrated.length) persist(mainKnown, main.unknown, antigravity);
+    return { profiles: [...mainKnown, ...antigravity], unknown: main.unknown, mainKnown, antigravity };
+  }
+
+  function load() {
+    return loadState().profiles;
+  }
+
   const historyFile = id => path.join(trackerDir, "limit-history", id + ".json");
   const metadata = ({ id, provider, name }) => ({ id, provider, name });
   function change(action, input) {
-    const list = load();
+    const state = loadState();
+    const list = state.profiles;
     if (action === "add") {
       if (!PROVIDERS.has(input.provider) || list.length >= 20) throw new ProfileError("invalid_provider");
       const root = directory(input.root, home);
@@ -103,7 +195,11 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
       } else if (action === "rename") list[i].name = label(input.name);
       else throw new ProfileError("invalid_action");
     }
-    writeJsonAtomicSync(file, list);
+    persist(
+      list.filter(profile => profile.provider !== "antigravity"),
+      state.unknown,
+      list.filter(profile => profile.provider === "antigravity"),
+    );
     return list.map(metadata);
   }
 
@@ -129,7 +225,8 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
     if (provider === "antigravity") {
       if (hostEnv.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1") return { status: "disabled" };
       checkAntigravityHome(root, home);
-      return cachedRead(id, root, force, async () => {
+      const key = hash(JSON.stringify([root, antigravityLoginFingerprint(root)]));
+      return cachedRead(id, key, force, async () => {
         const result = await queryAntigravityUsage({
           home, profileHome: root, env: hostEnv, commandRunner, forceRefresh: force, now,
         });

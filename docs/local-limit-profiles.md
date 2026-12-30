@@ -16,7 +16,7 @@ Each profile stores a display name, provider, random identifier and directory in
 
 Antigravity can share an OS keyring login across the CLI, desktop app and IDE extensions. A second installation alone may show the same account. Use a separate home where the official CLI already has an independent file-based login. TokenTracker does not create logins or move credentials.
 
-For example, if the second CLI keeps its data in `~/agy-work/.gemini/antigravity-cli`, enter **`~/agy-work`**. On macOS or Linux, check the two readings in a terminal before adding the profile. The environment assignments apply only to the second command.
+For example, if the second CLI keeps its data in `~/agy-work/.gemini/antigravity-cli`, enter **`~/agy-work`**. On macOS or Linux, check the two readings in a terminal before adding the profile. Run the same executable TokenTracker discovers: `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` when that variable is a non-empty absolute path, otherwise `agy` from `PATH`, then the official install directory (`~/.local/bin/agy`), then common global bin directories such as `/opt/homebrew/bin` and `/usr/local/bin`. See [CLI discovery](antigravity-limits.md#cli-discovery). If the override is set, replace `agy` below with that path. An invalid override fails closed instead of falling back to another binary. The environment assignments apply only to the second command.
 
 ```sh
 agy usage --json
