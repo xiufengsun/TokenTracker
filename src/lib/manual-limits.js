@@ -7,14 +7,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { writeJsonAtomicSync } = require("./atomic-json");
+const { withQoderCacheLock } = require("./qoder-limits");
 
 const MANUAL_POOL_PROVIDERS = Object.freeze(["muse", "chatgpt", "dots"]);
 const MANUAL_LIMITS_FILE = "manual-limits.json";
 const MANUAL_LOCK_TIMEOUT_MS = 10_000;
 const MANUAL_LOCK_RETRY_MS = 10;
-const MANUAL_LOCK_STALE_MS = 30_000;
-const MANUAL_RECLAIM_ORPHAN_MS = 1_000;
-const MANUAL_RECLAIM_OWNER_FILE = "owner.json";
 
 function normalizeManualProvider(provider) {
   const key = String(provider || "").trim().toLowerCase();
@@ -107,144 +105,14 @@ function sleepSync(ms) {
   Atomics.wait(buffer, 0, 0, ms);
 }
 
-function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
-function releaseManualLock(lockPath) {
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-    /* the lock is already gone */
-  }
-}
-
-function readManualReclaimOwner(reclaimPath) {
-  try {
-    const parsed = JSON.parse(
-      fs.readFileSync(path.join(reclaimPath, MANUAL_RECLAIM_OWNER_FILE), "utf8"),
-    );
-    const pid = Number(parsed?.pid);
-    const createdAt = Number(parsed?.createdAt);
-    return {
-      pid: Number.isInteger(pid) && pid > 0 ? pid : 0,
-      createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function tryRecoverAbandonedReclaim(reclaimPath, nowMs) {
-  let owner = null;
-  let mtimeMs;
-  try {
-    owner = readManualReclaimOwner(reclaimPath);
-    mtimeMs = fs.statSync(reclaimPath).mtimeMs;
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  const ownerPid = owner?.pid || 0;
-  const ageMs = nowMs - (owner?.createdAt || mtimeMs);
-  const stale = ownerPid > 0
-    ? (!isProcessAlive(ownerPid) && ageMs > 1_000)
-    : ageMs > MANUAL_RECLAIM_ORPHAN_MS;
-  if (!stale) return;
-
-  // Move the abandoned guard aside atomically, then remove the private copy so
-  // a new reclaimer can acquire the canonical path in the next retry.
-  const tombstone = `${reclaimPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  try {
-    fs.renameSync(reclaimPath, tombstone);
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  try {
-    const movedOwner = readManualReclaimOwner(tombstone);
-    if (movedOwner && movedOwner.pid > 0
-      && movedOwner.pid !== ownerPid && isProcessAlive(movedOwner.pid)) {
-      // The rename raced with a live contender; put its guard back if the
-      // canonical path is still free.
-      try {
-        fs.renameSync(tombstone, reclaimPath);
-        return;
-      } catch {
-        /* a newer guard already owns the canonical path */
-      }
-    }
-    fs.rmSync(tombstone, { recursive: true, force: true });
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-}
-
-function tryRemoveStaleManualLock(lockPath, nowMs) {
-  // One reclaimer at a time: without this mutex two processes could both
-  // decide the same stale lock is theirs to remove, and one could delete a
-  // live replacement acquired by the other.
-  const reclaimPath = `${lockPath}.reclaim`;
-  try {
-    fs.mkdirSync(reclaimPath);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    tryRecoverAbandonedReclaim(reclaimPath, nowMs);
-    return;
-  }
-  try {
-    fs.writeFileSync(
-      path.join(reclaimPath, MANUAL_RECLAIM_OWNER_FILE),
-      JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
-      "utf8",
-    );
-    let fd = null;
-    try {
-      fd = fs.openSync(lockPath, "r");
-    } catch (error) {
-      if (error?.code === "ENOENT") return;
-      throw error;
-    }
-    try {
-      const stat = fs.fstatSync(fd);
-      const ageMs = nowMs - stat.mtimeMs;
-      let owner = null;
-      try {
-        owner = JSON.parse(fs.readFileSync(fd, "utf8"));
-      } catch {
-        owner = null;
-      }
-      const ownerPid = owner && Number.isInteger(Number(owner.pid)) ? Number(owner.pid) : 0;
-      const stale = ownerPid > 0
-        ? (!isProcessAlive(ownerPid) && ageMs > 1000)
-        : ageMs > MANUAL_LOCK_STALE_MS;
-      if (!stale) return;
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.unlinkSync(lockPath);
-  } catch (error) {
-    if (error?.code !== "ENOENT") {
-      throw error;
-    }
-  } finally {
-    try {
-      fs.rmSync(reclaimPath, { recursive: true, force: true });
-    } catch {
-      /* another cleanup already removed it */
-    }
-  }
-}
-
 /**
  * Serialize the read-modify-write transaction across processes. The lock is
  * synchronous so existing CLI callers keep their synchronous contract.
+ *
+ * Reuse the shared cache-lock protocol (qoder-limits): owner records carry the
+ * process start time so a reused PID is not mistaken for the original holder,
+ * and stale reclamation is serialized through a verified recovery lock that is
+ * never moved aside while another reclaimer may have replaced it.
  */
 function withManualLimitsLock(trackerDir, task, {
   timeoutMs = MANUAL_LOCK_TIMEOUT_MS,
@@ -255,38 +123,20 @@ function withManualLimitsLock(trackerDir, task, {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    let fd = null;
+    let ran = false;
     try {
-      fd = fs.openSync(lockPath, "wx", 0o600);
+      const result = withQoderCacheLock(filePath, () => {
+        ran = true;
+        return task();
+      });
+      if (ran) return result;
     } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      tryRemoveStaleManualLock(lockPath, Date.now());
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for manual limits lock: ${lockPath}`);
-      }
-      sleepSync(retryMs);
-      continue;
+      if (ran) throw error;
     }
-    try {
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n", "utf8");
-      fs.closeSync(fd);
-      fd = null;
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          /* ignore */
-        }
-      }
-      releaseManualLock(lockPath);
-      throw error;
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for manual limits lock: ${lockPath}`);
     }
-    try {
-      return task();
-    } finally {
-      releaseManualLock(lockPath);
-    }
+    sleepSync(retryMs);
   }
 }
 
