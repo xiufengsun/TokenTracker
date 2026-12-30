@@ -379,6 +379,7 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["qwen3.8-flash"];
   if (/(?:^|\/)qwen4-max(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim()))
     return PUBLIC_MODEL_PRICING["qwen4-max"];
+  if (lower.includes("hy4-flash")) return PUBLIC_MODEL_PRICING["hy4-flash"];
   if (lower.includes("hy4")) return PUBLIC_MODEL_PRICING["hy4-preview"];
   if (lower.includes("composer-2.5") && lower.includes("fast"))
     return PUBLIC_MODEL_PRICING["composer-2.5-fast"];
@@ -391,6 +392,7 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["composer-1.5"];
   if (lower.includes("composer")) return PUBLIC_MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return PUBLIC_MODEL_PRICING["sakana/fugu-ultra"];
+  if (lower.includes("longcat-2.5")) return PUBLIC_MODEL_PRICING["longcat-2.5"];
   if (lower.includes("longcat")) return PUBLIC_MODEL_PRICING["longcat-2.0"];
   if (/(?:^|\/)step-5-preview$/.test(lower.trim()))
     return PUBLIC_MODEL_PRICING["step-5-preview"];

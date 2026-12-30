@@ -1900,3 +1900,49 @@ test("computeRowCost bills a router row's backend shares by their own sources (#
   };
   assert.equal(pricing.computeRowCost(claude), pricing.computeRowCost({ ...row, source: "claude", input_tokens: 40, output_tokens: 10, total_tokens: 50 }));
 });
+
+test("Meituan LongCat-2.5 and Tencent Hy4.1 flash resolve without collapsing onto older family fallbacks", () => {
+  const longcatExpected = { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 };
+  for (const model of ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"]) {
+    const actual = pricing.getModelPricing(model, { source: "zcode" });
+    for (const [key, value] of Object.entries(longcatExpected)) {
+      assert.equal(actual[key], value, `${model}: ${key}`);
+    }
+  }
+  assert.ok(
+    Math.abs(
+      pricing.computeRowCost({
+        source: "zcode",
+        model: "LongCat-2.5",
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cached_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 1_000_000,
+      }) - 1.806,
+    ) < 1e-9,
+  );
+  // longcat-2.0 stays unchanged.
+  assert.equal(pricing.getModelPricing("longcat-2.0", { source: "zcode" }).input, 0.278);
+
+  const hy4FlashExpected = { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 };
+  for (const model of ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"]) {
+    const actual = pricing.getModelPricing(model, { source: "workbuddy" });
+    for (const [key, value] of Object.entries(hy4FlashExpected)) {
+      assert.equal(actual[key], value, `${model}: ${key}`);
+    }
+  }
+  assert.ok(
+    Math.abs(
+      pricing.computeRowCost({
+        source: "workbuddy",
+        model: "hy4-flash",
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cached_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 1_000_000,
+      }) - 0.41878,
+    ) < 1e-9,
+  );
+  // hy4-preview stays unchanged.
+  assert.equal(pricing.getModelPricing("hy4-preview", { source: "workbuddy" }).input, 0.833);
+});

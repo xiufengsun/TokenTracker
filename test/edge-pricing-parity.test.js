@@ -1202,3 +1202,48 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     assert.equal(workerPublicMod.publicRowCost(oneMRow(model, "cline")), 0, `worker publicRowCost: ${model}`);
   }
 });
+
+test("LongCat-2.5 and Hy4.1 flash stay in parity across local, edge, and Worker pricing without falling back to longcat-2.0 or hy4-preview", () => {
+  const localPricing = require("../src/lib/pricing");
+  const cases = [
+    {
+      models: ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"],
+      expected: { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+    },
+    {
+      models: ["longcat-2.0"],
+      expected: { input: 0.278, output: 1.111, cache_read: 0.00556, cache_write: 0.278 },
+    },
+    {
+      models: ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"],
+      expected: { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
+    },
+    {
+      models: ["hy4-preview", "hy4-preview-agent"],
+      expected: { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
+    },
+  ];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read,
+    cache_write: r.cache_write,
+  });
+
+  const edgeFiles = [CANONICAL, ...MIRRORS];
+  const edgeGetPricing = edgeFiles.map((name) => {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    return [name, ctx.getModelPricing];
+  });
+
+  for (const { models, expected } of cases) {
+    for (const model of models) {
+      assert.deepStrictEqual(pick(localPricing.getModelPricing(model)), expected, `local: ${model}`);
+      for (const [name, fn] of edgeGetPricing) {
+        assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
+      }
+    }
+  }
+});
