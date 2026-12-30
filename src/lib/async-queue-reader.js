@@ -13,7 +13,7 @@ function signature(stat) {
 // yields between bounded chunks so a cold/replaced queue cannot monopolize the
 // HTTP event loop. Keep committed newline-terminated rows separate from a tail
 // that a concurrent writer may still be completing.
-function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
+function createAsyncQueueReader({ parseRow, label, maxEntries = 4, throwOnError = false }) {
   const cache = new Map();
   const pending = new Map();
 
@@ -121,6 +121,7 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
         return [];
       }
       console.error(`[LocalAPI] ${label}: failed to read queue:`, error.message);
+      if (throwOnError) throw error;
       return cached?.rows || [];
     } finally {
       if (file) await file.close();

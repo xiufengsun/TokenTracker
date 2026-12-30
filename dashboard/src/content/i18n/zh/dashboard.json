@@ -1,6 +1,6 @@
 {
   "dashboard.codex_compare.invalid": "本机计数无效",
-  "dashboard.codex_compare.title": "Codex 令牌 · UTC",
+  "dashboard.codex_compare.title": "Codex Token · UTC",
   "dashboard.codex_compare.load": "读取账户用量",
   "dashboard.codex_compare.loading": "加载中…",
   "dashboard.codex_compare.note": "包含本机所有日期。差额无法归因到具体设备或客户端，数据仅在本地展示。",
@@ -19,6 +19,10 @@
   "dashboard.codex_compare.unverified": "账户未确认",
   "dashboard.codex_compare.aligned": "相差不超过 1%",
   "dashboard.codex_compare.mismatch": "相差超过 1%",
+  "dashboard.codex_compare.placeholder": "—",
+  "dashboard.codex_compare.diffValue": "{{diff}} {{percent}}",
+  "dashboard.codex_compare.localRead": "无法读取本机记录，请重试。",
+  "dashboard.codex_compare.auth": "本机授权已失效。请重新加载此页后再试。",
   "dashboard.sync.qoder_unreadable": "部分 Qoder 会话无法读取，请检查文件访问权限后刷新。",
   "dashboard.sync.cursor_export_failed": "Cursor 用量导出失败，请检查 Cursor 连接后重试。",
   "limits.antigravity.status.setup": "配置官方 CLI 额度展示",

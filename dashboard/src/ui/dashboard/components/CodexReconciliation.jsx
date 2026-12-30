@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { getLocalApiAuthHeaders } from "../../../lib/local-api-auth";
+import { clearLocalApiAuthToken, getLocalApiAuthHeaders } from "../../../lib/local-api-auth";
 
 export function compareDay({ local, official, complete, invalidLocal }, confirmed) {
   if (!complete) return { state: "incomplete" };
@@ -14,28 +14,41 @@ export function compareDay({ local, official, complete, invalidLocal }, confirme
 
 const signed = new Intl.NumberFormat(undefined, { signDisplay: "exceptZero" });
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
+const ERROR_KEYS = ["missing", "timeout", "unavailable", "localRead", "auth"];
 
 export function CodexReconciliation({ copy }) {
   const [result, setResult] = useState(null);
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
-  const placeholder = copy("shared.status.unsynced");
-  const t = (key) => copy(`dashboard.codex_compare.${key}`);
+  const t = (key, params) => copy(`dashboard.codex_compare.${key}`, params);
+
+  async function request(retry = true) {
+    const response = await fetch("/api/codex-reconciliation", {
+      method: "POST",
+      headers: await getLocalApiAuthHeaders(),
+      cache: "no-store",
+    });
+    if (response.status === 401 && retry) {
+      clearLocalApiAuthToken();
+      return request(false);
+    }
+    return response;
+  }
 
   async function load() {
     setConfirmed(false);
     setResult(null);
     setLoading(true);
     try {
-      const response = await fetch("/api/codex-reconciliation", {
-        method: "POST",
-        headers: await getLocalApiAuthHeaders(),
-        cache: "no-store",
-      });
+      const response = await request();
+      if (response.status === 401) {
+        setResult({ error: "auth" });
+        return;
+      }
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (Array.isArray(data.days)) setResult({ days: data.days });
-      else setResult({ error: ["missing", "timeout"].includes(data.error) ? data.error : "unavailable" });
+      else setResult({ error: ERROR_KEYS.includes(data.error) ? data.error : "unavailable" });
     } catch {
       setResult({ error: "unavailable" });
     } finally {
@@ -75,15 +88,13 @@ export function CodexReconciliation({ copy }) {
                   return (
                     <tr key={row.day} className="border-t border-oai-gray-200 dark:border-oai-gray-800">
                       <th scope="row" className="p-2 text-left font-normal">{row.day}</th>
-                      <td className="p-2">{row.official?.toLocaleString() ?? placeholder}</td>
+                      <td className="p-2">{row.official?.toLocaleString() ?? t("placeholder")}</td>
                       <td className="p-2">{row.local?.toLocaleString() ?? t(row.invalidLocal ? "invalid" : "noLocal")}</td>
-                      <td className="p-2">{diff == null ? placeholder : (
-                        <>
-                          {signed.format(diff)}
-                          <span className="ms-2 opacity-75">{percent.format(ratio)}</span>
-                        </>
-                      )}</td>
-                      <td className="p-2">{state === "noLocal" || state === "invalid" ? placeholder : t(state)}</td>
+                      <td className="p-2">{diff == null ? t("placeholder") : t("diffValue", {
+                        diff: signed.format(diff),
+                        percent: percent.format(ratio),
+                      })}</td>
+                      <td className="p-2">{state === "noLocal" || state === "invalid" ? t("placeholder") : t(state)}</td>
                     </tr>
                   );
                 })}

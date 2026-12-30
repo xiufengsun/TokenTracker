@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { commonGlobalBinDirectories, resolvedCliEnvironment, statBinaryInDirs } = require("./command-runner");
+const { uploadTimestamp } = require("./upload-queue");
 
 function codexCommand() {
   const dirs = [
@@ -73,7 +74,12 @@ function readCodexDays({ command = codexCommand(), launch = spawn, timeout = 100
           continue;
         }
         const days = msg.result.dailyUsageBuckets;
-        if (!Array.isArray(days) || !days.length) return fail();
+        // Empty or null official buckets still leave local days visible; the
+        // dashboard disables subtraction when the account total is missing.
+        if (days == null || (Array.isArray(days) && days.length === 0)) {
+          return finish({ counts: new Map() });
+        }
+        if (!Array.isArray(days)) return fail();
         const counts = new Map();
         for (const day of days) {
           const { startDate, tokens } = day || {};
@@ -94,8 +100,13 @@ function dailyTotals(rows, counts, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   const local = new Map();
   for (const row of rows) {
-    if (row.source !== "codex" || !Number.isFinite(Date.parse(row.hour_start))) continue;
-    const day = new Date(row.hour_start).toISOString().slice(0, 10);
+    // `_ttsync` marks legacy merged rows without device provenance. Local usage
+    // transfer already refuses to export them as this device's snapshot.
+    if (row.source !== "codex" || Object.hasOwn(row, "_ttsync")) continue;
+    // Match upload-queue.js: timezone-less hour_start values are UTC, not local.
+    const stamp = uploadTimestamp(row.hour_start);
+    if (!stamp) continue;
+    const day = stamp.slice(0, 10);
     const total = (local.get(day) ?? 0) + row.total_tokens;
     local.set(day, Number.isSafeInteger(row.total_tokens) && row.total_tokens >= 0 &&
       Number.isSafeInteger(total) ? total : NaN);

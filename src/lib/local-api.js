@@ -375,18 +375,28 @@ function normalizeQueueRow(row) {
   return normalized;
 }
 
+function parseUsageQueueRow(row) {
+  if (isSupersededHourlySnapshot(row)) {
+    delete row.kind;
+    delete row.superseded_hourly;
+  } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
+  return {
+    key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
+    row: normalizeQueueRow(row),
+  };
+}
+
 const readQueueData = createAsyncQueueReader({
   label: "readQueueData",
-  parseRow(row) {
-    if (isSupersededHourlySnapshot(row)) {
-      delete row.kind;
-      delete row.superseded_hourly;
-    } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
-    return {
-      key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
-      row: normalizeQueueRow(row),
-    };
-  },
+  parseRow: parseUsageQueueRow,
+});
+
+// Reconciliation must not treat a failed queue read as "no local records" or
+// reuse a cached snapshot. Other dashboard endpoints keep the resilient reader.
+const readQueueDataOrThrow = createAsyncQueueReader({
+  label: "readQueueDataOrThrow",
+  parseRow: parseUsageQueueRow,
+  throwOnError: true,
 });
 
 function rowDayKey(row, timeZoneContext) {
@@ -1655,7 +1665,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null, readCodexDays: readCodexDaysOverride = null } = {}) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
@@ -2673,17 +2683,24 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
       const { readCodexDays, dailyTotals } = require("./codex-reconciliation");
+      const readOfficialDays = readCodexDaysOverride || readCodexDays;
       try {
         // All callers sharing a read must use its original UTC cutoff, even
         // when the RPC or subsequent queue read crosses midnight.
         codexUsageInFlight ??= {
           cutoff: new Date(),
-          request: readCodexDays().finally(() => { codexUsageInFlight = null; }),
+          request: readOfficialDays().finally(() => { codexUsageInFlight = null; }),
         };
         const { cutoff, request } = codexUsageInFlight;
         const result = await request;
         if (result.error) json(res, { error: result.error });
-        else json(res, { days: dailyTotals(await readQueueData(qp), result.counts, cutoff) });
+        else {
+          try {
+            json(res, { days: dailyTotals(await readQueueDataOrThrow(qp), result.counts, cutoff) });
+          } catch {
+            json(res, { error: "localRead" });
+          }
+        }
       } catch {
         json(res, { error: "unavailable" });
       }

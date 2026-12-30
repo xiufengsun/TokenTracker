@@ -2571,3 +2571,7 @@ dashboard.codex_compare.unverified,dashboard,DashboardPage,CodexReconciliation,u
 dashboard.codex_compare.aligned,dashboard,DashboardPage,CodexReconciliation,aligned,"Within 1%",,active
 dashboard.codex_compare.mismatch,dashboard,DashboardPage,CodexReconciliation,mismatch,"Over 1%",,active
 dashboard.codex_compare.invalid,dashboard,DashboardPage,CodexReconciliation,invalid,"Invalid local count",,active
+dashboard.codex_compare.placeholder,dashboard,DashboardPage,CodexReconciliation,placeholder,"—",,active
+dashboard.codex_compare.diffValue,dashboard,DashboardPage,CodexReconciliation,diffValue,"{{diff}} {{percent}}",,active
+dashboard.codex_compare.localRead,dashboard,DashboardPage,CodexReconciliation,localRead,"Could not read local records. Try again.",,active
+dashboard.codex_compare.auth,dashboard,DashboardPage,CodexReconciliation,auth,"Local authorization expired. Reload this page, then try again.",,active
