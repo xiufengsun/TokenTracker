@@ -116,15 +116,28 @@ function safeCompanion(primary, candidate) {
     }
   } catch { return false; }
 }
-function primarySafe(file, home) {
+// The operating system may give HOME through an ancestor alias (e.g. macOS
+// /var -> /private/var, or a Windows junction). Resolve only that trusted
+// anchor, then compare the expected lexical descendant with the real file.
+// A link introduced *below* HOME still changes the expected path and is
+// rejected, even when it points elsewhere inside HOME. For an explicitly
+// configured external real-machine path retain the original strict check.
+function primarySafe(file, home, allowOutside = !home || isMachineHome(home)) {
   try {
+    const lexical = path.resolve(file);
     const real = fs.realpathSync(file);
-    if (path.relative(path.resolve(file), real) !== "") return false;
-    if (home && !isMachineHome(home)) {
-      const rel = path.relative(fs.realpathSync(home), real);
-      if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false;
-    }
-    return fs.statSync(file).isFile();
+    const same = (a, b) => path.relative(a, b) === "";
+    const inside = (rel) => rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+    if (!fs.statSync(file).isFile()) return false;
+    if (!home) return same(lexical, real);
+    const lexicalHome = path.resolve(home);
+    const canonicalHome = fs.realpathSync(home);
+    const rel = path.relative(lexicalHome, lexical);
+    if (inside(rel)) return same(path.resolve(canonicalHome, rel), real);
+    // Other adapters may already have returned the canonical spelling.
+    // Still require an ordinary path and enforce the fixture boundary.
+    if (inside(path.relative(canonicalHome, lexical))) return same(lexical, real);
+    return allowOutside && same(lexical, real);
   } catch { return false; }
 }
 function rejectedDependencies(source, files) {
@@ -185,7 +198,7 @@ async function discoverAdditionalSessions(home, env, { machineHome = MACHINE_HOM
   for (const source of SOURCES) {
     try {
       const values = (await resolvers[source]()).map(file => typeof file === "string" ? file : (file.filePath || file.path)).filter(Boolean);
-      const files = values.filter(file => primarySafe(file, realHome ? null : home));
+      const files = values.filter(file => primarySafe(file, home, realHome));
       if (files.length !== values.length) failures.push({path:source,error:"SESSION_PATH_OUTSIDE_SOURCE"});
       discovered[source] = canonicalFiles(files);
     }

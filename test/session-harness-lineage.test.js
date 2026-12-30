@@ -17,6 +17,8 @@ const sqliteTest = DatabaseSync ? test : test.skip;
 
 const {
   buildSessionAnalytics,
+  discoverSessionFiles,
+  scanOpencodeSessions,
   listSessionsForBrowser,
   summarizeSessions,
 } = require("../src/lib/session-analytics");
@@ -241,9 +243,18 @@ sqliteTest("Kilo CLI, Mimo and DuMate link OpenCode parent_id children and keep 
   addMessage(dumate, { id: "d-a2", sessionId: "d-child", provider: "QianfanPersonalQuota", model: "ernie-5.0", input: 30, output: 10 });
   dumate.close();
 
-  const rows = await buildSessionAnalytics({ home, force: true });
+  let rows = await buildSessionAnalytics({ home, force: true });
   assert.equal(sumTokens(rows, "kilo-cli"), 120 + 40 + 30);
   assert.equal(sumTokens(rows, "mimo"), 120 + 40 + 30);
+  if (process.platform !== "win32") {
+    // DuMate's default AppData installation is Windows-only. Exercise the
+    // real platform-aware discovery and scanner using the Windows fixture
+    // explicitly; do not invent a Linux/macOS default installation path.
+    assert.equal(sumTokens(rows, "dumate"), 0);
+    const simulatedWindows = await discoverSessionFiles(home, { TOKENTRACKER_WSL_MODE: "native-only" }, { platform: "win32" });
+    assert.deepEqual(simulatedWindows.dumate.map(file => fs.realpathSync(file)), [fs.realpathSync(dumatePath)]);
+    rows = rows.concat(await scanOpencodeSessions(simulatedWindows.dumate, "dumate"));
+  }
   assert.equal(sumTokens(rows, "dumate"), 100 + 40);
   // Imported Claude history in Mimo is excluded, so its session row is absent.
   assert.equal(rows.some((row) => row.source === "mimo" && row.session_id === "m-ghost"), false);

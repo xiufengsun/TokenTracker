@@ -41,8 +41,10 @@ test("intl and CN discovery isolated; fixture ignores live paths; WAL dependency
   const d=sqlite(root,"AppData/Roaming/Qoder/SharedClientCache/cache/db/local.db",[]);
   const c=sqlite(root,"AppData/Roaming/QoderCN/SharedClientCache/cache/db/local.db",[]);
   const env={QODER_PROJECTS_DIR:"NO_REAL_PATH",QODER_CN_HOME:"NO_REAL_PATH",APPDATA:"NO_REAL_PATH"};
-  assert.deepEqual(await discover(root,env,{platform:"win32",machineHome:"fixture-not-machine"}),[a,d].map(f=>fs.realpathSync(f)).sort());
-  assert.deepEqual(await discover(root,env,{platform:"win32",source:"qoder-cn",machineHome:"fixture-not-machine"}),[b,c].map(f=>fs.realpathSync(f)).sort());
+  // Discovery preserves lexical paths so the caller can reject nested symlinks.
+  // Compare real identities, not OS-dependent /var versus /private/var spelling.
+  assert.deepEqual((await discover(root,env,{platform:"win32",machineHome:"fixture-not-machine"})).map(f=>fs.realpathSync(f)).sort(),[a,d].map(f=>fs.realpathSync(f)).sort());
+  assert.deepEqual((await discover(root,env,{platform:"win32",source:"qoder-cn",machineHome:"fixture-not-machine"})).map(f=>fs.realpathSync(f)).sort(),[b,c].map(f=>fs.realpathSync(f)).sort());
   assert.deepEqual(dependencies([a,d]),[a,d,d+"-wal"]);
 });
 test("new tokens, inclusive cache, switch-time auto resolution, explicit Cn BYOK model; invalid timestamps dropped",async t=>{
@@ -113,8 +115,8 @@ test("both Windows mode includes independent mock WSL and native transcript root
   const wsl=jsonl(root,"mock-wsl/projects/p/wsl.jsonl",[]);
   const env={APPDATA:path.join(root,"AppData","Roaming"),TOKENTRACKER_WSL_MODE:"both"};
   const deps={discoverWslHome:(dir)=>dir===".qoder"?path.join(root,"mock-wsl"):null};
-  assert.deepEqual(await discover(root,env,{platform:"win32",machineHome:root,deps}),[native,wsl].map(f=>fs.realpathSync(f)).sort());
-  assert.deepEqual(await discover(root,{...env,QODER_PROJECTS_DIR:path.dirname(native)},{platform:"win32",machineHome:root,deps}),[native].map(f=>fs.realpathSync(f)));
+  assert.deepEqual((await discover(root,env,{platform:"win32",machineHome:root,deps})).map(f=>fs.realpathSync(f)).sort(),[native,wsl].map(f=>fs.realpathSync(f)).sort());
+  assert.deepEqual((await discover(root,{...env,QODER_PROJECTS_DIR:path.dirname(native)},{platform:"win32",machineHome:root,deps})).map(f=>fs.realpathSync(f)),[native].map(f=>fs.realpathSync(f)));
 });
 test("partial credit coverage explicitly separates unavailable events and never infers USD",async t=>{
   const root=temp(t);

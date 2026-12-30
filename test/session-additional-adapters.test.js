@@ -101,6 +101,60 @@ test("fixture discovery & actual session API include new sources and never scan 
   assert.equal(browser.sessions.find((row) => row.source === "gemini")?.usage_time_precision, "half_hour");
 });
 
+// Reproduce macOS /var -> /private/var without requiring a macOS runner.
+// Windows uses an unprivileged directory junction; POSIX uses a symlink.
+function directoryAlias(t, target, alias) {
+  try { fs.symlinkSync(target, alias, process.platform === "win32" ? "junction" : "dir"); }
+  catch (error) {
+    if (["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes(error.code)) {
+      t.skip(`directory alias unavailable: ${error.code}`);
+      return false;
+    }
+    throw error;
+  }
+  return true;
+}
+const aliasGeminiRows = () => [
+  { sessionId: "alias-session", startTime: timestamp },
+  { id: "alias-event", timestamp, type: "gemini", model: "gemini-3-pro", tokens: { input: 10, output: 5, total: 15 } },
+];
+test("trusted HOME ancestor alias accepts ordinary primary and canonical mirror exactly once", async (t) => {
+  const parent = fixture(t), realParent = path.join(parent, "physical"), aliasParent = path.join(parent, "alias");
+  fs.mkdirSync(realParent);
+  if (!directoryAlias(t, realParent, aliasParent)) return;
+  const home = path.join(aliasParent, "home");
+  const rel = ".gemini/tmp/proj/chats/session-alias.jsonl";
+  const file = write(home, rel, aliasGeminiRows(), true);
+  const canonical = fs.realpathSync(file);
+  assert.notEqual(path.resolve(file), canonical);
+  const inventory = await discoverAdditionalSessions(home, { GEMINI_HOME: "/must-not-be-read" });
+  assert.equal(inventory.discovered.gemini.length, 1);
+  assert.equal(fs.realpathSync(inventory.discovered.gemini[0]), canonical);
+  const rows = await scanAdditionalSessions("gemini", [file, canonical], { HOME: home });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].total_tokens, 15);
+  assert.equal(rows.skippedFiles || 0, 0);
+  const browser = listSessionsForBrowser(await buildSessionAnalytics({ home, force: true }), { from: "2026-11-28", to: "2026-11-28" });
+  assert.equal(browser.sessions.find(row => row.source === "gemini")?.total_tokens, 15);
+});
+test("canonical HOME does not authorize a nested directory alias or external fixture path", async (t) => {
+  const parent = fixture(t), realParent = path.join(parent, "physical"), aliasParent = path.join(parent, "alias");
+  fs.mkdirSync(realParent);
+  if (!directoryAlias(t, realParent, aliasParent)) return;
+  const home = path.join(aliasParent, "home"), outside = path.join(parent, "outside");
+  const innerFile = write(home, "inside/session-alias.jsonl", aliasGeminiRows(), true);
+  const outerFile = write(outside, "session-alias.jsonl", aliasGeminiRows(), true);
+  const innerAlias = path.join(home, "nested-inner"), outerAlias = path.join(home, "nested-outer");
+  if (!directoryAlias(t, path.dirname(innerFile), innerAlias) || !directoryAlias(t, outside, outerAlias)) return;
+  const rows = await scanAdditionalSessions("gemini", [path.join(innerAlias, path.basename(innerFile)), path.join(outerAlias, path.basename(outerFile)), outerFile], { HOME: home });
+  assert.equal(rows.length, 0);
+  assert.equal(rows.skippedFiles, 3);
+  // A legitimate, unaliased descendant still works under the trusted root.
+  const accepted = await scanAdditionalSessions("gemini", [innerFile], { HOME: home });
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].total_tokens, 15);
+});
+
 test("Craft Agents cumulative header is a session snapshot", async (t) => {
   const home = fixture(t);
   const file = write(home, "craft/sessions/craft-a/session.jsonl", [{ id: "craft-a", createdAt: time - 1000, lastMessageAt: time, model: "claude-sonnet-4-6", tokenUsage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, totalTokens: 130 } }], true);
@@ -155,7 +209,7 @@ test("Goose reads cumulative per-session SQLite data without synthesizing timing
   db.exec("CREATE TABLE sessions (id TEXT, model_config_json TEXT, created_at TEXT, accumulated_total_tokens INTEGER, accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER)");
   db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)").run("goose1", JSON.stringify({ model_name: "gpt-5" }), timestamp, 140, 100, 30);
   db.close();
-  const [row] = await scanAdditionalSessions("goose", [dbPath]);
+  const [row] = await scanAdditionalSessions("goose", [dbPath], { HOME: home });
   assert.equal(row.total_tokens, 140);
   assert.equal(row.tokens.reasoning_output_tokens, 10);
   assert.equal(row.usage_time_precision, "session_snapshot");
@@ -169,7 +223,7 @@ test("Hermes cumulative session counters and original timestamps", async (t) => 
   db.exec("CREATE TABLE sessions (id TEXT, model TEXT, started_at INTEGER, ended_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, message_count INTEGER)");
   db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run("h1", "gpt-5", time/1000, time/1000 + 10, 100, 20, 10, 5, 6, 1);
   db.close();
-  const [row] = await scanAdditionalSessions("hermes", [file]);
+  const [row] = await scanAdditionalSessions("hermes", [file], { HOME: home });
   assert.equal(row.total_tokens, 141);
   assert.equal(row.usage_time_precision, "session_snapshot");
 });
@@ -185,7 +239,7 @@ test("Devin preserves canonical request ownership and excludes replay", async (t
   db.prepare("INSERT INTO message_nodes VALUES (?, ?, ?)").run(1, "old", item);
   db.prepare("INSERT INTO message_nodes VALUES (?, ?, ?)").run(2, "fork", item);
   db.close();
-  const rows = await scanAdditionalSessions("devin", [file]);
+  const rows = await scanAdditionalSessions("devin", [file], { HOME: home });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].session_id, "old");
   assert.equal(rows[0].total_tokens, 135);
@@ -203,7 +257,7 @@ test("OpenClaw imported legacy JSONL and SQLite usage are not duplicated", async
   db.prepare("INSERT INTO transcript_events VALUES (?, ?, ?)").run("s1", 1, JSON.stringify(event));
   db.prepare("INSERT INTO transcript_events VALUES (?, ?, ?)").run("s1", 2, JSON.stringify({ ...event, id: "e2" }));
   db.close();
-  const rows = await scanAdditionalSessions("openclaw", [file, dbPath]);
+  const rows = await scanAdditionalSessions("openclaw", [file, dbPath], { HOME: home });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].total_tokens, 250);
 });
@@ -244,7 +298,7 @@ test("Zed reads actual thread lifetime usage with provider exclusion", async (t)
   db.exec("CREATE TABLE threads (id TEXT, updated_at TEXT, created_at TEXT, data_type TEXT, data BLOB)");
   db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?)").run("z1", timestamp, timestamp, "json", Buffer.from(JSON.stringify({ model: { provider: "zed.dev", model: "gpt-5" }, request_token_usage: [{ input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 10 }] })));
   db.close();
-  const [row] = await scanAdditionalSessions("zed", [file]);
+  const [row] = await scanAdditionalSessions("zed", [file], { HOME: home });
   assert.equal(row.total_tokens, 130);
   assert.equal(row.usage_time_precision, "session_snapshot");
 });
@@ -283,7 +337,7 @@ test("Copilot session store imports normalized usage events once; legacy aggrega
   db.close();
   const copy = path.join(home, "other-store.db");
   fs.copyFileSync(file, copy);
-  const rows = await scanAdditionalSessions("copilot", [file, copy]);
+  const rows = await scanAdditionalSessions("copilot", [file, copy], { HOME: home });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].total_tokens, 120);
   assert.equal(rows[0].tokens.reasoning_output_tokens, 2);
@@ -297,7 +351,7 @@ test("Unsloth chat threads use actual thread IDs, not API requests", async (t) =
   db.prepare("INSERT INTO chat_threads VALUES (?, ?)").run("u1", "model-a");
   db.prepare("INSERT INTO chat_messages VALUES (?, ?, ?, ?, ?)").run("m1", "u1", "assistant", JSON.stringify({ responseDetails: { responseModelId: "model-a", providerType: "local" }, contextUsage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 } }), time);
   db.close();
-  const [row] = await scanAdditionalSessions("unsloth", [file]);
+  const [row] = await scanAdditionalSessions("unsloth", [file], { HOME: home });
   assert.equal(row.session_id, "u1");
   assert.equal(row.total_tokens, 120);
 });
