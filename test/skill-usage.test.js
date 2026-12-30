@@ -86,6 +86,16 @@ describe("scanSkillUsage", () => {
     const second = await scanSkillUsage({ home });
     assert.equal(second.cached, true, "unchanged files → cache hit");
     assert.equal(second.totalInvocations, first.totalInvocations);
+    // A cache from the old fractional allocator must not survive an upgrade.
+    const cachePath = path.join(home, ".tokentracker", "skills", "usage-cache.json");
+    const oldCache = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    delete oldCache.version;
+    oldCache.skills[0].tokens.input_tokens = 99;
+    fs.writeFileSync(cachePath, JSON.stringify(oldCache));
+    const upgraded = await scanSkillUsage({ home });
+    assert.equal(upgraded.cached, false);
+    assert.equal(upgraded.skills[0].tokens.input_tokens, 1);
+    assert.equal((await scanSkillUsage({ home })).cached, true);
 
     fs.rmSync(home, { recursive: true, force: true });
   });

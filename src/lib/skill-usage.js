@@ -26,6 +26,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 
 const USAGE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const USAGE_CACHE_VERSION = 2; // integer-conserving allocation
 const SKILL_TOKEN_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -235,6 +236,7 @@ async function scanSkillUsage({ home, force = false } = {}) {
     }
     if (
       cached &&
+      cached.version === USAGE_CACHE_VERSION &&
       cached.fingerprint === fingerprint &&
       Number.isFinite(cached.generatedAt) &&
       Date.now() - cached.generatedAt < USAGE_CACHE_TTL_MS &&
@@ -251,6 +253,7 @@ async function scanSkillUsage({ home, force = false } = {}) {
   }
 
   const result = serialize(skillMap, {
+    version: USAGE_CACHE_VERSION,
     fingerprint,
     generatedAt: Date.now(),
     scannedFiles: files.length,
