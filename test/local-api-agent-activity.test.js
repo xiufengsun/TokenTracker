@@ -43,11 +43,7 @@ test("pet metadata and avatar uploads stay on authenticated loopback, not the us
   assert.equal(body.latestSource, "workbuddy");
   assert.ok(!JSON.stringify(body).includes("secret"));
 
-  // A synthetic WebP dimension header, matching existing package tests.
-  const atlas = Buffer.alloc(30);
-  atlas.write("RIFF", 0, "ascii"); atlas.writeUInt32LE(22, 4);
-  atlas.write("WEBP", 8, "ascii"); atlas.write("VP8X", 12, "ascii");
-  atlas.writeUInt32LE(10, 16); atlas.writeUIntLE(1535, 24, 3); atlas.writeUIntLE(1871, 27, 3);
+  const atlas = require("./helpers/pet-webp-fixture").petWebpFixture(1872);
   const avatar = "/api/pets/import-avatar";
   const headers = { ...auth, "content-type": "image/webp", "x-tokentracker-pet-name": "Local%20Avatar" };
   assert.equal((await get(avatar, { method: "POST", body: atlas, headers: { ...headers, origin: "https://example.com" } })).status, 401);

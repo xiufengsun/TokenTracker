@@ -60,8 +60,14 @@ function migratePrivateAvatars() {
   const root = resolvePetsDir();
   const privateRoot = resolvePrivateAvatarsDir();
   let names;
-  try { names = fs.readdirSync(root); } catch (error) {
+  let rootIdentity;
+  try {
+    rootIdentity = directoryIdentity(root);
+    names = fs.readdirSync(root);
+  } catch (error) {
     if (error?.code === "ENOENT") return;
+    // A configured non-directory/reparse root is unavailable for mutation.
+    if (!rootIdentity && error?.message === "Pet store path is not a verifiable directory") return;
     throw error;
   }
   for (const name of names) {
@@ -69,11 +75,15 @@ function migratePrivateAvatars() {
     const source = path.join(root, name);
     try {
       if (!fs.lstatSync(source).isDirectory()) continue;
+      assertDirectoryIdentity(root, rootIdentity);
       fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+      const privateIdentity = directoryIdentity(privateRoot);
       // Preserve any conflicting older package without exposing either copy.
       const destination = fs.existsSync(path.join(privateRoot, name))
         ? path.join(privateRoot, ".conflict-" + name + "-" + crypto.randomBytes(6).toString("hex"))
         : path.join(privateRoot, name);
+      assertDirectoryIdentity(root, rootIdentity);
+      assertDirectoryIdentity(privateRoot, privateIdentity);
       fs.renameSync(source, destination);
       petDirectoryCache.delete(source);
     } catch {
@@ -173,6 +183,100 @@ function readWebpDimensions(buffer) {
     offset = data + size + (size % 2);
   }
   throw new Error("spritesheet.webp has no decodable image frame");
+}
+
+// New imports are untrusted media, not arbitrary files. Check the entire
+// RIFF container (not just its first dimensions header), require a single
+// static image of the advertised size, discard non-pixel metadata and rebuild
+// the container. This is structural validation, not a WebP codec/decoder.
+function normalizeImportedAtlas(buffer, dimensions) {
+  if (buffer.toString("latin1", 0, 4) !== "RIFF" || buffer.toString("latin1", 8, 12) !== "WEBP") {
+    throw new Error("spritesheet.webp has an invalid RIFF header");
+  }
+  let extended = null;
+  let alpha = null;
+  let frame = null;
+  const metadata = new Set();
+  const metadataFlags = { ICCP: 0x20, EXIF: 0x08, "XMP ": 0x04 };
+  let offset = 12;
+  while (offset < buffer.length) {
+    if (offset + 8 > buffer.length) throw new Error("spritesheet.webp has a truncated chunk header");
+    const type = buffer.toString("latin1", offset, offset + 4);
+    const size = buffer.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    const end = start + size;
+    const next = end + (size % 2);
+    if (next > buffer.length) throw new Error("spritesheet.webp has a truncated chunk");
+    const data = buffer.subarray(start, end);
+    if (type === "VP8X") {
+      if (offset !== 12 || size !== 10 || (data[0] & 0xc3) || data[1] || data[2] || data[3]) {
+        throw new Error("spritesheet.webp has an invalid or animated extended header");
+      }
+      extended = Buffer.from(data);
+    } else if (type === "ALPH") {
+      if (!extended || !(extended[0] & 0x10) || frame || alpha || size <= 1) {
+        throw new Error("spritesheet.webp has an invalid alpha chunk");
+      }
+      alpha = data;
+    } else if (type === "VP8 " || type === "VP8L") {
+      if (frame) throw new Error("spritesheet.webp must contain one static image frame");
+      let width, height;
+      if (type === "VP8 ") {
+        if (size <= 10 || (data[0] & 1) || data[3] !== 0x9d || data[4] !== 0x01 || data[5] !== 0x2a) {
+          throw new Error("spritesheet.webp has an invalid VP8 frame");
+        }
+        const partitionSize = (data[0] >>> 5) | (data[1] << 3) | (data[2] << 11);
+        if (!partitionSize || partitionSize > size - 10) throw new Error("spritesheet.webp has a truncated VP8 frame");
+        width = data.readUInt16LE(6) & 0x3fff;
+        height = data.readUInt16LE(8) & 0x3fff;
+      } else {
+        if (size <= 5 || data[0] !== 0x2f || alpha) throw new Error("spritesheet.webp has an invalid VP8L frame");
+        const bits = data.readUInt32LE(1);
+        if (bits >>> 29) throw new Error("spritesheet.webp has an unsupported VP8L version");
+        width = (bits & 0x3fff) + 1;
+        height = ((bits >>> 14) & 0x3fff) + 1;
+      }
+      if (width !== dimensions.width || height !== dimensions.height) {
+        throw new Error("spritesheet.webp frame and canvas dimensions do not match");
+      }
+      frame = [type, data];
+    } else if (Object.hasOwn(metadataFlags, type)) {
+      if (!extended || !(extended[0] & metadataFlags[type]) || metadata.has(type) || !size
+          || (type === "ICCP" ? Boolean(frame || alpha) : !frame)) {
+        throw new Error("spritesheet.webp has invalid metadata");
+      }
+      metadata.add(type);
+    } else {
+      throw new Error("spritesheet.webp has an unsupported chunk");
+    }
+    offset = next;
+  }
+  if (!frame) throw new Error("spritesheet.webp has no complete static image frame");
+  if (frame[0] === "VP8 " && Boolean(extended?.[0] & 0x10) !== Boolean(alpha)) {
+    throw new Error("spritesheet.webp alpha flag does not match its static frame");
+  }
+  const chunks = [];
+  if (extended) {
+    for (const [type, flag] of Object.entries(metadataFlags)) {
+      if (Boolean(extended[0] & flag) !== metadata.has(type)) throw new Error("spritesheet.webp metadata flags do not match");
+    }
+    extended[0] &= 0x10; // only the static image's alpha flag remains
+    chunks.push(["VP8X", extended]);
+  }
+  if (alpha) chunks.push(["ALPH", alpha]);
+  chunks.push(frame);
+  const normalized = Buffer.alloc(12 + chunks.reduce((total, [, data]) => total + 8 + data.length + (data.length % 2), 0));
+  normalized.write("RIFF", 0, "ascii");
+  normalized.writeUInt32LE(normalized.length - 8, 4);
+  normalized.write("WEBP", 8, "ascii");
+  let cursor = 12;
+  for (const [type, data] of chunks) {
+    normalized.write(type, cursor, "ascii");
+    normalized.writeUInt32LE(data.length, cursor + 4);
+    data.copy(normalized, cursor + 8);
+    cursor += 8 + data.length + (data.length % 2);
+  }
+  return normalized;
 }
 
 function normalizeManifest(value) {
@@ -412,45 +516,152 @@ function listInstalledPets() {
   return pets.sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-// Atomically writes one validated pet into `root` (staged dir → rename), optionally
-// dropping `markerName` inside the pet directory. Returns the loaded asset info.
+// A same-user rename or reparse-point substitution can occur between directory
+// creation and a file write. Verify identities with bigint stats so the opened
+// descriptor, not a subsequently resolved pathname, receives the bytes.
+function sameIdentity(one, other) {
+  return one.ino !== 0n && one.dev === other.dev && one.ino === other.ino;
+}
+
+function directoryIdentity(directory) {
+  const stat = fs.lstatSync(directory, { bigint: true });
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) {
+    throw new Error("Pet store path is not a verifiable directory");
+  }
+  return stat;
+}
+
+function assertDirectoryIdentity(directory, expected) {
+  if (!sameIdentity(directoryIdentity(directory), expected)) throw new Error("Pet store directory changed");
+}
+
+function verifyRegularFile(file, stat) {
+  const named = fs.lstatSync(file, { bigint: true });
+  if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1n
+      || !stat.isFile() || stat.nlink !== 1n || !sameIdentity(stat, named)) {
+    throw new Error("Pet file identity changed or is linked");
+  }
+  return named;
+}
+
+function writeExclusiveFile(directory, expectedDirectory, name, data, verifyParent = () => {}) {
+  verifyParent();
+  assertDirectoryIdentity(directory, expectedDirectory);
+  const file = path.join(directory, name);
+  // Exclusive creation never truncates a pre-existing file, symlink or hardlink.
+  const fd = fs.openSync(file, "wx", 0o600);
+  try {
+    verifyParent();
+    assertDirectoryIdentity(directory, expectedDirectory);
+    verifyRegularFile(file, fs.fstatSync(fd, { bigint: true }));
+    fs.writeFileSync(fd, data);
+    verifyParent();
+    assertDirectoryIdentity(directory, expectedDirectory);
+    return verifyRegularFile(file, fs.fstatSync(fd, { bigint: true }));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function directoryStillOwned(directory, expected) {
+  try { assertDirectoryIdentity(directory, expected); return true; } catch { return false; }
+}
+
+// Atomically writes one validated pet into the owner store. On substitution
+// leave an unverifiable stage/backup untouched instead of recursively removing
+// an unrelated directory; normal successful replacements retain old behavior.
 function writePetIntoDir(root, manifest, spritesheetBuffer, markerName = null) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const stage = path.join(root, `.tokentracker-pet-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+  const rootIdentity = directoryIdentity(root);
+  const verifyRoot = () => assertDirectoryIdentity(root, rootIdentity);
+  const stage = fs.mkdtempSync(path.join(root, ".tokentracker-pet-"));
+  verifyRoot();
+  const stageIdentity = directoryIdentity(stage);
   const destination = path.join(root, manifest.id);
-  const backup = `${stage}-backup`;
-  fs.mkdirSync(stage, { mode: 0o700 });
+  const backup = stage + "-backup";
+  const files = new Map();
+  const verifyStage = () => {
+    verifyRoot();
+    assertDirectoryIdentity(stage, stageIdentity);
+    for (const [name, stat] of files) {
+      const named = verifyRegularFile(path.join(stage, name), stat);
+      if (named.size !== stat.size || named.mtimeNs !== stat.mtimeNs || named.ctimeNs !== stat.ctimeNs) {
+        throw new Error("Staged pet file changed");
+      }
+    }
+  };
+  const writeStage = (name, data) => {
+    files.set(name, writeExclusiveFile(stage, stageIdentity, name, data, verifyRoot));
+  };
+  let backupIdentity = null;
   try {
-    fs.writeFileSync(path.join(stage, PET_MANIFEST), `${JSON.stringify({
+    writeStage(PET_MANIFEST, `${JSON.stringify({
       id: manifest.id,
       displayName: manifest.displayName,
       description: manifest.description,
       spritesheetPath: PET_SPRITESHEET,
       ...(manifest.spriteVersionNumber === 2 ? { spriteVersionNumber: 2 } : {}),
       kind: manifest.kind,
-    }, null, 2)}\n`, { mode: 0o600 });
-    fs.writeFileSync(path.join(stage, PET_SPRITESHEET), spritesheetBuffer, { mode: 0o600 });
-    if (markerName) fs.writeFileSync(path.join(stage, markerName), "", { mode: 0o600 });
+    }, null, 2)}\n`);
+    writeStage(PET_SPRITESHEET, spritesheetBuffer);
+    if (markerName) writeStage(markerName, "");
+    verifyStage();
     loadPetDirectory(stage, manifest.id);
+    verifyStage();
     petDirectoryCache.delete(destination);
-    if (fs.existsSync(destination)) fs.renameSync(destination, backup);
+    let previous;
+    try { previous = directoryIdentity(destination); } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    if (previous) {
+      verifyStage();
+      assertDirectoryIdentity(destination, previous);
+      fs.renameSync(destination, backup);
+      backupIdentity = previous;
+      assertDirectoryIdentity(backup, backupIdentity);
+    }
+    verifyStage();
     fs.renameSync(stage, destination);
+    assertDirectoryIdentity(destination, stageIdentity);
+    verifyRoot();
     petDirectoryCache.delete(stage);
   } catch (error) {
     petDirectoryCache.delete(stage);
-    fs.rmSync(stage, { recursive: true, force: true });
-    if (!fs.existsSync(destination) && fs.existsSync(backup)) fs.renameSync(backup, destination);
+    if (directoryStillOwned(root, rootIdentity) && directoryStillOwned(stage, stageIdentity)) {
+      // Only our known, still-identical staged files are removable. A foreign
+      // link or unexplained entry is left in the hidden stage for recovery.
+      for (const [name, stat] of files) {
+        const file = path.join(stage, name);
+        try {
+          verifyRoot();
+          assertDirectoryIdentity(stage, stageIdentity);
+          verifyRegularFile(file, stat);
+          fs.unlinkSync(file);
+        } catch {}
+      }
+      try {
+        verifyRoot();
+        assertDirectoryIdentity(stage, stageIdentity);
+        fs.rmdirSync(stage);
+      } catch {}
+    }
+    if (backupIdentity && directoryStillOwned(root, rootIdentity)
+        && directoryStillOwned(backup, backupIdentity) && !fs.existsSync(destination)) {
+      try { fs.renameSync(backup, destination); } catch {}
+    }
     throw error;
   }
-  try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
+  if (backupIdentity && directoryStillOwned(root, rootIdentity) && directoryStillOwned(backup, backupIdentity)) {
+    try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
+  }
   return loadPetDirectory(destination, manifest.id);
 }
-
 function installValidatedPackage(manifestBuffer, spritesheetBuffer, privateAvatar = false) {
-  const { manifest } = validatePackageFiles(manifestBuffer, spritesheetBuffer);
+  const { manifest, dimensions } = validatePackageFiles(manifestBuffer, spritesheetBuffer);
   if (isPrivateAvatarId(manifest.id) !== privateAvatar) throw new Error("The avatar- id namespace is reserved for local image imports");
+  const atlas = normalizeImportedAtlas(spritesheetBuffer, dimensions);
   if (privateAvatar) migratePrivateAvatars();
-  const installed = writePetIntoDir(privateAvatar ? resolvePrivateAvatarsDir() : resolvePetsDir(), manifest, spritesheetBuffer);
+  const installed = writePetIntoDir(privateAvatar ? resolvePrivateAvatarsDir() : resolvePetsDir(), manifest, atlas);
   return publicPet(manifest, { assetVersion: installed.assetVersion });
 }
 
@@ -479,7 +690,7 @@ function petIdFromCodexPetsUrl(input) {
   if (PET_ID_RE.test(raw)) return raw;
   let parsed;
   try { parsed = new URL(raw); } catch { throw new Error("Enter a Codex Pets URL or pet id"); }
-  if (parsed.protocol !== "https:" || parsed.hostname !== "codex-pets.net") {
+  if (parsed.origin !== "https://codex-pets.net" || parsed.username || parsed.password) {
     throw new Error("Only https://codex-pets.net pet URLs are supported");
   }
   const hashMatch = parsed.hash.match(/^#\/pets\/([a-z0-9-]+)\/?$/i);
@@ -495,11 +706,28 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
   const timeout = setTimeout(() => controller.abort(), 30_000);
   timeout.unref?.();
   try {
-    const response = await fetchImpl(`https://codex-pets.net/api/pets/${encodeURIComponent(id)}/download`, {
-      redirect: "follow",
-      signal: controller.signal,
-      headers: { accept: "application/zip", "user-agent": "TokenTracker Pet Importer" },
-    });
+    const origin = "https://codex-pets.net";
+    let url = new URL(`/api/pets/${encodeURIComponent(id)}/download`, origin);
+    let response;
+    for (let redirects = 0; ; redirects += 1) {
+      response = await fetchImpl(url.href, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { accept: "application/zip", "user-agent": "TokenTracker Pet Importer" },
+      });
+      if (![301, 302, 303, 307, 308].includes(response.status)) break;
+      const location = response.headers.get("location");
+      try { await response.body?.cancel(); } catch {}
+      if (!location || redirects >= 3) throw new Error("Codex Pets download has too many or invalid redirects");
+      const next = new URL(location, url);
+      if (next.origin !== origin || next.username || next.password) {
+        throw new Error("Codex Pets download redirect crossed the trusted HTTPS origin");
+      }
+      url = next;
+    }
+    if (response.url && new URL(response.url).origin !== origin) {
+      throw new Error("Codex Pets download response crossed the trusted HTTPS origin");
+    }
     if (!response.ok) throw new Error(`Codex Pets download failed with HTTP ${response.status}`);
     const length = Number(response.headers.get("content-length") || 0);
     if (length > MAX_PACKAGE_BYTES) throw new Error("Pet package exceeds 12 MB");
@@ -510,8 +738,12 @@ async function installFromCodexPets(input, fetchImpl = fetch) {
       if (total > MAX_PACKAGE_BYTES) throw new Error("Pet package exceeds 12 MB");
       chunks.push(Buffer.from(chunk));
     }
-    const body = Buffer.concat(chunks);
-    return await importPetZip(body);
+    const entries = await readZipEntries(Buffer.concat(chunks));
+    const manifestBuffer = entries.get(PET_MANIFEST);
+    const atlas = entries.get(PET_SPRITESHEET);
+    const { manifest } = validatePackageFiles(manifestBuffer, atlas);
+    if (manifest.id !== id) throw new Error("Codex Pets package id does not match the requested pet");
+    return installValidatedPackage(manifestBuffer, atlas);
   } finally {
     clearTimeout(timeout);
   }
@@ -574,45 +806,84 @@ function ledgerPath(root, privateAvatar) {
 }
 
 function readMigratedIds(root, privateAvatar) {
+  const file = ledgerPath(root, privateAvatar);
+  const parent = path.dirname(file);
+  let parentIdentity;
+  try { parentIdentity = directoryIdentity(parent); } catch (error) {
+    return error?.code === "ENOENT" ? new Set() : null;
+  }
+  let fd;
   try {
-    const file = ledgerPath(root, privateAvatar);
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_MIGRATION_LEDGER_BYTES) return null;
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    // O_NOFOLLOW/O_NONBLOCK are not available on every platform. The opened
+    // handle is also compared against lstat before any data is read, including
+    // Windows where a path can otherwise resolve through a reparse point.
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(file, flags);
+    const stat = fs.fstatSync(fd, { bigint: true });
+    verifyRegularFile(file, stat);
+    assertDirectoryIdentity(parent, parentIdentity);
+    if (stat.size > BigInt(MAX_MIGRATION_LEDGER_BYTES)) return null;
+    const buffer = Buffer.alloc(Number(stat.size) + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const length = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (!length) break;
+      offset += length;
+    }
+    const after = fs.fstatSync(fd, { bigint: true });
+    verifyRegularFile(file, after);
+    assertDirectoryIdentity(parent, parentIdentity);
+    if (offset !== Number(stat.size) || after.size !== stat.size
+        || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) return null;
+    const parsed = JSON.parse(buffer.subarray(0, offset).toString("utf8"));
     if (!Array.isArray(parsed) || !parsed.every(id =>
       typeof id === "string" && PET_ID_RE.test(id) && isPrivateAvatarId(id) === privateAvatar)) return null;
     return new Set(parsed);
   } catch (error) {
-    return error?.code === "ENOENT" ? new Set() : null;
+    // Only an actually absent ledger in the same directory is empty. A broken
+    // link or a disappearing/replaced opened file must not resurrect pets.
+    if (fd === undefined && error?.code === "ENOENT" && directoryStillOwned(parent, parentIdentity)) {
+      try { fs.lstatSync(file); } catch (missing) {
+        if (missing?.code === "ENOENT") return new Set();
+      }
+    }
+    return null;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
   }
 }
-
 function writeMigratedIds(root, privateAvatar, ids) {
   const file = ledgerPath(root, privateAvatar);
-  const stage = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
-  let stageOwned = false;
+  const parent = path.dirname(file);
+  const stageName = `${path.basename(file)}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  const stage = path.join(parent, stageName);
+  let parentIdentity, stageIdentity;
   try {
     const content = JSON.stringify([...ids].sort(), null, 2) + "\n";
     if (Buffer.byteLength(content) > MAX_MIGRATION_LEDGER_BYTES) return false;
-    const fd = fs.openSync(stage, "wx", 0o600);
-    stageOwned = true;
-    try { fs.writeFileSync(fd, content); } finally { fs.closeSync(fd); }
+    parentIdentity = directoryIdentity(parent);
+    stageIdentity = writeExclusiveFile(parent, parentIdentity, stageName, content);
+    assertDirectoryIdentity(parent, parentIdentity);
+    verifyRegularFile(stage, stageIdentity);
     fs.renameSync(stage, file);
     return true;
   } catch {
-    // Atomic rename failed (e.g. read-only store): clean up the stage file.
-    // If cleanup is also denied, the dot-prefixed temp file is ignored by the
-    // catalogs; never abort ordinary pet discovery for a ledger failure.
-    if (stageOwned) { try { fs.rmSync(stage, { force: true }); } catch {} }
+    // Only clean up a stage whose identity and parent are still ours.
+    if (stageIdentity && directoryStillOwned(parent, parentIdentity)) {
+      try { verifyRegularFile(stage, stageIdentity); fs.unlinkSync(stage); } catch {}
+    }
     return false;
   }
 }
-
 function migrateLegacyCodexPets() {
   const root = resolvePetsDir();
   const marker = path.join(root, MIGRATION_MARKER);
   try { if (fs.existsSync(marker)) return { migrated: 0 }; } catch { return { migrated: 0 }; }
-  try { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); } catch { return { migrated: 0 }; }
+  let rootIdentity;
+  try {
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    rootIdentity = directoryIdentity(root);
+  } catch { return { migrated: 0 }; }
   const ordinaryIds = readMigratedIds(root, false);
   const privateIds = readMigratedIds(root, true);
   let migrated = 0;
@@ -663,7 +934,7 @@ function migrateLegacyCodexPets() {
     }
   }
   if (scanComplete && !copyFailed) {
-    try { fs.writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600 }); } catch {}
+    try { writeExclusiveFile(root, rootIdentity, MIGRATION_MARKER, `${new Date().toISOString()}\n`); } catch {}
   }
   return { migrated };
 }
