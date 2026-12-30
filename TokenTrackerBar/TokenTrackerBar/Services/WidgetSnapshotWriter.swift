@@ -404,7 +404,7 @@ enum WidgetSnapshotWriter {
                                          resetsAt: parseISO(w.resetAt)))
             }
             if let w = kimi.tertiaryWindow {
-                out.append(LimitProvider(source: "kimi", label: "Kimi · total",
+                out.append(LimitProvider(source: "kimi", label: "Kimi · monthly",
                                          fraction: w.usedPercent / 100.0,
                                          resetsAt: parseISO(w.resetAt)))
             }

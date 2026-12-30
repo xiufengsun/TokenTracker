@@ -361,7 +361,8 @@ export function InsforgeAuthProvider({ children }) {
   useEffect(() => {
     if (!user || !client || !isOfficialInsforgeInstance()) {
       setCloudDisplayName(null);
-      setDisplayNameResolved(false);
+      // Self-hosted instances have no cloud name to wait for, so use the account name.
+      setDisplayNameResolved(Boolean(user && client));
       return;
     }
     let active = true;

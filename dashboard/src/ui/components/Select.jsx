@@ -115,10 +115,7 @@ export function Select({
         if (selected && !disabled && !selected.disabled) onValueChange?.(selected.value);
       },
     };
-    if (kit.GlassSelectRoot) {
-      return <TintedGlassSelect kit={kit} {...selectProps} />;
-    }
-    return <kit.GlassSelect {...selectProps} />;
+    return <TintedGlassSelect kit={kit} {...selectProps} />;
   }
   const items = options.map((opt) => ({ value: opt.value, label: opt.label }));
 

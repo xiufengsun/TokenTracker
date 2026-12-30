@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreGraphics
 import ServiceManagement
+import UserNotifications
 
 @main
 struct TokenTrackerBarApp: App {
@@ -120,7 +121,7 @@ private enum SystemActivityProbe {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
 
     private var statusBarController: StatusBarController?
     private var lastWakeCatchUpAttemptAt: Date?
@@ -186,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         removeLegacyAppBundleIfNeeded()
         NativeLocalization.synchronizeSharedPreference()
+        UNUserNotificationCenter.current().delegate = self
 
         statusBarController = StatusBarController(
             viewModel: viewModel,
@@ -285,6 +287,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         serverManager.stopServer()
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let route = response.notification.request.content.userInfo["route"] as? String else {
+            return
+        }
+        DashboardWindowController.shared.showRoute(route)
     }
 
     private func registerWakeCatchUpObservers() {

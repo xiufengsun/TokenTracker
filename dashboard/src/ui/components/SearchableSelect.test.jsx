@@ -109,5 +109,5 @@ it("applies data-glass-fill and unified tinted surface classes in glass mode", (
   const trigger = screen.getByRole("button", { name: "Filter by project" });
   expect(trigger).toHaveAttribute("data-glass-host", "");
   expect(trigger).toHaveAttribute("data-glass-fill", "");
-  expect(trigger).toHaveClass("tt-glass-control", "tt-glass-surface", "bg-white", "dark:bg-neutral-700");
+  expect(trigger).toHaveClass("tt-glass-control", "tt-glass-surface", "bg-white", "dark:bg-neutral-800");
 });

@@ -423,7 +423,7 @@ test("macOS floating pet grows its host for multi-row usage bubbles", () => {
   assert.match(companionSource, /floatingBubbleTopEffectInset: CGFloat = 24/);
   assert.match(
     companionSource,
-    /bubbleView\s*\.padding\(\.top, Self\.floatingBubbleTopEffectInset\)/,
+    /(?:interactiveBubbleView|bubbleView)\s*\.padding\(\.top, Self\.floatingBubbleTopEffectInset\)/,
   );
   assert.doesNotMatch(
     macControllerSource,

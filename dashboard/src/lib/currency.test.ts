@@ -149,6 +149,14 @@ describe("persist/getInitial currency", () => {
 });
 
 describe("persist/getInitial exchange rates", () => {
+  it("rejects malformed or future cached rates and does not carry a stale fetch timestamp", () => {
+    window.localStorage.setItem("tokentracker-exchange-rates", JSON.stringify({ USD: 9, SGD: true, TWD: "33", EUR: .93, BTC: 123 }));
+    window.localStorage.setItem("tokentracker-exchange-rate-source", "fetched");
+    window.localStorage.setItem("tokentracker-exchange-rate-fetched-at", String(Date.now() + 3600000));
+    expect(getInitialExchangeRates()).toEqual({ rates: { USD: 1, EUR: .93 }, source: "default", fetchedAt: null });
+    persistExchangeRates({ rates: { USD: 1, EUR: .94 }, source: "default", fetchedAt: null });
+    expect(getInitialExchangeRates().fetchedAt).toBeNull();
+  });
   it("returns bundled defaults when nothing persisted", () => {
     const state = getInitialExchangeRates();
     expect(state.source).toBe("default");

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { PGlite } = require("@electric-sql/pglite");
+const { addUtcMonths } = require("./helpers/add-utc-months");
 
 test("zero-amount card checks are durable, private, immutable evidence and never paid access", async () => {
   const db = new PGlite();
@@ -52,7 +53,7 @@ test("zero-amount card checks are durable, private, immutable evidence and never
       has_function_privilege('anon','cloud_record_waffo_authorization(text,jsonb)','EXECUTE') AS execute`)).rows[0];
     assert.deepEqual(privileges,{read:false,execute:false});
     const starts = new Date();
-    const ends = new Date(starts); ends.setUTCMonth(ends.getUTCMonth()+1);
+    const ends = addUtcMonths(starts, 1);
     await db.query("SELECT cloud_record_waffo_period($1,'sandbox',$2,$3,1,$4,$5)",[order.id,attempt,product,starts.toISOString(),ends.toISOString()]);
     const paid = {...event,event_id:"actual-payment",kind:"payment",action_id:"PAY_actual",
       transaction_id:"PAY_actual",amount_cents:499,period_number:1,starts_at:starts.toISOString(),ends_at:ends.toISOString()};

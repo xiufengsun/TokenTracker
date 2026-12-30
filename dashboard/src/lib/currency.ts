@@ -99,11 +99,11 @@ function parseRatesBlob(raw: any): Record<string, number> | null {
   if (raw == null) return null;
   try {
     const parsed = JSON.parse(String(raw));
-    if (!parsed || typeof parsed !== "object") return null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const out: Record<string, number> = {};
     for (const [k, v] of Object.entries(parsed)) {
-      const num = Number(v);
-      if (Number.isFinite(num) && num > 0) out[k.toUpperCase()] = num;
+      const code = k.toUpperCase();
+      if ((SUPPORTED_CURRENCY_CODES as readonly string[]).includes(code) && code !== CURRENCY_USD && isValidRate(v)) out[code] = v;
     }
     return out;
   } catch {
@@ -115,11 +115,11 @@ export function getInitialExchangeRates(): ExchangeRatesState {
   const stored = parseRatesBlob(safeGetItem(EXCHANGE_RATES_STORAGE_KEY));
   const tsRaw = safeGetItem(EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY);
   const ts = tsRaw == null ? NaN : Number(tsRaw);
-  const fetchedAt = Number.isFinite(ts) && ts > 0 ? ts : null;
+  const fetchedAt = Number.isFinite(ts) && ts > 0 && ts <= Date.now() ? ts : null;
   const sourceRaw = safeGetItem(EXCHANGE_RATE_SOURCE_STORAGE_KEY);
   const source = normalizeRateSource(sourceRaw);
   if (stored && Object.keys(stored).length > 0) {
-    return { rates: { USD: 1, ...stored }, source, fetchedAt };
+    return { rates: { ...stored, USD: 1 }, source: fetchedAt ? source : "default", fetchedAt: source === "fetched" ? fetchedAt : null };
   }
   return { rates: { ...DEFAULT_RATES }, source: "default", fetchedAt: null };
 }
@@ -129,9 +129,7 @@ export function persistExchangeRates(state: ExchangeRatesState): boolean {
   if (!rates || typeof rates !== "object") return false;
   const ok1 = safeSetItem(EXCHANGE_RATES_STORAGE_KEY, JSON.stringify(rates));
   const ok2 = safeSetItem(EXCHANGE_RATE_SOURCE_STORAGE_KEY, normalizeRateSource(source));
-  const ok3 = fetchedAt
-    ? safeSetItem(EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY, String(fetchedAt))
-    : true;
+  const ok3 = safeSetItem(EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY, fetchedAt ? String(fetchedAt) : "");
   return ok1 && ok2 && ok3;
 }
 
