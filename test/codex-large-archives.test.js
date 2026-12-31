@@ -95,6 +95,19 @@ test("a Codex archive over 256 MiB is counted by sync and by Sessions", { skip }
   });
 });
 
+test("a large Codex archive with a second file is skipped, not merged in memory", { skip }, async () => {
+  const data = zlib.zstdCompressSync(Buffer.concat([Buffer.from(HEAD), filler(), Buffer.from(TAIL)]));
+
+  await withArchive(data, async ({ archive, dir }) => {
+    const live = path.join(dir, `rollout-2026-06-09T12-00-00-${UUID}.jsonl`);
+    await fs.writeFile(live, HEAD);
+
+    const row = await scanCodexSession([archive, live]);
+    assert.equal(row.skippedFiles, 1);
+    assert.equal(row.model_usage?.[0]?.total_tokens, 150, "the readable file still counts");
+  });
+});
+
 test("a large Codex archive that is damaged at the end counts nothing", { skip }, async () => {
   const start = zlib.zstdCompressSync(Buffer.concat([Buffer.from(HEAD), filler()]));
 

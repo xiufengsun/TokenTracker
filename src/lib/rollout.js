@@ -256,7 +256,10 @@ async function* streamCodexArchiveRecords(data, frameRanges) {
   }
 }
 
-async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES } = {}) {
+async function readCodexRolloutSnapshot(
+  filePath,
+  { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES, streamLarge = true } = {},
+) {
   const handle = await fs.open(filePath, "r").catch(() => null);
   if (!handle) return null;
   try {
@@ -281,7 +284,7 @@ async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLO
     if (data.length === 0) return { ...metadata, unchanged: false, records: async function* () {} };
     let decoded;
     try {
-      const streams = canStreamZstd();
+      const streams = streamLarge && canStreamZstd();
       const inspected = inspectDshZstdFrames(data, streams ? CODEX_ROLLOUT_STREAM_MAX_BYTES : outputLimit);
       if (streams && inspected.maxTotalContentBytes > outputLimit) {
         const records = () => streamCodexArchiveRecords(data, inspected.frameRanges);

@@ -44,12 +44,12 @@ const {
 
 const DISCOVERY_FULL_AUDIT_INTERVAL_MS = 60 * 1000;
 
-async function* readCodexArchiveRecords(filePath) {
+async function* readCodexArchiveRecords(filePath, streamLarge) {
   // The snapshot decoder lives in rollout.js (reused by the sync parser);
   // require lazily so this module stays loadable without pulling the whole
   // rollout graph at import time.
   const rollout = require("./rollout");
-  const snapshot = await rollout.readCodexRolloutSnapshot(filePath);
+  const snapshot = await rollout.readCodexRolloutSnapshot(filePath, { streamLarge });
   if (!snapshot) {
     // Treat undecodable / vanished archives as recoverable I/O so grouped
     // session reads (live + archive) can still use a readable sibling copy.
@@ -1403,6 +1403,7 @@ async function* readCodexObjectsFull(filePath, diagnostics, fileIndex, {
   endOffset = null,
   readProgress = null,
   contentHasher = null,
+  streamLarge = true,
 } = {}) {
   // Compressed archives are immutable snapshots, not append-only logs: byte
   // offsets are meaningless inside them, so walk the decoded lines instead.
@@ -1410,7 +1411,7 @@ async function* readCodexObjectsFull(filePath, diagnostics, fileIndex, {
   // byte cursor for them.
   if (typeof filePath === "string" && /\.jsonl\.zstd?$/i.test(filePath)) {
     let lineIndex = 0;
-    for await (const { line, terminated } of readCodexArchiveRecords(filePath)) {
+    for await (const { line, terminated } of readCodexArchiveRecords(filePath, streamLarge)) {
       if (!terminated && line === "") continue;
       const lineBuffer = Buffer.from(line, "utf8");
       const obj = parseCodexLine(lineBuffer, diagnostics);
@@ -1460,7 +1461,10 @@ async function* iterateCodexObjects(filePaths, diagnostics, options = {}) {
   for (let fileIndex = 0; fileIndex < filePaths.length; fileIndex += 1) {
     const fileRecords = [];
     try {
-      for await (const record of readCodexObjects(filePaths[fileIndex], diagnostics, fileIndex)) {
+      // This merge holds every record of the group, so an archive that is too
+      // large to hold is skipped like an unreadable one.
+      const readOptions = { streamLarge: false };
+      for await (const record of readCodexObjects(filePaths[fileIndex], diagnostics, fileIndex, readOptions)) {
         fileRecords.push(record);
       }
       for (const record of fileRecords) records.push(record);
