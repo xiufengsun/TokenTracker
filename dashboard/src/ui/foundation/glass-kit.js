@@ -12,6 +12,7 @@ export {
   Select as GlassSelectRoot,
   SelectContent as GlassSelectContent,
   SelectItem as GlassSelectItem,
+  SelectItemText as GlassSelectItemText,
   SelectLabel as GlassSelectLabel,
   SelectList as GlassSelectList,
   SelectTrigger as GlassSelectTrigger,

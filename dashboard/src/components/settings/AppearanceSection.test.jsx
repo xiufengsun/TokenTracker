@@ -1,8 +1,10 @@
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceSection } from "./AppearanceSection.jsx";
+import * as appearance from "../../ui/foundation/AppearanceProvider.jsx";
+import * as kit from "../../ui/foundation/glass-kit.js";
 import { OVERVIEW_PERIOD_STORAGE_KEY } from "../../lib/overview-period-pref.js";
 
 const segmentedControlCalls = [];
@@ -23,7 +25,10 @@ vi.mock("../../hooks/useTheme.js", () => ({
 }));
 
 vi.mock("../../hooks/useLocale.js", () => ({
-  useLocale: () => ({ locale: "system", setLocale: vi.fn() }),
+  useLocale() {
+    const [locale, setLocale] = React.useState("system");
+    return { locale, resolvedLocale: locale === "system" ? "en" : locale, setLocale };
+  },
 }));
 
 vi.mock("../../hooks/useCurrency.js", () => ({
@@ -50,6 +55,46 @@ vi.mock("../../hooks/useTokenFormat.js", () => ({
 vi.mock("../../lib/copy", () => ({
   copy: (key) => key,
 }));
+
+describe("Appearance language", () => {
+  const originalPopover = HTMLElement.prototype.showPopover;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    if (!originalPopover) delete HTMLElement.prototype.showPopover;
+  });
+
+  it.each(["classic", "glass"])("keeps marks separate from labels in %s", async (mode) => {
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    if (mode === "glass") {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+      if (!originalPopover) HTMLElement.prototype.showPopover = vi.fn();
+      vi.spyOn(appearance, "useGlass").mockReturnValue({
+        ...kit,
+        useGlassPopup: () => ({}),
+        GlassPopupAnchor: () => null,
+        GlassPopupSurface: () => null,
+      });
+    }
+    const user = userEvent.setup();
+    render(<AppearanceSection />);
+    const trigger = screen.getByRole("combobox", { name: /settings.appearance.language.label/ });
+    expect(Boolean(trigger.closest(".tt-glass-select"))).toBe(mode === "glass");
+    expect(trigger.querySelector('[aria-hidden="true"] .lucide-globe')).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /currency.label/ }).querySelector("span[aria-hidden]")).toBeNull();
+    await user.click(trigger);
+    for (const [name, code] of [["English", "EN"], ["日本語", "JA"], ["한국어", "KO"], ["Deutsch", "DE"], ["Français", "FR"]]) {
+      const option = await screen.findByRole("option", { name });
+      expect(within(option).getByText(code).closest('[aria-hidden="true"]')).toBeTruthy();
+    }
+    expect(screen.getByRole("option", { name: "简体中文" }).querySelector('img[data-language-flag="zh-CN"][alt=""][aria-hidden="true"]')).toBeTruthy();
+    expect(screen.getByRole("option", { name: "繁體中文" }).querySelector('img[data-language-flag="zh-TW"][alt=""][aria-hidden="true"]')).toBeTruthy();
+    await user.keyboard("deu{Enter}");
+    expect(within(trigger).getByText("DE").closest('[aria-hidden="true"]')).toBeTruthy();
+    expect(within(trigger).getByText("Deutsch")).toBeInTheDocument();
+  });
+});
 
 describe("AppearanceSection opening range", () => {
   beforeEach(() => {

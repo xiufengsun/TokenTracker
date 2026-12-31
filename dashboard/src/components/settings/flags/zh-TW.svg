@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40">
+  <rect width="60" height="40" fill="#fe0000"/>
+  <rect width="30" height="20" fill="#000095"/>
+  <g transform="translate(15 10)" fill="white">
+    <path id="ray" d="M0-7.5 2 0 0 7.5-2 0Z"/>
+    <use href="#ray" transform="rotate(30)"/>
+    <use href="#ray" transform="rotate(60)"/>
+    <use href="#ray" transform="rotate(90)"/>
+    <use href="#ray" transform="rotate(120)"/>
+    <use href="#ray" transform="rotate(150)"/>
+    <circle r="4.375" fill="#000095"/>
+    <circle r="3.75"/>
+  </g>
+</svg>

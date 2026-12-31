@@ -1,5 +1,6 @@
 import React from "react";
-import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
+import { Info, Monitor, Moon, Sun } from "lucide-react";
+import { LanguageMark } from "./LanguageMark.jsx";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
@@ -65,7 +66,10 @@ function buildSourceTooltip(rateSource, rateFetchedAt) {
 }
 
 function LanguageDropdown({ locale, setLocale }) {
-  const options = buildLanguageOptions();
+  const options = buildLanguageOptions().map((option) => ({
+    ...option,
+    decoration: <LanguageMark locale={option.value} />,
+  }));
   return (
     <Select
       compactWidth="!w-36"
@@ -74,12 +78,6 @@ function LanguageDropdown({ locale, setLocale }) {
       options={options}
       ariaLabel={copy("settings.appearance.language.label")}
       className="px-2.5 py-1.5 text-xs font-medium"
-      leadingIcon={
-        <Languages
-          className="h-3.5 w-3.5 text-oai-gray-500 dark:text-oai-gray-400"
-          aria-hidden
-        />
-      }
     />
   );
 }
