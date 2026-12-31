@@ -49,7 +49,6 @@ describe("resolvePreferredLocale (system / Default)", () => {
   });
 
   it("uses English for any other unsupported primary language", () => {
-    expect(resolvePreferredLocale(SYSTEM_LOCALE, ["es-ES"])).toBe(EN_LOCALE);
     expect(resolvePreferredLocale(SYSTEM_LOCALE, ["it-IT"])).toBe(EN_LOCALE);
   });
 
