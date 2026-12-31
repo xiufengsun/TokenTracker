@@ -43,17 +43,13 @@ const {
 } = require("./codex-usage-record");
 
 const DISCOVERY_FULL_AUDIT_INTERVAL_MS = 60 * 1000;
-const CODEX_ROLLOUT_TEXT_MAX_BYTES = 256 * 1024 * 1024;
 
-async function readCodexRolloutText(filePath, { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES } = {}) {
-  if (typeof filePath !== "string" || !/\.jsonl\.zstd?$/i.test(filePath)) {
-    return fs.readFile(filePath, "utf8");
-  }
+async function* readCodexArchiveRecords(filePath) {
   // The snapshot decoder lives in rollout.js (reused by the sync parser);
   // require lazily so this module stays loadable without pulling the whole
   // rollout graph at import time.
   const rollout = require("./rollout");
-  const snapshot = await rollout.readCodexRolloutSnapshot(filePath, { maxOutputBytes });
+  const snapshot = await rollout.readCodexRolloutSnapshot(filePath);
   if (!snapshot) {
     // Treat undecodable / vanished archives as recoverable I/O so grouped
     // session reads (live + archive) can still use a readable sibling copy.
@@ -61,9 +57,7 @@ async function readCodexRolloutText(filePath, { maxOutputBytes = CODEX_ROLLOUT_T
     error.code = "EIO";
     throw error;
   }
-  // Snapshot lines keep their "\n" terminators; the tail element may be an
-  // unterminated final line — join preserves exactly that.
-  return snapshot.lines.join("\n");
+  yield* snapshot.records();
 }
 const MAX_DISCOVERY_INVENTORIES = 32;
 const DISCOVERY_INVENTORIES = new Map();
@@ -1411,17 +1405,14 @@ async function* readCodexObjectsFull(filePath, diagnostics, fileIndex, {
   contentHasher = null,
 } = {}) {
   // Compressed archives are immutable snapshots, not append-only logs: byte
-  // offsets are meaningless inside them, so decode the whole text and split
-  // into lines. `readProgress` stays null so callers never persist a fake
+  // offsets are meaningless inside them, so walk the decoded lines instead.
+  // `readProgress` stays null so callers never persist a fake
   // byte cursor for them.
   if (typeof filePath === "string" && /\.jsonl\.zstd?$/i.test(filePath)) {
-    const text = await readCodexRolloutText(filePath);
     let lineIndex = 0;
-    const lines = text.split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-      const isLast = index + 1 >= lines.length;
-      if (isLast && lines[index] === "") continue;
-      const lineBuffer = Buffer.from(lines[index], "utf8");
+    for await (const { line, terminated } of readCodexArchiveRecords(filePath)) {
+      if (!terminated && line === "") continue;
+      const lineBuffer = Buffer.from(line, "utf8");
       const obj = parseCodexLine(lineBuffer, diagnostics);
       if (obj) {
         yield { obj, fileIndex, lineIndex };

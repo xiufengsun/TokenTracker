@@ -204,10 +204,16 @@ function isRolloutFileName(name) {
 // them as content-addressed snapshots — one parse per (inode, size) version —
 // reusing the DSH session's zstd machinery (built-in zlib first,
 // `@mongodb-js/zstd` fallback) including its multi-frame handling. Returns
-// null for a missing/non-file path; an empty archive yields no lines (the
+// null for a missing/non-file path; an empty archive yields no records (the
 // same outcome as an empty uncompressed rollout).
+//
+// `records()` yields `{ line, terminated }`. An archive whose text fits in
+// CODEX_ROLLOUT_TEXT_MAX_BYTES is decoded in one go. A larger one is decoded
+// piece by piece, so only one line at a time is held as text.
 const CODEX_ROLLOUT_COMPRESSED_PATTERN = /^rollout-.*\.jsonl\.zstd?$/;
 const CODEX_ROLLOUT_TEXT_MAX_BYTES = 256 * 1024 * 1024;
+// Bounds the work a decompression bomb can cause; memory is bounded per line.
+const CODEX_ROLLOUT_STREAM_MAX_BYTES = 8 * 1024 * 1024 * 1024;
 
 function isCompressedRolloutFileName(name) {
   return typeof name === "string" && CODEX_ROLLOUT_COMPRESSED_PATTERN.test(name);
@@ -216,6 +222,38 @@ function isCompressedRolloutFileName(name) {
 function isCompressedRolloutPath(filePath) {
   if (typeof filePath !== "string") return false;
   return isCompressedRolloutFileName(path.basename(filePath));
+}
+
+// Built-in zstd only (Node 22.15+): `@mongodb-js/zstd` has no streaming API, so
+// Node 20 installs keep the one-go limit.
+function canStreamZstd() {
+  return typeof require("node:zlib").createZstdDecompress === "function";
+}
+
+async function* streamCodexArchiveBytes(data, frameRanges) {
+  const zlib = require("node:zlib");
+  let total = 0;
+  for (const frame of frameRanges) {
+    const decoder = zlib.createZstdDecompress();
+    decoder.end(data.subarray(frame.start, frame.end));
+    for await (const chunk of decoder) {
+      total += chunk.length;
+      if (total > CODEX_ROLLOUT_STREAM_MAX_BYTES) {
+        throw new Error(`Codex archive exceeds ${CODEX_ROLLOUT_STREAM_MAX_BYTES} decompressed bytes`);
+      }
+      yield chunk;
+    }
+  }
+}
+
+async function* streamCodexArchiveRecords(data, frameRanges) {
+  for await (const { line, terminated, oversized } of physicalJsonlRecords(
+    streamCodexArchiveBytes(data, frameRanges),
+    { maxRecordBytes: CODEX_ROLLOUT_TEXT_MAX_BYTES },
+  )) {
+    if (oversized) throw new Error(`Codex archive line exceeds ${CODEX_ROLLOUT_TEXT_MAX_BYTES} bytes`);
+    yield { line, terminated };
+  }
 }
 
 async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES } = {}) {
@@ -240,10 +278,19 @@ async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLO
       mtimeMs: Number.isFinite(initialStat.mtimeMs) ? initialStat.mtimeMs : 0,
       inode: initialStat.ino || 0,
     };
-    if (data.length === 0) return { ...metadata, unchanged: false, lines: [] };
+    if (data.length === 0) return { ...metadata, unchanged: false, records: async function* () {} };
     let decoded;
     try {
-      const inspected = inspectDshZstdFrames(data, outputLimit);
+      const streams = canStreamZstd();
+      const inspected = inspectDshZstdFrames(data, streams ? CODEX_ROLLOUT_STREAM_MAX_BYTES : outputLimit);
+      if (streams && inspected.maxTotalContentBytes > outputLimit) {
+        const records = () => streamCodexArchiveRecords(data, inspected.frameRanges);
+        // Read it to the end once before handing it out: a caller must not
+        // count half of an archive that turns out to be damaged further on.
+        // Later passes read the same bytes in memory, not the file again.
+        for await (const _record of records());
+        return { ...metadata, unchanged: false, records };
+      }
       decoded = await decodeDshZstd(data, { maxOutputBytes: outputLimit, inspected });
     } catch (_error) {
       // Malformed / truncated / oversized archives must not abort the rest of
@@ -260,7 +307,16 @@ async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLO
     } catch (_error) {
       return null;
     }
-    return { ...metadata, unchanged: false, lines: text.length > 0 ? text.split("\n") : [] };
+    const lines = text.length > 0 ? text.split("\n") : [];
+    return {
+      ...metadata,
+      unchanged: false,
+      records: async function* () {
+        for (let index = 0; index < lines.length; index += 1) {
+          yield { line: lines[index], terminated: index + 1 < lines.length };
+        }
+      },
+    };
   } finally {
     await handle.close().catch(() => {});
   }
@@ -2701,11 +2757,9 @@ async function parseRolloutFile({
     // counters stay at the snapshot's compressed size so the cursor records
     // (inode, size) identity, not decompressed progress.
     const records = (async function* snapshotRecords() {
-      for (let index = 0; index < snapshot.lines.length; index += 1) {
-        const raw = snapshot.lines[index];
-        const terminated = index + 1 < snapshot.lines.length || raw.endsWith("\n");
+      for await (const { line, terminated } of snapshot.records()) {
         yield {
-          line: terminated ? raw : `${raw}`,
+          line,
           physicalBytes: 0,
           terminated,
           utf8Valid: true,
@@ -3249,8 +3303,7 @@ async function scanRolloutProjectFileContexts({
       };
     }
     let currentCwd = null;
-    for (const raw of snapshot.lines) {
-      const line = typeof raw === "string" ? raw : "";
+    for await (const { line } of snapshot.records()) {
       if (
         !line ||
         !(
