@@ -1,17 +1,12 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CURRENCY_USD,
-  DEFAULT_RATES,
-  getCurrencySymbol,
-  getInitialCurrency,
-  getInitialExchangeRates,
-  getRateFor,
-  isValidRate,
-  normalizeCurrency,
-  persistCurrency,
-  persistExchangeRates,
+  CURRENCY_USD, getCurrencySymbol, getInitialCurrency, getInitialExchangeRates, getRateFor,
+  isValidRate, normalizeCurrency, persistCurrency, persistExchangeRates,
 } from "../../lib/currency";
-import { fetchUsdRates, shouldRefetch } from "../../lib/exchange-rate";
+import {
+  fetchUsdRates, rateRefreshDue, canRefreshRates, EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY,
+} from "../../lib/exchange-rate";
+import { safeGetItem, safeSetItem } from "../../lib/safe-browser";
 import { isNativeEmbed, setNativeSetting } from "../../lib/native-bridge.js";
 
 export const CurrencyContext = createContext(null);
@@ -23,81 +18,106 @@ function pushNative(currency, rate, symbol) {
   if (isValidRate(rate)) setNativeSetting("exchangeRate", rate);
 }
 
+function lastRateAttempt() {
+  const value = Number(safeGetItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY));
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 export function CurrencyProvider({ children }) {
   const [currency, setCurrencyState] = useState(getInitialCurrency);
-  const initial = useMemo(() => getInitialExchangeRates(), []);
-  const [rates, setRates] = useState(initial.rates);
-  const [rateSource, setRateSource] = useState(initial.source);
-  const [rateFetchedAt, setRateFetchedAt] = useState(initial.fetchedAt);
+  const [snapshot, setSnapshot] = useState(getInitialExchangeRates);
+  const { rates, source: rateSource, fetchedAt: rateFetchedAt, sourceUpdatedAt, nextUpdateAt } = snapshot;
+  const [now, setNow] = useState(Date.now);
+  const [lastAttempt, setLastAttempt] = useState(lastRateAttempt);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const fetchingRef = useRef(false);
-  const triedFetchRef = useRef(false);
-
-  const applyRates = useCallback((nextRates, nextSource, nextFetchedAt) => {
-    setRates(nextRates);
-    setRateSource(nextSource);
-    setRateFetchedAt(nextFetchedAt);
-    persistExchangeRates({ rates: nextRates, source: nextSource, fetchedAt: nextFetchedAt });
-  }, []);
+  const attemptRef = useRef(lastAttempt);
+  const snapshotRef = useRef(snapshot);
 
   const refreshRates = useCallback(async () => {
-    if (fetchingRef.current) return;
+    const at = Date.now();
+    // Persist attempts including failures; StrictMode, a remount or a repeated
+    // manual tap cannot hammer the open endpoint.
+    const storedAttempt = lastRateAttempt();
+    if (fetchingRef.current || !canRefreshRates(attemptRef.current, at) || !canRefreshRates(storedAttempt, at)) return;
     fetchingRef.current = true;
+    attemptRef.current = at;
+    setLastAttempt(at);
+    setNow(at);
+    safeSetItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY, String(at));
+    setRefreshing(true);
+    setRefreshFailed(false);
     try {
-      const { rates: fetched, fetchedAt } = await fetchUsdRates();
-      // Merge with bundled defaults so unsupported codes still have a fallback.
-      applyRates({ ...DEFAULT_RATES, ...fetched }, "fetched", fetchedAt);
-    } catch (_e) {
-      // graceful degrade — keep existing cached/default rates
+      const result = await fetchUsdRates();
+      const current = snapshotRef.current;
+      // An old or undated response cannot overwrite a verified publication.
+      if (current.sourceUpdatedAt && (!result.sourceUpdatedAt || result.sourceUpdatedAt < current.sourceUpdatedAt)) {
+        throw new Error("exchange rate publication regressed");
+      }
+      const next = { ...result, source: "fetched", sourceUpdatedAt: result.sourceUpdatedAt ?? null, nextUpdateAt: result.nextUpdateAt ?? null };
+      snapshotRef.current = next;
+      setSnapshot(next);
+      persistExchangeRates(next);
+    } catch {
+      // Keep the last conversion (or labelled bundled fallback) when offline.
+      setRefreshFailed(true);
     } finally {
+      setRefreshing(false);
       fetchingRef.current = false;
+      setNow(Date.now());
     }
-  }, [applyRates]);
+  }, []);
 
-  const setCurrency = useCallback(
-    (value) => {
-      const next = normalizeCurrency(value);
-      setCurrencyState(next);
-      persistCurrency(next);
-      const rate = getRateFor(rates, next);
-      const symbol = getCurrencySymbol(next);
-      pushNative(next, rate, symbol);
-    },
-    [rates],
-  );
+  const setCurrency = useCallback((value) => {
+    const next = normalizeCurrency(value);
+    setCurrencyState(next);
+    persistCurrency(next);
+    pushNative(next, getRateFor(rates, next), getCurrencySymbol(next));
+  }, [rates]);
 
-  // First mount or stale cache: if a non-USD currency is active, try a
-  // background refresh. Failure is silent — UI shows cached / bundled defaults.
+  // Re-evaluate on provider update boundary (at most one minute late), tab /
+  // window focus, network recovery, currency changes, and mount.
   useEffect(() => {
-    if (triedFetchRef.current) return;
+    const tick = () => setNow(Date.now());
+    const interval = setInterval(tick, 60000);
+    window.addEventListener("focus", tick);
+    window.addEventListener("online", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", tick);
+      window.removeEventListener("online", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+
+  useEffect(() => {
     if (currency === CURRENCY_USD) return;
-    if (!shouldRefetch(rateFetchedAt)) return;
-    triedFetchRef.current = true;
-    refreshRates();
-  }, [currency, rateFetchedAt, refreshRates]);
+    if (rateSource === "fetched" && isValidRate(rates[currency]) && !rateRefreshDue(sourceUpdatedAt, nextUpdateAt, now)) return;
+    if (canRefreshRates(lastAttempt, now)) refreshRates();
+  }, [currency, rates, rateSource, sourceUpdatedAt, nextUpdateAt, now, lastAttempt, refreshRates]);
 
-  // Keep Swift side in sync with current selection + rate + symbol after
-  // app relaunch (UserDefaults may diverge from localStorage).
   useEffect(() => {
-    const rate = getRateFor(rates, currency);
-    const symbol = getCurrencySymbol(currency);
-    pushNative(currency, rate, symbol);
+    pushNative(currency, getRateFor(rates, currency), getCurrencySymbol(currency));
   }, [currency, rates]);
 
   const rate = useMemo(() => getRateFor(rates, currency), [rates, currency]);
   const symbol = useMemo(() => getCurrencySymbol(currency), [currency]);
+  const selectedRateSource = rateSource === "fetched" && isValidRate(rates[currency]) ? "fetched" : "default";
+  const selectedRateFetchedAt = selectedRateSource === "fetched" ? rateFetchedAt : null;
+  const selectedSourceUpdatedAt = selectedRateSource === "fetched" ? sourceUpdatedAt ?? null : null;
+  const freshness = selectedRateSource === "default" ? "default"
+    : !selectedSourceUpdatedAt ? "unknown"
+    : rateRefreshDue(selectedSourceUpdatedAt, nextUpdateAt, now) ? "stale" : "current";
+  const refreshAvailable = !refreshing && canRefreshRates(lastAttempt, now);
 
-  const value = useMemo(
-    () => ({
-      currency,
-      rate,
-      symbol,
-      rates,
-      rateSource,
-      rateFetchedAt,
-      setCurrency,
-    }),
-    [currency, rate, symbol, rates, rateSource, rateFetchedAt, setCurrency],
-  );
+  const value = useMemo(() => ({
+    currency, rate, symbol, rates, rateSource: selectedRateSource,
+    rateFetchedAt: selectedRateFetchedAt, rateSourceUpdatedAt: selectedSourceUpdatedAt,
+    rateFreshness: freshness, refreshRates, refreshing, refreshFailed, refreshAvailable, setCurrency,
+  }), [currency, rate, symbol, rates, selectedRateSource, selectedRateFetchedAt, selectedSourceUpdatedAt,
+    freshness, refreshRates, refreshing, refreshFailed, refreshAvailable, setCurrency]);
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
 }

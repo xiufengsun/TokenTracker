@@ -9,6 +9,12 @@ const FALLBACK_CURRENCY_VALUE = Object.freeze({
   rates: { ...DEFAULT_RATES },
   rateSource: "default",
   rateFetchedAt: null,
+  rateSourceUpdatedAt: null,
+  rateFreshness: "default",
+  refreshRates: () => {},
+  refreshAvailable: false,
+  refreshing: false,
+  refreshFailed: false,
   setCurrency: () => {},
 });
 

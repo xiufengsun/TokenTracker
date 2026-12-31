@@ -36,6 +36,7 @@ export const CURRENCY_STORAGE_KEY = "tokentracker-currency";
 export const EXCHANGE_RATES_STORAGE_KEY = "tokentracker-exchange-rates";
 export const EXCHANGE_RATE_SOURCE_STORAGE_KEY = "tokentracker-exchange-rate-source";
 export const EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY = "tokentracker-exchange-rate-fetched-at";
+export const EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY = "tokentracker-exchange-rate-snapshot-v2";
 
 export type RateSource = "default" | "fetched";
 
@@ -43,6 +44,8 @@ export interface ExchangeRatesState {
   rates: Record<string, number>;
   source: RateSource;
   fetchedAt: number | null;
+  sourceUpdatedAt?: number | null;
+  nextUpdateAt?: number | null;
 }
 
 export function isValidRate(value: any): value is number {
@@ -102,7 +105,29 @@ function parseRatesBlob(raw: any): Record<string, number> | null {
   }
 }
 
+function validTimestamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 8640000000000000 ? value : null;
+}
+
 export function getInitialExchangeRates(): ExchangeRatesState {
+  // The v2 snapshot is one atomic record: dates can never be attached to a
+  // different rates map by a partial write. Older cached values remain usable
+  // but lack a publication timestamp and are explicitly shown as unverified.
+  try {
+    const raw = safeGetItem(EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY);
+    if (raw) {
+      const snapshot = JSON.parse(raw);
+      const rates = parseRatesBlob(JSON.stringify(snapshot?.rates));
+      if (rates && Object.keys(rates).length > 0) {
+        const fetchedAt = validTimestamp(snapshot.fetchedAt);
+        const published = validTimestamp(snapshot.sourceUpdatedAt);
+        const sourceUpdatedAt = published && published <= Date.now() ? published : null;
+        const next = validTimestamp(snapshot.nextUpdateAt);
+        const nextUpdateAt = sourceUpdatedAt && next && next > sourceUpdatedAt && next <= sourceUpdatedAt + 48 * 60 * 60 * 1000 ? next : null;
+        return { rates: { ...rates, USD: 1 }, source: normalizeRateSource(snapshot.source), fetchedAt, sourceUpdatedAt, nextUpdateAt };
+      }
+    }
+  } catch { /* legacy fallback below */ }
   const stored = parseRatesBlob(safeGetItem(EXCHANGE_RATES_STORAGE_KEY));
   const tsRaw = safeGetItem(EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY);
   const ts = tsRaw == null ? NaN : Number(tsRaw);
@@ -110,9 +135,9 @@ export function getInitialExchangeRates(): ExchangeRatesState {
   const sourceRaw = safeGetItem(EXCHANGE_RATE_SOURCE_STORAGE_KEY);
   const source = normalizeRateSource(sourceRaw);
   if (stored && Object.keys(stored).length > 0) {
-    return { rates: { USD: 1, ...stored }, source, fetchedAt };
+    return { rates: { ...stored, USD: 1 }, source, fetchedAt, sourceUpdatedAt: null, nextUpdateAt: null };
   }
-  return { rates: { ...DEFAULT_RATES }, source: "default", fetchedAt: null };
+  return { rates: { ...DEFAULT_RATES }, source: "default", fetchedAt: null, sourceUpdatedAt: null, nextUpdateAt: null };
 }
 
 export function persistExchangeRates(state: ExchangeRatesState): boolean {
@@ -123,7 +148,8 @@ export function persistExchangeRates(state: ExchangeRatesState): boolean {
   const ok3 = fetchedAt
     ? safeSetItem(EXCHANGE_RATE_FETCHED_AT_STORAGE_KEY, String(fetchedAt))
     : true;
-  return ok1 && ok2 && ok3;
+  const ok4 = safeSetItem(EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY, JSON.stringify({ rates, source: normalizeRateSource(source), fetchedAt: validTimestamp(fetchedAt), sourceUpdatedAt: validTimestamp(state.sourceUpdatedAt), nextUpdateAt: validTimestamp(state.nextUpdateAt) }));
+  return ok1 && ok2 && ok3 && ok4;
 }
 
 export function getRateFor(rates: Record<string, number> | null | undefined, code: CurrencyCode): number {

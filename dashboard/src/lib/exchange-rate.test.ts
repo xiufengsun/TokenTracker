@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fetchUsdRates, shouldRefetch, EXCHANGE_RATE_TTL_MS } from "./exchange-rate";
+import { fetchUsdRates, shouldRefetch, EXCHANGE_RATE_TTL_MS, rateRefreshDue, canRefreshRates } from "./exchange-rate";
 
 describe("shouldRefetch", () => {
   it("returns true when never fetched", () => {
@@ -71,5 +71,42 @@ describe("fetchUsdRates", () => {
     expect(r.rates.EUR).toBe(0.9);
     expect(r.rates.JPY).toBe(150);
     expect(r.rates.CNY).toBeUndefined();
+  });
+});
+
+describe("provider publication timestamps", () => {
+  it("keeps source time distinct from the local fetch time", async () => {
+    const now = Date.now();
+    const source = Math.floor((now - 12 * 3600000) / 1000);
+    const next = source + 86400;
+    const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      result: "success", base_code: "USD", time_last_update_unix: source, time_next_update_unix: next,
+      rates: { CNY: 6.682196 },
+    }) });
+    const result = await fetchUsdRates({ fetchImpl: f as any });
+    expect(result.sourceUpdatedAt).toBe(source * 1000);
+    expect(result.nextUpdateAt).toBe(next * 1000);
+    expect(result.fetchedAt).toBeGreaterThan(result.sourceUpdatedAt!);
+    expect(rateRefreshDue(result.sourceUpdatedAt, result.nextUpdateAt, next * 1000 - 1)).toBe(false);
+    expect(rateRefreshDue(result.sourceUpdatedAt, result.nextUpdateAt, next * 1000)).toBe(true);
+    expect(rateRefreshDue(null, null, now)).toBe(true);
+  });
+  it("does not invent publication times from missing/future metadata", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      result: "success", base_code: "USD", time_last_update_unix: Math.floor(Date.now() / 1000) + 86400,
+      rates: { CNY: 6.68 },
+    }) });
+    const result = await fetchUsdRates({ fetchImpl: f as any });
+    expect(result.sourceUpdatedAt).toBeNull();
+    expect(result.nextUpdateAt).toBeNull();
+  });
+  it("rejects non-USD results and guards refresh frequency", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      result: "success", base_code: "EUR", rates: { CNY: 7 },
+    }) });
+    await expect(fetchUsdRates({ fetchImpl: f as any })).rejects.toThrow();
+    const now = Date.now();
+    expect(canRefreshRates(now - 3599999, now)).toBe(false);
+    expect(canRefreshRates(now - 3600000, now)).toBe(true);
   });
 });
