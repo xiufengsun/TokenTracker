@@ -370,3 +370,37 @@ test("scheduled pricing info keeps numeric defaults when the catalog omits cache
     }
   }
 });
+
+test("Postgres migration rewrites multiline inline pricing_tier in account_usage_grouped", async () => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const { readFileSync } = require("node:fs");
+  const path = require("node:path");
+  const db = new PGlite();
+  try {
+    await db.exec("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'project_admin') THEN CREATE ROLE project_admin; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF; END $$;");
+    await db.exec(`CREATE OR REPLACE FUNCTION public.account_usage_grouped(
+      p_user_id uuid, p_device_ids uuid[], p_from timestamptz, p_to timestamptz,
+      p_trunc text, p_tz text, p_offset_min integer
+    ) RETURNS TABLE(bucket text, pricing_tier text, total_tokens bigint) LANGUAGE sql AS $fn$
+      SELECT
+        ''::text AS bucket,
+        CASE
+          WHEN lower(model) LIKE '%deepseek-v4-flash%'
+            OR lower(model) LIKE '%deepseek-v4-pro%'
+          THEN CASE
+            WHEN extract(hour FROM hour_start AT TIME ZONE 'UTC') >= 1 THEN 'peak'
+            ELSE 'off_peak'
+          END
+          ELSE 'peak'
+        END AS pricing_tier,
+        0::bigint AS total_tokens
+      FROM (SELECT 'gemini-3.8-flash'::text AS model, timestamptz '2027-01-01T00:00:00Z' AS hour_start) s;
+    $fn$;`);
+    const sql = readFileSync(path.join(__dirname, "..", "migrations", "20261229120000_gemini-flash-time-pricing.sql"), "utf8");
+    await db.exec(sql);
+    await db.exec(sql);
+    const body = await db.query("SELECT pg_get_functiondef('account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure) AS def");
+    assert.ok(body.rows[0].def.includes("public.leaderboard_pricing_tier(model,hour_start) AS pricing_tier,"));
+    assert.ok(!body.rows[0].def.includes("deepseek-v4-pro"));
+  } finally { await db.close(); }
+});

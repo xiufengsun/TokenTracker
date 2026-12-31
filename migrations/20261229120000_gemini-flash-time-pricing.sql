@@ -29,7 +29,7 @@ DECLARE v_def text; v_pricing text;
 BEGIN
   v_def := pg_get_functiondef('public.account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure);
   IF position('public.leaderboard_pricing_tier(model,hour_start)' IN v_def) = 0 THEN
-    v_pricing := substring(v_def FROM E'CASE WHEN lower\\(model\\) LIKE [\\s\\S]+?END AS pricing_tier,');
+    v_pricing := substring(v_def FROM E'CASE\\s+WHEN lower\\(model\\) LIKE [\\s\\S]+?END AS pricing_tier,');
     IF v_pricing IS NULL OR position('deepseek-v4-pro' IN v_pricing) = 0 THEN
       RAISE EXCEPTION 'Account pricing SQL shape drift';
     END IF;
