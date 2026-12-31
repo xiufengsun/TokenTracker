@@ -81,7 +81,7 @@ export function PrivacySection({ copy, animate }) {
         <p className="text-xs font-bold uppercase tracking-[0.3em] text-[color:var(--lv3-accent-soft)]">
           {copy("landing.v3.privacy.kicker")}
         </p>
-        <h2 className="mt-6 text-balance text-4xl font-semibold leading-[1.12] tracking-tight text-white sm:text-5xl lg:text-6xl">
+        <h2 dir="auto" className="mt-6 text-balance text-4xl font-semibold leading-[1.12] tracking-tight text-white sm:text-5xl lg:text-6xl">
           {segments.map((segment, i) => {
             const currentWordIndex = segment.isWordLike ? wordIndex++ : -1;
             return (

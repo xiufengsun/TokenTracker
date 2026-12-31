@@ -3,7 +3,7 @@ import { buildLanguageOptions } from "./AppearanceSection.jsx";
 import { copy, getCopyLocale, setCopyLocale } from "../../lib/copy";
 import {
   SYSTEM_LOCALE, EN_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE,
-  JA_LOCALE, KO_LOCALE, DE_LOCALE, FR_LOCALE,
+  JA_LOCALE, KO_LOCALE, DE_LOCALE, FR_LOCALE, AR_LOCALE,
 } from "../../lib/locale";
 
 const originalLocale = getCopyLocale();
@@ -15,6 +15,7 @@ const nativeNames = [
   [KO_LOCALE, "한국어"],
   [DE_LOCALE, "Deutsch"],
   [FR_LOCALE, "Français"],
+  [AR_LOCALE, "العربية"],
 ];
 
 afterEach(() => setCopyLocale(originalLocale));

@@ -2,10 +2,12 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocale } from "../../../hooks/useLocale.js";
 import { setCopyLocale, copy } from "../../../lib/copy";
-import { EN_LOCALE, LOCALE_STORAGE_KEY, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../../lib/locale";
+import { AR_LOCALE, EN_LOCALE, LOCALE_STORAGE_KEY, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../../lib/locale";
+import arCore from "../../../content/i18n/ar/core.json";
 import zhTwCore from "../../../content/i18n/zh-TW/core.json";
 import { LocaleProvider } from "../LocaleProvider.jsx";
 
+const AR_LANGUAGE_LABEL = arCore["settings.appearance.language.label"];
 const ZH_TW_LANGUAGE_LABEL = zhTwCore["settings.appearance.language.label"];
 
 function createStorage(seed = {}) {
@@ -36,6 +38,7 @@ function LocaleProbe() {
       <button type="button" onClick={() => setLocale(ZH_TW_LOCALE)}>
         zh-tw
       </button>
+      <button type="button" onClick={() => setLocale(AR_LOCALE)}>{AR_LOCALE}</button>
       <button type="button" onClick={() => setLocale(EN_LOCALE)}>
         en
       </button>
@@ -79,9 +82,17 @@ it("updates localized copy immediately when the language changes", async () => {
   expect(document.documentElement.lang).toBe("zh-TW");
 
   await act(async () => {
+    await user.click(screen.getByRole("button", { name: AR_LOCALE }));
+  });
+  expect(screen.getByTestId("language-label")).toHaveTextContent(AR_LANGUAGE_LABEL);
+  expect(document.documentElement.lang).toBe(AR_LOCALE);
+  expect(document.documentElement.dir).toBe("ltr");
+
+  await act(async () => {
     await user.click(screen.getByRole("button", { name: "en" }));
   });
 
   expect(screen.getByTestId("language-label")).toHaveTextContent("Language");
   expect(document.documentElement.lang).toBe("en");
+  expect(document.documentElement.dir).toBe("ltr");
 });

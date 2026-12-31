@@ -36,9 +36,9 @@ export function SettingsRow({ label, hint, control }) {
   return (
     <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <div className="min-w-0 flex-1">
-        <div className="text-sm text-oai-gray-900 dark:text-oai-gray-200">{label}</div>
+        <div className="text-sm text-oai-gray-900 dark:text-oai-gray-200">{typeof label === "string" ? <bdi>{label}</bdi> : label}</div>
         {hint ? (
-          <div className="mt-0.5 text-xs text-oai-gray-500 dark:text-oai-gray-400">{hint}</div>
+          <div className="mt-0.5 text-xs text-oai-gray-500 dark:text-oai-gray-400">{typeof hint === "string" ? <bdi>{hint}</bdi> : hint}</div>
         ) : null}
       </div>
       <div className="self-end sm:shrink-0 sm:self-auto">{control}</div>
