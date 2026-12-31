@@ -789,8 +789,8 @@ test("Kimi K3.1 Pro / Highspeed priced distinctly from kimi-k3 locally and in al
         { input: 0.75, output: 3.75, cache_read: 0.075 },
         `${name}: ${flash}`,
       );
-      assert.equal(localPricing(flash).input, 0.75, `local ${flash}`);
-      assert.equal(localPricing(flash).output, 3.75, `local ${flash}`);
+      assert.equal(localPricing(flash, { at: "2026-12-31T00:00:00Z" }).input, 0.75, `local ${flash}`);
+      assert.equal(localPricing(flash, { at: "2026-12-31T00:00:00Z" }).output, 3.75, `local ${flash}`);
       assert.notDeepEqual(
         JSON.parse(JSON.stringify(edgePricing(flash))),
         JSON.parse(JSON.stringify(edgePricing("gemini-3-flash-preview"))),
@@ -933,9 +933,9 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     for (const [model, expected] of pricedCases) {
       assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), expected, `${name}: ${model}`);
       for (const source of ["antigravity", "cursor", undefined]) {
-        const local = localPricing(model, source ? { source } : {});
+        const local = localPricing(model, { source, at: "2026-12-31T00:00:00Z" });
         assert.deepEqual(norm(local), expected, `local(${source || "default"}) ${model}`);
-        assert.equal(getModelPricingInfo(model, source ? { source } : {}).status, "priced", `status(${source || "default"}) ${model}`);
+        assert.equal(getModelPricingInfo(model, { source, at: "2026-12-31T00:00:00Z" }).status, "priced", `status(${source || "default"}) ${model}`);
       }
     }
 
@@ -1043,7 +1043,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       expected,
       `worker report-pricing: ${model}`,
     );
-    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity");
+    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity", "2026-12-31T00:00:00Z");
     assert.equal(usagePricing.status, "priced", `worker getUsageModelPricing status: ${model}`);
     assert.deepEqual(norm(usagePricing), expected, `worker getUsageModelPricing rates: ${model}`);
     assert.ok(
@@ -1059,7 +1059,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       `worker report-pricing: ${model} must stay unpriced`,
     );
     assert.equal(
-      workerAccountMod.getUsageModelPricing(model, "antigravity").status,
+      workerAccountMod.getUsageModelPricing(model, "antigravity", "2026-12-31T00:00:00Z").status,
       "unpriced",
       `worker getUsageModelPricing: ${model} must stay unpriced`,
     );
@@ -1200,5 +1200,50 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     assert.equal(workerAccountMod.getUsageModelPricing(model, "cline").status, "free", `worker status: ${model}`);
     assert.equal(workerAccountMod.computeRowCost(oneMRow(model, "cline")), 0, `worker computeRowCost: ${model}`);
     assert.equal(workerPublicMod.publicRowCost(oneMRow(model, "cline")), 0, `worker publicRowCost: ${model}`);
+  }
+});
+
+test("LongCat-2.5 and Hy4.1 flash stay in parity across local, edge, and Worker pricing without falling back to longcat-2.0 or hy4-preview", () => {
+  const localPricing = require("../src/lib/pricing");
+  const cases = [
+    {
+      models: ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"],
+      expected: { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+    },
+    {
+      models: ["longcat-2.0"],
+      expected: { input: 0.278, output: 1.111, cache_read: 0.00556, cache_write: 0.278 },
+    },
+    {
+      models: ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"],
+      expected: { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
+    },
+    {
+      models: ["hy4-preview", "hy4-preview-agent"],
+      expected: { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
+    },
+  ];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read,
+    cache_write: r.cache_write,
+  });
+
+  const edgeFiles = [CANONICAL, ...MIRRORS];
+  const edgeGetPricing = edgeFiles.map((name) => {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    return [name, ctx.getModelPricing];
+  });
+
+  for (const { models, expected } of cases) {
+    for (const model of models) {
+      assert.deepStrictEqual(pick(localPricing.getModelPricing(model)), expected, `local: ${model}`);
+      for (const [name, fn] of edgeGetPricing) {
+        assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
+      }
+    }
   }
 });

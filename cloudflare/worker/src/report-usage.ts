@@ -7,6 +7,8 @@ import {
 
 export interface UsageRow {
   bucket: string;
+  hour_start?: string;
+  timestamp?: string;
   source: string;
   model: string;
   pricing_tier: string;
@@ -230,7 +232,11 @@ const hourTotals = "h.hour_start,h.source,h.model,h.total_tokens";
 // and doesn't check it again. Weekends are Beijing weekends, off-peak since
 // 2026-08-22T16:00Z.
 export function pricingTierSql(model: string, time: string) {
-  return `CASE WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4.1-flash')>0
+  // Split before aggregation, even when a user's local day spans UTC New Year.
+  // SKU eligibility is still decided by the pricing matcher, not this partition.
+  return `CASE WHEN (lower(${model}) GLOB '*gemini-3.[678]-flash*' OR lower(${model}) GLOB '*gemini-3-[678]-flash*')
+    AND julianday(${time}) >= julianday('2027-01-01T00:00:00Z') THEN 'gemini_2027'
+    WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4.1-flash')>0
     OR instr(lower(${model}),'deepseek-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
   AND (substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09')
     OR (${time}>='2026-08-22T16' AND strftime('%w',${time},'+8 hours') IN ('0','6')))

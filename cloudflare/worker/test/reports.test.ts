@@ -247,6 +247,38 @@ it("prices iFlytek Spark-X2.6 series across Worker account and public pricing", 
   expect(getUsageModelPricing("spark-x2.6", "cursor").status).toBe("unpriced");
 });
 
+it("prices Meituan LongCat-2.5 and Tencent Hy4.1 flash across Worker account and public pricing", () => {
+  const row = (model: string, source: string) =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+      reasoning_output_tokens: 0,
+    }) as Parameters<typeof computeRowCost>[0];
+
+  for (const model of ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"]) {
+    expect(computeRowCost(row(model, "zcode")), model).toBeCloseTo(1.806, 9);
+    expect(publicRowCost(row(model, "zcode")), model).toBeCloseTo(1.806, 9);
+    expect(getUsageModelPricing(model, "zcode").status, model).toBe("priced");
+  }
+  expect(computeRowCost(row("longcat-2.0", "zcode"))).toBeCloseTo(1.67256, 9);
+  expect(publicRowCost(row("longcat-2.0", "zcode"))).toBeCloseTo(1.67256, 9);
+
+  for (const model of ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"]) {
+    expect(computeRowCost(row(model, "workbuddy")), model).toBeCloseTo(0.41878, 9);
+    expect(publicRowCost(row(model, "workbuddy")), model).toBeCloseTo(0.41878, 9);
+    expect(getUsageModelPricing(model, "workbuddy").status, model).toBe("priced");
+  }
+  expect(computeRowCost(row("hy4-preview", "workbuddy"))).toBeCloseTo(4.208, 9);
+  expect(publicRowCost(row("hy4-preview", "workbuddy"))).toBeCloseTo(4.208, 9);
+});
+
+
 it("prices Antigravity serving-arm variants and source-scoped gpt-oss-120b across Worker account and public pricing", () => {
   const row = (model: string, source = "antigravity") =>
     ({

@@ -176,11 +176,17 @@ test("installation and function manifests exclude production data repairs and me
 test("the policy migration keeps hosted charging semantics and leaves installed usage readers intact",async()=>{
   const db=await platform();
   try {
-    for(const step of steps().slice(0,-1))await db.exec(step.sql);
-    const before=(await db.query("SELECT pg_get_functiondef('account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure) AS body")).rows[0].body;
-    await db.exec(steps().at(-1).sql);
-    const after=(await db.query("SELECT pg_get_functiondef('account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure) AS body")).rows[0].body;
+    const allSteps=steps();
+    const provenanceIndex=allSteps.findIndex(step=>step.id==="14-usage-cost-provenance");
+    assert.ok(provenanceIndex>=0);
+    for(const step of allSteps.slice(0,provenanceIndex))await db.exec(step.sql);
+    const definition=async()=>(await db.query("SELECT pg_get_functiondef('account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure) AS body")).rows[0].body;
+    const before=await definition();
+    await db.exec(allSteps[provenanceIndex].sql);
+    const after=await definition();
     assert.equal(after,before);
+    for(const step of allSteps.slice(provenanceIndex+1))await db.exec(step.sql);
+    assert.ok((await definition()).includes("public.leaderboard_pricing_tier(model,hour_start) AS pricing_tier,"));
     await db.exec("UPDATE tokentracker_cloud_policy SET phase='active',launch_at=clock_timestamp() WHERE environment='live'");
     const owner=randomUUID();await db.query("INSERT INTO auth.users VALUES($1)",[owner]);
     const free=(await db.query("SELECT cloud_membership($1,'live') AS r",[owner])).rows[0].r;

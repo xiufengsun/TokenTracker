@@ -1,6 +1,7 @@
 import {coveredRowCost,isFreeGrok} from "./report-cost-provenance";
 import {
   MODEL_PRICING,
+  getEffectivePricing,
   IFLYTEK_MAAS_MODEL_PRICING,
   ZERO_PRICING,
   normalizeIFlytekMaasModel,
@@ -52,7 +53,7 @@ for (const model of [
   "muse-spark-1.3-contributor",
 ])
   delete PUBLIC_MODEL_PRICING[model];
-function getModelPricing(model: string, source = "") {
+function getModelPricing(model: string, source = "", gemini2027 = false) {
   if (!model) return ZERO_PRICING;
   if (
     source.toLowerCase() === "workbuddy-ai" &&
@@ -283,6 +284,15 @@ function getModelPricing(model: string, source = "") {
   )
     return PUBLIC_MODEL_PRICING["muse-wonder-1.0"];
 
+  // Only eligible Standard usage from 2027 gets the new rate. Keep the
+  // historical public matcher (including previously priced unknown suffixes)
+  // intact for everything else. Free routes have already returned above.
+  if (gemini2027) {
+    const flash = lower.trim().match(/(?:^|[^a-z0-9])gemini-3[.-]([678])-flash(.*)$/);
+    if (flash && /^(?:-(?:control|tiered)(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))*|(?:-(?:thinking|minimal|low|medium|high|xhigh|fast))+(?:-(?:control|tiered))?)?$/.test(flash[2])) {
+      return getEffectivePricing(MODEL_PRICING[`gemini-3.${flash[1]}-flash`], undefined, "gemini_2027");
+    }
+  }
   if (lower.includes("gemini-3") && lower.includes("pro"))
     return PUBLIC_MODEL_PRICING["gemini-3-pro-preview"];
   if (lower.includes("gemini-3"))
@@ -379,6 +389,7 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["qwen3.8-flash"];
   if (/(?:^|\/)qwen4-max(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim()))
     return PUBLIC_MODEL_PRICING["qwen4-max"];
+  if (lower.includes("hy4-flash")) return PUBLIC_MODEL_PRICING["hy4-flash"];
   if (lower.includes("hy4")) return PUBLIC_MODEL_PRICING["hy4-preview"];
   if (lower.includes("composer-2.5") && lower.includes("fast"))
     return PUBLIC_MODEL_PRICING["composer-2.5-fast"];
@@ -391,6 +402,7 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["composer-1.5"];
   if (lower.includes("composer")) return PUBLIC_MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return PUBLIC_MODEL_PRICING["sakana/fugu-ultra"];
+  if (lower.includes("longcat-2.5")) return PUBLIC_MODEL_PRICING["longcat-2.5"];
   if (lower.includes("longcat")) return PUBLIC_MODEL_PRICING["longcat-2.0"];
   if (/(?:^|\/)step-5-preview$/.test(lower.trim()))
     return PUBLIC_MODEL_PRICING["step-5-preview"];
@@ -408,8 +420,16 @@ function getRowPricing(row: {
   source?: string;
   pricing_tier?: string;
   hour_start?: string;
+  timestamp?: string;
 }) {
-  const pricing = getModelPricing(row.model || "", row.source);
+  // A valid usage timestamp wins over the aggregate tier. Missing/invalid
+  // dates require an explicit new-period tier; never reprice legacy totals
+  // from the current wall clock.
+  const at = Date.parse(row.hour_start || row.timestamp || "");
+  const gemini2027 = Number.isFinite(at)
+    ? at >= Date.parse("2027-01-01T00:00:00Z")
+    : row.pricing_tier === "gemini_2027";
+  const pricing = getModelPricing(row.model || "", row.source, gemini2027);
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (

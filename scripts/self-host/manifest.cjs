@@ -71,6 +71,7 @@ REVOKE ALL ON FUNCTION public.leaderboard_pricing_tier(text,timestamptz) FROM PU
 GRANT EXECUTE ON FUNCTION public.leaderboard_pricing_tier(text,timestamptz) TO project_admin;`,
       stripTransaction(read("migrations/20261124022850_usage-cost-provenance.sql")),
     ].join("\n")},
+    {id:"15-gemini-flash-time-pricing",sql:read("migrations/20261229120000_gemini-flash-time-pricing.sql")},
   ];
 }
 module.exports={root,read,functionSql,privateFunctions,steps};

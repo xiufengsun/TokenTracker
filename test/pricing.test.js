@@ -281,7 +281,7 @@ test("index: Antigravity Gemini 3.6/3.7/3.8 Flash use published Standard promo r
   const pricing = require("../src/lib/pricing");
   const flash25 = { input: 0.3, output: 2.5, cache_read: 0.03 };
   for (const model of ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]) {
-    const info = pricing.getModelPricingInfo(model, { source: "antigravity" });
+    const info = pricing.getModelPricingInfo(model, { source: "antigravity", at: "2026-12-31T00:00:00Z" });
     assert.equal(info.status, "priced", model);
     assert.equal(info.input, 0.75, model);
     assert.equal(info.output, 3.75, model);
@@ -292,13 +292,13 @@ test("index: Antigravity Gemini 3.6/3.7/3.8 Flash use published Standard promo r
       `${model} must not inherit gemini-2.5-flash rates`,
     );
   }
-  const named = pricing.getModelPricingInfo("Gemini 3.8 Flash", { source: "antigravity" });
+  const named = pricing.getModelPricingInfo("Gemini 3.8 Flash", { source: "antigravity", at: "2026-12-31T00:00:00Z" });
   assert.equal(named.status, "priced");
   assert.equal(named.input, 0.75);
   assert.equal(named.output, 3.75);
   assert.equal(named.cache_read, 0.075);
 
-  const flash35 = pricing.getModelPricingInfo("gemini-3.5-flash", { source: "antigravity" });
+  const flash35 = pricing.getModelPricingInfo("gemini-3.5-flash", { source: "antigravity", at: "2026-12-31T00:00:00Z" });
   assert.equal(flash35.status, "priced");
   assert.equal(flash35.source, "curated:exact");
   assert.equal(flash35.input, 1.5);
@@ -307,11 +307,11 @@ test("index: Antigravity Gemini 3.6/3.7/3.8 Flash use published Standard promo r
 
   // No independent official rate for the -n suffix; leave it unaliased rather
   // than inventing a number or silently inheriting another SKU.
-  const suffixN = pricing.getModelPricingInfo("gemini-3.8-flash-n", { source: "antigravity" });
+  const suffixN = pricing.getModelPricingInfo("gemini-3.8-flash-n", { source: "antigravity", at: "2026-12-31T00:00:00Z" });
   assert.equal(suffixN.status, "unpriced");
   assert.equal(suffixN.input, 0);
   assert.equal(suffixN.output, 0);
-  const effort = pricing.getModelPricingInfo("gemini-3.8-flash-high", { source: "antigravity" });
+  const effort = pricing.getModelPricingInfo("gemini-3.8-flash-high", { source: "antigravity", at: "2026-12-31T00:00:00Z" });
   assert.equal(effort.status, "priced");
   assert.equal(effort.input, 0.75);
   for (const variant of [
@@ -322,7 +322,7 @@ test("index: Antigravity Gemini 3.6/3.7/3.8 Flash use published Standard promo r
     "gemini-3.7-flash-tiered-high",
     "gemini-3.8-flash-minimal",
   ]) {
-    const info = pricing.getModelPricingInfo(variant, { source: "antigravity" });
+    const info = pricing.getModelPricingInfo(variant, { source: "antigravity", at: "2026-12-31T00:00:00Z" });
     assert.equal(info.status, "priced", variant);
     assert.equal(info.input, 0.75, variant);
     assert.equal(info.output, 3.75, variant);
@@ -1899,4 +1899,50 @@ test("computeRowCost bills a router row's backend shares by their own sources (#
     backend_usage: [{ backend: "custom", backend_origin: "https://gw.example", input_tokens: 20, output_tokens: 10, total_tokens: 30 }],
   };
   assert.equal(pricing.computeRowCost(claude), pricing.computeRowCost({ ...row, source: "claude", input_tokens: 40, output_tokens: 10, total_tokens: 50 }));
+});
+
+test("Meituan LongCat-2.5 and Tencent Hy4.1 flash resolve without collapsing onto older family fallbacks", () => {
+  const longcatExpected = { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 };
+  for (const model of ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"]) {
+    const actual = pricing.getModelPricing(model, { source: "zcode" });
+    for (const [key, value] of Object.entries(longcatExpected)) {
+      assert.equal(actual[key], value, `${model}: ${key}`);
+    }
+  }
+  assert.ok(
+    Math.abs(
+      pricing.computeRowCost({
+        source: "zcode",
+        model: "LongCat-2.5",
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cached_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 1_000_000,
+      }) - 1.806,
+    ) < 1e-9,
+  );
+  // longcat-2.0 stays unchanged.
+  assert.equal(pricing.getModelPricing("longcat-2.0", { source: "zcode" }).input, 0.278);
+
+  const hy4FlashExpected = { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 };
+  for (const model of ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"]) {
+    const actual = pricing.getModelPricing(model, { source: "workbuddy" });
+    for (const [key, value] of Object.entries(hy4FlashExpected)) {
+      assert.equal(actual[key], value, `${model}: ${key}`);
+    }
+  }
+  assert.ok(
+    Math.abs(
+      pricing.computeRowCost({
+        source: "workbuddy",
+        model: "hy4-flash",
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cached_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 1_000_000,
+      }) - 0.41878,
+    ) < 1e-9,
+  );
+  // hy4-preview stays unchanged.
+  assert.equal(pricing.getModelPricing("hy4-preview", { source: "workbuddy" }).input, 0.833);
 });

@@ -1113,7 +1113,7 @@ async function handleLocalApi(req, res, url) {
       modelAgg.totals.cache_creation_input_tokens += row.cache_creation_input_tokens || 0;
       modelAgg.totals.reasoning_output_tokens += row.reasoning_output_tokens || 0;
       modelAgg.totals.total_cost_usd = Number(modelAgg.totals.total_cost_usd || 0)
-        + (Number(row.total_cost_usd) || 0);
+        + computeRowCost(row);
       const tierCosts = computeRowTierCosts(row);
       modelAgg.totals.priority_cost_usd = Number(modelAgg.totals.priority_cost_usd || 0) + tierCosts.priority;
       modelAgg.totals.ultrafast_cost_usd = Number(modelAgg.totals.ultrafast_cost_usd || 0) + tierCosts.ultrafast;
@@ -1128,11 +1128,8 @@ async function handleLocalApi(req, res, url) {
     // 转换为最终格式
     const sources = Array.from(bySource.values()).map(s => {
       s.models = Array.from(s.models.values()).map(m => {
-        const cost = computeRowCost({
-          ...m.totals,
-          model: m.model,
-          source: s.source,
-        });
+        // Keep historical rates (and per-row premiums) through aggregation.
+        const cost = Number(m.totals.total_cost_usd || 0);
         return {
           ...m,
           totals: {

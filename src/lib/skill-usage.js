@@ -7,7 +7,7 @@
 //     rollout.js / queue.jsonl — editing the incremental parser is this repo's
 //     documented #1 footgun (it silently shifts token totals). This scanner
 //     reads ~/.claude transcripts on demand and never writes to the queue.
-//   * Privacy: only the skill NAME + token counts leave a transcript. Never
+//   * Privacy: only skill/model names, usage times + token counts leave a transcript. Never
 //     prompts, args, file contents, or message bodies.
 //   * Claude-only v1: the {type:"tool_use",name:"Skill",input:{skill}} signal is
 //     a Claude-transcript structure. Other providers have different log shapes;
@@ -26,7 +26,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 
 const USAGE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const USAGE_CACHE_VERSION = 2; // integer-conserving allocation
+const USAGE_CACHE_VERSION = 4; // integer allocations shared by skill, model and date groups
 const SKILL_TOKEN_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -133,6 +133,7 @@ function ensureSkill(map, name) {
       lastUsedAt: null,
       tokens: emptyTokens(),
       models: {}, // model -> token columns (for per-model pricing downstream)
+      usageGroups: new Map(), // (model, timestamp) -> integer tokens for historical pricing
     };
     map.set(name, entry);
   }
@@ -173,16 +174,26 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
       if (!blocks.length) continue;
 
       const ts = typeof obj?.timestamp === "string" ? obj.timestamp : null;
+      const timestamp = ts && Number.isFinite(Date.parse(ts)) ? new Date(ts).toISOString() : null;
       const model = String(message?.model || "").trim() || "unknown";
+      const groupKey = JSON.stringify([model, timestamp]);
       const turnTokens = normalizeUsage(message?.usage);
+
       for (const [index, block] of blocks.entries()) {
         const allocated = allocateTurnTokens(turnTokens, blocks.length, index);
         const entry = ensureSkill(skillMap, block.skillName);
         entry.invocations += 1;
         if (ts && (!entry.lastUsedAt || ts > entry.lastUsedAt)) entry.lastUsedAt = ts;
+        // Reuse the exact same integer allocation at every aggregation level.
+        // A token assigned to a skill must be priced at the model and timestamp
+        // of the invoking turn, not moved by cumulative rounding.
         addTokens(entry.tokens, allocated);
         if (!entry.models[model]) entry.models[model] = emptyTokens();
         addTokens(entry.models[model], allocated);
+        if (!entry.usageGroups.has(groupKey)) {
+          entry.usageGroups.set(groupKey, { model, timestamp, ...emptyTokens() });
+        }
+        addTokens(entry.usageGroups.get(groupKey), allocated);
       }
     }
   } finally {
@@ -213,6 +224,7 @@ function serialize(skillMap, meta) {
       models: Object.fromEntries(
         Object.entries(entry.models).map(([model, tokens]) => [model, roundTokens(tokens)]),
       ),
+      usageGroups: Array.from(entry.usageGroups.values(), ({ model, timestamp, ...tokens }) => ({ model, timestamp, ...roundTokens(tokens) })),
     }))
     .sort((a, b) => b.invocations - a.invocations);
   return { ...meta, skills };

@@ -5135,7 +5135,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             // Join raw per-skill aggregates against installed skills so we can
             // separate user-installed skills (where "dead weight" = unused) from
             // Claude Code built-in tools (bash/agent/…), which dominate the logs
-            // and are NOT uninstallable. Cost is priced per-model (source=claude).
+            // and are NOT uninstallable. Price each dated model group before
+            // summing so historical invocations retain their effective rates.
             const installed = skills.listInstalledSkills();
             const skillDirectoryLeaf = (value) =>
               String(value || "").replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim().toLowerCase() || "";
@@ -5171,8 +5172,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             const usedSkillIds = new Set();
             const priced = usage.skills.map((entry) => {
               let cost = 0;
-              for (const [model, tokens] of Object.entries(entry.models || {})) {
-                cost += computeRowCost({ ...tokens, model, source: "claude" });
+              for (const group of entry.usageGroups) {
+                cost += computeRowCost({ ...group, source: "claude" });
               }
               const match = findInstalledSkill(entry.skill);
               if (match?.id) usedSkillIds.add(match.id);

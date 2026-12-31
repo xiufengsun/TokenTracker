@@ -689,6 +689,20 @@
       "cache_write": 0.833,
       "note": "See hy4-preview. CodeBuddy's auto-router emits the -agent suffixed form."
     },
+    "hy4-flash": {
+      "input": 0.069,
+      "output": 0.278,
+      "cache_read": 0.00278,
+      "cache_write": 0.069,
+      "note": "Tencent Hunyuan Hy4.1 flash (WorkBuddy/CodeBuddy/TokenHub). Official TokenHub rate (https://cloud.tencent.com/document/product/1823/130055, verified 2026-12-30): 0.5 / 0.02 (cache hit) / 2 RMB per MTok in/read/out, converted at ~7.2 RMB/USD like hy3-preview and hy4-preview. Cache write 5m/1h is '-' (no write surcharge), so cache_write = input."
+    },
+    "hy4-flash-agent": {
+      "input": 0.069,
+      "output": 0.278,
+      "cache_read": 0.00278,
+      "cache_write": 0.069,
+      "note": "See hy4-flash. CodeBuddy's auto-router emits the -agent suffixed form."
+    },
     "composer-1": {
       "input": 1.25,
       "output": 10,
@@ -779,18 +793,36 @@
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.8 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "gemini-3.7-flash": {
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.7 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "gemini-3.6-flash": {
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.6 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "MiniMax-M2.7": {
@@ -1238,6 +1270,13 @@
       "cache_read": 0.00556,
       "cache_write": 0.278,
       "note": "Meituan LongCat-2.0, seen via ZCode custom-provider routing (issue #276). Official longcat.chat/platform launch-promo rate: RMB 2 / 0.04 (cache hit) / 8 per MTok in/read/out, converted at ~7.2 RMB/USD. Standard list price is RMB 5/0.10/20 (2.5x) once the promo ends — re-verify against longcat.chat/platform/docs/zh/Pricing/LongCat-2.0.html before assuming either is permanent. DeepSeek-style cache: no write surcharge, so cache_write = input."
+    },
+    "longcat-2.5": {
+      "input": 0.3,
+      "output": 1.2,
+      "cache_read": 0.006,
+      "cache_write": 0.3,
+      "note": "Meituan LongCat-2.5. Official longcat.chat/platform/docs/pricing/longcat-2.5 limited-time Pay-As-You-Go USD rate (verified 2026-12-30): $0.30 / $0.006 (cache hit) / $1.20 per MTok in/read/out (¥2 / ¥0.04 / ¥8). Explicitly no cache-write surcharge (Cost = Uncached Input + Cached Input + Output), so cache_write = input."
     },
     "step-5": {
       "input": 1,
@@ -1798,6 +1837,10 @@
       "ref": "hy3-preview-agent"
     },
     {
+      "match": "hy4-flash",
+      "ref": "hy4-flash"
+    },
+    {
       "match": "hy4",
       "ref": "hy4-preview"
     },
@@ -2028,6 +2071,10 @@
     {
       "match": "fugu",
       "ref": "sakana/fugu-ultra"
+    },
+    {
+      "match": "longcat-2.5",
+      "ref": "longcat-2.5"
     },
     {
       "match": "longcat",

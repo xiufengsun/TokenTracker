@@ -327,6 +327,9 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "qwen4-max-preview": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
   "hy4-preview": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   "hy4-preview-agent": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
+  // Hy4.1 flash: 0.5 / 0.02 (cache hit) / 2 RMB per MTok at ~7.2 RMB/USD (TokenHub, 2026-12-30).
+  "hy4-flash": { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
+  "hy4-flash-agent": { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
   // ── Misc / Free ──
   "glm-4.7-free": { input: 0, output: 0, cache_read: 0 },
   "nemotron-3-super-free": { input: 0, output: 0, cache_read: 0 },
@@ -364,6 +367,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    RMB 5/0.10/20 once the promo ends — re-verify before changing. No
   //    cache-write surcharge published, so cache_write = input. ──
   "longcat-2.0": { input: 0.278, output: 1.111, cache_read: 0.00556, cache_write: 0.278 },
+  // Meituan LongCat-2.5 official PAYG USD limited-time rate ($0.30/$0.006/$1.20, no cache-write surcharge; 2026-12-30).
+  "longcat-2.5": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
   // ── StepFun Step 3.5/3.7 Flash (#283; mirrored from
   //    src/lib/pricing/curated-overrides.json). Official platform.stepfun.ai
   //    rates: 3.7-flash $0.20/$0.04(cache hit)/$1.15 per MTok in/read/out,
@@ -456,6 +461,21 @@ function normalizeIFlytekMaasModel(model: string) {
   const lower = model.trim().toLowerCase();
   if (lower === "xsparkx2agent") return "xsparkx2";
   return lower;
+}
+
+// Google specifies the date but no timezone: assume 2027-01-01T00:00:00Z.
+// Match by resolved table entry so free routes and unknown variants stay zero.
+function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string) {
+  if (pricing !== MODEL_PRICING["gemini-3.6-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.7-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.8-flash"]) return pricing;
+  const parsed = at ? Date.parse(at) : NaN;
+  // Aggregation preserves the UTC price period in pricing_tier. Legacy peak
+  // rows are introductory usage; undated model cards show today's list price.
+  const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-01-01T00:00:00Z")
+    : tier ? tier === "gemini_2027"
+    : Date.now() >= Date.parse("2027-01-01T00:00:00Z");
+  return regular ? { ...pricing, input: 1.5, output: 7.5, cache_read: 0.15 } : pricing;
 }
 
 function getModelPricing(model: string, source = "") {
@@ -815,6 +835,7 @@ function getModelPricing(model: string, source = "") {
   if (/(?:^|\/)qwen3[.-]8-max(?:-0902|-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen3.8-max"];
   if (/(?:^|\/)qwen4-max-preview$/.test(lower.trim())) return MODEL_PRICING["qwen4-max-preview"];
   if (/(?:^|\/)qwen4-max(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen4-max"];
+  if (lower.includes("hy4-flash")) return MODEL_PRICING["hy4-flash"];
   if (lower.includes("hy4")) return MODEL_PRICING["hy4-preview"];
   if (lower.includes("composer-2.5") && lower.includes("fast")) return MODEL_PRICING["composer-2.5-fast"];
   if (lower.includes("composer-2.5")) return MODEL_PRICING["composer-2.5"];
@@ -823,6 +844,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("composer-1.5")) return MODEL_PRICING["composer-1.5"];
   if (lower.includes("composer")) return MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return MODEL_PRICING["sakana/fugu-ultra"];
+  if (lower.includes("longcat-2.5")) return MODEL_PRICING["longcat-2.5"];
   if (lower.includes("longcat")) return MODEL_PRICING["longcat-2.0"];
   // StepFun ordering: dated snapshots (step-3.5-flash-2603) hit the specific
   // matchers; bare "stepfun" (e.g. openrouter stepfun/…) falls back to 3.7.
@@ -835,8 +857,9 @@ function getModelPricing(model: string, source = "") {
   return ZERO_PRICING;
 }
 
-function getRowPricing(row: { model?: string; source?: string; hour_start?: string; pricing_tier?: string }) {
-  const pricing = getModelPricing(row.model || "", row.source);
+function getRowPricing(row: { model?: string; source?: string; hour_start?: string; timestamp?: string; pricing_tier?: string }) {
+  // Undated usage is legacy history, even after the wall clock crosses 2027.
+  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source), row.hour_start || row.timestamp, row.pricing_tier || "peak");
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (
@@ -922,7 +945,7 @@ export function computeRowCost(row: UsageRow): number {
   );
 }
 
-export function getUsageModelPricing(model: string, source: string) {
+export function getUsageModelPricing(model: string, source: string, at?: string) {
   if (
     source === "cursor" &&
     /^grok-bot-/i.test(model.trim())
@@ -946,7 +969,7 @@ export function getUsageModelPricing(model: string, source: string) {
   const pricing =
     localInference || subscriptionBacked
       ? ZERO_PRICING
-      : getModelPricing(modelForPricing, source);
+      : getEffectivePricing(getModelPricing(modelForPricing, source), at);
   const pricingModel = modelForPricing.toLowerCase();
   const hasRates = [
     pricing.input,
@@ -981,4 +1004,4 @@ export function getUsageModelPricing(model: string, source: string) {
   };
 }
 
-export {MODEL_PRICING, IFLYTEK_MAAS_MODEL_PRICING, ZERO_PRICING, normalizeIFlytekMaasModel};
+export {MODEL_PRICING, IFLYTEK_MAAS_MODEL_PRICING, ZERO_PRICING, normalizeIFlytekMaasModel, getEffectivePricing};
