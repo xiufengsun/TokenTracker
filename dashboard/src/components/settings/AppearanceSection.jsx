@@ -1,5 +1,5 @@
 import React from "react";
-import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
+import { Languages, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
@@ -44,26 +44,6 @@ export function buildLanguageOptions() {
   ];
 }
 
-function formatUpdatedAt(ts) {
-  if (!ts) return null;
-  try {
-    const d = new Date(ts);
-    if (Number.isNaN(d.getTime())) return null;
-    return d.toLocaleString();
-  } catch {
-    return null;
-  }
-}
-
-function buildSourceTooltip(rateSource, rateFetchedAt) {
-  const source = copy(`settings.appearance.currency.rate_source.${rateSource}`);
-  const updatedAt = formatUpdatedAt(rateFetchedAt);
-  const when = updatedAt
-    ? copy("settings.appearance.currency.rate_updated", { when: updatedAt })
-    : copy("settings.appearance.currency.rate_never");
-  return `${source} · ${when}`;
-}
-
 function LanguageDropdown({ locale, setLocale }) {
   const options = buildLanguageOptions();
   return (
@@ -101,23 +81,36 @@ function CurrencyDropdown({ currency, setCurrency }) {
   );
 }
 
-function CurrencyHint({ currency, rate, rateSource, rateFetchedAt }) {
+function CurrencyHint({ currency, rate, rateFreshness, rateSourceUpdatedAt, refreshRates, refreshing, refreshFailed, refreshAvailable }) {
   if (currency === CURRENCY_USD) {
     return <>{copy("settings.appearance.currency.hint")}</>;
   }
-  const tooltip = buildSourceTooltip(rateSource, rateFetchedAt);
+  const valid = rateSourceUpdatedAt && Number.isFinite(new Date(rateSourceUpdatedAt).getTime());
+  const published = valid ? new Date(rateSourceUpdatedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
+  const labels = {
+    current: copy("settings.appearance.currency.daily"),
+    stale: copy("settings.appearance.currency.cached_stale"),
+    unknown: copy("settings.appearance.currency.cached_unknown"),
+    default: copy("settings.appearance.currency.bundled"),
+  };
+  const stateLabel = labels[rateFreshness] || labels.default;
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span>{`1 USD = ${rate.toFixed(4)} ${currency}`}</span>
-      <span
-        role="img"
-        aria-label={tooltip}
-        title={tooltip}
-        className="inline-flex h-4 w-4 cursor-help items-center justify-center text-oai-gray-400 hover:text-oai-gray-600 dark:text-oai-gray-500 dark:hover:text-oai-gray-300"
-      >
-        <Info className="h-3.5 w-3.5" aria-hidden />
-      </span>
-    </span>
+    <div className="flex min-w-0 flex-col gap-1" data-testid="currency-rate-hint">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-medium tabular-nums text-oai-gray-700 dark:text-oai-gray-300" data-testid="currency-rate-value">{`1 USD = ${rate.toFixed(4)} ${currency}`}</span>
+        <span data-testid="currency-rate-freshness" className={rateFreshness === "current" ? "text-oai-gray-500 dark:text-oai-gray-400" : "text-amber-700 dark:text-amber-400"}>{stateLabel}</span>
+        <button type="button" disabled={!refreshAvailable || refreshing} onClick={refreshRates} title={!refreshAvailable && !refreshing ? copy("settings.appearance.currency.cooldown") : undefined}
+          className="inline-flex items-center gap-1 rounded-md border border-oai-gray-200 px-2 py-0.5 font-medium hover:bg-oai-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-oai-gray-700 dark:hover:bg-oai-gray-800">
+          <RefreshCw aria-hidden="true" className={refreshing ? "h-3 w-3 animate-spin motion-reduce:animate-none" : "h-3 w-3"} />
+          {refreshing ? copy("settings.appearance.currency.refreshing") : copy("settings.appearance.currency.refresh")}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-5">
+        {published && <span data-testid="currency-rate-publication">{copy("settings.appearance.currency.publication", { when: published })}</span>}
+        {refreshFailed && <span role="status">{copy("settings.appearance.currency.refresh_failed")}</span>}
+        <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener noreferrer" className="underline decoration-oai-gray-300 underline-offset-2 hover:text-oai-gray-900 dark:hover:text-oai-gray-100">{copy("settings.appearance.currency.attribution")}</a>
+      </div>
+    </div>
   );
 }
 
@@ -125,7 +118,7 @@ export function AppearanceSection() {
   const controls = useAppearance();
   const { theme, setTheme } = useTheme();
   const { locale, setLocale } = useLocale();
-  const { currency, rate, rateSource, rateFetchedAt, setCurrency } = useCurrency();
+  const { currency, rate, rateFreshness, rateSourceUpdatedAt, refreshRates, refreshing, refreshFailed, refreshAvailable, setCurrency } = useCurrency();
   const {
     mode: tokenFormatMode,
     setMode: setTokenFormatMode,
@@ -179,8 +172,12 @@ export function AppearanceSection() {
           <CurrencyHint
             currency={currency}
             rate={rate}
-            rateSource={rateSource}
-            rateFetchedAt={rateFetchedAt}
+            rateFreshness={rateFreshness}
+            rateSourceUpdatedAt={rateSourceUpdatedAt}
+            refreshRates={refreshRates}
+            refreshing={refreshing}
+            refreshFailed={refreshFailed}
+            refreshAvailable={refreshAvailable}
           />
         }
         control={<CurrencyDropdown currency={currency} setCurrency={setCurrency} />}
