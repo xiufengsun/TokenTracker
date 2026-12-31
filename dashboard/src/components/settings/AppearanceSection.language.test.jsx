@@ -19,6 +19,13 @@ const nativeNames = [
 
 afterEach(() => setCopyLocale(originalLocale));
 
+it.each(nativeNames)("labels the publication time in UTC in %s", (locale) => {
+  setCopyLocale(locale);
+  const label = copy("settings.appearance.currency.publication", { when: "2026-12-31 16:00" });
+  expect(label).toMatch(/2026-12-31 16:00 UTC$/);
+  if (locale === ZH_CN_LOCALE) expect(label).toBe("数据发布于 2026-12-31 16:00 UTC");
+});
+
 describe("language selector autonyms", () => {
   it.each(nativeNames.map(([locale]) => locale))("keeps language names readable in %s", (locale) => {
     setCopyLocale(locale);

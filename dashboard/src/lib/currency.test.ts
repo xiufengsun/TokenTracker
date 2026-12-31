@@ -169,3 +169,12 @@ describe("persist/getInitial exchange rates", () => {
     expect(state.rates.CNY).toBe(DEFAULT_RATES.CNY);
   });
 });
+
+describe("atomic exchange rate provenance", () => {
+ it("does not label a future cached publication as current", () => {
+  const now=Date.now();
+  persistExchangeRates({rates:{USD:1,CNY:6.7},source:"fetched",fetchedAt:now,sourceUpdatedAt:now+86400000,nextUpdateAt:now+172800000});
+  expect(getInitialExchangeRates().sourceUpdatedAt).toBeNull();
+  expect(getInitialExchangeRates().rates.CNY).toBe(6.7);
+ });
+});
