@@ -194,3 +194,64 @@ describe("shared persistent state across providers", () => {
   expect(JSON.parse(localStorage.getItem("tokentracker-exchange-rate-snapshot-v2")).rates.CNY).toBe(6.9);
  });
 });
+
+describe("fetch-time ordering after a system clock correction", () => {
+  it("accepts an undated response when the persisted fetch and attempt were recorded in the future", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    persistCurrency("CNY");
+    persistExchangeRates({ rates: { USD: 1, CNY: 7 }, source: "fetched",
+      fetchedAt: now + 86400000, sourceUpdatedAt: null });
+    localStorage.setItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY, String(now + 86400000));
+    fetchUsdRates.mockResolvedValue({ rates: { USD: 1, CNY: 6.8 }, fetchedAt: now,
+      sourceUpdatedAt: null, nextUpdateAt: null });
+    const { result } = renderHook(useCurrency, { wrapper: CurrencyProvider });
+    await waitFor(() => expect(result.current.refreshing).toBe(false));
+    expect(result.current.rate).toBe(6.8);
+    expect(result.current.rateFreshness).toBe("unknown");
+    expect(result.current.refreshFailed).toBe(false);
+    expect(result.current.refreshAvailable).toBe(false);
+    expect(fetchUsdRates).toHaveBeenCalledTimes(1);
+    expect(getInitialExchangeRates().fetchedAt).toBe(now);
+    expect(Number(localStorage.getItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY))).toBe(now);
+    clock.mockRestore();
+  });
+
+  it("does not adopt a future fetchedAt from shared storage over a valid equal-publication snapshot", () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    persistExchangeRates({ rates: { USD: 1, CNY: 6.8 }, source: "fetched",
+      fetchedAt: now - 1000, sourceUpdatedAt: now - 2000 });
+    const { result } = renderHook(useCurrency, { wrapper: CurrencyProvider });
+    persistExchangeRates({ rates: { USD: 1, CNY: 7 }, source: "fetched",
+      fetchedAt: now + 86400000, sourceUpdatedAt: now - 2000 });
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY })));
+    expect(result.current.rates.CNY).toBe(6.8);
+  });
+
+  it("accepts a valid same-publication fetch from another window after a clock rollback", () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    persistExchangeRates({ rates: { USD: 1, CNY: 7 }, source: "fetched",
+      fetchedAt: now + 86400000, sourceUpdatedAt: now - 2000 });
+    const { result } = renderHook(useCurrency, { wrapper: CurrencyProvider });
+    persistExchangeRates({ rates: { USD: 1, CNY: 6.8 }, source: "fetched",
+      fetchedAt: now, sourceUpdatedAt: now - 2000 });
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY })));
+    expect(result.current.rates.CNY).toBe(6.8);
+  });
+
+  it("still rejects a genuinely older provider publication despite a future cached fetch time", async () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    persistExchangeRates({ rates: { USD: 1, CNY: 6.9 }, source: "fetched",
+      fetchedAt: now + 86400000, sourceUpdatedAt: now - 1000 });
+    fetchUsdRates.mockResolvedValue({ rates: { USD: 1, CNY: 7 }, fetchedAt: now,
+      sourceUpdatedAt: now - 10000, nextUpdateAt: null });
+    const { result } = renderHook(useCurrency, { wrapper: CurrencyProvider });
+    await act(async () => { await result.current.refreshRates(); });
+    expect(result.current.rates.CNY).toBe(6.9);
+    expect(result.current.refreshFailed).toBe(true);
+    expect(getInitialExchangeRates().rates.CNY).toBe(6.9);
+  });
+});

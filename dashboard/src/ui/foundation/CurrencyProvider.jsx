@@ -12,10 +12,13 @@ import { isNativeEmbed, setNativeSetting } from "../../lib/native-bridge.js";
 export const CurrencyContext = createContext(null);
 const ratesChanged = "tokentracker:exchange-rates-changed";
 
-function compareRates(candidate, current) {
+function compareRates(candidate, current, now = Date.now()) {
   if (candidate.source !== current.source) return candidate.source === "fetched" ? 1 : -1;
+  // A local clock correction can leave a cached fetch time in the future.
+  // Such timestamps cannot resolve a tie between provider publications.
+  const fetchTime = (value) => Number.isFinite(value) && value > 0 && now >= value ? value : 0;
   return (candidate.sourceUpdatedAt ?? 0) - (current.sourceUpdatedAt ?? 0)
-    || (candidate.fetchedAt ?? 0) - (current.fetchedAt ?? 0);
+    || fetchTime(candidate.fetchedAt) - fetchTime(current.fetchedAt);
 }
 
 // Without Web Locks the storage check and write are best effort across tabs.
@@ -65,7 +68,7 @@ export function CurrencyProvider({ children }) {
       setLastAttempt(storedAttempt);
     }
     const stored = getInitialExchangeRates();
-    if (compareRates(stored, snapshotRef.current) > 0) {
+    if (compareRates(stored, snapshotRef.current, at) > 0) {
       snapshotRef.current = stored;
       setSnapshot(stored);
       setRefreshFailed(false);
@@ -94,13 +97,13 @@ export function CurrencyProvider({ children }) {
       setRefreshFailed(false);
       const result = await fetchUsdRates();
       await withRateLock(() => {
-        syncRates();
+        const at = syncRates();
         const next = { ...result, source: "fetched" };
-        const order = compareRates(next, snapshotRef.current);
+        const order = compareRates(next, snapshotRef.current, at);
         if (order <= 0) {
           // A newer response from another window already succeeded; an obsolete
           // in-flight result need not raise a misleading failure notice.
-          setRefreshFailed(order < 0 && compareRates(snapshotRef.current, claimedSnapshot) <= 0);
+          setRefreshFailed(order < 0 && compareRates(snapshotRef.current, claimedSnapshot, at) <= 0);
           return;
         }
         snapshotRef.current = next;
