@@ -4,14 +4,18 @@ const { before, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
 let radarLanguage;
 let watchRadarTranslation;
+let subscribeRadarTranslationReady;
+const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
 before(async () => {
-  ({ radarLanguage, watchRadarTranslation } = await import("../dashboard/src/lib/reset-radar-translation.js"));
+  ({ radarLanguage, watchRadarTranslation, subscribeRadarTranslationReady } = await import("../dashboard/src/lib/reset-radar-translation.js"));
 });
 
 afterEach(() => {
   delete globalThis.Translator;
   delete globalThis.LanguageDetector;
+  if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+  else delete globalThis.navigator;
 });
 
 function request(text, locale, activated = false) {
@@ -113,4 +117,73 @@ it("aborts detached entries and discards late model results", async () => {
   delete globalThis.Translator;
   assert.equal((await request("Delayed reset", "fr")).status, "unavailable");
   assert.deepEqual(seen, []);
+});
+
+it("offers a second preparation click when detector download consumes transient activation", async () => {
+  let active = true, detectorReady = false, translatorReady = false, translatorCreates = 0;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userActivation: { get isActive() { return active; } } } });
+  globalThis.LanguageDetector = {
+    availability: async () => detectorReady ? "available" : "downloadable",
+    create: async () => {
+      if (!detectorReady) { assert.equal(active, true); detectorReady = true; active = false; }
+      return { detect: async () => [{ detectedLanguage: "fr", confidence: 0.99 }] };
+    },
+  };
+  globalThis.Translator = {
+    availability: async () => translatorReady ? "available" : "downloadable",
+    create: async () => {
+      translatorCreates++;
+      if (!active && !translatorReady) throw new DOMException("activation required", "NotAllowedError");
+      translatorReady = true;
+      return { translate: async () => "已重置" };
+    },
+  };
+  const text = "Réinitialisation prévue";
+  assert.equal((await request(text, "zh-CN", true)).status, "downloadable");
+  assert.equal(translatorCreates, 0);
+  active = true;
+  const translated = await request(text, "zh-CN", true);
+  assert.equal(translated.status, "translated");
+  assert.deepEqual(translated.fields, ["已重置"]);
+  assert.equal(translatorCreates, 1);
+});
+
+it("notifies waiting entries after successful preparation even if this text stays identical", async () => {
+  let modelReady = false;
+  const seen = [];
+  const unsubscribe = subscribeRadarTranslationReady(target => seen.push(target));
+  globalThis.Translator = {
+    availability: async () => modelReady ? "available" : "downloadable",
+    create: async () => { modelReady = true; return { translate: async text => text }; },
+  };
+  try {
+    assert.equal((await request("First unchanged announcement", "fr")).status, "downloadable");
+    assert.equal(await request("First unchanged announcement", "fr", true), null);
+    assert.deepEqual(seen, ["fr"]);
+  } finally { unsubscribe(); }
+});
+
+it("a trusted click joining a pending passive preflight can prepare the model", async () => {
+  let release, creates=0;
+  const availability = new Promise(resolve => { release = resolve; });
+  globalThis.Translator = {
+    availability: () => availability,
+    create: async () => { creates++; return { translate: async () => "Bereit" }; },
+  };
+  const first = request("Joining preflight", "de");
+  await new Promise(setImmediate);
+  const second = request("Joining preflight", "de", true);
+  release("downloadable");
+  const [passive, clicked] = await Promise.all([first, second]);
+  assert.equal(creates, 1);
+  assert.equal(passive.status, "translated");
+  assert.equal(clicked, passive);
+});
+
+it("an activation-specific create rejection preserves the preparation affordance", async () => {
+  globalThis.Translator = {
+    availability: async () => "downloadable",
+    create: async () => { throw new DOMException("activation expired", "NotAllowedError"); },
+  };
+  assert.equal((await request("Activation expired", "ja", true)).status, "downloadable");
 });

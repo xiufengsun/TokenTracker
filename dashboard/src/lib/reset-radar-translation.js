@@ -9,27 +9,38 @@ export function radarLanguage(locale) {
   return tag.baseName;
 }
 
-async function withModel(api, options, signal, activated, use) {
+async function withModel(api, options, signal, canPrepare, onPrepared, use) {
   if (typeof api?.availability !== "function" || typeof api.create !== "function") {
     return { status: "unavailable" };
   }
   const availability = await api.availability(options);
   signal.throwIfAborted();
-  if (availability === "downloadable" || availability === "downloading") {
-    if (!activated) return { status: availability };
+  const needsPreparation = availability === "downloadable" || availability === "downloading";
+  if (needsPreparation) {
+    if (!canPrepare()) return { status: availability };
   } else if (availability !== "available") {
     return { status: "unavailable" };
   }
-  const model = await api.create({ ...options, signal });
+  let model;
+  try {
+    model = await api.create({ ...options, signal });
+  } catch (error) {
+    signal.throwIfAborted();
+    // A detector download can consume the first transient gesture before the
+    // translator starts. Leave the explicit preparation button available.
+    if (needsPreparation && error?.name === "NotAllowedError") return { status: availability };
+    throw error;
+  }
   try {
     signal.throwIfAborted();
+    if (needsPreparation) onPrepared();
     return await use(model);
   } finally {
     model?.destroy?.();
   }
 }
 
-async function translate(fields, targetLanguage, signal, activated) {
+async function translate(fields, targetLanguage, signal, canPrepare, onPrepared) {
   const parts = fields.map((field) => field.split(/(https?:\/\/\S+|www\.\S+)/gi));
   const sample = parts.flatMap((pieces) => pieces.filter((_, i) => i % 2 === 0)).join(" ");
   if (!/\p{L}/u.test(sample)) return null;
@@ -46,7 +57,7 @@ async function translate(fields, targetLanguage, signal, activated) {
     signal.throwIfAborted();
   }
   if (needsDetection || detectorReady) {
-    const detection = await withModel(globalThis.LanguageDetector, {}, signal, activated, async (model) => {
+    const detection = await withModel(globalThis.LanguageDetector, {}, signal, canPrepare, onPrepared, async (model) => {
       const [best] = await model.detect(sample, { signal });
       if (
         !Number.isFinite(best?.confidence) || best.confidence < 0.8 ||
@@ -64,7 +75,7 @@ async function translate(fields, targetLanguage, signal, activated) {
   const target = new Intl.Locale(targetLanguage).maximize();
   if (source.language === target.language && source.script === target.script) return null;
 
-  return withModel(globalThis.Translator, { sourceLanguage, targetLanguage }, signal, activated, async (model) => {
+  return withModel(globalThis.Translator, { sourceLanguage, targetLanguage }, signal, canPrepare, onPrepared, async (model) => {
     const translated = [];
     for (const pieces of parts) {
       for (let i = 0; i < pieces.length; i += 2) {
@@ -91,7 +102,12 @@ function run(job) {
   if (controller.signal.aborted) cancel();
   else controller.signal.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, 120_000);
-  translate(fields, target, deadline.signal, job.activated)
+  // Read activation at the actual preparation boundary, not at job creation:
+  // a user may join a passive availability check, or the initial gesture may
+  // expire while another local language model is downloading.
+  const canPrepare = () => Boolean(job.activated && globalThis.navigator?.userActivation?.isActive !== false);
+  const onPrepared = () => { job.prepared = true; };
+  translate(fields, target, deadline.signal, canPrepare, onPrepared)
     .catch(() => ({ status: "unavailable" }))
     .then((result) => {
       if (controller.signal.aborted) return;
@@ -101,7 +117,7 @@ function run(job) {
         results.set(key, result);
       }
       for (const notify of listeners) notify(result);
-      if (job.activated && result?.status === "translated") {
+      if (job.prepared || (job.activated && result?.status === "translated")) {
         for (const notify of readyListeners) notify(target);
       }
     })
