@@ -171,6 +171,76 @@ describe("Antigravity CLI discovery & precedence", () => {
     );
   });
 
+  it("accepts antigravity usage help banner from Homebrew agy on macOS", { skip: process.platform === "win32" }, async (t) => {
+    const home = makeHome(t);
+    const brewBin = path.join(home, "opt", "homebrew", "bin");
+    const agy = writeExecutable(path.join(brewBin, "agy"));
+    const nowMs = Date.now();
+    const calls = [];
+    const runner = (command, args) => {
+      calls.push({ command, args });
+      if (args.includes("--help")) {
+        return { status: 0, stdout: "Usage: antigravity usage [flags]\n", stderr: "" };
+      }
+      return { status: 0, stdout: JSON.stringify(makeUsageReport({ nowMs })), stderr: "" };
+    };
+
+    const result = await fetchAntigravityLimits({
+      home,
+      env: {},
+      platform: "darwin",
+      globalBinDirs: [brewBin],
+      commandRunner: runner,
+      nowMs,
+    });
+
+    assert.equal(result.configured, true);
+    assert.equal(result.source, "official-cli");
+    assert.equal(result.stale, false);
+    assert.deepEqual(
+      calls.map((c) => c.args),
+      [["usage", "--help"], ["usage", "--json"]],
+    );
+    assert.equal(calls[0].command, agy);
+    assert.equal(result.secondary_window?.used_percent, 40);
+    assert.equal(result.tertiary_window?.used_percent, 15);
+  });
+
+  it("rejects unrelated, non-exact, and top-level help banners without invoking usage --json", { skip: process.platform === "win32" }, async (t) => {
+    const home = makeHome(t);
+    const brewBin = path.join(home, "opt", "homebrew", "bin");
+    writeExecutable(path.join(brewBin, "agy"));
+    const nowMs = Date.now();
+
+    for (const helpResult of [
+      { status: 0, stdout: "Usage: other usage [flags]\n", stderr: "" },
+      { status: 0, stdout: "Usage: antigravity-foo usage [flags]\n", stderr: "" },
+      { status: 0, stdout: "Usage: antigravity [flags]\n", stderr: "" },
+      { status: 2, stdout: "", stderr: "Usage: antigravity [flags]\n" },
+    ]) {
+      resetAntigravityCliCache();
+      const calls = [];
+      const result = await fetchAntigravityLimits({
+        home,
+        env: {},
+        platform: "darwin",
+        globalBinDirs: [brewBin],
+        nowMs,
+        commandRunner(command, args) {
+          calls.push({ command, args });
+          if (args.includes("--help")) return helpResult;
+          assert.fail(`unexpected command after rejected help banner: ${args.join(" ")}`);
+        },
+      });
+
+      assert.deepEqual(result, { configured: false, limits_status: "unavailable" });
+      assert.deepEqual(
+        calls.map((c) => c.args),
+        [["usage", "--help"]],
+      );
+    }
+  });
+
   it("follows override > env.PATH > installDir > globalBinDirs precedence on POSIX", { skip: process.platform === "win32" }, (t) => {
     const home = makeHome(t);
     const overrideBin = writeExecutable(path.join(home, "custom", "agy"));
