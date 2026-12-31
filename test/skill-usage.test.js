@@ -89,4 +89,83 @@ describe("scanSkillUsage", () => {
 
     fs.rmSync(home, { recursive: true, force: true });
   });
+
+  it("retains dated model groups, split-token totals and privacy across cache rebuilds", async (t) => {
+    const home = makeHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const dates = ["2026-12-30T12:00:00Z", "2027-01-01T07:59:59+08:00", "2027-01-01T08:00:00+08:00"];
+    const lines = dates.map((ts, i) => assistantLine({
+      id: `private-message-${i}`, ts, model: "google/gemini-3.8-flash",
+      skills: ["one", "two", "three"],
+      usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 4, cache_creation_input_tokens: 5 },
+    }));
+    const privateLine = JSON.parse(lines[0]);
+    privateLine.message.content.push({ type: "text", text: "private conversation body" });
+    privateLine.message.content[0].input.args = "private skill arguments";
+    lines[0] = JSON.stringify(privateLine);
+    fs.writeFileSync(path.join(home, ".claude/projects/proj/session.jsonl"), lines.join("\n") + "\n");
+    // Cross-file duplicate must not duplicate either totals or dated groups.
+    fs.writeFileSync(path.join(home, ".claude/projects/proj/subagent.jsonl"), lines[0] + "\n");
+    const first = await scanSkillUsage({ home });
+    assert.equal(first.totalInvocations, 9);
+    for (const skill of first.skills) {
+      assert.deepEqual(skill.usageGroups.map((group) => group.timestamp), dates.map((ts) => new Date(ts).toISOString()));
+      for (const [key, total] of Object.entries(skill.tokens)) {
+        assert.equal(skill.usageGroups.reduce((sum, group) => sum + group[key], 0), total, key);
+        assert.equal(skill.models["google/gemini-3.8-flash"][key], total, key);
+      }
+    }
+    assert.deepEqual(first.skills[0].tokens, { input_tokens: 1, output_tokens: 2,
+      cached_input_tokens: 4, cache_creation_input_tokens: 5, reasoning_output_tokens: 0, total_tokens: 12 });
+    const cachePath = path.join(home, ".tokentracker/skills/usage-cache.json");
+    assert.doesNotMatch(fs.readFileSync(cachePath, "utf8"), /private-message|private conversation|private skill arguments|tool_use/);
+
+    // Simulate a still-fresh v1 cache with the same file fingerprint.
+    const legacy = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    delete legacy.version;
+    for (const skill of legacy.skills) delete skill.usageGroups;
+    fs.writeFileSync(cachePath, JSON.stringify(legacy));
+    const rebuilt = await scanSkillUsage({ home });
+    assert.equal(rebuilt.cached, false, "old schema must rebuild even with a matching fingerprint and TTL");
+    assert.deepEqual(rebuilt.skills, first.skills);
+    const cached = await scanSkillUsage({ home });
+    assert.equal(cached.cached, true);
+    assert.deepEqual(cached.skills, rebuilt.skills);
+  });
+
+  it("retains tokens with missing or invalid dates without inventing usage times", async (t) => {
+    const home = makeHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const lines = [undefined, "invalid"].map((ts, i) => assistantLine({
+      id: `undated-${i}`, ts, model: "claude-sonnet-4-6", skills: ["one"], usage: { input_tokens: 2 },
+    }));
+    fs.writeFileSync(path.join(home, ".claude/projects/proj/session.jsonl"), lines.join("\n") + "\n");
+    const { skills: [skill] } = await scanSkillUsage({ home });
+    assert.equal(skill.tokens.input_tokens, 4);
+    assert.equal(skill.usageGroups.length, 1);
+    assert.equal(skill.usageGroups[0].timestamp, null);
+    assert.equal(skill.usageGroups[0].input_tokens, 4);
+  });
+  it("preserves per-model totals when repeated timestamps regroup fractional shares", async (t) => {
+    const home = makeHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const a = "2026-12-30T12:00:00.000Z";
+    const b = "2027-01-01T12:00:00.000Z";
+    for (const model of ["claude-sonnet-4-6", "google/gemini-3.8-flash"]) {
+      const lines = [[1, 2, a], [1, 3, b], [2, 3, a]].map(([input, count, ts], i) => assistantLine({
+        id: `${model}-${i}`, ts, model,
+        skills: ["one", "two", "three"].slice(0, count),
+        usage: { input_tokens: input },
+      }));
+      fs.writeFileSync(path.join(home, ".claude/projects/proj/session.jsonl"), lines.join("\n") + "\n");
+      const { skills } = await scanSkillUsage({ home, force: true });
+      const skill = skills.find((item) => item.skill === "one");
+      assert.equal(skill.models[model].input_tokens, 2);
+      for (const [key, total] of Object.entries(skill.models[model])) {
+        assert.equal(skill.usageGroups.reduce((sum, group) => sum + group[key], 0), total, key);
+        for (const group of skill.usageGroups) assert.ok(group[key] >= 0);
+      }
+    }
+  });
+
 });

@@ -793,18 +793,36 @@
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.8 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "gemini-3.7-flash": {
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.7 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "gemini-3.6-flash": {
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "price_change": {
+        "at": "2027-01-01T00:00:00Z",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15
+      },
       "note": "Google Gemini 3.6 Flash Global Standard introductory list rate through 2026-12-31: $0.75/$3.75 per MTok, $0.075 cache read (output includes thinking). Starting 2027-01-01 the published standard list is $1.50/$7.50/$0.15. No published per-token cache-write rate (context-cache storage is billed separately per hour). Verified 2026-11-08 from https://cloud.google.com/model-garden/pricing and https://aistudio.google.com/docs/pricing (issue #1063). Do not remap these ids to gemini-2.5-flash — that SKU is $0.30/$2.50/$0.03."
     },
     "MiniMax-M2.7": {

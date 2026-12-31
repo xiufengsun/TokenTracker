@@ -77,11 +77,11 @@ edge entries.
 
 ## Flagged for the maintainer (not fixed here)
 
-- **Pre-existing cloud↔local rate divergence**: `gemini-3.8-flash` /
-  `gemini-3.7-flash` are billed 0.5/3/0.05 by the edge fuzzy chain but 0.75/3.75/0.075
-  by LiteLLM locally (production exposure 2026: ~2.9M tokens / $0.43). Promoting them
-  would have required picking a side and changing one side's dollars — left to the
-  owner. They stay out of the promotion set and out of the new parity test.
+- **Historical Gemini divergence (intentionally preserved)**: Worker public
+  pricing falls back to 0.5/3/0.05 for `gemini-3.6-flash`, `gemini-3.7-flash` and
+  `gemini-3.8-flash`; local, Worker account and legacy edge pricing use
+  0.75/3.75/0.075. The scheduled 2027 fix aligns eligible new usage only; it does
+  not reconcile historical public costs or change previously priced variants.
 - **Reseller-rate freeze risk**: `step-5-preview` (workbuddy) and `qwen3.7-plus`
   (opencode) are true edge gaps, but the local engine reaches their rate through
   LiteLLM's *lexicographically smallest provider key* (`kyma/…` → 1.35/3.645/0.135,
@@ -105,3 +105,68 @@ the same change, so the cloud edge tables and the curated/edge parity guard keep
 - Owner: decide the reseller-rate question for `step-5-preview` / `qwen3.7-plus`.
 - Re-run the reconciliation periodically (or after notable new-model adoption); the
   contained-exact hazard means a promotion is not always a mechanical one-line diff.
+
+## Gemini Flash transition on 2027-01-01
+
+The [Google pricing page](https://aistudio.google.com/docs/pricing), checked
+2026-12-29, lists Gemini 3.8 Flash and 3.6 Flash Standard input/output/cache-read
+rates of $0.75/$3.75/$0.075 per million through December 31, then
+$1.50/$7.50/$0.15 starting January 1. Gemini 3.7 Flash retains the same transition
+already recorded in our curated override. The user-facing section supplies no
+timezone: **assume `2027-01-01T00:00:00Z`**, not the reader's local midnight.
+Cache storage per hour is not a per-token cache-write charge.
+
+Local overrides carry a structured `price_change`. Positive caches retain the
+schedule, pricing-info lookups select rates for `at`, and the pricing revision
+changes at the boundary to invalidate cached UI payloads. Usage uses `hour_start`
+(or `timestamp`); missing/invalid dates and undated model cards use current list
+rates. Historical totals remain the sum of dated usage, even when a card shows
+today's list rate.
+
+Cloud aggregation must retain the original UTC price period before dropping the
+hour. SQLite `pricingTierSql` and Postgres `leaderboard_pricing_tier` produce
+`gemini_2027` for affected rows from the boundary. Existing `peak`/`off_peak` rows
+keep each engine's historical rates. A valid usage timestamp takes precedence
+when both a timestamp and tier are present. Cloud usage with missing/invalid dates
+and no new-period tier also keeps historical rates, regardless of today's date;
+undated account model cards still show current list rates.
+
+Worker public leaderboard/profile pricing intentionally keeps its HEAD matcher
+and Gemini 3 Flash Preview fallback ($0.50/$3.00/$0.05) for pre-2027 usage and
+legacy aggregates. Only eligible Gemini 3.6/3.7/3.8 Flash Standard usage from the
+boundary receives $1.50/$7.50/$0.15. Previously priced suffixes such as `-n` and
+`-control-control` retain the public preview fallback even after the boundary;
+this change does not redefine SKU eligibility or retroactively zero their cost.
+Free and unpriced routes retain their existing behavior.
+
+The two legacy public edge files and three account edge copies already use
+$0.75/$3.75/$0.075 for eligible historical usage and zero for those unknown
+suffixes. They retain that behavior and apply the new rates only to eligible
+2027 usage. Existing source rules also stay unchanged: Worker Ollama/MLX cost
+estimates are not retroactively zeroed; local and legacy edge engines retain
+their existing zero-cost treatment.
+
+Local rollout artifacts (not applied by this fix):
+
+- `cloudflare/migrations/0091_gemini_2027_report_rates.sql` invalidates only affected
+  `report_model_rates` entries so the Worker regenerates rates for each period,
+  preserving historical public fallback rates, free/unpriced routes and
+  source-specific reasoning accounting.
+- `migrations/20261229120000_gemini-flash-time-pricing.sql` updates the shared
+  Postgres calendar. The self-host manifest appends a new install step, preserving
+  older step checksums and replacing the older inline account calendar when needed.
+
+Ship the Worker/edge code and respective migrations together **before the UTC
+boundary**, then refresh the affected public rankings through the normal release
+workflow. If rollout is late, existing post-boundary rollups with legacy `peak`
+tiers must be rebuilt before publishing totals; neither migration scans/rebuilds
+usage history or published snapshots. Account aggregation caches have their
+existing TTLs. No deployment, database mutation or ranking refresh is part of
+this local patch.
+
+`test/gemini-2027-pricing.test.js` covers the boundary, offsets, aliases, caches
+in both date orders, a warm UI payload across midnight, protected cost routes,
+SQLite rate-cache dimensions, Postgres mixed-date aggregation and self-host setup.
+Regression coverage pins historical Worker public and legacy edge costs (including
+previously priced unknown variants and Ollama/MLX), legacy undated aggregates under
+a future wall clock, and timestamp precedence over aggregation tiers.

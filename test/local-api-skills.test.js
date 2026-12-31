@@ -209,6 +209,63 @@ describe("/functions/tokentracker-skills auth + input", () => {
     assert.ok(Number.isFinite(body.totalInvocations));
   });
 
+  it("prices historical skill groups before summing, across rollover and warm persistent caches", async (t) => {
+    const { computeRowCost, getModelPricingInfo } = require("../src/lib/pricing");
+    const before = "2026-12-31T23:59:59.999Z";
+    const after = "2027-01-01T00:00:00.000Z";
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(before) });
+    const projDir = path.join(sandboxHome, ".claude/projects/rollover");
+    fs.mkdirSync(projDir, { recursive: true });
+    t.after(() => fs.rmSync(projDir, { recursive: true, force: true }));
+    const tokens = { input_tokens: 1e6, output_tokens: 1e6, cached_input_tokens: 1e6,
+      cache_creation_input_tokens: 1e6, reasoning_output_tokens: 0, total_tokens: 4e6 };
+    const expected = new Map();
+    const lines = [];
+    const add = (skill, model, dates, cost) => {
+      expected.set(skill, { cost, count: dates.length });
+      for (const [i, timestamp] of dates.entries()) {
+        lines.push(JSON.stringify({ type: "assistant", timestamp,
+          message: { model, usage: { input_tokens: 1e6, output_tokens: 1e6,
+            cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 },
+          content: [{ type: "tool_use", id: `${skill}-${i}`, name: "Skill", input: { skill, args: "private-arguments" } },
+            { type: "text", text: "private-message-body" }] } }));
+      }
+    };
+    for (const minor of [6, 7, 8]) {
+      const model = `google/gemini-3.${minor}-flash`;
+      add(`old-${minor}`, model, ["2026-12-30T12:00:00Z"], 4.575);
+      add(`new-${minor}`, model, [after], 9.15);
+      // Opposite UTC sides of midnight on the same Singapore calendar day.
+      add(`mixed-${minor}`, model, ["2027-01-01T07:59:59.999+08:00", "2027-01-01T08:00:00+08:00"], 13.725);
+    }
+    for (const model of ["gemini-3.8-flash:free", "gemini-3.8-flash-free", "gemini-3.8-flash-batch"]) {
+      add(`free-${expected.size}`, model, [before, after], 0);
+    }
+    for (const model of ["claude-opus-4-6", "gemini-3.5-flash", "deepseek-v4-pro"]) {
+      add(`other-${expected.size}`, model, [before, after], 2 * computeRowCost({ ...tokens, model, source: "claude" }));
+    }
+    fs.writeFileSync(path.join(projDir, "session.jsonl"), lines.join("\n") + "\n");
+    let initial;
+    for (const now of [before, after]) {
+      t.mock.timers.setTime(Date.parse(now));
+      const { status, body } = await call({ search: "?mode=skill_usage" });
+      assert.equal(status, 200);
+      assert.equal(body.cached, now === after, "rollover must also work with a warm disk cache");
+      for (const [name, { cost, count }] of expected) {
+        const skill = body.skills.find((entry) => entry.skill === name);
+        assert.ok(skill, name);
+        assert.ok(Math.abs(skill.cost - cost) < 1e-9, `${name}: ${skill.cost} != ${cost}`);
+        assert.equal(skill.invocations, count);
+        assert.deepEqual(skill.tokens, Object.fromEntries(Object.entries(tokens).map(([key, value]) => [key, value * count])));
+        assert.deepEqual(Object.keys(skill).sort(), ["skill", "invocations", "lastUsedAt", "tokens", "cost", "installed", "skillId", "directory"].sort());
+      }
+      assert.doesNotMatch(JSON.stringify(body), /private-arguments|private-message-body|usageGroups/);
+      if (initial) assert.deepEqual(body.skills, initial.skills);
+      else initial = body;
+      assert.equal(getModelPricingInfo("gemini-3.8-flash").input, now === before ? 0.75 : 1.5, "current rate cards still advance");
+    }
+  });
+
   it("GET mode=skill_usage joins nested installed skills by leaf name", async () => {
     writeLocalSkill(".hermes/skills", "apple/apple-notes", "---\nname: Apple Notes\ndescription: Nested\n---\n");
     writeSkillUsageTranscript("apple-notes");

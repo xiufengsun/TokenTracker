@@ -7,7 +7,7 @@
 //     rollout.js / queue.jsonl — editing the incremental parser is this repo's
 //     documented #1 footgun (it silently shifts token totals). This scanner
 //     reads ~/.claude transcripts on demand and never writes to the queue.
-//   * Privacy: only the skill NAME + token counts leave a transcript. Never
+//   * Privacy: only skill/model names, usage times + token counts leave a transcript. Never
 //     prompts, args, file contents, or message bodies.
 //   * Claude-only v1: the {type:"tool_use",name:"Skill",input:{skill}} signal is
 //     a Claude-transcript structure. Other providers have different log shapes;
@@ -26,6 +26,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 
 const USAGE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const USAGE_CACHE_VERSION = 3; // v2 could round dated groups differently from per-model totals
 const SKILL_TOKEN_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -123,6 +124,7 @@ function ensureSkill(map, name) {
       lastUsedAt: null,
       tokens: emptyTokens(),
       models: {}, // model -> token columns (for per-model pricing downstream)
+      usageGroups: new Map(), // (model, timestamp) -> rounded tokens for historical pricing
     };
     map.set(name, entry);
   }
@@ -163,7 +165,9 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
       if (!blocks.length) continue;
 
       const ts = typeof obj?.timestamp === "string" ? obj.timestamp : null;
+      const timestamp = ts && Number.isFinite(Date.parse(ts)) ? new Date(ts).toISOString() : null;
       const model = String(message?.model || "").trim() || "unknown";
+      const groupKey = JSON.stringify([model, timestamp]);
       const turnTokens = normalizeUsage(message?.usage);
       const share = 1 / blocks.length;
 
@@ -173,7 +177,16 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
         if (ts && (!entry.lastUsedAt || ts > entry.lastUsedAt)) entry.lastUsedAt = ts;
         addScaledTokens(entry.tokens, turnTokens, share);
         if (!entry.models[model]) entry.models[model] = emptyTokens();
+        // Allocate rounded differences in scan order so dated groups preserve
+        // the original per-model cumulative totals despite floating-point error.
+        const before = roundTokens(entry.models[model]);
         addScaledTokens(entry.models[model], turnTokens, share);
+        const after = roundTokens(entry.models[model]);
+        if (!entry.usageGroups.has(groupKey)) {
+          entry.usageGroups.set(groupKey, { model, timestamp, ...roundTokens(emptyTokens()) });
+        }
+        const group = entry.usageGroups.get(groupKey);
+        for (const key of Object.keys(after)) group[key] += after[key] - before[key];
       }
     }
   } finally {
@@ -204,6 +217,7 @@ function serialize(skillMap, meta) {
       models: Object.fromEntries(
         Object.entries(entry.models).map(([model, tokens]) => [model, roundTokens(tokens)]),
       ),
+      usageGroups: Array.from(entry.usageGroups.values()),
     }))
     .sort((a, b) => b.invocations - a.invocations);
   return { ...meta, skills };
@@ -227,6 +241,7 @@ async function scanSkillUsage({ home, force = false } = {}) {
     }
     if (
       cached &&
+      cached.version === USAGE_CACHE_VERSION &&
       cached.fingerprint === fingerprint &&
       Number.isFinite(cached.generatedAt) &&
       Date.now() - cached.generatedAt < USAGE_CACHE_TTL_MS &&
@@ -243,6 +258,7 @@ async function scanSkillUsage({ home, force = false } = {}) {
   }
 
   const result = serialize(skillMap, {
+    version: USAGE_CACHE_VERSION,
     fingerprint,
     generatedAt: Date.now(),
     scannedFiles: files.length,

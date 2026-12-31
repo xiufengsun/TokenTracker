@@ -328,8 +328,8 @@ function serializeSessionRecord(row) {
   return JSON.stringify({ ...row, model_usage: row.model_usage.map(serializeModelUsageRow) });
 }
 
-// GPT-6.2's dated Ultrafast promotion must use usage time, never the date
-// a session is opened. Preserve all other models' existing pricing behavior.
+// GPT-6.2's Ultrafast promotion and Gemini 3.6/3.7/3.8 Flash's rate change
+// must use usage time, never the date a session is opened.
 function sessionModelCost(record, row) {
   if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
     const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
@@ -344,7 +344,11 @@ function sessionModelCost(record, row) {
     const fromBuckets = routedSessionModelCost(record, row);
     if (fromBuckets !== null) return fromBuckets;
   }
-  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
+  // Include provider prefixes, display names and serving-arm aliases. The
+  // pricing engine still decides which variants/routes are priced or free.
+  const model = String(row.model).toLowerCase().replace(/[^a-z0-9.]+/g, "-");
+  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))
+    && !/(?:^|-)gemini-3[.-][678]-flash(?:-|$)/.test(model)) {
     return computeRowCost({ source: record.source, ...row });
   }
   const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>

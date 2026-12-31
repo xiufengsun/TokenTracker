@@ -599,6 +599,21 @@ function normalizeIFlytekMaasModel(model: string) {
   return lower;
 }
 
+// Google specifies the date but no timezone: assume 2027-01-01T00:00:00Z.
+// Match by resolved table entry so free routes and unknown variants stay zero.
+function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string) {
+  if (pricing !== MODEL_PRICING["gemini-3.6-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.7-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.8-flash"]) return pricing;
+  const parsed = at ? Date.parse(at) : NaN;
+  // Aggregation preserves the UTC price period in pricing_tier. Legacy peak
+  // rows are introductory usage; undated model cards show today's list price.
+  const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-01-01T00:00:00Z")
+    : tier ? tier === "gemini_2027"
+    : Date.now() >= Date.parse("2027-01-01T00:00:00Z");
+  return regular ? { ...pricing, input: 1.5, output: 7.5, cache_read: 0.15 } : pricing;
+}
+
 function getModelPricing(model: string, source = "") {
   if (!model) return ZERO_PRICING;
   if (source.toLowerCase() === "workbuddy-ai" && model.trim().toLowerCase() === "auto") return ZERO_PRICING;
@@ -978,8 +993,9 @@ function getModelPricing(model: string, source = "") {
   return ZERO_PRICING;
 }
 
-function getRowPricing(row: { model?: string; source?: string; hour_start?: string; pricing_tier?: string }) {
-  const pricing = getModelPricing(row.model || "", row.source);
+function getRowPricing(row: { model?: string; source?: string; hour_start?: string; timestamp?: string; pricing_tier?: string }) {
+  // Undated usage is legacy history, even after the wall clock crosses 2027.
+  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source), row.hour_start || row.timestamp, row.pricing_tier || "peak");
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (
