@@ -4,8 +4,12 @@ import { SYSTEM_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
 import zhCnFlag from "./flags/zh-CN.svg";
 import zhTwFlag from "./flags/zh-TW.svg";
 
-// Language alone does not imply nationality. Use region flags only for the
-// explicitly regional locale tags, and neutral language codes otherwise.
+// A language is not a country: many languages are shared across several regions.
+// A flag is an optional visual marker only for an explicitly selected regional
+// locale, never a claim about nationality, sovereignty, or political affiliation.
+// Regional flags can still be ambiguous, so generic language tags stay neutral.
+// Autonyms are authoritative and marks are decorative; do not infer a flag from
+// a language code alone.
 const FLAGS = { [ZH_CN_LOCALE]: zhCnFlag, [ZH_TW_LOCALE]: zhTwFlag };
 
 export function LanguageMark({ locale }) {
