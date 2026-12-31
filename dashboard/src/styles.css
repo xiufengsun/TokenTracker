@@ -1658,3 +1658,11 @@ html.native-windows-app .tt-native-glass-shell aside[data-native-sidebar] {
     opacity: 0.45;
   }
 }
+
+/* Localize Arabic text without mirroring the dashboard shell, icons, grids or charts.
+ * Plaintext resolves each leaf's paragraph direction from its own content, so
+ * Arabic words read naturally while Latin product names and numeric tokens keep
+ * their usual order. No rule changes the element's layout direction. */
+html:lang(ar) :is(p, span, h1, h2, h3, h4, h5, h6, label, small, dt, dd, figcaption, strong, em, li, button):not(:has(*)) {
+  unicode-bidi: plaintext;
+}

@@ -18,6 +18,9 @@ function getInitialResolvedLocale() {
 function applyDocumentLanguage(locale) {
   if (typeof document === "undefined") return;
   document.documentElement.lang = locale;
+  // The app shell and native window geometry stay LTR for every locale.
+  // Arabic copy gets its own Unicode paragraph direction in the stylesheet.
+  document.documentElement.dir = "ltr";
 }
 
 function syncResolvedLocale(locale, setResolvedLocale) {

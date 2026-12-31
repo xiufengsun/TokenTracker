@@ -36,6 +36,7 @@ function LocaleProbe() {
       <button type="button" onClick={() => setLocale(ZH_TW_LOCALE)}>
         zh-tw
       </button>
+      <button type="button" onClick={() => setLocale("ar")}>ar</button>
       <button type="button" onClick={() => setLocale(EN_LOCALE)}>
         en
       </button>
@@ -79,9 +80,16 @@ it("updates localized copy immediately when the language changes", async () => {
   expect(document.documentElement.lang).toBe("zh-TW");
 
   await act(async () => {
+    await user.click(screen.getByRole("button", { name: "ar" }));
+  });
+  expect(document.documentElement.lang).toBe("ar");
+  expect(document.documentElement.dir).toBe("ltr");
+
+  await act(async () => {
     await user.click(screen.getByRole("button", { name: "en" }));
   });
 
   expect(screen.getByTestId("language-label")).toHaveTextContent("Language");
   expect(document.documentElement.lang).toBe("en");
+  expect(document.documentElement.dir).toBe("ltr");
 });
