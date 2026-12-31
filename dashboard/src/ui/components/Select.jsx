@@ -18,17 +18,8 @@ const TRIGGER_BASE =
   "focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 " +
   "dark:bg-oai-gray-900 dark:text-white dark:hover:border-oai-gray-700";
 
-function decoration(option) {
-  return option?.decoration && (
-    <span aria-hidden="true" className="pointer-events-none inline-flex shrink-0">
-      {option.decoration}
-    </span>
-  );
-}
-
 function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled, className = "" }) {
   const popup = kit.useGlassPopup({ matchWidth: true });
-  const mark = decoration(options.find((o) => { return o.value === value; }));
   return (
     <kit.GlassSelectRoot
       value={value}
@@ -46,8 +37,7 @@ function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled
           )}
         >
           <kit.GlassPopupAnchor popup={popup} />
-          {mark}
-          <kit.GlassSelectValue className={mark ? "min-w-0 flex-1 text-start" : undefined} />
+          <kit.GlassSelectValue />
           <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0 opacity-60">
             <path d="m6 9 6 6 6-6" />
           </svg>
@@ -65,17 +55,11 @@ function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled
             <kit.GlassSelectItem
               key={o.value}
               value={o.value}
-              label={o.decoration && typeof o.label === "string" ? o.label : undefined}
               disabled={o.disabled}
               style={{ "--glass-i": i }}
               className="relative flex h-10 cursor-pointer items-center rounded-2xl px-3.5 font-medium outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 data-[highlighted]:bg-black/[0.08] data-[selected]:font-semibold dark:data-[highlighted]:bg-white/[0.12]"
             >
-              {o.decoration ? (
-                <span className="inline-flex items-center gap-1.5">
-                  {decoration(o)}
-                  <kit.GlassSelectItemText>{o.label}</kit.GlassSelectItemText>
-                </span>
-              ) : o.label}
+              {o.label}
             </kit.GlassSelectItem>
           ))}
         </kit.GlassSelectList>
@@ -88,7 +72,7 @@ function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled
  * @param {object} props
  * @param {*} props.value - currently selected value
  * @param {(value:*) => void} props.onValueChange
- * @param {Array<{value:*, label:React.ReactNode, decoration?:React.ReactNode, disabled?:boolean}>} props.options
+ * @param {Array<{value:*, label:React.ReactNode, disabled?:boolean}>} props.options
  * @param {string} [props.ariaLabel]
  * @param {string} [props.id] - id for the trigger button (lets a `<label htmlFor>` associate)
  * @param {boolean} [props.disabled]
@@ -157,7 +141,6 @@ export function Select({
       >
         <span className="flex min-w-0 items-center gap-2">
           {leadingIcon}
-          {decoration(options.find((opt) => opt.value === value))}
           <BaseSelect.Value className="truncate" />
         </span>
         <ChevronDown
@@ -189,13 +172,11 @@ export function Select({
                 <BaseSelect.Item
                   key={String(opt.value)}
                   value={opt.value}
-                  label={opt.decoration && typeof opt.label === "string" ? opt.label : undefined}
                   disabled={opt.disabled}
                   className={({ selected, disabled: itemDisabled }) =>
                     cn(
-                      "flex w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg py-1.5",
-                      opt.decoration ? "ps-1.5 pe-3 text-start" : "pl-1.5 pr-6 text-left",
-                      "text-xs outline-none transition-colors",
+                      "flex w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg py-1.5 pl-1.5 pr-6",
+                      "text-left text-xs outline-none transition-colors",
                       selected
                         ? "bg-oai-gray-100 text-oai-black dark:bg-oai-gray-800/70 dark:text-white"
                         : "text-oai-gray-600 hover:bg-oai-gray-50 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800/60",
@@ -209,7 +190,6 @@ export function Select({
                       <Check className="h-3 w-3" aria-hidden />
                     </BaseSelect.ItemIndicator>
                   </span>
-                  {decoration(opt)}
                   <span className="min-w-0 flex-1 truncate">
                     <BaseSelect.ItemText>{opt.label}</BaseSelect.ItemText>
                   </span>
