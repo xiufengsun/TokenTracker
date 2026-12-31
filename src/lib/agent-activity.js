@@ -30,7 +30,12 @@ const HEX64_RE = /^[0-9a-f]{64}$/;
 // only unseen names are parsed. Removed/expired names are dropped on every read
 // and time windows are applied per call: the cache never extends retention.
 const activityCache = new Map();
-const ACTIVITY_CACHE_LIMIT = 20000;
+// The normal journal can legitimately contain this many records. A smaller
+// cache makes every poll synchronously reopen the uncached remainder.
+// Keep only the most recently read tracker root (the API serves one);
+// the record limit therefore also bounds the entire process cache.
+const ACTIVITY_CACHE_LIMIT = ACTIVITY_WRITE_BUDGET;
+const ACTIVITY_CACHE_ROOT_LIMIT = 1;
 
 function invalidateActivityCache(trackerDir) {
   activityCache.delete(trackerDir);
@@ -454,18 +459,49 @@ function parseActivityEvent(entry) {
 function readActivityEvents(trackerDir, nowMs) {
   const dir = activityDir(trackerDir);
   const events = [];
-  if (!isRealDirectory(dir)) return events;
+  const root = isRealDirectory(dir) && pruneDirectoryIdentity(dir);
+  if (!root) { invalidateActivityCache(trackerDir); return events; }
   const cutoff = activityBucket(nowMs - RETENTION_MS);
   let buckets = [];
-  try { buckets = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return events; }
-  let cache = activityCache.get(trackerDir);
-  if (!cache) { cache = new Map(); activityCache.set(trackerDir, cache); }
-  const seen = new Set();
+  try { buckets = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) {
+    invalidateActivityCache(trackerDir);
+    return events;
+  }
+  const sameDirectory = (a, b) => a && b && a.dev === b.dev && a.ino === b.ino && a.real === b.real;
+  let state = activityCache.get(trackerDir);
+  if (!state || !sameDirectory(state.root, root)) {
+    state = { root, entries: new Map(), buckets: new Map() };
+  }
+  activityCache.delete(trackerDir);
+  activityCache.set(trackerDir, state);
+  if (activityCache.size > ACTIVITY_CACHE_ROOT_LIMIT) activityCache.delete(activityCache.keys().next().value);
+  const cache = state.entries;
+
+  // Drop expired buckets and changed directory identities before admitting
+  // new names. This also detects a whole journal being archived/recreated, or
+  // one bucket being restored with the same names, sizes and mtimes. Within
+  // an unchanged directory, valid event paths are immutable by contract.
+  const currentBuckets = new Map();
   for (const bucketEntry of buckets) {
     const bucket = bucketEntry.name;
     if (!BUCKET_NAME_RE.test(bucket) || bucket < cutoff) continue;
     const bucketPath = path.join(dir, bucket);
     if (!isRealDirectoryEntry(bucketEntry, bucketPath)) continue;
+    const identity = pruneDirectoryIdentity(bucketPath, root);
+    if (identity) currentBuckets.set(bucket, identity);
+  }
+  for (const key of cache.keys()) {
+    const bucket = key.slice(0, 10);
+    if (!sameDirectory(state.buckets.get(bucket), currentBuckets.get(bucket))) cache.delete(key);
+  }
+  // Retain bucket identities only for admitted entries, not arbitrary
+  // empty/future/oversized directory trees.
+  state.buckets = new Map();
+  const seen = new Set();
+  for (const bucket of currentBuckets.keys()) {
+    const bucketPath = path.join(dir, bucket);
+    const identity = currentBuckets.get(bucket);
+    if (!matchesPruneDirectory(bucketPath, identity, root)) continue;
     let items = [];
     try { items = fs.readdirSync(bucketPath, { withFileTypes: true }); } catch (_) { continue; }
     for (const item of items) {
@@ -474,7 +510,6 @@ function readActivityEvents(trackerDir, nowMs) {
       const file = path.join(bucketPath, name);
       if (!isRegularFileEntry(item, file)) continue;
       const cacheKey = bucket + "/" + name;
-      seen.add(cacheKey);
       let parsed;
       if (cache.has(cacheKey)) {
         parsed = cache.get(cacheKey);
@@ -488,6 +523,12 @@ function readActivityEvents(trackerDir, nowMs) {
         }
         if (cache.size < ACTIVITY_CACHE_LIMIT) cache.set(cacheKey, parsed);
       }
+      // Track only admitted entries; an oversized pre-upgrade store must not
+      // expand cache bookkeeping beyond the limit.
+      if (cache.has(cacheKey)) {
+        seen.add(cacheKey);
+        state.buckets.set(bucket, identity);
+      }
       if (!parsed) continue;
       if (!(parsed.at <= nowMs)) continue;
       events.push({ name, k: parsed.k, src: parsed.src, kind: parsed.kind, s: parsed.s, at: parsed.at, tool: parsed.tool });
@@ -495,6 +536,10 @@ function readActivityEvents(trackerDir, nowMs) {
   }
   for (const key of cache.keys()) {
     if (!seen.has(key)) cache.delete(key);
+  }
+  if (!matchesPruneDirectory(dir, root)) {
+    invalidateActivityCache(trackerDir);
+    return [];
   }
   return events;
 }
@@ -609,6 +654,7 @@ function activityDirectoryState(trackerDir) {
 
 function readAgentActivitySummary(trackerDir, now = Date.now()) {
   const state = activityDirectoryState(trackerDir);
+  if (state !== "directory") invalidateActivityCache(trackerDir);
   if (state === "blocked") return summarizeAgentActivity(null, now);
   if (state === "directory") {
     return summarizeAgentActivity({ sessions: foldActivitySessions(trackerDir, now) }, now);

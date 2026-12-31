@@ -104,6 +104,14 @@ entries are user-managed; remove them yourself when uninstalling TokenTracker.
   new activity stops safely, and existing recent activity expires normally.
   Existing pre-upgrade event files are preserved and are not counted against
   the new-write cap. There is no automatic reset or deletion.
+  The Node reader caches at most 65,536 immutable records for its current
+  tracker root, so normal-budget journals avoid repeated synchronous file
+  reads during polling. Expired buckets are evicted before admitting new
+  entries; replaced root or bucket directories invalidate their cached
+  names, even when restored filenames and mtimes match. Older journals
+  above the new-write cap remain readable (uncached excess may need more
+  reads). The immutable-file protocol does not support in-place edits of
+  existing event paths; cache eviction never changes files on disk.
 
   **Explicit recovery after the write budget is exhausted:** close TokenTracker
   (including the tray/menu bar process) and stop every running harness that

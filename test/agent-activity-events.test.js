@@ -488,25 +488,91 @@ test("reader cache reuses immutable events, sees new files, and never extends re
   assert.equal(readAgentActivitySummary(dir, later).activeSessions, 0);
 });
 
-test("5000 events: cached fold avoids repeated file reads", (t) => {
+test("large event journal: cached folds avoid repeated reads past the former 20000-entry limit", (t) => {
   const dir = trackerDir(t);
-  const now = Date.now();
-  for (let i = 0; i < 5000; i += 1) {
+  const now = FIXED_NOW;
+  const count = 20010;
+  for (let i = 0; i < count; i += 1) {
     const at = now - (i % 3500) * 1000;
     writeEvent(dir, { id: "stress-" + (i % 50), kind: i % 3 === 0 ? "PostToolUse" : "PreToolUse", state: "working", tool: "Bash", t: at });
   }
+  const originalRead = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    if (String(args[0]).includes("agent-activity.d")) reads += 1;
+    return originalRead.apply(fs, args);
+  });
   const startedFirst = process.hrtime.bigint();
   const first = readAgentActivitySummary(dir, now);
   const firstMs = Number(process.hrtime.bigint() - startedFirst) / 1e6;
-  assert.ok(first.activeSessions > 0);
+  assert.equal(first.activeSessions, 50);
+  assert.equal(reads, count);
   const startedCached = process.hrtime.bigint();
-  const second = readAgentActivitySummary(dir, now);
+  assert.deepEqual(readAgentActivitySummary(dir, now), first);
   const cachedMs = Number(process.hrtime.bigint() - startedCached) / 1e6;
-  assert.deepEqual(second, first);
-  t.diagnostic("5000 files: first fold " + firstMs.toFixed(1) + " ms, cached fold " + cachedMs.toFixed(1) + " ms");
-  assert.ok(cachedMs < 500, "cached fold should stay cheap, got " + cachedMs.toFixed(1) + " ms");
+  t.diagnostic(count + " files: first fold " + firstMs.toFixed(1) + " ms, cached fold " + cachedMs.toFixed(1) + " ms");
+  assert.equal(reads, count, "hot polling must not reopen valid immutable files within the writer budget");
+
+  // Like a separate hook process, publish fresh immutable files without
+  // touching the in-process reader's cache.
+  writeEvent(dir, { id: "new-session", kind: "UserPromptSubmit", state: "working", t: now });
+  assert.equal(readAgentActivitySummary(dir, now).activeSessions, 51);
+  assert.equal(reads, count + 1);
+  assert.equal(readAgentActivitySummary(dir, now + 61 * 60_000).activeSessions, 0);
+  assert.equal(reads, count + 1, "expired history must not be reopened");
 });
 
+test("reader refreshes replaced journal or bucket even with the same filename, size and mtime", (t) => {
+  for (const replaceRoot of [true, false]) {
+    const dir = trackerDir(t);
+    const now = FIXED_NOW;
+    const original = writeEvent(dir, { id: "replace", kind: "PreToolUse", state: "working", t: now - 1000, tool: "Bash" });
+    const root = path.join(dir, "agent-activity.d");
+    const bucket = path.dirname(original);
+    const replaced = replaceRoot ? root : bucket;
+    const archived = path.join(dir, replaceRoot ? "archived-root" : "archived-bucket");
+    const before = fs.readFileSync(original, "utf8");
+    const oldTime = new Date(now - 5000);
+    fs.utimesSync(original, oldTime, oldTime);
+    const oldStat = fs.statSync(original);
+    assert.equal(readAgentActivitySummary(dir, now).waitingSessions, 0);
+    assert.equal(readAgentActivitySummary(dir, now).activeSessions, 1);
+
+    // Simulate an offline archive/restore with preserved filename metadata.
+    // The old archive itself must remain untouched.
+    fs.renameSync(replaced, archived);
+    fs.mkdirSync(bucket, { recursive: true });
+    const replacement = before.replace('"s":"working"', '"s":"waiting"');
+    assert.notEqual(replacement, before);
+    assert.equal(Buffer.byteLength(replacement), Buffer.byteLength(before));
+    fs.writeFileSync(original, replacement);
+    fs.utimesSync(original, oldTime, oldTime);
+    assert.equal(fs.statSync(original).size, oldStat.size);
+    assert.equal(fs.statSync(original).mtimeMs, oldStat.mtimeMs);
+    assert.equal(readAgentActivitySummary(dir, now).waitingSessions, 1);
+    assert.equal(fs.readFileSync(path.join(archived, path.relative(replaced, original)), "utf8"), before);
+  }
+});
+
+test("reader cache holds only the current tracker root", (t) => {
+  const now = FIXED_NOW;
+  const first = trackerDir(t);
+  const other = trackerDir(t);
+  writeEvent(first, { id: "one", kind: "UserPromptSubmit", state: "working", t: now });
+  writeEvent(other, { id: "two", kind: "UserPromptSubmit", state: "working", t: now });
+  const originalRead = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    if (String(args[0]).includes("agent-activity.d")) reads += 1;
+    return originalRead.apply(fs, args);
+  });
+  assert.equal(readAgentActivitySummary(first, now).activeSessions, 1);
+  assert.equal(readAgentActivitySummary(first, now).activeSessions, 1);
+  assert.equal(reads, 1);
+  assert.equal(readAgentActivitySummary(other, now).activeSessions, 1);
+  assert.equal(readAgentActivitySummary(first, now).activeSessions, 1);
+  assert.equal(reads, 3);
+});
 test("cross-process writers all land as immutable files", async (t) => {
   const dir = trackerDir(t);
   const child = path.join(dir, "writer.js");
