@@ -691,7 +691,7 @@ settings.appearance.currency.rate_source.fetched,ui,SettingsPage,SettingsPage,ra
 settings.appearance.currency.rate_updated,ui,SettingsPage,SettingsPage,rate_updated,"updated {{when}}",,active
 settings.appearance.currency.attribution,ui,SettingsPage,SettingsPage,attribution,"Rates By Exchange Rate API",,active
 settings.appearance.currency.daily,ui,SettingsPage,SettingsPage,daily,"Daily reference rate",,active
-settings.appearance.currency.publication,ui,SettingsPage,SettingsPage,publication,"Data published {{when}}",,active
+settings.appearance.currency.publication,ui,SettingsPage,SettingsPage,publication,"Data published {{when}} UTC",,active
 settings.appearance.currency.cached_unknown,ui,SettingsPage,SettingsPage,cached_unknown,"Cached rate (publication time unknown)",,active
 settings.appearance.currency.cached_stale,ui,SettingsPage,SettingsPage,cached_stale,"Cached rate · update due",,active
 settings.appearance.currency.bundled,ui,SettingsPage,SettingsPage,bundled,"Bundled default (approx.)",,active

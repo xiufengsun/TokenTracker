@@ -254,7 +254,7 @@
   "settings.appearance.currency.rate_updated": "Aktualisiert {{when}}",
   "settings.appearance.currency.attribution": "Rates By Exchange Rate API",
   "settings.appearance.currency.daily": "Tagesreferenzkurs",
-  "settings.appearance.currency.publication": "Veröffentlicht: {{when}}",
+  "settings.appearance.currency.publication": "Veröffentlicht: {{when}} UTC",
   "settings.appearance.currency.cached_unknown": "Gespeicherter Kurs (Veröffentlichung unbekannt)",
   "settings.appearance.currency.cached_stale": "Gespeicherter Kurs · Aktualisierung fällig",
   "settings.appearance.currency.bundled": "Integrierter Standardkurs (ca.)",

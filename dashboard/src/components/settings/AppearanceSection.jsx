@@ -86,7 +86,7 @@ function CurrencyHint({ currency, rate, rateFreshness, rateSourceUpdatedAt, refr
     return <>{copy("settings.appearance.currency.hint")}</>;
   }
   const valid = rateSourceUpdatedAt && Number.isFinite(new Date(rateSourceUpdatedAt).getTime());
-  const published = valid ? new Date(rateSourceUpdatedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
+  const published = valid ? new Date(rateSourceUpdatedAt).toISOString().slice(0, 16).replace("T", " ") : null;
   const labels = {
     current: copy("settings.appearance.currency.daily"),
     stale: copy("settings.appearance.currency.cached_stale"),

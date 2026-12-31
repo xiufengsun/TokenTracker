@@ -532,7 +532,7 @@
   "settings.appearance.currency.rate_updated": "{{when}} に更新",
   "settings.appearance.currency.attribution": "Rates By Exchange Rate API",
   "settings.appearance.currency.daily": "日次参考レート",
-  "settings.appearance.currency.publication": "公開日時：{{when}}",
+  "settings.appearance.currency.publication": "公開日時：{{when}} UTC",
   "settings.appearance.currency.cached_unknown": "キャッシュされたレート（公開日時不明）",
   "settings.appearance.currency.cached_stale": "キャッシュされたレート · 更新待ち",
   "settings.appearance.currency.bundled": "内蔵参考レート（概算）",

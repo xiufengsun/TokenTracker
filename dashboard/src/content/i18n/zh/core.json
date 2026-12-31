@@ -656,7 +656,7 @@
   "settings.appearance.currency.rate_updated": "更新于 {{when}}",
   "settings.appearance.currency.attribution": "Rates By Exchange Rate API（汇率来源）",
   "settings.appearance.currency.daily": "每日参考汇率",
-  "settings.appearance.currency.publication": "数据发布于 {{when}}",
+  "settings.appearance.currency.publication": "数据发布于 {{when}} UTC",
   "settings.appearance.currency.cached_unknown": "缓存汇率（发布日期未知）",
   "settings.appearance.currency.cached_stale": "缓存汇率 · 待更新",
   "settings.appearance.currency.bundled": "内置默认汇率（估算）",

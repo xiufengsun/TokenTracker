@@ -588,7 +588,7 @@
   "settings.appearance.currency.rate_updated": "更新於 {{when}}",
   "settings.appearance.currency.attribution": "Rates By Exchange Rate API（匯率來源）",
   "settings.appearance.currency.daily": "每日參考匯率",
-  "settings.appearance.currency.publication": "資料發布於 {{when}}",
+  "settings.appearance.currency.publication": "資料發布於 {{when}} UTC",
   "settings.appearance.currency.cached_unknown": "快取匯率（發布時間未知）",
   "settings.appearance.currency.cached_stale": "快取匯率 · 待更新",
   "settings.appearance.currency.bundled": "內建預設匯率（估算）",

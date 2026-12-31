@@ -655,7 +655,7 @@
   "settings.appearance.currency.rate_updated": "mis à jour {{when}}",
   "settings.appearance.currency.attribution": "Rates By Exchange Rate API",
   "settings.appearance.currency.daily": "Taux de référence quotidien",
-  "settings.appearance.currency.publication": "Publié le {{when}}",
+  "settings.appearance.currency.publication": "Publié le {{when}} UTC",
   "settings.appearance.currency.cached_unknown": "Taux en cache (publication inconnue)",
   "settings.appearance.currency.cached_stale": "Taux en cache · mise à jour requise",
   "settings.appearance.currency.bundled": "Taux par défaut intégré (approx.)",
