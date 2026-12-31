@@ -4,6 +4,18 @@ import { cn } from "../../lib/cn";
 import { SYSTEM_LOCALE } from "../../lib/locale";
 import { LanguageMark, hasRegionMark } from "./LanguageMark.jsx";
 
+// A locale change remounts the route in App. Keep native radio keyboard focus
+// on its newly mounted checked equivalent; never steal another control's focus.
+function restoreAfterLocaleRemount(input) {
+  const document = input.ownerDocument;
+  document.defaultView?.requestAnimationFrame(() => {
+    if (input.isConnected || ![document.body, document.documentElement].includes(document.activeElement)) return;
+    const candidates = [...document.querySelectorAll("[data-language-grid] input[type=radio]:checked")];
+    const matching = candidates.filter(candidate => candidate.value === input.value);
+    if (matching.length === 1) matching[0].focus({ preventScroll: true });
+  });
+}
+
 export function LanguageGrid({ locale, setLocale, options, label, hint }) {
   const id = React.useId();
 
@@ -27,7 +39,12 @@ export function LanguageGrid({ locale, setLocale, options, label, hint }) {
                 name={`${id}-language`}
                 value={value}
                 checked={selected}
-                onChange={() => setLocale(value)}
+                onChange={event => {
+                  const input = event.currentTarget;
+                  const hadGridFocus = input.closest("[data-language-grid]")?.contains(input.ownerDocument.activeElement);
+                  setLocale(value);
+                  if (hadGridFocus) restoreAfterLocaleRemount(input);
+                }}
               />
               <span className={cn(
                 "relative flex min-h-[5.5rem] h-full min-w-0 flex-col items-center justify-center gap-2 rounded-xl border px-1 py-3 sm:px-3",

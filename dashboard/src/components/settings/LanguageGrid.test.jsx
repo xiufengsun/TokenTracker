@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildLanguageOptions } from "./AppearanceSection.jsx";
@@ -73,6 +73,44 @@ describe("expanded language cards", () => {
     await user.click(screen.getByText(nameFor(JA_LOCALE), { exact: true }));
     expect(onChange).toHaveBeenLastCalledWith(JA_LOCALE);
     expect(screen.getAllByRole("radio").filter(radio => radio.checked)).toHaveLength(1);
+  });
+
+  it("restores keyboard focus when the locale change remounts the settings route", async () => {
+    setCopyLocale(EN_LOCALE);
+    const user = userEvent.setup();
+    function RemountingRoute() {
+      const [locale, setLocale] = React.useState(EN_LOCALE);
+      return <LanguageGrid key={locale} locale={locale} setLocale={setLocale} options={buildLanguageOptions()} label="Language" hint="Language hint" />;
+    }
+    render(<RemountingRoute />);
+    const english = screen.getByRole("radio", { name: "English" });
+    english.focus();
+    await user.keyboard("{ArrowRight}");
+    const selected = screen.getByRole("radio", { name: buildLanguageOptions().find(o => o.value === ZH_CN_LOCALE).label });
+    expect(selected).toBeChecked();
+    expect(english).not.toBeInTheDocument();
+    await waitFor(() => expect(selected).toHaveFocus());
+  });
+
+  it("never restores focus to a card after the user focuses another control", async () => {
+    setCopyLocale(EN_LOCALE);
+    const user = userEvent.setup();
+    const elsewhereLabel = "Elsewhere";
+    function RemountingRoute() {
+      const [locale, setLocale] = React.useState(EN_LOCALE);
+      const elsewhere = React.useRef(null);
+      React.useLayoutEffect(() => {
+        if (locale !== EN_LOCALE) elsewhere.current?.focus();
+      }, [locale]);
+      return <><button ref={elsewhere}>{elsewhereLabel}</button><LanguageGrid key={locale} locale={locale} setLocale={setLocale} options={buildLanguageOptions()} label="Language" hint="Language hint" /></>;
+    }
+    render(<RemountingRoute />);
+    screen.getByRole("radio", { name: "English" }).focus();
+    await user.keyboard("{ArrowRight}");
+    const elsewhere = screen.getByRole("button", { name: elsewhereLabel });
+    expect(elsewhere).toHaveFocus();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(elsewhere).toHaveFocus();
   });
 
   it("automatically adds new locale options as name-only cards and keeps groups independent", () => {
