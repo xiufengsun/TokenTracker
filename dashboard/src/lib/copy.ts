@@ -17,9 +17,13 @@ import deMarketing from "../content/i18n/de/marketing.json";
 import frCore from "../content/i18n/fr/core.json";
 import frDashboard from "../content/i18n/fr/dashboard.json";
 import frMarketing from "../content/i18n/fr/marketing.json";
+import ruCore from "../content/i18n/ru/core.json";
+import ruDashboard from "../content/i18n/ru/dashboard.json";
+import ruMarketing from "../content/i18n/ru/marketing.json";
 import {
   DE_LOCALE,
   FR_LOCALE,
+  RU_LOCALE,
   getInitialLocalePreference,
   normalizeResolvedLocale,
   resolvePreferredLocale,
@@ -59,6 +63,11 @@ const LOCALE_REGISTRIES: Record<string, TranslationRegistry> = {
     ...frCore,
     ...frDashboard,
     ...frMarketing,
+  },
+  [RU_LOCALE]: {
+    ...ruCore,
+    ...ruDashboard,
+    ...ruMarketing,
   },
 };
 

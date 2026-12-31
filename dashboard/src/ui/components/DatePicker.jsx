@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { DayPicker } from "react-day-picker";
 import { format } from "date-fns";
-import { de, enUS, fr, ja, ko, zhCN, zhTW } from "date-fns/locale";
+import { ru, de, enUS, fr, ja, ko, zhCN, zhTW } from "date-fns/locale";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { copy, getCopyLocale } from "../../lib/copy";
 import { cn } from "../../lib/cn";
@@ -14,7 +14,7 @@ import { Select } from "./Select.jsx";
 // a time, or a range with presets. Values cross this boundary as local
 // "YYYY-MM-DD" keys (plus "THH:MM" for a timed day), never as Date objects.
 
-const DATE_FNS_LOCALES = { en: enUS, "zh-CN": zhCN, "zh-TW": zhTW, ja, ko, de, fr };
+const DATE_FNS_LOCALES = { en: enUS, "zh-CN": zhCN, "zh-TW": zhTW, ja, ko, de, fr, ru };
 const pad = (n) => String(n).padStart(2, "0");
 const toKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const addDays = (date, n) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + n);

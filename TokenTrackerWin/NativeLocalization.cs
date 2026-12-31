@@ -16,6 +16,7 @@ internal static partial class NativeLocalization
     public const string JapaneseLocale = "ja";
     public const string KoreanLocale = "ko";
     public const string FrenchLocale = "fr";
+    public const string RussianLocale = "ru";
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -100,6 +101,7 @@ internal static partial class NativeLocalization
         if (JaRegex().IsMatch(tag)) return JapaneseLocale;
         if (KoRegex().IsMatch(tag)) return KoreanLocale;
         if (FrRegex().IsMatch(tag)) return FrenchLocale;
+        if (RuRegex().IsMatch(tag)) return RussianLocale;
         return EnglishLocale;
     }
 
@@ -117,4 +119,7 @@ internal static partial class NativeLocalization
 
     [GeneratedRegex(@"^fr([-_]|$)", RegexOptions.IgnoreCase)]
     private static partial Regex FrRegex();
+
+    [GeneratedRegex(@"^ru([-_]|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex RuRegex();
 }
