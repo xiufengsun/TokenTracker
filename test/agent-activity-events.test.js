@@ -522,35 +522,81 @@ test("large event journal: cached folds avoid repeated reads past the former 200
   assert.equal(reads, count + 1, "expired history must not be reopened");
 });
 
+// Restore fixtures always live under a fresh mkdtemp root. In particular, a
+// name vacated by archiving is not safe to reopen with the default "w" flag:
+// if that name has reappeared, refuse it rather than following or truncating
+// it. Apply the data and timestamps to the same newly created descriptor.
+function createRestoreFixture(file, contents, time) {
+  const fd = fs.openSync(file, "wx", 0o600);
+  try {
+    const created = fs.fstatSync(fd);
+    assert.ok(created.isFile() && created.nlink === 1, "expected a new, unshared fixture file");
+    fs.writeFileSync(fd, contents, "utf8");
+    fs.futimesSync(fd, time, time);
+    return fs.fstatSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+test("restore fixture refuses an occupied name without modifying the existing file", (t) => {
+  const dir = trackerDir(t);
+  const occupied = path.join(dir, "occupied.json");
+  const oldTime = new Date(FIXED_NOW - 5000);
+  const later = new Date(FIXED_NOW);
+  const original = "preserved fixture";
+  const stat = createRestoreFixture(occupied, original, oldTime);
+  assert.throws(() => createRestoreFixture(occupied, "replacement", later), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(occupied, "utf8"), original);
+  assert.equal(fs.statSync(occupied).mtimeMs, stat.mtimeMs);
+
+  // POSIX can create a file symlink without additional privileges. A
+  // competing final-component substitution must not follow the link.
+  if (process.platform !== "win32") {
+    const substituted = path.join(dir, "substituted.json");
+    fs.symlinkSync(occupied, substituted, "file");
+    assert.throws(() => createRestoreFixture(substituted, "replacement", later), { code: "EEXIST" });
+    assert.equal(fs.readFileSync(occupied, "utf8"), original);
+    assert.equal(fs.statSync(occupied).mtimeMs, stat.mtimeMs);
+  }
+});
+
 test("reader refreshes replaced journal or bucket even with the same filename, size and mtime", (t) => {
   for (const replaceRoot of [true, false]) {
     const dir = trackerDir(t);
     const now = FIXED_NOW;
-    const original = writeEvent(dir, { id: "replace", kind: "PreToolUse", state: "working", t: now - 1000, tool: "Bash" });
+    const eventTime = now - 1000;
     const root = path.join(dir, "agent-activity.d");
-    const bucket = path.dirname(original);
+    const bucket = path.join(root, bucketOf(eventTime));
+    const fileName = String(eventTime).padStart(15, "0") + "-4242-00000001a.json";
+    const original = path.join(bucket, fileName);
     const replaced = replaceRoot ? root : bucket;
     const archived = path.join(dir, replaceRoot ? "archived-root" : "archived-bucket");
-    const before = fs.readFileSync(original, "utf8");
+    const before = JSON.stringify({ v: 3, k: keyOf("claude", "replace"), src: "claude",
+      kind: "PreToolUse", s: "working", t: new Date(eventTime).toISOString(), tool: "Bash" });
     const oldTime = new Date(now - 5000);
-    fs.utimesSync(original, oldTime, oldTime);
-    const oldStat = fs.statSync(original);
+    fs.mkdirSync(root, { mode: 0o700 });
+    fs.mkdirSync(bucket, { mode: 0o700 });
+    const oldStat = createRestoreFixture(original, before, oldTime);
     assert.equal(readAgentActivitySummary(dir, now).waitingSessions, 0);
     assert.equal(readAgentActivitySummary(dir, now).activeSessions, 1);
 
     // Simulate an offline archive/restore with preserved filename metadata.
-    // The old archive itself must remain untouched.
+    // The old archive itself must remain untouched. Nonrecursive creation
+    // fails if a directory unexpectedly already occupies the vacated name.
     fs.renameSync(replaced, archived);
-    fs.mkdirSync(bucket, { recursive: true });
+    if (replaceRoot) fs.mkdirSync(root, { mode: 0o700 });
+    fs.mkdirSync(bucket, { mode: 0o700 });
     const replacement = before.replace('"s":"working"', '"s":"waiting"');
     assert.notEqual(replacement, before);
     assert.equal(Buffer.byteLength(replacement), Buffer.byteLength(before));
-    fs.writeFileSync(original, replacement);
-    fs.utimesSync(original, oldTime, oldTime);
-    assert.equal(fs.statSync(original).size, oldStat.size);
-    assert.equal(fs.statSync(original).mtimeMs, oldStat.mtimeMs);
+    const restoredStat = createRestoreFixture(original, replacement, oldTime);
+    assert.equal(restoredStat.size, oldStat.size);
+    assert.equal(restoredStat.mtimeMs, oldStat.mtimeMs);
     assert.equal(readAgentActivitySummary(dir, now).waitingSessions, 1);
-    assert.equal(fs.readFileSync(path.join(archived, path.relative(replaced, original)), "utf8"), before);
+    const archivedFile = path.join(archived, path.relative(replaced, original));
+    assert.equal(fs.readFileSync(archivedFile, "utf8"), before);
+    assert.equal(fs.statSync(archivedFile).mtimeMs, oldStat.mtimeMs);
   }
 });
 
