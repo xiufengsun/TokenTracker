@@ -1,0 +1,151 @@
+const results = new Map();
+const jobs = new Map();
+const readyListeners = new Set();
+let running = 0;
+
+export function radarLanguage(locale) {
+  const tag = new Intl.Locale(locale);
+  if (tag.language === "zh") return "zh-" + tag.maximize().script;
+  return tag.baseName;
+}
+
+async function withModel(api, options, signal, activated, use) {
+  if (typeof api?.availability !== "function" || typeof api.create !== "function") {
+    return { status: "unavailable" };
+  }
+  const availability = await api.availability(options);
+  signal.throwIfAborted();
+  if (availability === "downloadable" || availability === "downloading") {
+    if (!activated) return { status: availability };
+  } else if (availability !== "available") {
+    return { status: "unavailable" };
+  }
+  const model = await api.create({ ...options, signal });
+  try {
+    signal.throwIfAborted();
+    return await use(model);
+  } finally {
+    model?.destroy?.();
+  }
+}
+
+async function translate(fields, targetLanguage, signal, activated) {
+  const parts = fields.map((field) => field.split(/(https?:\/\/\S+|www\.\S+)/gi));
+  const sample = parts.flatMap((pieces) => pieces.filter((_, i) => i % 2 === 0)).join(" ");
+  if (!/\p{L}/u.test(sample)) return null;
+
+  // Existing radar feeds predominantly publish in English. Prefer the local
+  // detector even for ASCII text; without it, only Latin ASCII can use that
+  // English fallback. Never assume English for a different script.
+  let sourceLanguage = "en";
+  const needsDetection = /\p{L}/u.test(sample.replace(/[a-z]/gi, ""));
+  const detector = globalThis.LanguageDetector;
+  let detectorReady = false;
+  if (typeof detector?.availability === "function") {
+    detectorReady = (await detector.availability()) === "available";
+    signal.throwIfAborted();
+  }
+  if (needsDetection || detectorReady) {
+    const detection = await withModel(globalThis.LanguageDetector, {}, signal, activated, async (model) => {
+      const [best] = await model.detect(sample, { signal });
+      if (
+        !Number.isFinite(best?.confidence) || best.confidence < 0.8 ||
+        !best.detectedLanguage || best.detectedLanguage === "und"
+      ) {
+        return { status: "unavailable" };
+      }
+      return { language: radarLanguage(best.detectedLanguage) };
+    });
+    if (!detection.language) return detection;
+    sourceLanguage = detection.language;
+  }
+  signal.throwIfAborted();
+  const source = new Intl.Locale(sourceLanguage).maximize();
+  const target = new Intl.Locale(targetLanguage).maximize();
+  if (source.language === target.language && source.script === target.script) return null;
+
+  return withModel(globalThis.Translator, { sourceLanguage, targetLanguage }, signal, activated, async (model) => {
+    const translated = [];
+    for (const pieces of parts) {
+      for (let i = 0; i < pieces.length; i += 2) {
+        const text = pieces[i].trim();
+        if (!/\p{L}/u.test(text)) continue;
+        signal.throwIfAborted();
+        const output = await model.translate(text, { signal });
+        if (typeof output !== "string" || !output.trim()) return { status: "unavailable" };
+        pieces[i] = pieces[i].replace(text, () => output.trim());
+      }
+      translated.push(pieces.join(""));
+    }
+    if (translated.every((value, i) => value === fields[i])) return null;
+    return { status: "translated", fields: translated, sourceLanguage };
+  });
+}
+
+function run(job) {
+  job.started = true;
+  running++;
+  const { key, fields, target, controller, listeners } = job;
+  const deadline = new AbortController();
+  const cancel = () => deadline.abort();
+  if (controller.signal.aborted) cancel();
+  else controller.signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 120_000);
+  translate(fields, target, deadline.signal, job.activated)
+    .catch(() => ({ status: "unavailable" }))
+    .then((result) => {
+      if (controller.signal.aborted) return;
+      jobs.delete(key);
+      if (result?.status === "translated") {
+        if (results.size >= 128) results.delete(results.keys().next().value);
+        results.set(key, result);
+      }
+      for (const notify of listeners) notify(result);
+      if (job.activated && result?.status === "translated") {
+        for (const notify of readyListeners) notify(target);
+      }
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      controller.signal.removeEventListener("abort", cancel);
+      running--;
+      drain();
+    });
+}
+
+function drain() {
+  for (const job of jobs.values()) {
+    if (running >= 2) break;
+    if (!job.started) run(job);
+  }
+}
+
+export function watchRadarTranslation(fields, locale, notify, activated = false) {
+  const target = radarLanguage(locale);
+  const key = JSON.stringify([target, ...fields]);
+  if (results.has(key)) {
+    notify(results.get(key));
+    return;
+  }
+  let job = jobs.get(key);
+  if (!job) {
+    job = { key, fields, target, controller: new AbortController(), listeners: new Set() };
+    jobs.set(key, job);
+  }
+  job.listeners.add(notify);
+  if (activated) job.activated = true;
+  if (activated && !job.started && running < 2) run(job);
+  else drain();
+  return () => {
+    job.listeners.delete(notify);
+    if (!job.listeners.size && jobs.get(key) === job) {
+      jobs.delete(key);
+      job.controller.abort();
+    }
+  };
+}
+
+export function subscribeRadarTranslationReady(notify) {
+  readyListeners.add(notify);
+  return () => readyListeners.delete(notify);
+}

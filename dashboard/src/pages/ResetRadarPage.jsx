@@ -20,6 +20,7 @@ import {
 } from "../lib/reset-radar-alerts.js";
 import { useResetRadarAlertPrefs } from "../hooks/use-reset-radar-alert-prefs.js";
 import { useLocale } from "../hooks/useLocale.js";
+import { radarLanguage, subscribeRadarTranslationReady, watchRadarTranslation } from "../lib/reset-radar-translation.js";
 import { Control } from "../ui/components/GlassControls.jsx";
 import { SegmentedControl } from "../components/settings/Controls.jsx";
 import { RadarScopeCanvas } from "../components/RadarScopeCanvas.jsx";
@@ -384,7 +385,76 @@ function TopScanBar({ active }) {
   );
 }
 
+function useRadarTranslation(summary, title = "") {
+  const { resolvedLocale } = useLocale();
+  const fields = useMemo(() => [summary || "", title || ""], [summary, title]);
+  const [translationState, setTranslationState] = useState(null);
+  const result = translationState?.fields === fields && translationState.locale === resolvedLocale
+    ? translationState.result : null;
+  const stop = useRef();
+
+  const start = useCallback((activated) => {
+    stop.current?.();
+    const update = (result) => setTranslationState({ fields, locale: resolvedLocale, result });
+    if (activated || !/^en\b/i.test(resolvedLocale)) update({ status: "loading" });
+    stop.current = watchRadarTranslation(fields, resolvedLocale, update, activated);
+  }, [fields, resolvedLocale]);
+
+  useEffect(() => {
+    start(false);
+    return () => stop.current?.();
+  }, [start]);
+
+  useEffect(() => {
+    if (result?.status !== "downloadable" && result?.status !== "downloading") return undefined;
+    return subscribeRadarTranslationReady((target) => {
+      if (target === radarLanguage(resolvedLocale)) start(false);
+    });
+  }, [result?.status, resolvedLocale, start]);
+
+  const translated = result?.status === "translated" && !result.original;
+  const [shownSummary, shownTitle] = translated ? result.fields : fields;
+  return {
+    summary: shownSummary,
+    title: shownTitle,
+    lang: translated ? resolvedLocale : result?.sourceLanguage,
+    control: result && (
+      <RadarTranslationControl
+        result={result}
+        onRetry={() => start(true)}
+        onToggle={() => setTranslationState({ fields, locale: resolvedLocale, result: { ...result, original: !result.original } })}
+      />
+    ),
+  };
+}
+
+function RadarTranslationControl({ result, onRetry, onToggle }) {
+  const { status, original } = result;
+  const ready = status === "translated";
+  let label = copy("radar.translation.retry");
+  if (status === "downloadable") label = copy("radar.translation.translate");
+  if (ready) label = original ? copy("radar.translation.show") : copy("radar.translation.original");
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
+      {status === "loading" && copy("radar.translation.loading")}
+      {status === "unavailable" && copy("radar.translation.unavailable")}
+      {status === "downloading" && copy("radar.translation.downloading")}
+      {status !== "loading" && (
+        <button
+          type="button"
+          className="tt-focus-ring rounded py-1 font-medium underline underline-offset-2"
+          aria-pressed={ready ? Boolean(original) : undefined}
+          onClick={ready ? onToggle : onRetry}
+        >
+          {label}
+        </button>
+      )}
+    </span>
+  );
+}
+
 function RadarHeroSignalRow({ event }) {
+  const translation = useRadarTranslation(event.summary, event.title);
   const theme = stageTheme(resolveEventStage(event));
   const effectiveLabel = formatLocalTimestamp(event.effective_at);
   const safeSourceUrl = safeHttpUrl(event.source_url);
@@ -397,8 +467,8 @@ function RadarHeroSignalRow({ event }) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-[15px] font-semibold tracking-tight text-white">
-              {event.title}
+            <h2 lang={translation.lang} dir="auto" className="text-[15px] font-semibold tracking-tight text-white">
+              {translation.title}
             </h2>
             <span
               className={cn(
@@ -418,8 +488,8 @@ function RadarHeroSignalRow({ event }) {
               <span>{theme.label}</span>
             </span>
           </div>
-          <p className="mt-1.5 text-pretty text-[13px] leading-relaxed text-emerald-50/75">
-            {event.summary}
+          <p lang={translation.lang} dir="auto" className="mt-1.5 text-pretty text-[13px] leading-relaxed text-emerald-50/75">
+            {translation.summary}
           </p>
           <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
             {effectiveLabel ? (
@@ -441,6 +511,7 @@ function RadarHeroSignalRow({ event }) {
                 />
               </a>
             ) : null}
+            {translation.control && <span className="text-emerald-100">{translation.control}</span>}
           </div>
         </div>
       </div>
@@ -539,10 +610,11 @@ function CalendarDayCell({ cell, dayItems, isSelected, isToday, onToggle }) {
 }
 
 function HistoryEntryRow({ item }) {
+  const translation = useRadarTranslation(item.summary, item.title);
   const st = historyStatusMeta(item.status);
   const href = safeHttpUrl(item.source_url) || safeHttpUrl(item.evidence_url) || RESET_BEACON_URL;
   const timeText = formatLocalTimeOnly(item.announced_at);
-  const heading = item.title || providerDisplayName(item.provider);
+  const heading = translation.title || providerDisplayName(item.provider);
 
   return (
     <div className="py-1">
@@ -558,6 +630,8 @@ function HistoryEntryRow({ item }) {
               <ProviderIcon provider={providerIconKey(item.provider)} size={16} />
             </span>
             <span
+              lang={item.title ? translation.lang : undefined}
+              dir="auto"
               className={cn(
                 "text-[13px] tracking-tight sm:truncate",
                 st.isMissed
@@ -598,6 +672,8 @@ function HistoryEntryRow({ item }) {
         </div>
 
         <p
+          lang={translation.lang}
+          dir="auto"
           className={cn(
             "mt-1.5 line-clamp-2 max-w-[65ch] pl-6 text-pretty text-[13px] leading-relaxed",
             st.isMissed
@@ -605,7 +681,7 @@ function HistoryEntryRow({ item }) {
               : "text-oai-gray-700 dark:text-oai-gray-300",
           )}
         >
-          {item.summary}
+          {translation.summary}
         </p>
 
         <div className="mt-1.5 flex items-center gap-2 pl-6 text-[11px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500 sm:hidden">
@@ -616,6 +692,9 @@ function HistoryEntryRow({ item }) {
           </span>
         </div>
       </a>
+      {translation.control && (
+        <div className="pl-[34px] text-oai-gray-600 dark:text-oai-gray-300">{translation.control}</div>
+      )}
     </div>
   );
 }
@@ -1093,7 +1172,7 @@ export function ResetRadarPage() {
               {!loading && activeEvents.length !== 0 ? (
                 <div className="divide-y divide-white/[0.08]">
                   {activeEvents.map((event) => (
-                    <RadarHeroSignalRow key={event.id} event={event} />
+                    <RadarHeroSignalRow key={JSON.stringify([event.id, resolvedLocale, event.title, event.summary])} event={event} />
                   ))}
                 </div>
               ) : null}
@@ -1285,7 +1364,7 @@ export function ResetRadarPage() {
 
                         <div className="min-w-0 divide-y divide-oai-gray-100/80 dark:divide-oai-gray-800/60">
                           {group.items.map((item) => (
-                            <HistoryEntryRow key={item.id} item={item} />
+                            <HistoryEntryRow key={JSON.stringify([item.id, resolvedLocale, item.summary])} item={item} />
                           ))}
                         </div>
                       </div>

@@ -2518,6 +2518,13 @@ limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{
 tools.nav.reset_radar,ui,*,Sidebar,nav_reset_radar,"Reset Radar",,active
 radar.page.title,ui,ResetRadarPage,ResetRadarPage,page_title,"Reset Radar",,active
 radar.action.refresh,ui,ResetRadarPage,ResetRadarPage,action_refresh,"Refresh",,active
+radar.translation.original,ui,ResetRadarPage,ResetRadarPage,translation_original,"Show original",,active
+radar.translation.show,ui,ResetRadarPage,ResetRadarPage,translation_show,"Show translation",,active
+radar.translation.translate,ui,ResetRadarPage,ResetRadarPage,translation_translate,"Translate",,active
+radar.translation.loading,ui,ResetRadarPage,ResetRadarPage,translation_loading,"Translating…",,active
+radar.translation.unavailable,ui,ResetRadarPage,ResetRadarPage,translation_unavailable,"Translation unavailable",,active
+radar.translation.downloading,ui,ResetRadarPage,ResetRadarPage,translation_downloading,"Downloading language model…",,active
+radar.translation.retry,ui,ResetRadarPage,ResetRadarPage,translation_retry,"Retry",,active
 radar.source.updated,ui,ResetRadarPage,ResetRadarPage,source_updated,"Updated {{updatedAt}}",,active
 radar.source.from,ui,ResetRadarPage,ResetRadarPage,source_from,"Sources",,active
 radar.source.offline,ui,ResetRadarPage,ResetRadarPage,source_offline,"Source unavailable",,active
