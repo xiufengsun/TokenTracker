@@ -529,11 +529,44 @@ test("large event journal: cached folds avoid repeated reads past the former 200
 function createRestoreFixture(file, contents, time) {
   const fd = fs.openSync(file, "wx", 0o600);
   try {
-    const created = fs.fstatSync(fd);
-    assert.ok(created.isFile() && created.nlink === 1, "expected a new, unshared fixture file");
+    const created = fs.fstatSync(fd, { bigint: true });
+    assert.ok(created.isFile() && created.nlink === 1n, "expected a new, unshared fixture file");
     fs.writeFileSync(fd, contents, "utf8");
     fs.futimesSync(fd, time, time);
-    return fs.fstatSync(fd);
+    return fs.fstatSync(fd, { bigint: true });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Assert bytes and timestamps of the same regular file we created, not of
+// two independently resolved names. Open without following final-component
+// links where supported; the descriptor's captured identity is also checked
+// before reading (including Windows, where O_NOFOLLOW is not available).
+function assertRestoreFixture(file, expected, contents) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const check = (stat) => {
+      assert.ok(stat.isFile() && stat.nlink === 1n, "expected an unshared regular fixture file");
+      assert.equal(stat.dev, expected.dev, "fixture device changed");
+      assert.equal(stat.ino, expected.ino, "fixture identity changed");
+      assert.equal(stat.size, expected.size, "fixture size changed");
+      assert.equal(stat.mtimeNs, expected.mtimeNs, "fixture mtime changed");
+    };
+    check(fs.fstatSync(fd, { bigint: true }));
+    // The fixture was small when opened. Keep the read bounded even if the
+    // opened inode is subsequently extended.
+    const buffer = Buffer.alloc(Buffer.byteLength(contents) + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const length = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (!length) break;
+      offset += length;
+    }
+    assert.equal(offset, Buffer.byteLength(contents), "fixture byte count changed");
+    assert.equal(buffer.subarray(0, offset).toString("utf8"), contents);
+    check(fs.fstatSync(fd, { bigint: true }));
   } finally {
     fs.closeSync(fd);
   }
@@ -547,8 +580,7 @@ test("restore fixture refuses an occupied name without modifying the existing fi
   const original = "preserved fixture";
   const stat = createRestoreFixture(occupied, original, oldTime);
   assert.throws(() => createRestoreFixture(occupied, "replacement", later), { code: "EEXIST" });
-  assert.equal(fs.readFileSync(occupied, "utf8"), original);
-  assert.equal(fs.statSync(occupied).mtimeMs, stat.mtimeMs);
+  assertRestoreFixture(occupied, stat, original);
 
   // POSIX can create a file symlink without additional privileges. A
   // competing final-component substitution must not follow the link.
@@ -556,8 +588,59 @@ test("restore fixture refuses an occupied name without modifying the existing fi
     const substituted = path.join(dir, "substituted.json");
     fs.symlinkSync(occupied, substituted, "file");
     assert.throws(() => createRestoreFixture(substituted, "replacement", later), { code: "EEXIST" });
-    assert.equal(fs.readFileSync(occupied, "utf8"), original);
-    assert.equal(fs.statSync(occupied).mtimeMs, stat.mtimeMs);
+    assertRestoreFixture(occupied, stat, original);
+  }
+});
+
+test("restore fixture validation rejects a replacement identity and pins reads across a rename", (t) => {
+  const dir = trackerDir(t);
+  const named = path.join(dir, "named.json");
+  const retained = path.join(dir, "retained.json");
+  const replacement = path.join(dir, "replacement.json");
+  const time = new Date(FIXED_NOW - 5000);
+  const original = "old fixture";
+  const alternate = "new fixture";
+  const stat = createRestoreFixture(named, original, time);
+  const other = createRestoreFixture(replacement, alternate, time);
+  // Different physical files have the same length and mtime. Validation
+  // must reject the replacement before reading its bytes.
+  assert.equal(other.size, stat.size);
+  assert.equal(other.mtimeNs, stat.mtimeNs);
+  fs.renameSync(named, retained);
+  fs.renameSync(replacement, named);
+  assert.throws(() => assertRestoreFixture(named, stat, original), /fixture identity changed/);
+  assertRestoreFixture(retained, stat, original);
+  assertRestoreFixture(named, other, alternate);
+
+  // Actual symlink replacement must not be followed on POSIX. Windows
+  // requires privileges not assumed by portable tests; its replacement
+  // identity check above still executes.
+  if (process.platform !== "win32") {
+    const link = path.join(dir, "link.json");
+    fs.symlinkSync(named, link, "file");
+    assert.throws(() => assertRestoreFixture(link, stat, original), { code: "ELOOP" });
+
+    // Swap the name *after* the helper verified and opened the descriptor.
+    // The bytes and final metadata must come from that opened inode.
+    const read = fs.readSync;
+    let swapped = false;
+    const mock = t.mock.method(fs, "readSync", (...args) => {
+      if (!swapped) {
+        swapped = true;
+        fs.renameSync(retained, replacement);
+        fs.symlinkSync(named, retained, "file");
+      }
+      return read.apply(fs, args);
+    });
+    try {
+      assertRestoreFixture(retained, stat, original);
+      assert.ok(swapped, "race must be injected between descriptor check and read");
+    } finally {
+      mock.mock.restore();
+    }
+    assertRestoreFixture(replacement, stat, original);
+    assertRestoreFixture(named, other, alternate);
+    assert.throws(() => assertRestoreFixture(retained, stat, original), { code: "ELOOP" });
   }
 });
 
@@ -592,11 +675,10 @@ test("reader refreshes replaced journal or bucket even with the same filename, s
     assert.equal(Buffer.byteLength(replacement), Buffer.byteLength(before));
     const restoredStat = createRestoreFixture(original, replacement, oldTime);
     assert.equal(restoredStat.size, oldStat.size);
-    assert.equal(restoredStat.mtimeMs, oldStat.mtimeMs);
+    assert.equal(restoredStat.mtimeNs, oldStat.mtimeNs);
     assert.equal(readAgentActivitySummary(dir, now).waitingSessions, 1);
     const archivedFile = path.join(archived, path.relative(replaced, original));
-    assert.equal(fs.readFileSync(archivedFile, "utf8"), before);
-    assert.equal(fs.statSync(archivedFile).mtimeMs, oldStat.mtimeMs);
+    assertRestoreFixture(archivedFile, oldStat, before);
   }
 });
 
