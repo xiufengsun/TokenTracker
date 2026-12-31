@@ -146,4 +146,26 @@ describe("scanSkillUsage", () => {
     assert.equal(skill.usageGroups[0].timestamp, null);
     assert.equal(skill.usageGroups[0].input_tokens, 4);
   });
+  it("preserves per-model totals when repeated timestamps regroup fractional shares", async (t) => {
+    const home = makeHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const a = "2026-12-30T12:00:00.000Z";
+    const b = "2027-01-01T12:00:00.000Z";
+    for (const model of ["claude-sonnet-4-6", "google/gemini-3.8-flash"]) {
+      const lines = [[1, 2, a], [1, 3, b], [2, 3, a]].map(([input, count, ts], i) => assistantLine({
+        id: `${model}-${i}`, ts, model,
+        skills: ["one", "two", "three"].slice(0, count),
+        usage: { input_tokens: input },
+      }));
+      fs.writeFileSync(path.join(home, ".claude/projects/proj/session.jsonl"), lines.join("\n") + "\n");
+      const { skills } = await scanSkillUsage({ home, force: true });
+      const skill = skills.find((item) => item.skill === "one");
+      assert.equal(skill.models[model].input_tokens, 2);
+      for (const [key, total] of Object.entries(skill.models[model])) {
+        assert.equal(skill.usageGroups.reduce((sum, group) => sum + group[key], 0), total, key);
+        for (const group of skill.usageGroups) assert.ok(group[key] >= 0);
+      }
+    }
+  });
+
 });

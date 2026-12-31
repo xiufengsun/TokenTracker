@@ -316,7 +316,7 @@ function getModelPricingInfo(model, opts = {}) {
   // to older usage after a newer row. Preserve free/unpriced source overrides.
   if (info.status === "priced" && timePriced) {
     const rates = getModelPricing(model, opts);
-    return { ...info, input: rates.input, output: rates.output, cache_read: rates.cache_read };
+    return { ...info, input: Number(rates.input) || 0, output: Number(rates.output) || 0, cache_read: Number(rates.cache_read) || 0 };
   }
   // The info cache must not freeze a time-limited speed promotion.
   const rates = info.ultrafast_multiplier == null ? null : getModelPricing(model, opts);

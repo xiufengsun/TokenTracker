@@ -26,7 +26,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 
 const USAGE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const USAGE_CACHE_VERSION = 2; // v1 discarded usage dates when grouping by model
+const USAGE_CACHE_VERSION = 3; // v2 could round dated groups differently from per-model totals
 const SKILL_TOKEN_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -124,7 +124,7 @@ function ensureSkill(map, name) {
       lastUsedAt: null,
       tokens: emptyTokens(),
       models: {}, // model -> token columns (for per-model pricing downstream)
-      usageGroups: new Map(), // (model, timestamp) -> tokens for historical pricing
+      usageGroups: new Map(), // (model, timestamp) -> rounded tokens for historical pricing
     };
     map.set(name, entry);
   }
@@ -177,11 +177,16 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
         if (ts && (!entry.lastUsedAt || ts > entry.lastUsedAt)) entry.lastUsedAt = ts;
         addScaledTokens(entry.tokens, turnTokens, share);
         if (!entry.models[model]) entry.models[model] = emptyTokens();
+        // Allocate rounded differences in scan order so dated groups preserve
+        // the original per-model cumulative totals despite floating-point error.
+        const before = roundTokens(entry.models[model]);
         addScaledTokens(entry.models[model], turnTokens, share);
+        const after = roundTokens(entry.models[model]);
         if (!entry.usageGroups.has(groupKey)) {
-          entry.usageGroups.set(groupKey, { model, timestamp, ...emptyTokens() });
+          entry.usageGroups.set(groupKey, { model, timestamp, ...roundTokens(emptyTokens()) });
         }
-        addScaledTokens(entry.usageGroups.get(groupKey), turnTokens, share);
+        const group = entry.usageGroups.get(groupKey);
+        for (const key of Object.keys(after)) group[key] += after[key] - before[key];
       }
     }
   } finally {
@@ -212,26 +217,10 @@ function serialize(skillMap, meta) {
       models: Object.fromEntries(
         Object.entries(entry.models).map(([model, tokens]) => [model, roundTokens(tokens)]),
       ),
-      usageGroups: roundUsageGroups(entry.usageGroups),
+      usageGroups: Array.from(entry.usageGroups.values()),
     }))
     .sort((a, b) => b.invocations - a.invocations);
   return { ...meta, skills };
-}
-
-function roundUsageGroups(groups) {
-  // Round cumulative shares per model, not each group independently: splitting
-  // a one-token turn across skills must not inflate/drop the existing totals.
-  const cumulative = new Map();
-  return Array.from(groups.values(), ({ model, timestamp, ...tokens }) => {
-    if (!cumulative.has(model)) cumulative.set(model, emptyTokens());
-    const sum = cumulative.get(model);
-    const before = roundTokens(sum);
-    addScaledTokens(sum, tokens, 1);
-    const after = roundTokens(sum);
-    return { model, timestamp, ...Object.fromEntries(
-      Object.keys(after).map((key) => [key, after[key] - before[key]]),
-    ) };
-  });
 }
 
 // Public entry: scan (or return cached) per-skill invocation + token aggregates.

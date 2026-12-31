@@ -53,6 +53,10 @@ test("Vite historical breakdown prices rows before aggregation and agrees with d
     for (const [from, to, cost, count] of [["2026-12-31", "2027-01-01", 13.725, 2],
       ["2026-12-31", "2026-12-31", 4.575, 1], ["2027-01-01", "2027-01-01", 9.15, 1]]) {
       const result = await request("usage-model-breakdown", from, to);
+      assert.deepEqual(
+        result.sources.flatMap((source) => source.models.map((model) => `${source.source}/${model.model}`)).sort(),
+        [...new Set(rows.map((item) => `${item.source}/${item.model}`))].sort(),
+      );
       for (const source of result.sources) {
         for (const model of source.models) {
           const expected = source.source === "claude"
@@ -63,6 +67,7 @@ test("Vite historical breakdown prices rows before aggregation and agrees with d
         }
       }
       const daily = await request("usage-daily", from, to);
+      assert.equal(daily.data.length, count);
       close(result.sources.reduce((sum, source) => sum + Number(source.totals.total_cost_usd), 0),
         daily.data.reduce((sum, day) => sum + Number(day.total_cost_usd), 0));
     }

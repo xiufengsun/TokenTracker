@@ -352,3 +352,21 @@ test("LiteLLM provider aliases follow the schedule with either catalog snapshot"
     }
   }
 });
+
+test("scheduled pricing info keeps numeric defaults when the catalog omits cache rates", (t) => {
+  t.after(() => pricing.resetPricingForTests());
+  const { buildLitellmPerMillionMap } = require("../src/lib/pricing/matcher");
+  for (const dates of [[BEFORE, AFTER, BEFORE], [AFTER, BEFORE, AFTER]]) {
+    pricing.resetPricingForTests();
+    pricing.__getStateForTests().litellmPerMillionMap = buildLitellmPerMillionMap({
+      "gemini/gemini-3.8-flash": { input_cost_per_token: 0.75e-6, output_cost_per_token: 3.75e-6 },
+    });
+    for (const at of dates) {
+      const info = pricing.getModelPricingInfo("gemini/gemini-3.8-flash", { source: "opencode", at });
+      assert.equal(info.status, "priced");
+      for (const key of fields) assert.equal(typeof info[key], "number", key);
+      assert.deepEqual([info.input, info.output, info.cache_read, info.cache_write],
+        at === BEFORE ? [0.75, 3.75, 0, 0] : [1.5, 7.5, 0.15, 0]);
+    }
+  }
+});
