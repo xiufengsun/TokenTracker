@@ -2,7 +2,7 @@ import React from "react";
 import { Check, Monitor } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { SYSTEM_LOCALE } from "../../lib/locale";
-import { LanguageMark, hasRegionMark } from "./LanguageMark.jsx";
+import { LanguageMark, hasLanguageMark } from "./LanguageMark.jsx";
 
 // A locale change remounts the route in App. Keep native radio keyboard focus
 // on its newly mounted checked equivalent; never steal another control's focus.
@@ -54,11 +54,11 @@ export function LanguageGrid({ locale, setLocale, options, label, hint }) {
                   ? "border-oai-brand-500 bg-oai-brand-50 text-oai-black ring-1 ring-oai-brand-500/60 dark:bg-oai-brand-500/10 dark:text-white"
                   : "border-oai-gray-200 bg-white/30 text-oai-gray-700 hover:border-oai-gray-400 hover:bg-oai-gray-50 dark:border-oai-gray-700 dark:bg-oai-gray-900/30 dark:text-oai-gray-200 dark:hover:border-oai-gray-500 dark:hover:bg-oai-gray-800/70",
               )}>
-                {(system || hasRegionMark(value)) && (
+                {(system || hasLanguageMark(value)) && (
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold",
                       selected
                         ? "bg-oai-brand-500/15 text-oai-brand-700 dark:text-oai-brand-300"
                         : "bg-oai-gray-100 text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300",

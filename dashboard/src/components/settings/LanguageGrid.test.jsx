@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildLanguageOptions } from "./AppearanceSection.jsx";
 import { LanguageGrid } from "./LanguageGrid.jsx";
 import { getCopyLocale, setCopyLocale } from "../../lib/copy";
-import { SYSTEM_LOCALE, EN_LOCALE, JA_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
+import { SYSTEM_LOCALE, EN_LOCALE, JA_LOCALE, ZH_CN_LOCALE } from "../../lib/locale";
 
 const originalLocale = getCopyLocale();
 afterEach(() => { cleanup(); setCopyLocale(originalLocale); });
@@ -36,25 +36,28 @@ describe("expanded language cards", () => {
     }
   });
 
-  it("uses explicit regional flags only, name-only generic cards, and the system monitor", () => {
+  it("shows the original flag artwork for all seven currently registered languages and the system monitor", () => {
     setCopyLocale(EN_LOCALE);
-    const { container } = render(<Stateful />);
-    expect(container.querySelectorAll("img[data-language-flag]")).toHaveLength(2);
-    for (const { value, label } of buildLanguageOptions()) {
+    const options = buildLanguageOptions();
+    const { container } = render(<Stateful options={options} />);
+    expect(options).toHaveLength(8);
+    expect(container.querySelectorAll("img[data-language-flag]")).toHaveLength(7);
+    for (const { value, label } of options) {
       const card = screen.getByRole("radio", { name: label }).closest("label");
       const flag = card.querySelector("img[data-language-flag]");
-      if ([ZH_CN_LOCALE, ZH_TW_LOCALE].includes(value)) {
+      if (value === SYSTEM_LOCALE) {
+        expect(flag).toBeNull();
+        expect(card.querySelector("svg.lucide-monitor")).toBeInTheDocument();
+      } else {
         expect(flag).toHaveAttribute("data-language-flag", value);
         expect(flag).toHaveAttribute("alt", "");
         expect(flag).toHaveAttribute("aria-hidden", "true");
-      } else {
-        expect(flag).toBeNull();
-        if (value === SYSTEM_LOCALE) expect(card.querySelector("svg.lucide-monitor")).toBeInTheDocument();
-        else {
-          expect(card.querySelector("img, svg:not(.lucide-check)")).toBeNull();
-          expect(card.textContent).toBe(label);
-        }
+        expect(card.textContent).toBe(label);
       }
+    }
+    for (const unregistered of ["es", "pt-BR", "ru", "ar"]) {
+      expect(container.querySelector(`input[value="${unregistered}"]`)).toBeNull();
+      expect(container.querySelector(`img[data-language-flag="${unregistered}"]`)).toBeNull();
     }
   });
 
@@ -113,7 +116,7 @@ describe("expanded language cards", () => {
     expect(elsewhere).toHaveFocus();
   });
 
-  it("automatically adds new locale options as name-only cards and keeps groups independent", () => {
+  it("automatically adds newly registered locale artwork and keeps groups independent", () => {
     setCopyLocale(EN_LOCALE);
     const options = [...buildLanguageOptions(), { value: "ar", label: "العربية" }];
     render(<><Stateful options={options} /><Stateful initial="ar" options={options} /></>);
@@ -124,6 +127,6 @@ describe("expanded language cards", () => {
     const ar = screen.getAllByRole("radio", { name: "العربية" });
     expect(ar).toHaveLength(2);
     expect(ar[1]).toBeChecked();
-    expect(ar[0].closest("label").querySelector("img, svg:not(.lucide-check)")).toBeNull();
+    expect(ar[0].closest("label").querySelector("img[data-language-flag]")).toHaveAttribute("data-language-flag", "ar");
   });
 });
