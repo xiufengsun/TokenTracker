@@ -1,5 +1,6 @@
 import React from "react";
-import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
+import { Info, Monitor, Moon, Sun } from "lucide-react";
+import { LanguageGrid } from "./LanguageGrid.jsx";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
@@ -62,26 +63,6 @@ function buildSourceTooltip(rateSource, rateFetchedAt) {
     ? copy("settings.appearance.currency.rate_updated", { when: updatedAt })
     : copy("settings.appearance.currency.rate_never");
   return `${source} · ${when}`;
-}
-
-function LanguageDropdown({ locale, setLocale }) {
-  const options = buildLanguageOptions();
-  return (
-    <Select
-      compactWidth="!w-36"
-      value={locale}
-      onValueChange={setLocale}
-      options={options}
-      ariaLabel={copy("settings.appearance.language.label")}
-      className="px-2.5 py-1.5 text-xs font-medium"
-      leadingIcon={
-        <Languages
-          className="h-3.5 w-3.5 text-oai-gray-500 dark:text-oai-gray-400"
-          aria-hidden
-        />
-      }
-    />
-  );
 }
 
 function CurrencyDropdown({ currency, setCurrency }) {
@@ -168,10 +149,12 @@ export function AppearanceSection() {
           />
         }
       />
-      <SettingsRow
+      <LanguageGrid
+        locale={locale}
+        setLocale={setLocale}
+        options={buildLanguageOptions()}
         label={copy("settings.appearance.language.label")}
         hint={copy("settings.appearance.language.hint")}
-        control={<LanguageDropdown locale={locale} setLocale={setLocale} />}
       />
       <SettingsRow
         label={copy("settings.appearance.currency.label")}
