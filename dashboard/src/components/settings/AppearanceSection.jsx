@@ -5,7 +5,7 @@ import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
 import { useOverviewPeriodPref } from "../../hooks/use-overview-period-pref.js";
 import { useTokenFormat } from "../../hooks/useTokenFormat.js";
-import { DE_LOCALE, EN_LOCALE, FR_LOCALE, JA_LOCALE, KO_LOCALE, SYSTEM_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
+import { DE_LOCALE, EN_LOCALE, FR_LOCALE, AR_LOCALE, JA_LOCALE, KO_LOCALE, SYSTEM_LOCALE, ZH_CN_LOCALE, ZH_TW_LOCALE } from "../../lib/locale";
 import { CURRENCY_USD, getSupportedCurrencies } from "../../lib/currency";
 import { copy } from "../../lib/copy";
 import { OVERVIEW_PERIODS } from "../../lib/overview-period-pref.js";
@@ -41,6 +41,7 @@ export function buildLanguageOptions() {
     { value: KO_LOCALE, label: "한국어" },
     { value: DE_LOCALE, label: "Deutsch" },
     { value: FR_LOCALE, label: "Français" },
+    { value: AR_LOCALE, label: "العربية" },
   ];
 }
 
