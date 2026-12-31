@@ -187,3 +187,125 @@ it("an activation-specific create rejection preserves the preparation affordance
   };
   assert.equal((await request("Activation expired", "ja", true)).status, "downloadable");
 });
+it("stalled translator availability releases both run slots on deadline and preserves its API receiver", async () => {
+  const held = [];
+  let called = 0;
+  const realTimeout = globalThis.setTimeout;
+  const api = {
+    availability() {
+      assert.equal(this, api);
+      if (++called <= 2) return new Promise(resolve => held.push(resolve));
+      return Promise.resolve("available");
+    },
+    create: async () => ({ translate: async () => "Bereit nach Frist" }),
+  };
+  globalThis.Translator = api;
+  globalThis.setTimeout = (fn, delay, ...args) => realTimeout(fn, delay === 120000 ? 20 : delay, ...args);
+  try {
+    const pending = [request("Stalled one", "de"), request("Stalled two", "de"), request("Pending three", "de")];
+    const result = await Promise.race([Promise.all(pending), new Promise(resolve => realTimeout(() => resolve(null), 200))]);
+    held.forEach(resolve => resolve("unavailable"));
+    await Promise.all(pending);
+    assert.ok(result, "two stalled availability checks must not starve the queued entry");
+    assert.equal(result[0].status, "unavailable");
+    assert.equal(result[1].status, "unavailable");
+    assert.deepEqual(result[2].fields, ["Bereit nach Frist"]);
+  } finally { globalThis.setTimeout = realTimeout; }
+});
+
+it("stalled detector availability releases slots when entries are detached", async () => {
+  let calls = 0;
+  const held = [];
+  const detector = {
+    availability() {
+      assert.equal(this, detector);
+      if (++calls <= 2) return new Promise(resolve => held.push(resolve));
+      return Promise.resolve("unavailable");
+    },
+  };
+  globalThis.LanguageDetector = detector;
+  globalThis.Translator = { availability: async () => "available", create: async () => ({ translate: async () => "Dritter Eintrag" }) };
+  const seen = [];
+  const stop1 = watchRadarTranslation(["Detached detector one"], "de", value => seen.push(value));
+  const stop2 = watchRadarTranslation(["Detached detector two"], "de", value => seen.push(value));
+  const third = request("Queued detector three", "de");
+  await new Promise(setImmediate);
+  stop1();
+  stop2();
+  const result = await Promise.race([third, new Promise(resolve => setTimeout(() => resolve(null), 200))]);
+  held.forEach(resolve => resolve("unavailable"));
+  await third;
+  assert.ok(result, "detached availability jobs must release both slots");
+  assert.deepEqual(result.fields, ["Dritter Eintrag"]);
+  assert.deepEqual(seen, []);
+});
+
+it("publishes confirmed model preparation even when the preparing row is detached, without publishing the cancelled result", async () => {
+  const notifications = [], cancelled = [];
+  let ready = false, started;
+  const began = new Promise(resolve => { started = resolve; });
+  globalThis.Translator = {
+    availability: async () => ready ? "available" : "downloadable",
+    create: async () => {
+      ready = true;
+      return {
+        translate: (text, { signal }) => text === "Preparing row will disappear"
+          ? new Promise((_resolve, reject) => {
+            started();
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          })
+          : Promise.resolve("Andere Zeile vorbereitet"),
+      };
+    },
+  };
+  let waitingResult;
+  const unsubscribe = subscribeRadarTranslationReady(target => {
+    notifications.push(target);
+    waitingResult = request("Mounted waiting row", "de");
+  });
+  try {
+    assert.equal((await request("Mounted waiting row", "de")).status, "downloadable");
+    const stop = watchRadarTranslation(["Preparing row will disappear"], "de", value => cancelled.push(value), true);
+    await began;
+    stop();
+    await new Promise(setImmediate);
+    assert.deepEqual(notifications, ["de"]);
+    assert.deepEqual((await waitingResult).fields, ["Andere Zeile vorbereitet"]);
+    assert.deepEqual(cancelled, []);
+  } finally { unsubscribe(); }
+});
+
+it("does not notify waiting entries when preparation never became ready or returned an unusable model", async () => {
+  const notifications = [];
+  const unsubscribe = subscribeRadarTranslationReady(target => notifications.push(target));
+  try {
+    let entered;
+    const began = new Promise(resolve => { entered = resolve; });
+    globalThis.Translator = {
+      availability: async () => "downloadable",
+      create: ({ signal }) => new Promise((_resolve, reject) => {
+        entered();
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    };
+    const stop = watchRadarTranslation(["Cancelled before preparation"], "de", () => assert.fail("cancelled result"), true);
+    await began;
+    stop();
+    await new Promise(setImmediate);
+    assert.deepEqual(notifications, []);
+    globalThis.Translator.create = async () => ({ destroy() {} });
+    assert.equal((await request("Invalid prepared model", "de", true)).status, "unavailable");
+    assert.deepEqual(notifications, []);
+  } finally { unsubscribe(); }
+});
+it("discards a late translation when the implementation resolves after its deadline", async () => {
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, delay, ...args) => realTimeout(fn, delay === 120000 ? 15 : delay, ...args);
+  globalThis.Translator = {
+    availability: async () => "available",
+    create: async () => ({ translate: () => new Promise(resolve => realTimeout(() => resolve("Zu spät"), 45)) }),
+  };
+  try {
+    assert.equal((await request("Late after deadline", "de")).status, "unavailable");
+  } finally { globalThis.setTimeout = realTimeout; }
+});

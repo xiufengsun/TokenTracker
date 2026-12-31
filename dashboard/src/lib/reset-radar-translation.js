@@ -9,11 +9,35 @@ export function radarLanguage(locale) {
   return tag.baseName;
 }
 
-async function withModel(api, options, signal, canPrepare, onPrepared, use) {
+// Availability has no AbortSignal parameter. Stop waiting when the job is
+// canceled/deadlined, while consuming any late resolution or rejection. Invoke
+// the native method on its own API object so WebIDL receiver checks still hold.
+function awaitAvailability(api, options, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", abort);
+      callback(value);
+    };
+    const abort = () => finish(reject, signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const pending = options === undefined ? api.availability() : api.availability(options);
+      Promise.resolve(pending).then(value => finish(resolve, value), error => finish(reject, error));
+    } catch (error) {
+      finish(reject, error);
+    }
+  });
+}
+
+async function withModel(api, options, signal, canPrepare, onPrepared, operation, use) {
   if (typeof api?.availability !== "function" || typeof api.create !== "function") {
     return { status: "unavailable" };
   }
-  const availability = await api.availability(options);
+  const availability = await awaitAvailability(api, options, signal);
   signal.throwIfAborted();
   const needsPreparation = availability === "downloadable" || availability === "downloading";
   if (needsPreparation) {
@@ -33,6 +57,7 @@ async function withModel(api, options, signal, canPrepare, onPrepared, use) {
   }
   try {
     signal.throwIfAborted();
+    if (typeof model?.[operation] !== "function") return { status: "unavailable" };
     if (needsPreparation) onPrepared();
     return await use(model);
   } finally {
@@ -53,11 +78,11 @@ async function translate(fields, targetLanguage, signal, canPrepare, onPrepared)
   const detector = globalThis.LanguageDetector;
   let detectorReady = false;
   if (typeof detector?.availability === "function") {
-    detectorReady = (await detector.availability()) === "available";
+    detectorReady = (await awaitAvailability(detector, undefined, signal)) === "available";
     signal.throwIfAborted();
   }
   if (needsDetection || detectorReady) {
-    const detection = await withModel(globalThis.LanguageDetector, {}, signal, canPrepare, onPrepared, async (model) => {
+    const detection = await withModel(globalThis.LanguageDetector, {}, signal, canPrepare, onPrepared, "detect", async (model) => {
       const [best] = await model.detect(sample, { signal });
       if (
         !Number.isFinite(best?.confidence) || best.confidence < 0.8 ||
@@ -75,7 +100,7 @@ async function translate(fields, targetLanguage, signal, canPrepare, onPrepared)
   const target = new Intl.Locale(targetLanguage).maximize();
   if (source.language === target.language && source.script === target.script) return null;
 
-  return withModel(globalThis.Translator, { sourceLanguage, targetLanguage }, signal, canPrepare, onPrepared, async (model) => {
+  return withModel(globalThis.Translator, { sourceLanguage, targetLanguage }, signal, canPrepare, onPrepared, "translate", async (model) => {
     const translated = [];
     for (const pieces of parts) {
       for (let i = 0; i < pieces.length; i += 2) {
@@ -83,6 +108,7 @@ async function translate(fields, targetLanguage, signal, canPrepare, onPrepared)
         if (!/\p{L}/u.test(text)) continue;
         signal.throwIfAborted();
         const output = await model.translate(text, { signal });
+        signal.throwIfAborted();
         if (typeof output !== "string" || !output.trim()) return { status: "unavailable" };
         pieces[i] = pieces[i].replace(text, () => output.trim());
       }
@@ -98,7 +124,18 @@ function run(job) {
   running++;
   const { key, fields, target, controller, listeners } = job;
   const deadline = new AbortController();
-  const cancel = () => deadline.abort();
+  const notifyReady = () => { for (const notify of [...readyListeners]) notify(target); };
+  // Once a usable native model was created, its language pack is independent
+  // of this row. Publish that fact even if the row is detached during inference.
+  const publishPrepared = () => {
+    if (!job.prepared || job.preparedNotified) return;
+    job.preparedNotified = true;
+    notifyReady();
+  };
+  const cancel = () => {
+    deadline.abort();
+    publishPrepared();
+  };
   if (controller.signal.aborted) cancel();
   else controller.signal.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(cancel, 120_000);
@@ -110,16 +147,15 @@ function run(job) {
   translate(fields, target, deadline.signal, canPrepare, onPrepared)
     .catch(() => ({ status: "unavailable" }))
     .then((result) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) { publishPrepared(); return; }
       jobs.delete(key);
       if (result?.status === "translated") {
         if (results.size >= 128) results.delete(results.keys().next().value);
         results.set(key, result);
       }
       for (const notify of listeners) notify(result);
-      if (job.prepared || (job.activated && result?.status === "translated")) {
-        for (const notify of readyListeners) notify(target);
-      }
+      if (job.prepared) publishPrepared();
+      else if (job.activated && result?.status === "translated") notifyReady();
     })
     .finally(() => {
       clearTimeout(timer);
