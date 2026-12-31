@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CURRENCY_USD, getCurrencySymbol, getInitialCurrency, getInitialExchangeRates, getRateFor,
+  CURRENCY_USD, EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY, getCurrencySymbol, getInitialCurrency, getInitialExchangeRates, getRateFor,
   isValidRate, normalizeCurrency, persistCurrency, persistExchangeRates,
 } from "../../lib/currency";
 import {
@@ -10,6 +10,28 @@ import { safeGetItem, safeSetItem } from "../../lib/safe-browser";
 import { isNativeEmbed, setNativeSetting } from "../../lib/native-bridge.js";
 
 export const CurrencyContext = createContext(null);
+const ratesChanged = "tokentracker:exchange-rates-changed";
+
+function compareRates(candidate, current) {
+  if (candidate.source !== current.source) return candidate.source === "fetched" ? 1 : -1;
+  return (candidate.sourceUpdatedAt ?? 0) - (current.sourceUpdatedAt ?? 0)
+    || (candidate.fetchedAt ?? 0) - (current.fetchedAt ?? 0);
+}
+
+// Without Web Locks the storage check and write are best effort across tabs.
+async function withRateLock(update) {
+  if (!navigator.locks?.request) return update();
+  let entered = false;
+  try {
+    return await navigator.locks.request(EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY, () => {
+      entered = true;
+      return update();
+    });
+  } catch (error) {
+    if (entered) throw error;
+    return update();
+  }
+}
 
 function pushNative(currency, rate, symbol) {
   if (!isNativeEmbed()) return;
@@ -35,30 +57,57 @@ export function CurrencyProvider({ children }) {
   const attemptRef = useRef(lastAttempt);
   const snapshotRef = useRef(snapshot);
 
-  const refreshRates = useCallback(async () => {
+  const syncRates = useCallback(() => {
     const at = Date.now();
-    // Persist attempts including failures; StrictMode, a remount or a repeated
-    // manual tap cannot hammer the open endpoint.
     const storedAttempt = lastRateAttempt();
-    if (fetchingRef.current || !canRefreshRates(attemptRef.current, at) || !canRefreshRates(storedAttempt, at)) return;
-    fetchingRef.current = true;
-    attemptRef.current = at;
-    setLastAttempt(at);
+    if (storedAttempt && storedAttempt <= at && (attemptRef.current > at || storedAttempt > attemptRef.current)) {
+      attemptRef.current = storedAttempt;
+      setLastAttempt(storedAttempt);
+    }
+    const stored = getInitialExchangeRates();
+    if (compareRates(stored, snapshotRef.current) > 0) {
+      snapshotRef.current = stored;
+      setSnapshot(stored);
+      setRefreshFailed(false);
+    }
     setNow(at);
-    safeSetItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY, String(at));
+    return at;
+  }, []);
+
+  const refreshRates = useCallback(async () => {
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
     setRefreshing(true);
-    setRefreshFailed(false);
+    let claimedSnapshot;
     try {
+      const claimed = await withRateLock(() => {
+        const at = syncRates();
+        if (!canRefreshRates(attemptRef.current, at)) return false;
+        claimedSnapshot = snapshotRef.current;
+        attemptRef.current = at;
+        setLastAttempt(at);
+        safeSetItem(EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY, String(at));
+        window.dispatchEvent(new Event(ratesChanged));
+        return true;
+      });
+      if (!claimed) return;
+      setRefreshFailed(false);
       const result = await fetchUsdRates();
-      const current = snapshotRef.current;
-      // An old or undated response cannot overwrite a verified publication.
-      if (current.sourceUpdatedAt && (!result.sourceUpdatedAt || result.sourceUpdatedAt < current.sourceUpdatedAt)) {
-        throw new Error("exchange rate publication regressed");
-      }
-      const next = { ...result, source: "fetched", sourceUpdatedAt: result.sourceUpdatedAt ?? null, nextUpdateAt: result.nextUpdateAt ?? null };
-      snapshotRef.current = next;
-      setSnapshot(next);
-      persistExchangeRates(next);
+      await withRateLock(() => {
+        syncRates();
+        const next = { ...result, source: "fetched" };
+        const order = compareRates(next, snapshotRef.current);
+        if (order <= 0) {
+          // A newer response from another window already succeeded; an obsolete
+          // in-flight result need not raise a misleading failure notice.
+          setRefreshFailed(order < 0 && compareRates(snapshotRef.current, claimedSnapshot) <= 0);
+          return;
+        }
+        snapshotRef.current = next;
+        setSnapshot(next);
+        persistExchangeRates(next);
+        window.dispatchEvent(new Event(ratesChanged));
+      });
     } catch {
       // Keep the last conversion (or labelled bundled fallback) when offline.
       setRefreshFailed(true);
@@ -67,7 +116,7 @@ export function CurrencyProvider({ children }) {
       fetchingRef.current = false;
       setNow(Date.now());
     }
-  }, []);
+  }, [syncRates]);
 
   const setCurrency = useCallback((value) => {
     const next = normalizeCurrency(value);
@@ -79,18 +128,24 @@ export function CurrencyProvider({ children }) {
   // Re-evaluate on provider update boundary (at most one minute late), tab /
   // window focus, network recovery, currency changes, and mount.
   useEffect(() => {
-    const tick = () => setNow(Date.now());
-    const interval = setInterval(tick, 60000);
-    window.addEventListener("focus", tick);
-    window.addEventListener("online", tick);
-    document.addEventListener("visibilitychange", tick);
+    const onStorage = ({ key }) => {
+      if (key === EXCHANGE_RATE_SNAPSHOT_STORAGE_KEY || key === EXCHANGE_RATE_LAST_ATTEMPT_STORAGE_KEY) syncRates();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(ratesChanged, syncRates);
+    const interval = setInterval(syncRates, 60000);
+    window.addEventListener("focus", syncRates);
+    window.addEventListener("online", syncRates);
+    document.addEventListener("visibilitychange", syncRates);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", tick);
-      window.removeEventListener("online", tick);
-      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(ratesChanged, syncRates);
+      window.removeEventListener("focus", syncRates);
+      window.removeEventListener("online", syncRates);
+      document.removeEventListener("visibilitychange", syncRates);
     };
-  }, []);
+  }, [syncRates]);
 
   useEffect(() => {
     if (currency === CURRENCY_USD) return;
