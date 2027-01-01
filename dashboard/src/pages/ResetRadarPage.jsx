@@ -11,7 +11,7 @@ import {
 import { copy, getCopyLocale } from "../lib/copy";
 import { cn } from "../lib/cn";
 import { isLocalDashboardHost } from "../lib/host-mode";
-import { getLocalApiAuthHeaders } from "../lib/local-api-auth";
+import { fetchLocalResetRadar } from "../lib/reset-radar-request.js";
 import { isNativeEmbed, postNativeMessage } from "../lib/native-bridge.js";
 import {
   RADAR_CACHE_STORAGE_KEY,
@@ -702,8 +702,7 @@ export function ResetRadarPage() {
 
     setRefreshing(true);
     try {
-      let endpoint;
-      let headers = { Accept: "application/json" };
+      let res;
       if (isLocalDashboardHost()) {
         // Provider visibility gate (#1401): hidden providers stay skipped for
         // the radar's local quota read too, through the same authenticated
@@ -713,17 +712,22 @@ export function ResetRadarPage() {
         if (force) params.set("refresh", "1");
         if (hiddenProviders.length > 0) {
           params.set("hidden", hiddenProviders.join(","));
-          headers = { ...headers, ...(await getLocalApiAuthHeaders()) };
         }
         const query = params.toString();
-        endpoint = `/functions/tokentracker-reset-radar${query ? `?${query}` : ""}`;
+        const endpoint = `/functions/tokentracker-reset-radar${query ? `?${query}` : ""}`;
+        res = await fetchLocalResetRadar(endpoint, {
+          useLocalAuth: hiddenProviders.length > 0,
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
       } else {
-        endpoint = `${PUBLIC_RADAR_FALLBACK_URL}${force ? "?refresh=1" : ""}`;
+        const endpoint = `${PUBLIC_RADAR_FALLBACK_URL}${force ? "?refresh=1" : ""}`;
+        res = await fetch(endpoint, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
       }
-      const res = await fetch(endpoint, {
-        headers,
-        signal: controller.signal,
-      });
       if (res.ok) {
         const data = await res.json();
         if (!mountedRef.current || requestSeqRef.current !== seq || controller.signal.aborted) {
