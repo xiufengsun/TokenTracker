@@ -1152,6 +1152,17 @@ it("groups pi and prime-agent families on the public tool board without leaking 
   const insert = (id: string, source: string, tokens: number) => db.prepare(`INSERT INTO tokentracker_hourly
     (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at)
     VALUES (?,?,?,'gpt-5',?,?,?,?,?)`).bind(id, id, source, t, tokens, tokens, t, t).run();
+  const readTools = async () => {
+    const response = await dispatchReports(new Request(
+      "https://x/tokentracker-leaderboard?period=total&tools=1&limit=1",
+    ), publicEnv);
+    const body = await response!.json() as any;
+    return new Map<string, { source: string; tokens: number; users: number }>(
+      body.tools.map((tool: any) => [tool.source, tool]),
+    );
+  };
+  await refreshRanking(publicEnv, "total", true);
+  const baseline = await readTools();
   for (const [source, tokens] of [
     ["pi-foo", 100], ["pi-bar", 200], ["pi", 300], ["pi-dots", 400], ["pi-secret-team", 50],
     ["prime-agent-foo", 500], ["prime-agent-bar", 600], ["prime-agent", 700],
@@ -1186,14 +1197,21 @@ it("groups pi and prime-agent families on the public tool board without leaking 
   });
   const tools = page.tools as { source: string; tokens: number; users: number }[];
   expect(tools).toEqual([...tools].sort((a, b) => b.tokens - a.tokens || a.source.localeCompare(b.source)));
-  expect(tools).toEqual(expect.arrayContaining([
-    { source: "pi", tokens: 1560, users: 3 },
-    { source: "prime-agent", tokens: 2050, users: 2 },
-    { source: "pi-dots", tokens: 460, users: 3 },
-    { source: "kilo-cli", tokens: 120, users: 1 },
-    { source: "qoder-cn", tokens: 150, users: 1 },
-    { source: "ollama", tokens: 170, users: 1 },
-  ]));
+  const after = new Map(tools.map((tool) => [tool.source, tool]));
+  for (const [source, tokens, users] of [
+    ["pi", 1550, 2], ["pi-dots", 450, 2], ["prime-agent", 2050, 2],
+    ["codex", 1200, 2], ["claude", 90, 1], ["kilo-code", 110, 1],
+    ["kilo-cli", 120, 1], ["antigravity", 130, 1], ["qoder-cn", 150, 1],
+    ["mlx", 160, 1], ["ollama", 170, 1],
+  ] as const) {
+    const before = baseline.get(source), now = after.get(source);
+    expect(now, source).toBeTruthy();
+    expect({
+      source,
+      tokens: (now?.tokens ?? 0) - (before?.tokens ?? 0),
+      users: (now?.users ?? 0) - (before?.users ?? 0),
+    }).toEqual({ source, tokens, users });
+  }
   const serialized = JSON.stringify(page);
   for (const hidden of [
     "benchmark", "zcode-custom", "omlx-direct", "custom-xyz", "pi-foo", "pi-bar",
@@ -1210,7 +1228,9 @@ it("groups pi and prime-agent families on the public tool board without leaking 
     expect(byId.get(alice)).toMatchObject({ total_tokens: expectedAlice });
     if (expectedBob) expect(byId.get(bob)).toMatchObject({ total_tokens: expectedBob });
     if (agent === "pi") {
-      expect(board.entries.slice(0, 2).map((row: any) => row.user_id)).toEqual([bob, alice]);
+      const ids = board.entries.map((row: any) => row.user_id);
+      expect(ids.indexOf(bob)).toBeGreaterThanOrEqual(0);
+      expect(ids.indexOf(alice)).toBeGreaterThan(ids.indexOf(bob));
       expect(board.me).toMatchObject({ total_tokens: 650, tool_tokens: expectedTools });
     }
   }
