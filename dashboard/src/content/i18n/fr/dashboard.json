@@ -1230,5 +1230,8 @@
   "radar.alert.body_confirmed": "Votre quota local {{provider}} vient d'être réinitialisé.",
   "radar.alert.body_rolling": "Un reset global des quotas {{provider}} est en cours.",
   "radar.alert.body_announced": "Un nouveau reset global des quotas {{provider}} vient d'être annoncé.",
-  "radar.sidebar.active_aria": "Signal de reset actif"
+  "radar.sidebar.active_aria": "Signal de reset actif",
+  "dashboard.profile_filter.all": "Tous les profils",
+  "dashboard.profile_filter.aria": "Filtrer par profil",
+  "dashboard.profile_filter.default": "{{provider}} (par défaut)"
 }
