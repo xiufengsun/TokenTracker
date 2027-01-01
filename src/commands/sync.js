@@ -7800,8 +7800,7 @@ async function scanCodexUsageLineages(filePath, maxBytes = Infinity) {
       }
       const snapshot = await readCodexRolloutSnapshot(filePath);
       if (!snapshot) return { affected: false, indeterminate: true };
-      for (const raw of snapshot.lines) {
-        const line = typeof raw === "string" ? raw : "";
+      for await (const { line } of snapshot.records()) {
         if (!line.trim()) continue;
         let obj;
         try {
@@ -7952,8 +7951,8 @@ async function scanForForkedCodexRollout(rolloutFiles) {
         }
         // Fork marker is in early session_meta; scan a bounded prefix of lines.
         let head = "";
-        for (const raw of snapshot.lines) {
-          head += (typeof raw === "string" ? raw : "") + "\n";
+        for await (const { line } of snapshot.records()) {
+          head += line + "\n";
           if (head.length >= HEAD_BYTES) break;
         }
         if (head.includes('"forked_from_id"')) {
