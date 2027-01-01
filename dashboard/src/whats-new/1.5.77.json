@@ -1,0 +1,35 @@
+{
+  "version": "1.5.77",
+  "items": [
+    {
+      "type": "fix",
+      "en": "Gemini 3.6, 3.7, and 3.8 Flash cost estimates use the new prices from January 1, 2027, 00:00 UTC, while earlier usage keeps its previous prices.",
+      "zh": "Gemini 3.6、3.7 和 3.8 Flash 从 2027 年 1 月 1 日 08:00（北京时间）起按新价格估算费用，此前的用量仍按原价格计算。",
+      "zh-TW": "Gemini 3.6、3.7 和 3.8 Flash 從 2027 年 1 月 1 日 08:00（台北時間）起依新價格估算費用，先前的用量仍依原價格計算。",
+      "ja": "Gemini 3.6、3.7、3.8 Flash の推定コストは、2027 年 1 月 1 日 00:00 UTC 以降の利用分から新料金で計算されます。それ以前の利用分は従来の料金のままです。",
+      "ko": "Gemini 3.6, 3.7, 3.8 Flash의 예상 비용은 2027년 1월 1일 00:00 UTC 이후 사용량부터 새 가격으로 계산되며, 이전 사용량은 기존 가격을 유지합니다.",
+      "de": "Die Kostenschätzungen für Gemini 3.6, 3.7 und 3.8 Flash verwenden ab dem 1. Januar 2027, 00:00 UTC, die neuen Preise. Frühere Nutzung behält die bisherigen Preise.",
+      "fr": "Les estimations de coût de Gemini 3.6, 3.7 et 3.8 Flash utilisent les nouveaux tarifs à partir du 1er janvier 2027 à 00:00 UTC. L’utilisation antérieure conserve les tarifs précédents."
+    },
+    {
+      "type": "fix",
+      "en": "Tencent Hy4 cost estimates use the 50% discounted rate through March 31, 2027, 23:59:59 Beijing time, and the list price from April 1, 2027.",
+      "zh": "腾讯 Hy4 在 2027 年 3 月 31 日 23:59:59（北京时间）及之前的用量按五折估算费用，2027 年 4 月 1 日起按原价计算。",
+      "zh-TW": "騰訊 Hy4 在 2027 年 3 月 31 日 23:59:59（台北時間）及之前的用量依五折估算費用，2027 年 4 月 1 日起依原價計算。",
+      "ja": "Tencent Hy4 の推定コストは、北京時間 2027 年 3 月 31 日 23:59:59 までの利用分は 50% 割引の料金、2027 年 4 月 1 日以降は通常料金で計算されます。",
+      "ko": "Tencent Hy4의 예상 비용은 베이징 시간 2027년 3월 31일 23:59:59까지의 사용량에 50% 할인 요금을 적용하며, 2027년 4월 1일부터 정가로 계산됩니다.",
+      "de": "Die Kostenschätzungen für Tencent Hy4 verwenden bis zum 31. März 2027, 23:59:59 Uhr Pekinger Zeit, den um 50 % reduzierten Preis und ab dem 1. April 2027 den regulären Preis.",
+      "fr": "Les estimations de coût de Tencent Hy4 utilisent le tarif réduit de 50 % jusqu’au 31 mars 2027 à 23:59:59, heure de Pékin, puis le tarif normal à partir du 1er avril 2027."
+    },
+    {
+      "type": "fix",
+      "en": "Added pricing for Meituan LongCat-2.5 and Tencent Hy4.1 Flash.",
+      "zh": "新增美团 LongCat-2.5 和腾讯 Hy4.1 Flash 的价格。",
+      "zh-TW": "新增美團 LongCat-2.5 和騰訊 Hy4.1 Flash 的價格。",
+      "ja": "Meituan LongCat-2.5 と Tencent Hy4.1 Flash の料金を追加しました。",
+      "ko": "Meituan LongCat-2.5 및 Tencent Hy4.1 Flash의 가격을 추가했습니다.",
+      "de": "Preise für Meituan LongCat-2.5 und Tencent Hy4.1 Flash hinzugefügt.",
+      "fr": "Ajout des tarifs de Meituan LongCat-2.5 et Tencent Hy4.1 Flash."
+    }
+  ]
+}
