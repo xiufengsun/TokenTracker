@@ -26,7 +26,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 
 const USAGE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const USAGE_CACHE_VERSION = 3; // v2 could round dated groups differently from per-model totals
+const USAGE_CACHE_VERSION = 4; // integer allocations shared by skill, model and date groups
 const SKILL_TOKEN_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -74,10 +74,19 @@ function emptyTokens() {
   };
 }
 
-function addScaledTokens(target, delta, scale) {
+function allocateTurnTokens(delta, count, index) {
+  const allocated = emptyTokens();
   for (const key of SKILL_TOKEN_KEYS) {
-    target[key] += (delta[key] || 0) * scale;
+    const tokens = delta[key] || 0;
+    // Allocate integer remainders in transcript order. Rounding per-skill
+    // totals independently can create or discard tokens for odd-sized turns.
+    allocated[key] = Math.floor(tokens / count) + (index < tokens % count ? 1 : 0);
   }
+  return allocated;
+}
+
+function addTokens(target, delta) {
+  for (const key of SKILL_TOKEN_KEYS) target[key] += delta[key];
 }
 
 async function listTranscriptFiles(rootDir) {
@@ -124,7 +133,7 @@ function ensureSkill(map, name) {
       lastUsedAt: null,
       tokens: emptyTokens(),
       models: {}, // model -> token columns (for per-model pricing downstream)
-      usageGroups: new Map(), // (model, timestamp) -> rounded tokens for historical pricing
+      usageGroups: new Map(), // (model, timestamp) -> integer tokens for historical pricing
     };
     map.set(name, entry);
   }
@@ -169,24 +178,22 @@ async function scanFile(filePath, skillMap, seenBlockIds) {
       const model = String(message?.model || "").trim() || "unknown";
       const groupKey = JSON.stringify([model, timestamp]);
       const turnTokens = normalizeUsage(message?.usage);
-      const share = 1 / blocks.length;
 
-      for (const block of blocks) {
+      for (const [index, block] of blocks.entries()) {
+        const allocated = allocateTurnTokens(turnTokens, blocks.length, index);
         const entry = ensureSkill(skillMap, block.skillName);
         entry.invocations += 1;
         if (ts && (!entry.lastUsedAt || ts > entry.lastUsedAt)) entry.lastUsedAt = ts;
-        addScaledTokens(entry.tokens, turnTokens, share);
+        // Reuse the exact same integer allocation at every aggregation level.
+        // A token assigned to a skill must be priced at the model and timestamp
+        // of the invoking turn, not moved by cumulative rounding.
+        addTokens(entry.tokens, allocated);
         if (!entry.models[model]) entry.models[model] = emptyTokens();
-        // Allocate rounded differences in scan order so dated groups preserve
-        // the original per-model cumulative totals despite floating-point error.
-        const before = roundTokens(entry.models[model]);
-        addScaledTokens(entry.models[model], turnTokens, share);
-        const after = roundTokens(entry.models[model]);
+        addTokens(entry.models[model], allocated);
         if (!entry.usageGroups.has(groupKey)) {
-          entry.usageGroups.set(groupKey, { model, timestamp, ...roundTokens(emptyTokens()) });
+          entry.usageGroups.set(groupKey, { model, timestamp, ...emptyTokens() });
         }
-        const group = entry.usageGroups.get(groupKey);
-        for (const key of Object.keys(after)) group[key] += after[key] - before[key];
+        addTokens(entry.usageGroups.get(groupKey), allocated);
       }
     }
   } finally {
@@ -217,7 +224,7 @@ function serialize(skillMap, meta) {
       models: Object.fromEntries(
         Object.entries(entry.models).map(([model, tokens]) => [model, roundTokens(tokens)]),
       ),
-      usageGroups: Array.from(entry.usageGroups.values()),
+      usageGroups: Array.from(entry.usageGroups.values(), ({ model, timestamp, ...tokens }) => ({ model, timestamp, ...roundTokens(tokens) })),
     }))
     .sort((a, b) => b.invocations - a.invocations);
   return { ...meta, skills };
