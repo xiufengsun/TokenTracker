@@ -14,7 +14,7 @@ import rollup from "../../migrations/0032_report_rollup.sql?raw";
 import catalog from "../../migrations/0033_badge_catalog.sql?raw";
 import { refreshCommunity } from "../src/report-community";
 import { refreshAchievements } from "../src/report-achievements";
-import { rebuildReportDayStatements, refreshRanking } from "../src/report-refresh";
+import { PUBLIC_TOOL_SOURCES, rebuildReportDayStatements, refreshRanking } from "../src/report-refresh";
 import moderation from "../../migrations/0034_report_moderation.sql?raw";
 import {detectAnomalies,pruneSnapshots,quarantineAudit,reconcileQueue} from "../src/report-moderation";
 import { beforeAll, expect, it, vi } from "vitest";
@@ -35,6 +35,7 @@ import {publicRowCost} from "../src/report-public-pricing";
 import { computeRowCost, getUsageModelPricing } from "../src/report-pricing";
 import legacyPricing from "../../../dashboard/edge-patches/tokentracker-account-daily.ts?raw";
 import workerPricing from "../src/report-pricing.ts?raw";
+import agentLogos from "../../../dashboard/src/ui/marketing/agent-logos.js?raw";
 
 const user = "e42d4c42-4760-418b-ba5f-57f02c80cb74";
 const other = "00cbaa31-af42-477b-8357-d82c31dc6008";
@@ -44,6 +45,14 @@ const d1 = "74e83859-e839-4c26-942e-840df46c1211",
   d2 = "fbdde808-21dd-4180-a598-c22657fdb828";
 const db = env.DB;
 const allowed = { status: "active", phase: "preview", can_read_cloud: true };
+it("keeps the public tool catalog in parity with the dashboard", () => {
+  const providers = [...agentLogos.matchAll(/provider:\s*"([^"]+)"/g)].map((match) => match[1]);
+  const sources = providers.map((provider) =>
+    provider === "dots" ? "pi-dots" : provider === "kilocode" ? "kilo-code" : provider);
+  expect([...PUBLIC_TOOL_SOURCES].sort()).toEqual(
+    [...new Set([...sources, "qoder-cn", "ollama", "mlx"])].sort(),
+  );
+});
 beforeAll(async () => {
   for (const sql of [
     snapshots,
@@ -1098,7 +1107,7 @@ it("checks near-threshold runs with index seeks across hot and archived hours",a
   await db.prepare("DELETE FROM hourly_slots WHERE series IN (SELECT id FROM hourly_series WHERE user_id=?)").bind(late).run();
 });
 
-it("merges split profiles before publishing new tools and retains compatibility totals", async () => {
+it("merges split profiles and pi routes, publishes only official tools, and retains compatibility totals", async () => {
   const who = crypto.randomUUID();
   await account(who);
   await publish(who, true);
@@ -1117,16 +1126,93 @@ it("merges split profiles before publishing new tools and retains compatibility 
   const result = await response!.json();
   expect(result).toMatchObject({
     me: { total_tokens: 20, all_tokens: 80, claude_tokens: 20, other_tokens: 60,
-      tool_tokens: { antigravity: 20, claude: 10, "pi-anthropic": 10, "new-tool": 10, "pi-dots": 10, "kilo-code": 20 } },
+      tool_tokens: { antigravity: 20, claude: 10, pi: 10, "pi-dots": 10, "kilo-code": 20 } },
     tools: expect.arrayContaining([{ source: "antigravity", users: 1, tokens: 20 }]),
   });
   expect(JSON.stringify(result)).not.toContain("secret-team");
+  expect(JSON.stringify(result)).not.toContain("new-tool");
   for (const [query, expected] of [["agent=claude", 20], ["tools=1&agent=claude", 10],
-    ["tools=1&agent=pi-anthropic", 10], ["tools=1&agent=pi-dots", 10], ["tools=1&agent=kilo-code", 20]] as const) {
+    ["tools=1&agent=pi", 10], ["tools=1&agent=pi-dots", 10], ["tools=1&agent=kilo-code", 20]] as const) {
     const page = await dispatchReports(new Request(
       `https://x/tokentracker-leaderboard?period=total&${query}&user_id=${who}`,
     ), publicEnv);
     expect(await page!.json()).toMatchObject({ me: { total_tokens: expected } });
+  }
+});
+
+it("groups pi and prime-agent families on the public tool board without leaking custom sources", async () => {
+  const alice = crypto.randomUUID(), bob = crypto.randomUUID();
+  await account(alice);
+  await account(bob);
+  await publish(alice, true);
+  await publish(bob, true);
+  for (const id of [alice, bob])
+    await db.prepare("INSERT INTO tokentracker_devices(id,user_id,device_name,created_at) VALUES(?,?,?,?)")
+      .bind(id, id, "test", t).run();
+  const insert = (id: string, source: string, tokens: number) => db.prepare(`INSERT INTO tokentracker_hourly
+    (user_id,device_id,source,model,hour_start,total_tokens,input_tokens,created_at,updated_at)
+    VALUES (?,?,?,'gpt-5',?,?,?,?,?)`).bind(id, id, source, t, tokens, tokens, t, t).run();
+  for (const [source, tokens] of [
+    ["pi-foo", 100], ["pi-bar", 200], ["pi", 300], ["pi-dots", 400], ["pi-secret-team", 50],
+    ["prime-agent-foo", 500], ["prime-agent-bar", 600], ["prime-agent", 700],
+    ["codex", 800], ["claude@work", 90], ["kilocode", 110], ["kilo-cli", 120],
+    ["antigravity", 130], ["qoder-cn", 150], ["mlx", 160], ["ollama", 170],
+    ["benchmark", 1000], ["zcode-custom", 900], ["omlx-direct", 700],
+  ] as const) await insert(alice, source, tokens);
+  for (const [source, tokens] of [
+    ["pi-bar", 900], ["pi-dots", 50], ["prime-agent-baz", 250], ["codex", 400], ["custom-xyz", 800],
+  ] as const) await insert(bob, source, tokens);
+
+  await refreshRanking(publicEnv, "total", true);
+  const snapshotTools = async (id: string) => JSON.parse(String(await db.prepare(
+    "SELECT tool_tokens FROM tokentracker_leaderboard_snapshots WHERE period='total' AND user_id=?",
+  ).bind(id).first("tool_tokens")));
+  const expectedTools = {
+    pi: 650, "pi-dots": 400, "prime-agent": 1800, codex: 800, claude: 90,
+    "kilo-code": 110, "kilo-cli": 120, antigravity: 130,
+    "qoder-cn": 150, mlx: 160, ollama: 170,
+  };
+  expect(await snapshotTools(alice)).toEqual(expectedTools);
+  expect(await snapshotTools(bob)).toEqual({
+    pi: 900, "pi-dots": 50, "prime-agent": 250, codex: 400,
+  });
+
+  const page = await (await dispatchReports(new Request(
+    `https://x/tokentracker-leaderboard?period=total&tools=1&limit=100&user_id=${alice}`,
+  ), publicEnv))!.json() as any;
+  expect(page.me).toMatchObject({
+    total_tokens: 7180, gpt_tokens: 800, claude_tokens: 90, other_tokens: 6290,
+    tool_tokens: expectedTools,
+  });
+  const tools = page.tools as { source: string; tokens: number; users: number }[];
+  expect(tools).toEqual([...tools].sort((a, b) => b.tokens - a.tokens || a.source.localeCompare(b.source)));
+  expect(tools).toEqual(expect.arrayContaining([
+    { source: "pi", tokens: 1560, users: 3 },
+    { source: "prime-agent", tokens: 2050, users: 2 },
+    { source: "pi-dots", tokens: 460, users: 3 },
+    { source: "kilo-cli", tokens: 120, users: 1 },
+    { source: "qoder-cn", tokens: 150, users: 1 },
+    { source: "ollama", tokens: 170, users: 1 },
+  ]));
+  const serialized = JSON.stringify(page);
+  for (const hidden of [
+    "benchmark", "zcode-custom", "omlx-direct", "custom-xyz", "pi-foo", "pi-bar",
+    "pi-secret-team", "prime-agent-foo", "prime-agent-bar", "prime-agent-baz",
+  ]) expect(serialized).not.toContain(hidden);
+
+  for (const [agent, expectedAlice, expectedBob] of [
+    ["pi", 650, 900], ["prime-agent", 1800, 250], ["pi-dots", 400, 50], ["claude", 90, 0],
+  ] as const) {
+    const board = await (await dispatchReports(new Request(
+      `https://x/tokentracker-leaderboard?period=total&agent=${agent}&tools=1&limit=100&user_id=${alice}`,
+    ), publicEnv))!.json() as any;
+    const byId = new Map(board.entries.map((row: any) => [row.user_id, row]));
+    expect(byId.get(alice)).toMatchObject({ total_tokens: expectedAlice });
+    if (expectedBob) expect(byId.get(bob)).toMatchObject({ total_tokens: expectedBob });
+    if (agent === "pi") {
+      expect(board.entries.slice(0, 2).map((row: any) => row.user_id)).toEqual([bob, alice]);
+      expect(board.me).toMatchObject({ total_tokens: 650, tool_tokens: expectedTools });
+    }
   }
 });
 
