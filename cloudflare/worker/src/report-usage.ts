@@ -236,6 +236,8 @@ export function pricingTierSql(model: string, time: string) {
   // SKU eligibility is still decided by the pricing matcher, not this partition.
   return `CASE WHEN (lower(${model}) GLOB '*gemini-3.[678]-flash*' OR lower(${model}) GLOB '*gemini-3-[678]-flash*')
     AND julianday(${time}) >= julianday('2027-01-01T00:00:00Z') THEN 'gemini_2027'
+    WHEN (lower(trim(${model})) IN ('hy4','hy4-agent') OR lower(trim(${model})) GLOB '*/hy4' OR lower(trim(${model})) GLOB '*/hy4-agent')
+    AND julianday(${time}) >= julianday('2027-03-31T16:00:00Z') THEN 'hy4_list'
     WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4.1-flash')>0
     OR instr(lower(${model}),'deepseek-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
   AND (substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09')

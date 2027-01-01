@@ -675,6 +675,34 @@
       "cache_write": 1.875,
       "note": "Official retirement of qwen4-max-preview at 10:00 on November 25, 2026 (UTC+8), verified 2026-11-25 17:11 Asia/Singapore: https://www.alibabacloud.com/help/en/model-studio/qwen4-max and https://www.alibabacloud.com/help/en/model-studio/token-plan-product-updates. The original model ID remains callable, is automatically routed to qwen4-max, and is billed at the official Singapore International qwen4-max pay-as-you-go rates ($1.5/$4.5, cache hit $0.075, 5-minute cache creation $1.875). This is not a Token Plan / subscription price. Dated preview snapshots such as qwen4-max-preview-2026-11-11 are not documented as routed and stay unpriced. Qwen4-Plus/Flash remain unpriced."
     },
+    "hy4": {
+      "input": 0.4167,
+      "output": 1.25,
+      "cache_read": 0.020833,
+      "cache_write": 0.4167,
+      "price_change": {
+        "at": "2027-03-31T16:00:00Z",
+        "input": 0.833,
+        "output": 2.5,
+        "cache_read": 0.042,
+        "cache_write": 0.833
+      },
+      "note": "Tencent official Hy4 pay-as-you-go 50% discount since release, extended through 2027-03-31 23:59:59 Asia/Shanghai (exclusive end 2027-03-31T16:00:00Z). Verified 2026-12-31: https://cloud.tencent.com/document/product/1823/130055 . Discounted RMB/MTok input/output/cache hit 3/9/0.15 at 7.2 RMB/USD; after expiry restore existing rounded list rates for 6/18/0.3 RMB. No separate cache-write fee: cache_write = input. Preview and Flash are separate SKUs."
+    },
+    "hy4-agent": {
+      "input": 0.4167,
+      "output": 1.25,
+      "cache_read": 0.020833,
+      "cache_write": 0.4167,
+      "price_change": {
+        "at": "2027-03-31T16:00:00Z",
+        "input": 0.833,
+        "output": 2.5,
+        "cache_read": 0.042,
+        "cache_write": 0.833
+      },
+      "note": "See hy4. Equivalent CodeBuddy agent alias; not hy4-preview-agent."
+    },
     "hy4-preview": {
       "input": 0.833,
       "output": 2.5,

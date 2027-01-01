@@ -70,6 +70,14 @@ function getModelPricing(model: string, source = "", gemini2027 = false) {
   const exact = PUBLIC_MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Apply the schedule only to official aliases. All other Hy4 names keep
+  // the existing free/delivery guards and Preview-rate family fallback below.
+  const rawHy4 = model.trim().toLowerCase();
+  if (/(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
+      !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+      !/(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(rawHy4)) {
+    return PUBLIC_MODEL_PRICING.hy4;
+  }
   // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
   // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
   // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
@@ -429,7 +437,8 @@ function getRowPricing(row: {
   const gemini2027 = Number.isFinite(at)
     ? at >= Date.parse("2027-01-01T00:00:00Z")
     : row.pricing_tier === "gemini_2027";
-  const pricing = getModelPricing(row.model || "", row.source, gemini2027);
+  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source, gemini2027),
+    row.hour_start || row.timestamp, row.pricing_tier || "peak");
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (

@@ -184,12 +184,34 @@ function resolveLookupSource(opts) {
   return null;
 }
 
-// LiteLLM provider matches can precede curated Gemini aliases.
-// Apply the published schedule to catalog entries mirroring Standard rates.
+// LiteLLM provider matches can precede curated scheduled aliases.
+// Apply the published schedule to catalog entries mirroring official rates.
 function withCatalogPriceSchedule(cacheKey, result) {
   if (!result.hit || !String(result.source || "").startsWith("litellm:") || !result.value) return result;
   const key = String(cacheKey);
   const model = key.slice(key.indexOf("\0") + 1).toLowerCase().trim();
+  // Only catalog entries mirroring Hy4's published rates inherit its schedule.
+  // Exact reseller/custom prices (including zero) remain authoritative.
+  if (/(?:^|\/)hy4(?:-agent)?$/.test(model) &&
+      !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(model) &&
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(model)) {
+    const base = curatedOverrides.exact.hy4;
+    const value = result.value;
+    const mirrors = (rate) => ["input", "output", "cache_read", "cache_write"]
+      .every((key) => value[key] == null || value[key] === rate[key]);
+    const preciseList = { input: 6 / 7.2, output: 18 / 7.2, cache_read: 0.3 / 7.2, cache_write: 6 / 7.2 };
+    const preciseDiscount = { input: 3 / 7.2, output: 9 / 7.2, cache_read: 0.15 / 7.2, cache_write: 3 / 7.2 };
+    // LiteLLM catalog conversion rounds each rate to ten decimal places.
+    const roundCatalog = (rate) => Object.fromEntries(
+      ["input", "output", "cache_read", "cache_write"].map((key) => [key, Math.round(rate[key] * 1e10) / 1e10]));
+    // Upstream LiteLLM publishes rounded USD conversions of the official rates.
+    const upstreamList = { input: 0.834, output: 2.501, cache_read: 0.042, cache_write: 0.834 };
+    const upstreamDiscount = { input: 0.417, output: 1.2505, cache_read: 0.021, cache_write: 0.417 };
+    if (!value.input || !value.output ||
+        ![base, base.price_change, preciseList, preciseDiscount, roundCatalog(preciseList), roundCatalog(preciseDiscount), upstreamList, upstreamDiscount].some(mirrors)) return result;
+    return { ...result, value: { ...value, input: base.input, output: base.output,
+      cache_read: base.cache_read, cache_write: base.cache_write, price_change: base.price_change } };
+  }
   const match = model.match(/(?:^|[^a-z0-9])(gemini-3[.-]([678])-flash)(.*)$/);
   if (!match) return result;
   const suffix = match[3].replace(/[\s()]+/g, "-").replace(/-+/g, "-").replace(/-$/, "");
@@ -277,6 +299,7 @@ function getModelPricing(model, opts = {}) {
       value.input = price_change.input;
       value.output = price_change.output;
       value.cache_read = price_change.cache_read;
+      if (price_change.cache_write != null) value.cache_write = price_change.cache_write;
     }
     // Price the recorded bucket across the GPT-6.2 launch promotion too.
     if (timestamp >= cached.promotionEndsAtMs) {
@@ -316,7 +339,7 @@ function getModelPricingInfo(model, opts = {}) {
   // to older usage after a newer row. Preserve free/unpriced source overrides.
   if (info.status === "priced" && timePriced) {
     const rates = getModelPricing(model, opts);
-    return { ...info, input: Number(rates.input) || 0, output: Number(rates.output) || 0, cache_read: Number(rates.cache_read) || 0 };
+    return { ...info, input: Number(rates.input) || 0, output: Number(rates.output) || 0, cache_read: Number(rates.cache_read) || 0, cache_write: Number(rates.cache_write) || 0 };
   }
   // The info cache must not freeze a time-limited speed promotion.
   const rates = info.ultrafast_multiplier == null ? null : getModelPricing(model, opts);
