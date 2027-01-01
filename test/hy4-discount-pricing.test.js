@@ -451,3 +451,13 @@ test("Hy4 database tiers and cache invalidation match JavaScript whitespace trim
     assert.deepEqual(db.prepare("SELECT model FROM report_model_rates").all().map((r) => r.model), ["\thy4-preview\t", "\thy4-flash\n"]);
   } finally { db.close(); await f.db.close(); }
 });
+
+test("cloud Hy4 pricing preserves existing Cline gateway substring exclusions", () => {
+  const cloud = [["worker account", account.computeRowCost], ["worker public", publicPricing.publicRowCost],
+    ...loadEdges().map(([name, edge]) => [name, edge.computeRowCost])];
+  for (const model of ["gateway-cline-free/hy4", "gateway-cline-pass/hy4-agent", "cline-free/hy4"]) {
+    for (const at of [BEFORE, AFTER]) for (const [name, cost] of cloud) {
+      assert.equal(cost(row(model, at, "cline")), 0, name + "/" + model + "/" + at);
+    }
+  }
+});

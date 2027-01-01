@@ -231,9 +231,9 @@ const hourTotals = "h.hour_start,h.source,h.model,h.total_tokens";
 // Same calendar as getRowPricing in report-pricing.ts, which trusts this tier
 // and doesn't check it again. Weekends are Beijing weekends, off-peak since
 // 2026-08-22T16:00Z.
-// Match JavaScript String.trim(), including tabs, newlines and Unicode whitespace.
-const HY4_WHITESPACE_SQL = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
 export function pricingTierSql(model: string, time: string) {
+  // Match JavaScript String.trim(), including tabs, newlines and Unicode whitespace.
+  const HY4_WHITESPACE_SQL = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
   // Split before aggregation, even when a user's local day spans UTC New Year.
   // SKU eligibility is still decided by the pricing matcher, not this partition.
   return `CASE WHEN (lower(${model}) GLOB '*gemini-3.[678]-flash*' OR lower(${model}) GLOB '*gemini-3-[678]-flash*')

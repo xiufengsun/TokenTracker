@@ -75,6 +75,7 @@ function getModelPricing(model: string, source = "", gemini2027 = false) {
   const rawHy4 = model.trim().toLowerCase();
   if (/(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
       !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+      !lower.includes("cline-free/") && !lower.includes("cline-pass/") &&
       !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawHy4)) {
     return PUBLIC_MODEL_PRICING.hy4;
   }
