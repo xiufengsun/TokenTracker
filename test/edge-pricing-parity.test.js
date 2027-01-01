@@ -174,6 +174,8 @@ test("canonical pricing block retains regression-prone entries and matcher order
     '"grok-4.7"',
     '"grok-4.7-latest"',
     '"grok-4.7-build-fast"',
+    '"grok-5-beta"',
+    '"grok-5-beta-576k"',
     '"qwen4-max-preview"',
     '"composer-2.5"',
     '"composer-2.5-fast"',
@@ -225,6 +227,10 @@ test("canonical pricing block retains regression-prone entries and matcher order
   );
   order('lower.includes("kimi-k2.6")', 'lower.includes("kimi")');
   order('lower.includes("mimo-v2.5-pro")', 'lower.includes("mimo-v2.5")');
+  order(
+    'grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta"',
+    'lower.includes("grok-4.7") && lower.includes("fast")',
+  );
   order(
     'lower.includes("grok-4.7") && lower.includes("fast")',
     'lower.includes("grok-4.7"))',
@@ -1244,6 +1250,80 @@ test("LongCat-2.5 and Hy4.1 flash stay in parity across local, edge, and Worker 
       for (const [name, fn] of edgeGetPricing) {
         assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
       }
+    }
+  }
+});
+
+test("Grok 5 Beta and Grok 5 Beta 576k stay in parity across local, edge, and Worker pricing without collapsing 576k", () => {
+  const localPricing = require("../src/lib/pricing");
+  const cases = [
+    {
+      models: [
+        "grok-5-beta",
+        "xai/grok-5-beta",
+        "Grok 5 Beta",
+        "grok-5-beta-low",
+        "grok-5-beta-medium",
+        "grok-5-beta-high",
+        "grok-5-beta-max",
+        "grok-5-beta-thinking",
+      ],
+      expected: { input: 1, output: 3, cache_read: 0.1, cache_write: 0 },
+    },
+    {
+      models: [
+        "grok-5-beta-576k",
+        "xai/grok-5-beta-576k",
+        "Grok 5 Beta 576k",
+        "grok-5-beta-576k-low",
+        "grok-5-beta-576k-medium",
+        "grok-5-beta-576k-high",
+        "grok-5-beta-576k-max",
+        "grok-5-beta-576k-thinking",
+      ],
+      expected: { input: 2, output: 6, cache_read: 0.2, cache_write: 0 },
+    },
+  ];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read,
+    cache_write: r.cache_write || 0,
+  });
+
+  const edgeFiles = [CANONICAL, ...MIRRORS];
+  const edgeGetPricing = edgeFiles.map((name) => {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    return [name, ctx.getModelPricing];
+  });
+
+  for (const { models, expected } of cases) {
+    for (const model of models) {
+      assert.deepStrictEqual(pick(localPricing.getModelPricing(model)), expected, `local: ${model}`);
+      for (const [name, fn] of edgeGetPricing) {
+        assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
+      }
+    }
+  }
+
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  for (const blocked of [
+    "grok-5-beta-fast",
+    "grok-5-betamax",
+    "grok-5-beta-576k-preview",
+    "grok-5-beta-free",
+    "grok-5-beta-free-high",
+    "grok-5-beta-576k-free-thinking",
+    "grok-5-beta-batch",
+    "grok-5-beta-flex",
+    "cline-free/grok-5-beta",
+    "local/grok-5-beta",
+  ]) {
+    assert.deepStrictEqual(pick(localPricing.getModelPricing(blocked)), zero, `local blocked: ${blocked}`);
+    for (const [name, fn] of edgeGetPricing) {
+      assert.deepStrictEqual(pick(fn(blocked)), zero, `${name} blocked: ${blocked}`);
     }
   }
 });
