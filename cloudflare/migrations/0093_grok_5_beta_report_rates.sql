@@ -11,8 +11,7 @@
 --   https://docs.grok.com/developers/pricing.md
 --   https://cursor.com/docs/models-and-pricing
 DELETE FROM report_model_rates
-WHERE lower(trim(model)) = 'grok-5-beta'
-   OR lower(trim(model)) LIKE '%/grok-5-beta'
+WHERE lower(trim(model)) LIKE '%grok-5-beta'
    OR lower(trim(model)) LIKE '%grok-5-beta-%'
-   OR lower(trim(model)) = 'grok 5 beta'
+   OR lower(trim(model)) LIKE '%grok 5 beta'
    OR lower(trim(model)) LIKE '%grok 5 beta %';

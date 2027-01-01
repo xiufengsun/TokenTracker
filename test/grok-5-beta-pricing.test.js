@@ -130,7 +130,13 @@ test("grok-5-beta free, unverified delivery tiers, and unpublished SKUs stay zer
     "grok-5-beta-576k-batch",
     "local/grok-5-beta",
   ]) {
-    const hit = lookupPricing(model, { curated, litellm: {} });
+    const hit = lookupPricing(model, {
+      curated,
+      litellm: {
+        "grok-5-beta": { input: 99, output: 99 },
+        "grok-5-beta-576k": { input: 199, output: 199 },
+      },
+    });
     assert.equal(hit.hit, false, model);
   }
 });

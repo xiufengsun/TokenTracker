@@ -686,7 +686,7 @@ function getModelPricing(model: string, source = "") {
     const rawGrok5Id = model.toLowerCase().trim();
     const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
     const grok5Sku = foldedGrok5Id.match(
-      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(?![a-z0-9])(-.*)?$/,
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
     );
     if (grok5Sku) {
       const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
