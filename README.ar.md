@@ -95,7 +95,7 @@ npx tokentracker-cli
 > **هل تريد تطبيق سطح مكتب أصليًا؟**
 > - **macOS** — [نزّل `TokenTrackerBar.dmg`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTrackerBar.dmg) ثم اسحبه إلى التطبيقات. أيقونة حالة في شريط القوائم وأدوات واجهة لسطح المكتب ولوحة معلومات ضمن WKWebView.
 > - **Windows** — [نزّل `TokenTracker-Setup.exe`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-Setup.exe) ثم شغّل المثبّت على مستوى المستخدم (لا يلزم مسؤول النظام). تطبيق في علبة النظام ولوحة معلومات ضمن WebView2. تتوفر نسخة ZIP محمولة أيضًا في [صفحة الإصدارات](https://github.com/xiufengsun/TokenTracker/releases/latest).
-> - **Linux** — [نزّل `TokenTracker-linux-x86_64.AppImage`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-linux-x86_64.AppImage) ثم نفّذ `chmod +x` وشغّله. تطبيق في علبة النظام ولوحة معلومات في نافذة WebKitGTK. يتضمن GTK/WebKit الخاصين به، فلا يحتاج من توزيعتك سوى glibc حديثة؛ وتظل أيقونة العلبة في GNOME بحاجة إلى [امتداد AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). تتوفر حزم `.deb` و`.rpm` أيضًا في [صفحة الإصدارات](https://github.com/xiufengsun/TokenTracker/releases/latest)، لكنها ترتبط بمكتبات `webkit2gtk-4.1` و`gtk3` وappindicator في التوزيعة، لذا لن تُثبّت حزمة `.deb` على Debian 12 (استخدم AppImage هناك).
+> - **Linux** — [نزّل `TokenTracker-linux-x86_64.AppImage`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-linux-x86_64.AppImage) ثم نفّذ `chmod +x` وشغّله. تطبيق في علبة النظام ولوحة معلومات في نافذة WebKitGTK. يتضمن GTK/WebKit الخاصين به، فيحتاج إلى إصدار حديث من glibc وإلى FUSE لتشغيل AppImage مباشرة (راجع تعليمات التثبيت والاستخراج في [TokenTrackerLinux/README.md](./TokenTrackerLinux/README.md))؛ وتظل أيقونة العلبة في GNOME بحاجة إلى [امتداد AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). تتوفر حزم `.deb` و`.rpm` أيضًا في [صفحة الإصدارات](https://github.com/xiufengsun/TokenTracker/releases/latest)، لكنها ترتبط بمكتبات `webkit2gtk-4.1` و`gtk3` وappindicator في التوزيعة، لذا لن تُثبّت حزمة `.deb` على Debian 12 (استخدم AppImage هناك).
 
 ثبّته على مستوى النظام لاستخدام أوامر أقصر:
 
@@ -160,7 +160,7 @@ sudo dnf install ./TokenTracker-linux-x86_64.rpm    # Fedora / RHEL
 - 🎨 **4 أدوات واجهة لسطح المكتب** — ثبّت الاستخدام / خريطة النشاط / أهم النماذج / حدود الاستخدام على سطح مكتبك
 - 🏆 **15 مسارًا للإنجازات** — حوّل استخدامك اليومي وسلاسل الإنجاز والأدوات والنماذج والمحطات إلى شارات قابلة للجمع والمشاركة
 - 📈 **حدود الاستخدام في الوقت الفعلي** — نوافذ حصص Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / OpenKodo / Ark Coding Plan / Ark Agent Plan / Devin / Muse Code / Doubao، مع تخزين آخر قيمة سليمة مؤقتًا عند إغلاق تطبيق المزود المحلي لفترة
-- **بوابات الائتمان المخصصة** — في لوحة المعلومات المحلية افتح **الإعدادات ← الاستخدام والحدود ← خدمة الائتمان المخصصة** لتوصيل بوابة تدعم API الاستخدام حسب النموذج. تعرض اللوحة وDynamic Island على macOS استخدام الائتمان يوميًا وأسبوعيًا وشهريًا. وسّع البطاقة لعرض ما يصل إلى 31 يومًا من الائتمان المفوتر أو المقدّر.
+- **بوابات الائتمان المخصصة** — في لوحة المعلومات المحلية افتح **الإعدادات ← الاستخدام والحدود ← خدمة الائتمان المخصصة** (**Settings → Usage & Limits → Custom credit service**) لتوصيل بوابة تدعم API الاستخدام حسب النموذج. تعرض اللوحة وDynamic Island على macOS استخدام الائتمان يوميًا وأسبوعيًا وشهريًا. وسّع البطاقة لعرض ما يصل إلى 31 يومًا من الائتمان المفوتر أو المقدّر.
 - 🟢 **صفحة حالة الخدمات** — حالة التشغيل والحوادث مباشرةً من 8 صفحات رسمية لمزودي الخدمة
 - 💰 **محرك التكلفة** — أسعار أكثر من 2,200 نموذج عبر [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (تُحدَّث تلقائيًا يوميًا) وتعديلات منتقاة للأدوات المتخصصة (Kiro وCursor Composer وKimi وCodeBuddy hy3)؛ يتيح التخزين المؤقت على القرص لمدة 24 ساعة ولقطة مضمنة دون اتصال حساب التكاليف بدقة بالدولار حتى دون إنترنت. تُتتبّع رموز النماذج التي لم ينشر مزودها سعرًا (مثل Tencent hy3-preview)، وتظهر تكلفة $0 حتى نشر السعر.
 - 🌐 **لوحة صدارة اختيارية** — قارن استخدامك بمطورين من مختلف أنحاء العالم؛ اسحب الأعمدة لإعادة ترتيبها وفق المزودين الذين يهمونك (اشتراك اختياري، وسجّل الدخول للمشاركة)
@@ -398,11 +398,11 @@ flowchart LR
 | `TOKENTRACKER_DEEPAI_CODE_USERDATA` | تجاوز جذر بيانات مستخدم DeepAI Code المستخدم بالقارئ السلبي للجلسات | `~/.deepai-code/userdata` |
 | `TOKENTRACKER_DEEPAI_CODE_AGENT_DIR` | تجاوز دليل وكيل pi مضمّن واحد في DeepAI Code | تلقائي |
 | `TOKENTRACKER_FREE_PI_HOME` | تجاوز جذر free-pi المستخدم بالقارئ السلبي للجلسات | `~/.free-pi` |
-| `TOKENTRACKER_FREE_PI_AGENT_DIR` | تجاوز دليل وكيل free-pi المستخدم بالقارئ السلبي للجلسات | `~/.free-pi/agent` |
+| `TOKENTRACKER_FREE_PI_AGENT_DIR` | تجاوز دليل وكيل free-pi المستخدم بالقارئ السلبي للجلسات (افتراضيًا، الدليل الفرعي `agent` ضمن `TOKENTRACKER_FREE_PI_HOME` عند تعيينه، أو ضمن مسار التثبيت المكتشف؛ مثل `~/.free-pi/agent`. قد يختار الاكتشاف تثبيتًا في WSL على Windows) | تلقائي |
 
 ### نقل الاستخدام دون اتصال
 
-في لوحة المعلومات المحلية افتح **الإعدادات ← التطبيق ← البيانات المحلية**. صدّر الاستخدام من جهاز ثم اختر ملف JSON على جهاز آخر وراجع المعاينة وأكّد الدمج. تظهر الأجهزة المستوردة في محدد الأجهزة وبطاقة توزيع الأجهزة الحاليين في اللوحة. يمكنك إزالة مصدر مستورد من صفحة الإعدادات نفسها.
+في لوحة المعلومات المحلية افتح **الإعدادات ← التطبيق ← البيانات المحلية** (**Settings → App → Local data**). صدّر الاستخدام من جهاز ثم اختر ملف JSON على جهاز آخر وراجع المعاينة وأكّد الدمج. تظهر الأجهزة المستوردة في محدد الأجهزة وبطاقة توزيع الأجهزة الحاليين في اللوحة. يمكنك إزالة مصدر مستورد من صفحة الإعدادات نفسها.
 
 تتبع إجماليات المعاينة ومساهمات الأجهزة مقياس العرض الحالي في اللوحة، وتبقى العدادات الأصلية في اللقطة. يتاح تفصيل السياق عند اختيار هذا الجهاز. تبقى تحليلات المشاريع والجلسات والنتائج محلية على هذا الجهاز، مع تنبيه عن النطاق عند وجود مصادر دون اتصال.
 
@@ -669,8 +669,8 @@ xattr -cr /Applications/TokenTracker.app
 
 للحصول على `YOUR_USER_ID`:
 1. شغّل `tokentracker` وافتح لوحة المعلومات وسجّل الدخول إلى لوحة الصدارة.
-2. انتقل إلى **الإعدادات ← الحساب**.
-3. استخدم **معرّف المستخدم** الظاهر هناك. على الأجهزة بدون واجهة رسومية، يكتب `tokentracker device-login` أيضًا `user_id` نفسه في `~/.tokentracker/tracker/config.json`.
+2. انتقل إلى **الإعدادات ← الحساب** (**Settings → Account**).
+3. استخدم **معرّف المستخدم** (**User ID**) الظاهر هناك. على الأجهزة بدون واجهة رسومية، يكتب `tokentracker device-login` أيضًا `user_id` نفسه في `~/.tokentracker/tracker/config.json`.
 
 ثم أضف إحدى هذه:
 
