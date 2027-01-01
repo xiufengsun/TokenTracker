@@ -415,3 +415,39 @@ test("live LiteLLM rounded USD rates follow the Hy4 schedule and include cache w
     }
   }
 });
+
+test("cloud Hy4 pricing preserves zero rates for decorated Batch and Flex routes", () => {
+  const cloud = [["worker account", account.computeRowCost], ["worker public", publicPricing.publicRowCost],
+    ...loadEdges().map(([name, edge]) => [name, edge.computeRowCost])];
+  for (const model of ["(batch)/hy4", "(flex)/hy4-agent", "provider.batch/hy4", "provider flex/hy4", "batch/hy4"]) {
+    for (const at of [BEFORE, AFTER]) for (const [name, cost] of cloud) {
+      assert.equal(cost(row(model, at)), 0, name + "/" + model + "/" + at);
+    }
+  }
+});
+
+test("Hy4 database tiers and cache invalidation match JavaScript whitespace trimming", async () => {
+  const { pricingTierSql } = loadWorker("report-usage.ts");
+  const { fixture } = require("./helpers/cloud-cost-fixture");
+  const { migration } = require("./helpers/cloud-usage-archive-fixture");
+  const db = new DatabaseSync(":memory:");
+  const f = await fixture();
+  const padded = ["\t", "\n", "\r", "\u00a0", "\u3000", "\ufeff", " "].map((w) => w + "TENCENT/HY4" + w);
+  try {
+    await f.db.exec(migration("20261229120000_gemini-flash-time-pricing.sql"));
+    await f.db.exec(migration("20261231070000_hy4-discount-time-pricing.sql"));
+    db.exec("CREATE TABLE report_model_rates(model TEXT)");
+    for (const model of padded) for (const at of [BEFORE, AFTER]) {
+      const expected = at === AFTER ? "hy4_list" : "peak";
+      const value = db.prepare("SELECT " + pricingTierSql("?1", "?2") + " AS tier").get(model, at);
+      assert.equal(value.tier, expected, JSON.stringify(model));
+      assert.equal(await f.call("leaderboard_pricing_tier", [model, at]), expected, JSON.stringify(model));
+      for (const [name, cost] of engines.slice(1)) {
+        close(cost({ ...row(model, at), hour_start: undefined, pricing_tier: value.tier }), sum(at === AFTER ? LIST : DISCOUNT), name);
+      }
+    }
+    for (const model of [...padded, "\thy4-preview\t", "\thy4-flash\n"]) db.prepare("INSERT INTO report_model_rates VALUES (?)").run(model);
+    db.exec(fs.readFileSync(path.join(ROOT, "cloudflare/migrations/0092_hy4_discount_report_rates.sql"), "utf8"));
+    assert.deepEqual(db.prepare("SELECT model FROM report_model_rates").all().map((r) => r.model), ["\thy4-preview\t", "\thy4-flash\n"]);
+  } finally { db.close(); await f.db.close(); }
+});

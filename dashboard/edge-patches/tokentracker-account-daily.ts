@@ -644,7 +644,7 @@ function getModelPricing(model: string, source = "") {
   const rawHy4 = model.trim().toLowerCase();
   if (/(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
       !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
-      !/(?:^|[-/:_])(?:batch|flex)(?:$|[-/:_])/.test(rawHy4)) {
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawHy4)) {
     return MODEL_PRICING.hy4;
   }
   // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI

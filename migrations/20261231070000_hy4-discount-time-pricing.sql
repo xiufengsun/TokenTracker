@@ -7,7 +7,7 @@ AS $f$
   SELECT CASE
     WHEN lower(p_model) ~ 'gemini-3[.-][678]-flash'
       AND p_hour_start >= timestamptz '2027-01-01T00:00:00Z' THEN 'gemini_2027'
-    WHEN lower(trim(p_model)) ~ '(^|/)hy4(-agent)?$'
+    WHEN lower(btrim(p_model, U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')) ~ '(^|/)hy4(-agent)?$'
       AND p_hour_start >= timestamptz '2027-03-31T16:00:00Z' THEN 'hy4_list'
     WHEN lower(p_model) LIKE '%deepseek-v4-flash%' OR lower(p_model) LIKE '%deepseek-v4.1-flash%'
       OR lower(p_model) LIKE '%deepseek-flash%' OR lower(p_model) LIKE '%deepseek-v4-pro%' THEN CASE
