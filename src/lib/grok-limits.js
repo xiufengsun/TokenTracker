@@ -13,6 +13,88 @@ const DEFAULT_OIDC_ISSUER = "https://auth.x.ai";
 const DEFAULT_TOKEN_ENDPOINT = "https://auth.x.ai/oauth2/token";
 // Refresh slightly before wall-clock expiry so Limits doesn't race a just-expired JWT.
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
+// Fallback TTL when `/auth/grok-build-xai-token` omits `expiresInSeconds` and
+// the minted token is opaque (no JWT `exp` claim).
+const DEFAULT_EXCHANGE_CACHE_TTL_MS = 5 * 60_000;
+const MAX_EXCHANGE_CACHE_ENTRIES = 8;
+// Strictly in-memory cache for minted xAI access tokens (never written to disk
+// or auth.json). `/auth/grok-build-xai-token` is strictly rate-limited (HTTP
+// 429 on rapid polls) even though minted tokens stay valid for hours.
+// Keyed directly by `${rpcRoot}\0${cursorAccessToken}` in process memory rather
+// than a fast hash over the token (no persisted key, avoids weak-hash alerts).
+const XAI_EXCHANGE_CACHE = new Map();
+let exchangeCacheGeneration = 0;
+
+function xaiExchangeCacheKey(rpcRoot, cursorAccessToken) {
+  return `${rpcRoot}\0${cursorAccessToken}`;
+}
+
+function grokTokenExpiryMs(token) {
+  if (typeof token !== "string" || !token.trim()) return null;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const exp = Number(payload?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function readCachedXaiExchangeToken(rpcRoot, cursorAccessToken, nowMs = Date.now()) {
+  const key = xaiExchangeCacheKey(rpcRoot, cursorAccessToken);
+  const entry = XAI_EXCHANGE_CACHE.get(key);
+  if (!entry) return null;
+  if (entry.expiresAtMs <= nowMs + ACCESS_TOKEN_EXPIRY_SKEW_MS) {
+    XAI_EXCHANGE_CACHE.delete(key);
+    return null;
+  }
+  // Touch LRU order so active accounts stay cached across multi-account polls.
+  XAI_EXCHANGE_CACHE.delete(key);
+  XAI_EXCHANGE_CACHE.set(key, entry);
+  return entry.accessToken;
+}
+
+function writeCachedXaiExchangeToken(
+  rpcRoot,
+  cursorAccessToken,
+  accessToken,
+  expiresInSeconds,
+  nowMs = Date.now(),
+  expectedGeneration = null,
+) {
+  if (expectedGeneration != null && expectedGeneration !== exchangeCacheGeneration) return;
+  const ttlExpMs = Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+    ? nowMs + expiresInSeconds * 1000
+    : null;
+  const jwtExpMs = grokTokenExpiryMs(accessToken);
+  const expiresAtMs = ttlExpMs != null && jwtExpMs != null
+    ? Math.min(ttlExpMs, jwtExpMs)
+    : (ttlExpMs ?? jwtExpMs ?? (nowMs + DEFAULT_EXCHANGE_CACHE_TTL_MS));
+  if (expiresAtMs <= nowMs + ACCESS_TOKEN_EXPIRY_SKEW_MS) return;
+  const key = xaiExchangeCacheKey(rpcRoot, cursorAccessToken);
+  XAI_EXCHANGE_CACHE.delete(key);
+  XAI_EXCHANGE_CACHE.set(key, { accessToken, expiresAtMs });
+  while (XAI_EXCHANGE_CACHE.size > MAX_EXCHANGE_CACHE_ENTRIES) {
+    const oldestKey = XAI_EXCHANGE_CACHE.keys().next().value;
+    XAI_EXCHANGE_CACHE.delete(oldestKey);
+  }
+}
+
+function deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken, expectedToken = null) {
+  const key = xaiExchangeCacheKey(rpcRoot, cursorAccessToken);
+  if (expectedToken != null) {
+    const current = XAI_EXCHANGE_CACHE.get(key);
+    if (!current || current.accessToken !== expectedToken) return;
+  }
+  XAI_EXCHANGE_CACHE.delete(key);
+}
+
+function resetGrokExchangeCache() {
+  exchangeCacheGeneration += 1;
+  XAI_EXCHANGE_CACHE.clear();
+}
 
 function grokAuthError() {
   const error = new Error("Not logged in to Grok Build. Run `grok login` in Terminal to authenticate.");
@@ -1485,7 +1567,15 @@ async function fetchGrokXaiLimits({
   }
 }
 
-async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs, onIdentity } = {}) {
+async function fetchGrokLimits({
+  home,
+  env,
+  fetchImpl = fetch,
+  timeoutMs,
+  nowMs,
+  onIdentity,
+  useExchangeCache = fetchImpl === fetch,
+} = {}) {
   if (!isGrokInstalled({ home, env })) {
     return { configured: false };
   }
@@ -1518,28 +1608,108 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs,
     const remainingMs = () => deadlineMs - Date.now();
 
     try {
-      const exchangeBudgetMs = remainingMs();
-      if (exchangeBudgetMs <= 0) throw grokBillingTimeoutError();
-      const exchange = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
-        fetchImpl,
-        env,
-        timeoutMs: exchangeBudgetMs,
-      });
+      const rpcRoot = resolveGrokCursorRpcBaseUrl(env).replace(/\/$/, "");
+      let xaiAccessToken = useExchangeCache
+        ? readCachedXaiExchangeToken(rpcRoot, cursorAccessToken, effectiveNowMs)
+        : null;
+      let usedCachedExchange = Boolean(xaiAccessToken);
 
-      if (exchange.ok && exchange.accessToken) {
+      if (!xaiAccessToken) {
+        const exchangeGeneration = exchangeCacheGeneration;
+        const exchangeBudgetMs = remainingMs();
+        if (exchangeBudgetMs <= 0) throw grokBillingTimeoutError();
+        const exchange = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
+          fetchImpl,
+          env,
+          timeoutMs: exchangeBudgetMs,
+        });
+        if (exchange.ok && exchange.accessToken) {
+          xaiAccessToken = exchange.accessToken;
+          if (useExchangeCache) {
+            writeCachedXaiExchangeToken(
+              rpcRoot,
+              cursorAccessToken,
+              exchange.accessToken,
+              exchange.expiresInSeconds,
+              effectiveNowMs,
+              exchangeGeneration,
+            );
+          }
+        }
+      }
+
+      if (xaiAccessToken) {
         const billingBudgetMs = remainingMs();
         if (billingBudgetMs <= 0) throw grokBillingTimeoutError();
         try {
-          const body = await fetchGrokBilling(exchange.accessToken, {
-            fetchImpl,
-            env,
-            timeoutMs: billingBudgetMs,
-          });
+          let body;
+          try {
+            body = await fetchGrokBilling(xaiAccessToken, {
+              fetchImpl,
+              env,
+              timeoutMs: billingBudgetMs,
+            });
+          } catch (firstErr) {
+            // If a cached minted xAI token was revoked early, evict only if it
+            // is still the active entry, reuse any fresher cached token from an
+            // overlapping poll, or re-exchange once.
+            if (usedCachedExchange && firstErr?.code === "GROK_AUTH_REQUIRED") {
+              const rejectedToken = xaiAccessToken;
+              deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken, rejectedToken);
+              usedCachedExchange = false;
+              const replacement = useExchangeCache
+                ? readCachedXaiExchangeToken(rpcRoot, cursorAccessToken, effectiveNowMs)
+                : null;
+              if (replacement && replacement !== rejectedToken) {
+                xaiAccessToken = replacement;
+              } else {
+                const retryGeneration = exchangeCacheGeneration;
+                const retryExchangeBudgetMs = remainingMs();
+                if (retryExchangeBudgetMs <= 0) throw grokBillingTimeoutError();
+                const fresh = await exchangeGrokCursorTokenForXai(cursorAccessToken, {
+                  fetchImpl,
+                  env,
+                  timeoutMs: retryExchangeBudgetMs,
+                });
+                if (!fresh.ok || !fresh.accessToken) throw firstErr;
+                xaiAccessToken = fresh.accessToken;
+                if (useExchangeCache) {
+                  writeCachedXaiExchangeToken(
+                    rpcRoot,
+                    cursorAccessToken,
+                    fresh.accessToken,
+                    fresh.expiresInSeconds,
+                    effectiveNowMs,
+                    retryGeneration,
+                  );
+                }
+              }
+              const retryBillingBudgetMs = remainingMs();
+              if (retryBillingBudgetMs <= 0) throw grokBillingTimeoutError();
+              try {
+                body = await fetchGrokBilling(xaiAccessToken, {
+                  fetchImpl,
+                  env,
+                  timeoutMs: retryBillingBudgetMs,
+                });
+              } catch (retryErr) {
+                if (useExchangeCache && retryErr?.code === "GROK_AUTH_REQUIRED") {
+                  deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken, xaiAccessToken);
+                }
+                throw retryErr;
+              }
+            } else {
+              if (useExchangeCache && firstErr?.code === "GROK_AUTH_REQUIRED") {
+                deleteCachedXaiExchangeToken(rpcRoot, cursorAccessToken, xaiAccessToken);
+              }
+              throw firstErr;
+            }
+          }
           const limits = normalizeGrokBillingResponse(body);
           if (!limits.plan_label) {
             const settingsBudgetMs = optionalLookupBudget(deadlineMs);
             if (settingsBudgetMs > 0) {
-              limits.plan_label = await fetchGrokPlanLabel(exchange.accessToken, {
+              limits.plan_label = await fetchGrokPlanLabel(xaiAccessToken, {
                 fetchImpl,
                 env,
                 timeoutMs: settingsBudgetMs,
@@ -1553,7 +1723,7 @@ async function fetchGrokLimits({ home, env, fetchImpl = fetch, timeoutMs, nowMs,
             cache_identity: cacheIdentity,
           };
         } catch (xaiError) {
-          if (xaiError?.code === "GROK_BILLING_TIMEOUT") {
+          if (xaiError?.code === "GROK_BILLING_TIMEOUT" || xaiError?.code === "GROK_REAUTH_REQUIRED") {
             throw xaiError;
           }
           // Non-timeout cli-chat-proxy failure (5xx, 401 on minted token,
@@ -1643,4 +1813,5 @@ module.exports = {
   exchangeGrokCursorTokenForXai,
   fetchGrokCursorBilling,
   fetchGrokLimits,
+  resetGrokExchangeCache,
 };
