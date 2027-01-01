@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { resolveGrokAgentHostRoot } = require("./grok-agent-host");
 
 const DEFAULT_BILLING_BASE_URL = "https://cli-chat-proxy.grok.com";
 const DEFAULT_CURSOR_RPC_BASE_URL = "https://api2.cursor.sh";
@@ -214,7 +215,7 @@ function isGrokInstalled({ home, env } = {}) {
   const grokHome = resolveGrokHome({ home, env });
   const authPath = path.join(grokHome, "auth.json");
   if (fs.existsSync(authPath)) return true;
-  return fs.existsSync(path.join(grokHome, "sessions"));
+  return fs.existsSync(path.join(grokHome, "sessions")) || fs.existsSync(resolveGrokAgentHostRoot(grokHome));
 }
 
 function isCursorIssuer(issuer) {
