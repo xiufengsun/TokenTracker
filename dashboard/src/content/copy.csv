@@ -2551,3 +2551,21 @@ radar.alert.body_confirmed,ui,ResetRadarPage,ResetRadarPage,alert_confirmed,"You
 radar.alert.body_rolling,ui,ResetRadarPage,ResetRadarPage,alert_rolling,"A global {{provider}} quota reset is rolling out now.",,active
 radar.alert.body_announced,ui,ResetRadarPage,ResetRadarPage,alert_announced,"A global {{provider}} quota reset was just announced.",,active
 radar.sidebar.active_aria,ui,*,Sidebar,sidebar_active_radar,"Active reset signal",,active
+dashboard.manual_dot.title,dashboard,DashboardPage,ManualDotEstimate,title,Manual Dot estimate,,active
+dashboard.manual_dot.note,dashboard,DashboardPage,ManualDotEstimate,note,"Private local note only. Enter the entire UTC date interval and approximate Dot-only Tokens; no model, hourly or daily split is inferred.",,active
+dashboard.manual_dot.from,dashboard,DashboardPage,ManualDotEstimate,from,From (UTC),,active
+dashboard.manual_dot.to,dashboard,DashboardPage,ManualDotEstimate,to,"Through (UTC, inclusive)",,active
+dashboard.manual_dot.tokens,dashboard,DashboardPage,ManualDotEstimate,tokens,Approximate Tokens,,active
+dashboard.manual_dot.confirm,dashboard,DashboardPage,ManualDotEstimate,confirm,I confirm this estimate excludes measured local Tokens.,,active
+dashboard.manual_dot.save,dashboard,DashboardPage,ManualDotEstimate,save,Save estimate,,active
+dashboard.manual_dot.clear,dashboard,DashboardPage,ManualDotEstimate,clear,Remove estimate,,active
+dashboard.manual_dot.error,dashboard,DashboardPage,ManualDotEstimate,error,"Check the dates, positive whole Token count and confirmation, or local storage access.",,active
+dashboard.manual_dot.saved,dashboard,DashboardPage,ManualDotEstimate,saved,Estimate saved locally,,active
+dashboard.manual_dot.unknown,dashboard,DashboardPage,ManualDotEstimate,unknown,Dot — model unknown,,active
+dashboard.manual_dot.estimate,dashboard,DashboardPage,ManualDotEstimate,estimate,Self-reported estimate (not official data),,active
+dashboard.manual_dot.combined,dashboard,DashboardPage,ManualDotEstimate,combined,Local measured + manual Dot estimate,,active
+dashboard.manual_dot.partial,dashboard,DashboardPage,ManualDotEstimate,partial,Selected period only partially overlaps; amount not allocated.,,active
+dashboard.manual_dot.outside,dashboard,DashboardPage,ManualDotEstimate,outside,Estimate outside this period.,,active
+dashboard.manual_dot.unavailable,dashboard,DashboardPage,ManualDotEstimate,unavailable,Period unavailable; amount not allocated.,,active
+dashboard.manual_dot.rank,dashboard,DashboardPage,ManualDotEstimate,rank,Estimated local rank,,active
+dashboard.manual_dot.noShare,dashboard,DashboardPage,ManualDotEstimate,noShare,No estimated values are sent to public rankings or exports.,,active

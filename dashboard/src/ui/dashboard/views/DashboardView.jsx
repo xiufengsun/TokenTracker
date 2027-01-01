@@ -19,6 +19,8 @@ import { DataDetails } from "../components/DataDetails.jsx";
 import { StatsPanel } from "../components/StatsPanel.jsx";
 import { WrappedBanner } from "../components/WrappedBanner.jsx";
 import { UsageOverview } from "../components/UsageOverview.jsx";
+import { useManualDotEstimate } from "../../../hooks/useManualDotEstimate";
+import { projectManualDotEstimate } from "../../../lib/manual-dot-estimate";
 import { TrendMonitor } from "../components/TrendMonitor.jsx";
 import { SortableCard } from "../components/SortableCard.jsx";
 import { FadeIn } from "../../foundation/FadeIn.jsx";
@@ -215,6 +217,13 @@ export function DashboardView(props) {
   } = props;
 
   // Header 和 Footer 已简化
+  const manualDotEnabled=isLocalMode===true&&!accountView&&!publicMode&&!screenshotMode&&!isMockEnabled()&&!selectedDevice&&!selectedProfile;
+  const manualDot=useManualDotEstimate(manualDotEnabled);
+  const manualProjection=projectManualDotEstimate(manualDot.record,{
+    enabled:manualDotEnabled,from:usageFrom,to:usageTo,
+    customTimes:period==="custom"&&allowTimes?customTimes:null,
+    localTotal:hasSummary&&!summaryLoading&&!usageError?summaryTotalTokensRaw:null,
+  });
   const header = null;
   const footer = null;
 
@@ -341,6 +350,7 @@ export function DashboardView(props) {
               cloudNotice={screenshotMode ? null : cloudNotice}
               accountView={accountView}
               accountScopeSwitchable={accountScopeSwitchable}
+              manualDot={manualDotEnabled?{...manualDot,enabled:true,projection:manualProjection}:null}
               period={period}
               periods={periodsForDisplay}
               onPeriodChange={setSelectedPeriod}
