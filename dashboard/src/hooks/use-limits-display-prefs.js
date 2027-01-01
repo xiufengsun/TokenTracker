@@ -43,6 +43,10 @@ export const LIMITS_PREFS_CHANGED_EVENT = "tt:limits-prefs-changed";
 
 const NATIVE_PREFS_HYDRATION_TIMEOUT_MS = 1500;
 let nativeLimitsPrefsHydrated = false;
+// Unlike the legacy hydration flag above, this only flips once a native
+// settings response has actually been reconciled into Dashboard storage. The
+// fallback timer must not unlock consumers that need the native snapshot first.
+let nativeLimitsPrefsApplied = false;
 let nativePrefsFallbackTimer = null;
 const nativePrefsHydratedListeners = new Set();
 
@@ -77,6 +81,7 @@ export function resetNativeLimitsPrefsHydratedForTests() {
     nativePrefsFallbackTimer = null;
   }
   nativeLimitsPrefsHydrated = false;
+  nativeLimitsPrefsApplied = false;
   nativePrefsHydratedListeners.clear();
 }
 
@@ -386,6 +391,9 @@ function snapshotIsNewer(candidateSnapshot, currentSnapshot) {
 
 export function useLimitsDisplayPrefs() {
   const [prefs, setPrefs] = useState(readLocalSnapshot);
+  // Consumers that gate their first request on the native visibility snapshot
+  // must wait for an actual settings response, not the fallback timer.
+  const [nativeReady, setNativeReady] = useState(() => !isNativeEmbed() || nativeLimitsPrefsApplied);
   const prefsRef = useRef(prefs);
 
   const applySnapshot = useCallback((snapshot, options = {}) => {
@@ -457,6 +465,8 @@ export function useLimitsDisplayPrefs() {
         if (!hasLocalLimitsPreferenceKeys()) {
           applySnapshot(nativeSnapshot, { writeLocal: true });
           markNativeLimitsPrefsHydrated();
+          nativeLimitsPrefsApplied = true;
+          setNativeReady(true);
           return;
         }
         const dashboardSnapshot = readLocalSnapshot();
@@ -469,10 +479,14 @@ export function useLimitsDisplayPrefs() {
           }
         }
         markNativeLimitsPrefsHydrated();
+        nativeLimitsPrefsApplied = true;
+        setNativeReady(true);
         return;
       }
       applyLegacyDisplayMode(detail?.[NATIVE_DISPLAY_MODE_KEY]);
       markNativeLimitsPrefsHydrated();
+      nativeLimitsPrefsApplied = true;
+      setNativeReady(true);
     });
     requestNativeSettings();
     return unsubscribe;
@@ -575,6 +589,7 @@ export function useLimitsDisplayPrefs() {
     visibility: prefs.providerVisibility,
     displayMode: prefs.displayMode,
     showSubscriptions: prefs.showSubscriptions,
+    nativeReady,
     setDisplayMode,
     setShowSubscriptions,
     visibleOrdered,

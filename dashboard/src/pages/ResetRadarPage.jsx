@@ -20,7 +20,12 @@ import {
   sendWebResetRadarAlerts,
 } from "../lib/reset-radar-alerts.js";
 import { useResetRadarAlertPrefs } from "../hooks/use-reset-radar-alert-prefs.js";
-import { hiddenProviderIds } from "../hooks/use-limits-display-prefs.js";
+import {
+  hiddenProviderIds,
+  isLimitsPrefsStorageKey,
+  LIMITS_PREFS_CHANGED_EVENT,
+  useLimitsDisplayPrefs,
+} from "../hooks/use-limits-display-prefs.js";
 import { useLocale } from "../hooks/useLocale.js";
 import { Control } from "../ui/components/GlassControls.jsx";
 import { SegmentedControl } from "../components/settings/Controls.jsx";
@@ -624,6 +629,11 @@ function HistoryEntryRow({ item }) {
 
 export function ResetRadarPage() {
   const { resolvedLocale } = useLocale();
+  // Mounting the prefs hook requests the native limits snapshot and persists it
+  // into Dashboard storage; nativeReady waits for that snapshot rather than
+  // the hydration fallback timer so this page never reads stale visibility.
+  const { nativeReady } = useLimitsDisplayPrefs();
+  const [hiddenProviders, setHiddenProviders] = useState(hiddenProviderIds);
   const [payload, setPayload] = useState(() => readCachedPayload());
   const [loading, setLoading] = useState(() => payload === null);
   const [refreshing, setRefreshing] = useState(false);
@@ -642,6 +652,26 @@ export function ResetRadarPage() {
   const abortControllerRef = useRef(null);
   const staleRetryRef = useRef(null);
   const staleRetryCountRef = useRef(0);
+
+  // Track the persisted hidden-provider list. Same-window preference writes
+  // arrive through LIMITS_PREFS_CHANGED_EVENT; cross-tab writes through
+  // `storage`. The hydrated native snapshot dispatches the same event.
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const syncHiddenProviders = () => {
+      const next = hiddenProviderIds();
+      setHiddenProviders((prev) => (prev.join(",") === next.join(",") ? prev : next));
+    };
+    const onStorage = (event) => {
+      if (isLimitsPrefsStorageKey(event.key)) syncHiddenProviders();
+    };
+    window.addEventListener(LIMITS_PREFS_CHANGED_EVENT, syncHiddenProviders);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(LIMITS_PREFS_CHANGED_EVENT, syncHiddenProviders);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
@@ -707,7 +737,6 @@ export function ResetRadarPage() {
         // Provider visibility gate (#1401): hidden providers stay skipped for
         // the radar's local quota read too, through the same authenticated
         // hidden=<csv> contract as the usage-limits route.
-        const hiddenProviders = hiddenProviderIds();
         const params = new URLSearchParams();
         if (force) params.set("refresh", "1");
         if (hiddenProviders.length > 0) {
@@ -761,9 +790,13 @@ export function ResetRadarPage() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [hiddenProviders]);
 
   useEffect(() => {
+    // Native cold starts must wait for the native visibility snapshot to reach
+    // Dashboard storage before the first request; non-native hosts are ready
+    // immediately. A changed hidden list recreates loadFeed and reloads here.
+    if (!nativeReady) return undefined;
     mountedRef.current = true;
     void loadFeed(false);
     const id = window.setInterval(() => void loadFeed(false), 5 * 60_000);
@@ -777,7 +810,7 @@ export function ResetRadarPage() {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
     };
-  }, [loadFeed]);
+  }, [loadFeed, nativeReady]);
 
   const rawEvents = useMemo(() => {
     const list = Array.isArray(payload?.events) ? payload.events : [];

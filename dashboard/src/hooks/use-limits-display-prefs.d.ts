@@ -21,6 +21,9 @@ export interface LimitsDisplayPrefs {
   visibility: Record<string, boolean>;
   displayMode: string;
   showSubscriptions: boolean;
+  /** True outside native embeds, and in a native embed only after a native
+   * settings response has been reconciled into Dashboard storage. */
+  nativeReady: boolean;
   visibleOrdered: string[];
   setDisplayMode(mode: string): void;
   setShowSubscriptions(value: boolean): void;
