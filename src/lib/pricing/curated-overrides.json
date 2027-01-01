@@ -1348,6 +1348,20 @@
       "cache_write": 0,
       "note": "Official xAI alias of grok-4.7, documented on https://docs.x.ai/developers/models/grok-4.7 (Aliases: grok-4.7-latest), retrieved 2026-11-25 17:11 Asia/Singapore. Same short-context rates as grok-4.7 ($2 / $0.50 / $6 per MTok input/cached/output below 200k prompt tokens; https://docs.x.ai/developers/pricing is unchanged this run). No cache-write rate is published, so cache_write stays 0. The official two-tier long-context rates ($4 / $1 / $12) still cannot be expressed in these single-rate fields."
     },
+    "arka-1.3-max": {
+      "input": 0.1,
+      "output": 0.4,
+      "cache_read": 0.1,
+      "cache_write": 0.1,
+      "note": "BuildItOmi Arka list rate, verified 2027-01-01 against https://arka.builditomi.com/billing and https://arka.builditomi.com/docs: $0.10 / $0.40 per MTok input/output. No separate cache price is published; all input tokens use the input rate. Official changelog https://builditomi.com/changelog confirms arka-1.2-max kept the same price."
+    },
+    "arka-1.2-max": {
+      "input": 0.1,
+      "output": 0.4,
+      "cache_read": 0.1,
+      "cache_write": 0.1,
+      "note": "BuildItOmi Arka list rate, verified 2027-01-01 against https://arka.builditomi.com/billing and https://arka.builditomi.com/docs: $0.10 / $0.40 per MTok input/output. No separate cache price is published; all input tokens use the input rate. Official changelog https://builditomi.com/changelog confirms arka-1.2-max kept the same price."
+    },
     "grok-5-beta": {
       "input": 1,
       "output": 3,

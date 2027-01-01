@@ -67,6 +67,39 @@ function getModelPricing(model: string, source = "", gemini2027 = false) {
     const iFlytekMaasPricing = IFLYTEK_MAAS_MODEL_PRICING[normalized];
     if (iFlytekMaasPricing) return iFlytekMaasPricing;
   }
+  // BuildItOmi Arka, verified 2027-01-01: https://arka.builditomi.com/billing
+  // and https://arka.builditomi.com/docs. "arka" names the newest version.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const rawArka = model.toLowerCase().trim();
+    const arkaParts = rawArka.split("/");
+    let arkaBase = arkaParts[arkaParts.length - 1].trim().replace(/\s+/g, "-");
+    if (typeof source === "string" && source.toLowerCase() === "antigravity" && /^antigravity-arka(?:$|[-_: ])/.test(arkaBase)) {
+      arkaBase = arkaBase.slice("antigravity-".length);
+    }
+    if (/^arka(?:$|[-_: ])/.test(arkaBase)) {
+      const arkaAlias = /^(arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?)(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.exec(arkaBase);
+      const arkaName = arkaAlias ? arkaAlias[1].replace(/^arka-1[-.]([123])/, "arka-1.$1") : "";
+      const arkaKey = arkaName === "arka" || arkaName === "arka-1.3-max" ? "arka-1.3-max"
+        : arkaName === "arka-1.1" || arkaName === "arka-1.2" || arkaName === "arka-1.2-max" ? "arka-1.2-max" : "";
+      const arkaFree =
+        /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka) ||
+        /cline-(?:free|pass)[-/]/.test(rawArka) ||
+        (typeof source === "string" && ["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.toLowerCase()));
+      const arkaBlocked =
+        arkaFree ||
+        /(?:^|\/)(?:local|unpriced|custom|ollama|mlx|lmstudio)\//.test(arkaParts.map((part) => part.trim()).join("/")) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawArka) ||
+        arkaParts.some((part) => !part.trim());
+      if (!arkaBlocked && arkaKey) return PUBLIC_MODEL_PRICING[arkaKey];
+      if (arkaFree) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+      return ZERO_PRICING;
+    } else if (
+      /(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/.test(arkaBase) &&
+      /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka)
+    ) {
+      return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    }
+  }
   const exact = PUBLIC_MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
@@ -526,7 +559,8 @@ export function publicRowCost(row: UsageRow) {
     row.source === "every-code" ||
     row.source === "cline" ||
     row.source === "omo" ||
-    row.source === "free-pi";
+    row.source === "free-pi" ||
+    (row.source === "muse" && (p === PUBLIC_MODEL_PRICING["arka-1.3-max"] || p === PUBLIC_MODEL_PRICING["arka-1.2-max"]));
   const reasoningCost = reasoningIncludedInOutput
     ? 0
     : (row.reasoning_output_tokens || 0) * (p.output || 0);

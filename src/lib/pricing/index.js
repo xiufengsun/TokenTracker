@@ -1,5 +1,5 @@
 const { normalizeCostCoverage } = require("../cost-provenance");
-const { hasUnknownBackendCost, routedBackendParts, TOKEN_FIELDS } = require("../claude-backend");
+const { hasUnknownBackendCost, isKnownArkaBackend, routedBackendParts, TOKEN_FIELDS } = require("../claude-backend");
 // Public pricing API. Replaces the hard-coded MODEL_PRICING table that used
 // to live in src/lib/local-api.js. Keeps the same synchronous shape so all
 // existing callers (computeRowCost, /functions/* handlers, tests) work
@@ -318,7 +318,7 @@ const pricingInfoCache = { revision: -1, entries: new Map() };
 // Preserve matcher provenance: a known zero rate is free, a missing model is
 // unpriced. Both return zero dollars, but they mean different things in the UI.
 function getModelPricingInfo(model, opts = {}) {
-  if (hasUnknownBackendCost(opts)) return { status: "unpriced", source: null, ...ZERO_PRICING };
+  if (hasUnknownBackendCost(typeof opts === "object" && opts ? { ...opts, model } : opts)) return { status: "unpriced", source: null, ...ZERO_PRICING };
   const source = typeof opts === "string" ? opts : opts.source;
   const sourceKey = typeof source === "string" ? source.toLowerCase() : null;
   const revision = getPricingRevision();
@@ -578,7 +578,7 @@ function computeRowCost(row) {
     // the custom-gateway subset is excluded from model pricing.
     const priced = { ...row, backend_usage: undefined };
     for (const part of row.backend_usage) {
-      if (part.backend !== "custom") continue;
+      if (part.backend !== "custom" || isKnownArkaBackend(row.model, part)) continue;
       for (const field of TOKEN_FIELDS) priced[field] = Math.max(0, (priced[field] || 0) - (part[field] || 0));
     }
     return computeRowCost(priced);

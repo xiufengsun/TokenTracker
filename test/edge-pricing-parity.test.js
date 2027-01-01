@@ -1327,3 +1327,41 @@ test("Grok 5 Beta and Grok 5 Beta 576k stay in parity across local, edge, and Wo
     }
   }
 });
+
+test("BuildItOmi Arka stays in parity across local and all edge pricing functions", () => {
+  const localPricing = require("../src/lib/pricing");
+  const models = ["arka-1.3-max", "arka-1.2-max", "arka", "ARKA-1.3-MAX", "openai/arka-1.3-max", "builditomi/arka-1.2-max", "openrouter/builditomi/arka", "Arka 1.3 Max", "Arka 1.2 Max", "Arka 1.2", "arka-1.3-max-high", "arka-1.2-max-max", "openai/arka-1-3-max", "arka-1-2-max", "Arka\t1.3 Max", "arka-1.1", "Arka 1.1"];
+  const blocked = ["arka-1.4-max", "arka-1.3", "arka-1.3-max-fast", "arka-1.3-max-preview", "arka-1.3-max-free", "arka-1.2-max:free", "arka-free", "arka-1.3-max-batch", "arka-1.3-max-flex", "cline-free/arka-1.3-max", "cline-pass/arka", "local/arka-1.3-max", "unpriced/arka-1.2-max", "lmstudio/arka", "cline-pass-openai/arka-1.3-max", "cline-free-openai/arka-1.2-max", "(Free) openai/arka-1.3-max", "openai (Free) /arka-1.2-max", "gateway.cline-pass/arka", "gateway.cline-free/arka-1.3-max"];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read || 0,
+    cache_write: r.cache_write || 0,
+  });
+  const expected = { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 };
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const resolvers = [["local", (model) => localPricing.getModelPricing(model)]];
+  for (const name of [CANONICAL, ...MIRRORS]) {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    resolvers.push([name, ctx.getModelPricing]);
+  }
+  for (const [name, fn] of resolvers) {
+    for (const model of models) assert.deepStrictEqual(pick(fn(model)), expected, name + ": " + model);
+    for (const model of blocked) assert.deepStrictEqual(pick(fn(model)), zero, name + ": " + model);
+  }
+});
+
+test("BuildItOmi Arka Antigravity and whitespace routes match across edge functions", () => {
+  for (const name of [CANONICAL, ...MIRRORS]) {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    for (const model of ["antigravity-arka-1.3-max", "antigravity-arka-1.2-max"]) {
+      assert.equal(ctx.getModelPricing(model, "antigravity").input, 0.1, name + ": " + model);
+      assert.equal(ctx.getModelPricing(model, "cursor").input, 0, name + ": " + model);
+    }
+    assert.equal(ctx.getModelPricing("local / Arka 1.3 Max", "cursor").input, 0, name);
+  }
+});

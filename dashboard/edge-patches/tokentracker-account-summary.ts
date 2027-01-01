@@ -418,6 +418,10 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "grok-4.7": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-latest": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-build-fast": { input: 4, output: 12, cache_read: 1, cache_write: 0 },
+  // BuildItOmi Arka (verified 2027-01-01): https://arka.builditomi.com/billing.
+  // No separate cache price; cached input tokens use the input rate.
+  "arka-1.3-max": { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 },
+  "arka-1.2-max": { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 },
   // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
   // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6; no cache-write rate.
   "grok-5-beta": { input: 1, output: 3, cache_read: 0.1, cache_write: 0 },
@@ -625,6 +629,39 @@ function getModelPricing(model: string, source = "") {
     if (normalized === "auto" || normalized.endsWith("-auto")) return ZERO_PRICING;
     const iFlytekMaasPricing = IFLYTEK_MAAS_MODEL_PRICING[normalized];
     if (iFlytekMaasPricing) return iFlytekMaasPricing;
+  }
+  // BuildItOmi Arka, verified 2027-01-01: https://arka.builditomi.com/billing
+  // and https://arka.builditomi.com/docs. "arka" names the newest version.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const rawArka = model.toLowerCase().trim();
+    const arkaParts = rawArka.split("/");
+    let arkaBase = arkaParts[arkaParts.length - 1].trim().replace(/\s+/g, "-");
+    if (typeof source === "string" && source.toLowerCase() === "antigravity" && /^antigravity-arka(?:$|[-_: ])/.test(arkaBase)) {
+      arkaBase = arkaBase.slice("antigravity-".length);
+    }
+    if (/^arka(?:$|[-_: ])/.test(arkaBase)) {
+      const arkaAlias = /^(arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?)(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.exec(arkaBase);
+      const arkaName = arkaAlias ? arkaAlias[1].replace(/^arka-1[-.]([123])/, "arka-1.$1") : "";
+      const arkaKey = arkaName === "arka" || arkaName === "arka-1.3-max" ? "arka-1.3-max"
+        : arkaName === "arka-1.1" || arkaName === "arka-1.2" || arkaName === "arka-1.2-max" ? "arka-1.2-max" : "";
+      const arkaFree =
+        /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka) ||
+        /cline-(?:free|pass)[-/]/.test(rawArka) ||
+        (typeof source === "string" && ["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.toLowerCase()));
+      const arkaBlocked =
+        arkaFree ||
+        /(?:^|\/)(?:local|unpriced|custom|ollama|mlx|lmstudio)\//.test(arkaParts.map((part) => part.trim()).join("/")) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawArka) ||
+        arkaParts.some((part) => !part.trim());
+      if (!arkaBlocked && arkaKey) return MODEL_PRICING[arkaKey];
+      if (arkaFree) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+      return ZERO_PRICING;
+    } else if (
+      /(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/.test(arkaBase) &&
+      /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka)
+    ) {
+      return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    }
   }
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
