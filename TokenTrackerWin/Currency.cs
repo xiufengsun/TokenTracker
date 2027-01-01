@@ -25,6 +25,10 @@ internal static class Currency
             ["CNY"] = ("¥", 7.2m),
             ["JPY"] = ("¥", 155m),
             ["HKD"] = ("HK$", 7.8m),
+            ["SGD"] = ("S$", 1.30m),
+            ["TWD"] = ("NT$", 33.03m),
+            ["AUD"] = ("A$", 1.53m),
+            ["CAD"] = ("CA$", 1.43m),
         };
 
     public static string Symbol(string? code) =>

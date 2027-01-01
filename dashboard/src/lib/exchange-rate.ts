@@ -19,7 +19,7 @@ export function shouldRefetch(
   ttlMs: number = EXCHANGE_RATE_TTL_MS,
   now: number = Date.now(),
 ): boolean {
-  if (!fetchedAt || !Number.isFinite(fetchedAt)) return true;
+  if (!fetchedAt || !Number.isFinite(fetchedAt) || fetchedAt < 0 || fetchedAt > now) return true;
   return now - fetchedAt > ttlMs;
 }
 

@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { copy } from "../../lib/copy";
 import { formatCompactNumber, formatUsdCurrency } from "../../lib/format";
+import { CURRENCY_USD, getCurrencySymbol } from "../../lib/currency";
 import { formatProviderDisplayName } from "../../lib/provider-display";
 import { useCurrency } from "../../hooks/useCurrency.js";
 import { useTokenFormat } from "../../hooks/useTokenFormat.js";
@@ -35,9 +36,9 @@ const BadgeDetailModal = React.lazy(() => import("../../ui/achievements/BadgeDet
 function formatCost(value, currency, rate) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return "—";
-  if (n > 0 && n < 0.01) {
-    const symbol = currency === "USD" ? "$" : "";
-    return `<${symbol}0.01`;
+  const converted = currency === CURRENCY_USD || !Number.isFinite(rate) || rate <= 0 ? n : n * rate;
+  if (Math.sign(converted) === 1 && converted < 0.01) {
+    return `<${getCurrencySymbol(currency)}0.01`;
   }
   return formatUsdCurrency(n, { decimals: 2, currency, rate });
 }
@@ -50,9 +51,9 @@ function formatCost(value, currency, rate) {
 function formatCostCompact(value, currency, rate) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return "—";
-  if (n < 1000) return formatCost(n, currency, rate);
-  const converted = currency === "USD" ? n : n * (rate || 1);
-  const symbol = currency === "USD" ? "$" : "";
+  const converted = currency === CURRENCY_USD || !Number.isFinite(rate) || rate <= 0 ? n : n * rate;
+  if (converted < 1000) return formatCost(n, currency, rate);
+  const symbol = getCurrencySymbol(currency);
   return `${symbol}${formatCompactNumber(converted, { decimals: 1 })}`;
 }
 

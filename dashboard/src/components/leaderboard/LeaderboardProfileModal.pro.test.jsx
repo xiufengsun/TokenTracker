@@ -72,6 +72,20 @@ describe("profile totals and activity windows", () => {
     expect(screen.getByTitle("Window cost divided by 365 calendar days, including days without usage.")).toHaveTextContent("Avg/Day");
   });
 
+  it("uses selected currency units and converted thresholds in profile totals", () => {
+    render(<MemoryRouter><ProfileContent data={{ ...profile,
+      totals: { estimated_cost_usd: 100, avg_per_day_usd: .0001 },
+    }} currency="TWD" rate={33.03} /></MemoryRouter>);
+    expect(screen.getByText("NT$3.3K")).toBeInTheDocument();
+    expect(screen.getByText("\u003cNT$0.01")).toBeInTheDocument();
+  });
+  it("does not mark a converted amount above one cent as a sub-cent USD value", () => {
+    render(<MemoryRouter><ProfileContent data={{ ...profile,
+      totals: { estimated_cost_usd: .005 },
+    }} currency="TWD" rate={33.03} /></MemoryRouter>);
+    expect(screen.getByText("NT$0.16")).toBeInTheDocument();
+  });
+
   it("does not display a missing lifetime snapshot as zero", () => {
     const { container } = render(<MemoryRouter><ProfileContent data={{ ...profile,
       period: { kind: "total", from: "2025-10-29", to: "2026-10-28" },

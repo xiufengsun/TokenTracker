@@ -6,6 +6,7 @@ import { AppearanceSection } from "./AppearanceSection.jsx";
 import { OVERVIEW_PERIOD_STORAGE_KEY } from "../../lib/overview-period-pref.js";
 
 const segmentedControlCalls = [];
+const setCurrency = vi.hoisted(() => vi.fn());
 
 vi.mock("./Controls.jsx", async (importOriginal) => {
   const actual = await importOriginal();
@@ -32,7 +33,7 @@ vi.mock("../../hooks/useCurrency.js", () => ({
     rate: 1,
     rateSource: "default",
     rateFetchedAt: null,
-    setCurrency: vi.fn(),
+    setCurrency,
   }),
 }));
 
@@ -55,10 +56,22 @@ describe("AppearanceSection opening range", () => {
   beforeEach(() => {
     window.localStorage.clear();
     segmentedControlCalls.length = 0;
+    setCurrency.mockClear();
   });
 
   afterEach(() => {
     window.localStorage.clear();
+  });
+
+  it("offers all four expanded currencies in Appearance and forwards the choice", async () => {
+    const user = userEvent.setup();
+    render(<AppearanceSection />);
+    await user.click(screen.getByRole("combobox", { name: "settings.appearance.currency.label" }));
+    for (const code of ["sgd", "twd", "aud", "cad"]) {
+      expect(screen.getByRole("option", { name: "settings.appearance.currency.opt." + code })).toBeInTheDocument();
+    }
+    await user.click(screen.getByRole("option", { name: "settings.appearance.currency.opt.sgd" }));
+    expect(setCurrency).toHaveBeenCalledWith("SGD");
   });
 
   it("defaults to month, offers only the four opening periods, and passes ariaLabel", () => {
