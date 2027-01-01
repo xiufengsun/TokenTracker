@@ -508,7 +508,8 @@ async function populateHistoricalCosts(
   }
 }
 export type RankPeriod = "week" | "month" | "total";
-// Preserve fixed columns for older clients. New tools only need a source slug.
+// Preserve fixed columns for older clients. Public tool slugs come from the
+// supported tool catalog below.
 const groups: Record<string, string[]> = {
   gpt_tokens: ["codex"],
   claude_tokens: ["claude", "pi-anthropic"],
@@ -522,6 +523,65 @@ const groups: Record<string, string[]> = {
   kimi_tokens: ["kimi"],
 };
 const allSources = Object.values(groups).flat();
+// Only supported tools may be published on the public tool board. Keep this
+// in sync with SUPPORTED_TOOL_SOURCES in dashboard/src/lib/leaderboard-columns.js
+// (AGENT_LOGOS with dots -> pi-dots, kilocode -> kilo-code, plus qoder-cn,
+// ollama and mlx). Local custom sources stay in other_tokens and must never
+// leak their names through tool_tokens.
+export const PUBLIC_TOOL_SOURCES = [
+  "acode",
+  "antigravity",
+  "anythingllm",
+  "claude",
+  "claude-science",
+  "cline",
+  "codebuddy",
+  "codex",
+  "command-code",
+  "copilot",
+  "craft",
+  "cursor",
+  "deepai",
+  "devin",
+  "droid",
+  "dsh",
+  "dumate",
+  "every-code",
+  "free-pi",
+  "gemini",
+  "goose",
+  "grok",
+  "hermes",
+  "kilo-cli",
+  "kilo-code",
+  "kimi",
+  "kiro",
+  "lmstudio",
+  "mimo",
+  "minimax-code",
+  "mlx",
+  "muse",
+  "ollama",
+  "omo",
+  "omp",
+  "openclaw",
+  "opencode",
+  "opensquilla",
+  "pi",
+  "pi-dots",
+  "prime-agent",
+  "qoder",
+  "qoder-cn",
+  "reasonix",
+  "roocode",
+  "trae",
+  "trae-cn",
+  "unsloth",
+  "workbuddy",
+  "workbuddy-ai",
+  "zcode",
+  "zed",
+];
 const sqlList = (s: string[]) => s.map((v) => "'" + v + "'").join(",");
 function calcRates(source: string, model: string, pricing_tier: string) {
   const row = {
@@ -695,7 +755,7 @@ async function publishRanking(
   const columns = Object.keys(groups);
   const counts = Object.entries(groups).map(
     ([col, sources]) =>
-      `coalesce(sum(tokens) FILTER(WHERE tool IN (${sqlList(sources)})),0) AS ${col}`,
+      `coalesce(sum(u.tokens) FILTER(WHERE u.tool IN (${sqlList(sources)})),0) AS ${col}`,
   );
   const baseSource =
     "lower(trim(substr(r.source,1,instr(r.source || '@','@')-1)))";
@@ -724,6 +784,16 @@ async function publishRanking(
     "cost",
   ];
   const blockedJson = JSON.stringify([...blocked]);
+  // pi routes fold into the Pi family (the same prefix rule outcomes uses),
+  // Prime Agent backends fold into Prime Agent, and pi-dots is a standalone
+  // product that must stay separate. Fixed-column totals above still use the
+  // raw tool names, so routed pricing buckets remain compatible.
+  const publicTool = `CASE
+          WHEN tool='pi-dots' THEN 'pi-dots'
+          WHEN tool GLOB 'pi-*' THEN 'pi'
+          WHEN tool GLOB 'prime-agent-*' THEN 'prime-agent'
+          WHEN tool IN (${sqlList(PUBLIC_TOOL_SOURCES)}) THEN tool
+        END`;
   const aggregate = (ownerFilter: string) => `WITH usage_by_tool AS (
         SELECT user_id,CASE ${baseSource}
           WHEN 'kilocode' THEN 'kilo-code' WHEN 'deepseek' THEN 'dsh'
@@ -733,14 +803,18 @@ async function publishRanking(
         WHERE r.day BETWEEN ?2 AND ?3 AND r.day<=substr(?4,1,10) AND ${claimIsCurrent} ${ownerFilter} AND r.user_id NOT IN(SELECT value FROM json_each(?5))
           AND NOT EXISTS(SELECT 1 FROM tokentracker_leaderboard_anomaly_flags f WHERE f.user_id=r.user_id AND f.status='auto_excluded')
         GROUP BY user_id,tool
-      ) SELECT user_id,${counts.join(",")},coalesce(sum(tokens) FILTER(WHERE tool NOT IN (${sqlList(allSources)})),0) AS other_tokens,
-          json_group_object(tool,tokens) FILTER(WHERE tokens>0
-            AND length(tool) <= CASE WHEN tool GLOB 'prime-agent-*' THEN 76 WHEN tool GLOB 'pi-*' THEN 67 ELSE 64 END
-            AND tool GLOB '[a-z0-9]*' AND tool NOT GLOB '*[^a-z0-9_-]*'
-            AND tool NOT IN ('other','unknown','constructor','prototype')) AS tool_tokens,
-          sum(tokens) AS total_tokens,round(sum(tool_cost),2) AS cost
-        FROM usage_by_tool
-        GROUP BY user_id`;
+      ), public_usage AS (
+        SELECT user_id,${publicTool} AS tool,tokens FROM usage_by_tool
+      ), tool_tokens_by_user AS (
+        SELECT user_id,json_group_object(tool,tokens) AS tool_tokens FROM (
+          SELECT user_id,tool,sum(tokens) AS tokens FROM public_usage
+          WHERE tool IS NOT NULL GROUP BY user_id,tool
+        ) WHERE tokens>0 GROUP BY user_id
+      ) SELECT u.user_id,${counts.join(",")},coalesce(sum(u.tokens) FILTER(WHERE u.tool NOT IN (${sqlList(allSources)})),0) AS other_tokens,
+          t.tool_tokens AS tool_tokens,
+          sum(u.tokens) AS total_tokens,round(sum(u.tool_cost),2) AS cost
+        FROM usage_by_tool u LEFT JOIN tool_tokens_by_user t ON t.user_id=u.user_id
+        GROUP BY u.user_id`;
   if (token) {
     const acquired = await db
       .prepare(
