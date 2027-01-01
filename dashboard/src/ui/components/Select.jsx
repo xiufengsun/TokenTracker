@@ -82,6 +82,7 @@ function TintedGlassSelect({ kit, label, options, value, onValueChange, disabled
  * @param {string} [props.positionerClassName] - stacking level of the open list
  * @param {"start"|"center"|"end"} [props.align]
  * @param {boolean} [props.matchTriggerWidth] - size the popup to the trigger
+ * @param {boolean} [props.stablePopup] - stationary popup for controls inside a scrolling list
  */
 export function Select({
   value,
@@ -97,11 +98,12 @@ export function Select({
   align = "start",
   matchTriggerWidth = false,
   compactWidth,
+  stablePopup = false,
 }) {
   const kit = useGlass();
   // The kit owns both the trigger and animated list. Convert option keys
   // at the boundary so numeric form values retain their original type.
-  if (kit && ariaLabel && !id && typeof HTMLElement.prototype.showPopover === "function") {
+  if (!stablePopup && kit && ariaLabel && !id && typeof HTMLElement.prototype.showPopover === "function") {
     const width = compactWidth || (className.includes("sessions-filter-trigger") || className.includes("w-full")
       ? "!w-full" : "!w-auto min-w-28");
     const selectProps = {
@@ -136,6 +138,7 @@ export function Select({
           TRIGGER_BASE,
           disabled &&
             "cursor-not-allowed opacity-50 hover:border-oai-gray-200 dark:hover:border-oai-gray-800",
+          stablePopup && compactWidth,
           className,
         )}
       >
@@ -153,6 +156,7 @@ export function Select({
           align={align}
           side="bottom"
           sideOffset={4}
+          alignItemWithTrigger={stablePopup ? false : undefined}
           className={positionerClassName}
         >
           <BaseSelect.Popup
@@ -160,9 +164,7 @@ export function Select({
               "max-h-[min(18rem,var(--available-height))] origin-[var(--transform-origin)] overflow-y-auto",
               "rounded-xl border border-oai-gray-200 bg-white p-1 shadow-lg ring-1 ring-black/[0.04]",
               "dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:ring-white/[0.05]",
-              "transition-[opacity,transform] duration-150 ease-out",
-              "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
-              "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+              !stablePopup && "transition-[opacity,transform] duration-150 ease-out data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
               matchTriggerWidth && "min-w-[var(--anchor-width)]",
               popupClassName,
             )}

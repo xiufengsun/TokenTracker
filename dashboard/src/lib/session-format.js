@@ -17,9 +17,10 @@ export function formatWhen(value, locale, { timeOnly = false } = {}) {
   }
 }
 
-export function formatDuration(ms) {
+export function formatDuration(ms, { observed = false } = {}) {
+  if (ms === null) return null;
   const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return null;
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && !observed)) return null;
   const totalMinutes = Math.round(n / 60000);
   if (totalMinutes < 60) return copy("sessions.duration.minutes", { minutes: totalMinutes });
   const hours = Math.floor(totalMinutes / 60);

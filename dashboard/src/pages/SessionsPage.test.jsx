@@ -250,6 +250,117 @@ describe("SessionsPage", () => {
     window.history.replaceState(null, "", "/sessions");
   });
 
+  it("shows expanded source coverage and filters a real supported platform", async () => {
+    const row = { ...response.sessions[0], session_hash: "workbuddy-demo", source: "workbuddy", title: "WorkBuddy fixture", session_id: "fixture", resume_command: null, usage_time_precision: "event" };
+    getSessions.mockResolvedValue({ ...response, session_count: 4, returned_count: 4, sessions: [...response.sessions, row], data_health: { sources: [{ source: "workbuddy", status: "observed" }] } });
+    window.history.replaceState(null, "", "/sessions?source=workbuddy");
+    render(<SessionsPage />);
+    await screen.findByText("WorkBuddy fixture");
+    expect(screen.queryByText("Fix authentication flow")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText(/Session coverage:/));
+    expect(within(screen.getByText(/Session coverage:/).closest("details")).getByText("WorkBuddy", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getAllByText("Account / quota data only").length).toBeGreaterThan(0);
+    await chooseSelect("Filter by session source", "All tools");
+    expect(screen.getByText("Fix authentication flow")).toBeInTheDocument();
+  });
+  it("mixes harness fork sources, expands a Kilo CLI subagent and keeps search/filter/sort working", async () => {
+    const kiloRoot = makeThreadSession({
+      session_hash: "kilo-root",
+      session_id: "ses_kilo_root",
+      source: "kilo-cli",
+      title: "Kilo root session",
+      project_key: "kilo-app",
+      project_ref: "/work/kilo-app",
+      model: "claude-sonnet-4-5",
+      own_total_tokens: 190,
+      total_tokens: 190,
+      combined_total_tokens: 240,
+      direct_subagent_count: 1,
+      descendant_subagent_count: 1,
+      subagent_total_tokens: 50,
+      thread_kind: "root",
+    });
+    const kiloChild = makeThreadSession({
+      session_hash: "kilo-child",
+      session_id: "ses_kilo_child",
+      source: "kilo-cli",
+      parent_session_id: "ses_kilo_root",
+      parent_session_hash: "kilo-root",
+      root_session_hash: "kilo-root",
+      thread_kind: "subagent",
+      title: "Kilo child session",
+      project_key: "kilo-app",
+      project_ref: "/work/kilo-app",
+      model: "gpt-5.4",
+      own_total_tokens: 50,
+      total_tokens: 50,
+      combined_total_tokens: 50,
+      direct_subagent_count: 0,
+      descendant_subagent_count: 0,
+      subagent_total_tokens: 0,
+    });
+    const forkRows = [
+      { ...zcodeRow, session_hash: "acode-row", source: "acode", title: "AStudio rollout", model: "gpt-5.6-sol" },
+      { ...zcodeRow, session_hash: "workbuddy-ai-row", source: "workbuddy-ai", title: "WorkBuddy AI transcript", model: "gpt-6-astra" },
+      { ...zcodeRow, session_hash: "codebuddy-row", source: "codebuddy", title: "CodeBuddy transcript", model: "hy3-preview-agent" },
+      { ...zcodeRow, session_hash: "omo-row", source: "omo", title: "OmO session", model: "deepseek-v4" },
+      { ...zcodeRow, session_hash: "kilo-code-row", source: "kilo-code", title: "Kilo Code task", model: "gpt-5" },
+    ];
+    getSessions.mockResolvedValue({
+      ...response,
+      session_count: forkRows.length + 2,
+      returned_count: forkRows.length + 2,
+      sessions: [...forkRows, kiloRoot, kiloChild],
+    });
+    render(<SessionsPage />);
+    expect(await screen.findByText("Kilo root session")).toBeInTheDocument();
+    for (const title of ["AStudio rollout", "WorkBuddy AI transcript", "CodeBuddy transcript", "OmO session", "Kilo Code task"]) {
+      expect(screen.getByText(title)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("Kilo child session")).not.toBeInTheDocument();
+
+    await chooseSelect("Filter by session source", "Kilo CLI");
+    expect(screen.getByText("Kilo root session")).toBeInTheDocument();
+    expect(screen.queryByText("WorkBuddy AI transcript")).not.toBeInTheDocument();
+    expect(screen.queryByText("Kilo child session")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand 1 subagents" }));
+    expect(screen.getByText("Kilo child session")).toBeInTheDocument();
+    expect(screen.getByText("Subagent model usage")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Collapse 1 subagents" })).toHaveAttribute("aria-expanded", "true");
+
+    await chooseSelect("Filter by session source", "WorkBuddy AI");
+    expect(screen.getByText("WorkBuddy AI transcript")).toBeInTheDocument();
+    expect(screen.queryByText("Kilo root session")).not.toBeInTheDocument();
+
+    await chooseSelect("Filter by session source", "All tools");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "OmO session" } });
+    expect(screen.getByText("OmO session")).toBeInTheDocument();
+    expect(screen.queryByText("Kilo root session")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "" } });
+    await chooseSelect("Sort sessions", "Most tokens");
+    expect(screen.getByText("Kilo root session")).toBeInTheDocument();
+  });
+
+  it("resolves the legacy kimi-code URL alias to the canonical Kimi source", async () => {
+    const kimi = { ...zcodeRow, session_hash: "kimi-row", source: "kimi", title: "Kimi session", model: "k3-256k" };
+    const kiloCode = { ...zcodeRow, session_hash: "kilo-code-row", source: "kilo-code", title: "Kilo Code task", model: "gpt-5" };
+    getSessions.mockResolvedValue({ ...response, session_count: 5, returned_count: 5, sessions: [...response.sessions, kimi, kiloCode] });
+    window.history.replaceState(null, "", "/sessions?source=kimi-code");
+    render(<SessionsPage />);
+    expect(await screen.findByText("Kimi session")).toBeInTheDocument();
+    expect(screen.queryByText("Kilo Code task")).not.toBeInTheDocument();
+  });
+
+  it("resolves the legacy kilocode URL alias to the canonical Kilo Code source", async () => {
+    const kimi = { ...zcodeRow, session_hash: "kimi-row", source: "kimi", title: "Kimi session", model: "k3-256k" };
+    const kiloCode = { ...zcodeRow, session_hash: "kilo-code-row", source: "kilo-code", title: "Kilo Code task", model: "gpt-5" };
+    getSessions.mockResolvedValue({ ...response, session_count: 5, returned_count: 5, sessions: [...response.sessions, kimi, kiloCode] });
+    window.history.replaceState(null, "", "/sessions?source=kilocode");
+    render(<SessionsPage />);
+    expect(await screen.findByText("Kilo Code task")).toBeInTheDocument();
+    expect(screen.queryByText("Kimi session")).not.toBeInTheDocument();
+  });
+
   it("loads local sessions and filters them by source and search", async () => {
     getSessions.mockResolvedValue({
       ...response,
@@ -413,12 +524,17 @@ describe("SessionsPage", () => {
     const session = {
       ...response.sessions[0], source: "antigravity", session_hash: "empty-antigravity",
       title: "Empty CLI conversation", total_tokens: 0, cost_usd: 0,
+      started_at: daysAgo(1), ended_at: daysAgo(1), usage_buckets: [],
       input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_creation_input_tokens: 0,
       reasoning_output_tokens: 0, model: "unknown", usage_precision: "unavailable",
       usage_is_incomplete: true, resume_command: null,
     };
     getSessions.mockResolvedValue({ ...response, sessions: [session] });
     render(<SessionsPage />);
+    expect(await screen.findByText(session.title)).toBeInTheDocument();
+    expect(screen.getAllByText("Not recorded").length).toBeGreaterThanOrEqual(2);
+    await chooseSelect("Filter by date range", "7d");
+    await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(session.title)).toBeInTheDocument();
     expect(screen.getAllByText("Not recorded").length).toBeGreaterThanOrEqual(2);
     fireEvent.click(screen.getByRole("button", { name: `View statistics for ${session.title}` }));

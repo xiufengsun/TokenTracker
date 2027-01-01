@@ -17,6 +17,22 @@ describe("session statistics", () => {
     expect(rows[0].own_total_tokens).toBe(180);
     expect(scopeSessionsToRange(rows)).toBe(rows);
   });
+  it("retains overlapping unavailable and measured-zero sessions without inventing tokens", () => {
+    const start = Date.parse("2026-10-10T00:00:00Z");
+    const end = Date.parse("2026-10-10T23:59:59Z");
+    const date = "2026-10-10T03:00:00Z";
+    const rows = [
+      { session_hash: "unavailable", started_at: date, ended_at: date, usage_precision: "unavailable", usage_buckets: [] },
+      { session_hash: "zero", usage_buckets: [{ timestamp: date, model: "m", total_tokens: 0 }] },
+      { session_hash: "outside", started_at: "2026-10-11T03:00:00Z", usage_precision: "unavailable", usage_buckets: [] },
+      { session_hash: "out-of-range-measurement", usage_buckets: [{ timestamp: "2026-10-11T03:00:00Z", model: "m", total_tokens: 20 }] },
+    ];
+    const scoped = scopeSessionsToRange(rows, start, end);
+    expect(scoped.map(row => row.session_hash)).toEqual(["unavailable", "zero"]);
+    expect(summarizeSessions(scoped)).toMatchObject({ count: 2, tokens: 0 });
+    expect(scoped[0].usage_precision).toBe("unavailable");
+    expect(scoped[1].usage_buckets).toHaveLength(1);
+  });
   it("counts own consumption once when roots contain combined descendant totals", () => {
     const root = { session_hash: "root", total_tokens: 1500, own_total_tokens: 1000, combined_total_tokens: 1500, cost_usd: 1.5, own_cost_usd: 1 };
     const child = { session_hash: "child", own_total_tokens: 500, combined_total_tokens: 600, own_cost_usd: 0.5, cost_is_partial: true };
@@ -45,6 +61,16 @@ describe("session statistics", () => {
     expect(parseSessionFilters("?source=omp")).toEqual({ source: "omp", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=pi")).toEqual({ source: "pi", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=zcode")).toEqual({ source: "zcode", model: "all", from: "", to: "" });
+    for (const source of ["acode", "every-code", "kilo-cli", "kilo-code", "mimo", "dumate", "codebuddy", "workbuddy", "workbuddy-ai", "free-pi", "deepai", "prime-agent", "omo"]) {
+      expect(parseSessionFilters(`?source=${source}`)).toEqual({ source, model: "all", from: "", to: "" });
+    }
+    // Backward-compatible aliases resolve to the canonical source that emits rows.
+    expect(parseSessionFilters("?source=kimi-code")).toEqual({ source: "kimi", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=kimi_code")).toEqual({ source: "kimi", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=kilocode")).toEqual({ source: "kilo-code", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=dots")).toEqual({ source: "pi", model: "all", from: "", to: "" });
+    // Request-only sources are not session filters.
+    expect(parseSessionFilters("?source=claude-science")).toEqual({ source: "all", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=other&from=2026-02-30&to=wrong")).toEqual({ source: "all", model: "all", from: "", to: "" });
   });
 

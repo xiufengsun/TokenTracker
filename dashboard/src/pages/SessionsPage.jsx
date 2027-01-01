@@ -19,7 +19,7 @@ import { useCurrency } from "../hooks/useCurrency";
 import { useLocale } from "../hooks/useLocale";
 import { isLocalDashboardHost } from "../lib/host-mode";
 import { isMockEnabled } from "../lib/mock-data";
-import { groupSessions, overlapsSessionDates, parseSessionFilters, scopeSessionsToRange, sessionDayKey, sessionModelKey, sessionModels, sortSessions, summarizeSessions } from "../lib/sessions-insights";
+import { SESSION_PLATFORMS, groupSessions, overlapsSessionDates, parseSessionFilters, scopeSessionsToRange, sessionDayKey, sessionModelKey, sessionModels, sortSessions, summarizeSessions } from "../lib/sessions-insights";
 import { SessionDetailModal } from "../ui/dashboard/components/SessionDetailModal.jsx";
 import { SessionPerformance } from "../ui/dashboard/components/SessionPerformance.jsx";
 import { UsageDataDetails } from "../ui/dashboard/components/UsageDataDetails.jsx";
@@ -50,17 +50,36 @@ function sessionSearchHaystack(row) {
 
 const SOURCE_FILTERS = [
   { id: "all", label: () => copy("usage.filter.source_all") },
-  { id: "claude", label: () => "Claude Code" },
-  { id: "codex", label: () => "Codex" },
-  { id: "opencode", label: () => "OpenCode" },
-  { id: "grok", label: () => "Grok" },
-  { id: "zcode", label: () => "ZCode" },
-  { id: "kimi", label: () => copy("leaderboard.column.kimi") },
-  { id: "omp", label: () => "oh-my-pi" },
-  { id: "dsh", label: () => copy("provider.display.deepseek_harness") },
-  { id: "pi", label: () => copy("provider.display.pi") },
-  { id: "antigravity", label: () => copy("limits.provider.antigravity") },
+  ...SESSION_PLATFORMS.filter(([, , status]) => status === "supported")
+    .map(([id, label]) => ({ id, label: () => id === "grok" ? "Grok" : id === "kimi" ? copy("leaderboard.column.kimi") : id === "dsh" ? copy("provider.display.deepseek_harness") : id === "pi" ? copy("provider.display.pi") : label })),
 ];
+
+function SessionPlatformCoverage({ health }) {
+  const observed = new Map();
+  for (const row of health?.sources || []) observed.set(row.source, row.status);
+  const supported = SOURCE_FILTERS.length - 1;
+  return (
+    <details className="mb-4 rounded-lg border border-oai-gray-200 px-4 py-3 text-xs text-oai-gray-700 dark:border-oai-gray-800 dark:text-oai-gray-300">
+      <summary className="cursor-pointer font-medium">
+        {copy("sessions.platforms.coverage", { supported, total: SESSION_PLATFORMS.length })}
+      </summary>
+      <p className="mt-3">{copy("sessions.platforms.scope")}</p>
+      <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+        {SESSION_PLATFORMS.map(([id, name, status]) => {
+          const current = status === "supported" ? observed.get(id) || "not_observed" : status;
+          return (
+            <div key={id} className="flex items-start justify-between gap-2 border-b border-oai-gray-100 pb-1 dark:border-oai-gray-800">
+              <span className="font-medium">{name}</span>
+              <span className="text-right text-oai-gray-500 dark:text-oai-gray-400">
+                {copy(current === "observed" ? "sessions.platforms.observed" : current === "partial" ? "sessions.platforms.partial" : current === "not_observed" ? "sessions.platforms.not_observed" : current === "account_only" ? "sessions.platforms.account_only" : current === "request_only" ? "sessions.platforms.request_only" : current === "routed" ? "sessions.platforms.routed" : current === "alias" ? "sessions.platforms.alias" : "sessions.platforms.reconciliation_required")}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
 
 const DATE_RANGES = [
   { id: "all", days: 0, label: () => copy("sessions.filter.range_label_all") },
@@ -232,7 +251,7 @@ const SessionRow = React.memo(function SessionRow({
 }) {
   const { currency, rate } = useCurrency();
   const provider = String(session.source || "").toUpperCase();
-  const duration = formatDuration(session.duration_ms);
+  const duration = formatDuration(session.duration_ms, { observed: session.metadata_activity_observed === true });
   const command = session.resume_command;
   const projectLabel = session.project_key || copy("sessions.project.unknown");
   const isSubagent = nested || session.thread_kind === "subagent";
@@ -638,7 +657,7 @@ export function SessionsPage() {
       }
     }
     return scopeSessionsToRange(allSessions, fromMs, toMs);
-  }, [allSessions, rangeFilter, customFrom, customTo]);
+  }, [allSessions, rangeFilter, customFrom, customTo, dayTick]);
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -900,13 +919,14 @@ export function SessionsPage() {
                 ) : null}
               </div>
               <div className={cn("flex min-w-0 items-center gap-2", kit && "flex-wrap")}>
-                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
-                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
+                <Select stablePopup compactWidth="tt-session-order" ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
+                <Select stablePopup compactWidth="tt-session-order" ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
               </div>
             </div>
           ) : null}
 
           {!isLoading && <UsageDataDetails health={data?.data_health} />}
+          {!isLoading && <SessionPlatformCoverage health={data?.data_health} />}
           {!isLoading && truncated ? (
             <p className="mb-4 text-xs text-oai-gray-500 dark:text-oai-gray-400">
               {copy("sessions.truncated", { shown: data.returned_count, total: data.session_count })}

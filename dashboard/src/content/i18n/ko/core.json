@@ -752,5 +752,18 @@
   "whats_new.retry": "다시 시도",
   "shared.github.stars_count": "GitHub 스타",
   "shared.github.star_aria": "GitHub에서 스타 추가",
-  "shared.github.open_github": "GitHub 열기"
+  "shared.github.open_github": "GitHub 열기",
+  "sessions.platforms.coverage": "세션 지원: {{total}}개 플랫폼 중 {{supported}}개",
+  "sessions.platforms.scope": "로컬 세션 메타데이터만 사용합니다. 사용 가능하다고 계정 신원이나 전체 기록이 확인되는 것은 아니며 집계 사용량으로 세션을 만들지 않습니다.",
+  "sessions.platforms.observed": "로컬 세션 확인됨",
+  "sessions.platforms.partial": "부분 스캔",
+  "sessions.platforms.not_observed": "로컬 세션 없음",
+  "sessions.platforms.account_only": "계정 또는 할당량 데이터만",
+  "sessions.platforms.request_only": "요청 카운터만",
+  "sessions.platforms.routed": "pi 라우팅에 포함",
+  "sessions.platforms.alias": "정규 소스에 포함됨",
+  "sessions.platforms.reconciliation_required": "세션 귀속 미구현",
+  "sessions.platforms.snapshot_time": "누적 스냅샷: 과거 일별 배분 및 속도를 기록하지 않았습니다.",
+  "sessions.platforms.bucket_time": "사용량은 30분 단위이며 속도와 정확한 이벤트 시각은 기록되지 않습니다.",
+  "sessions.platforms.event_time": "기록된 이벤트 시각에 사용량을 귀속하며 속도는 기록되지 않습니다."
 }

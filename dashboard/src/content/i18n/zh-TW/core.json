@@ -994,5 +994,18 @@
   "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登入（建議）：在下方執行登入指令。TokenTracker 會直接沿用該登入，無需重新啟動。",
   "limits.openkodo.setupHint.step2": "或在此儲存 API 金鑰 — TokenTracker 僅將其用於查詢用量。",
   "limits.openkodo.setupHint.snippet_login": "ok auth login",
-  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩餘 ${{remaining}}"
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩餘 ${{remaining}}",
+  "sessions.platforms.coverage": "工作階段涵蓋：{{total}} 個平台中的 {{supported}} 個",
+  "sessions.platforms.scope": "僅使用本機工作階段中繼資料。可用不代表已確認帳號身分或完整歷史，不會由彙總用量偽造工作階段。",
+  "sessions.platforms.observed": "已發現本機工作階段",
+  "sessions.platforms.partial": "部分掃描",
+  "sessions.platforms.not_observed": "未發現本機工作階段",
+  "sessions.platforms.account_only": "僅帳號或額度資料",
+  "sessions.platforms.request_only": "僅請求計數",
+  "sessions.platforms.routed": "歸入 pi 路由",
+  "sessions.platforms.alias": "歸入其規範來源",
+  "sessions.platforms.reconciliation_required": "尚未實作工作階段歸屬",
+  "sessions.platforms.snapshot_time": "工作階段累計快照：未記錄歷史每日分配和速度。",
+  "sessions.platforms.bucket_time": "用量按半小時彙整；未記錄速度和精確事件時間。",
+  "sessions.platforms.event_time": "按記錄的事件時間歸屬用量，未記錄速度。"
 }

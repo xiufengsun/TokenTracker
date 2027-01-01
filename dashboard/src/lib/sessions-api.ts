@@ -6,7 +6,7 @@ import { getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "./timezone"
 
 const SLUG = "tokentracker-sessions";
 
-export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh" | "pi" | "antigravity";
+export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh" | "pi" | "antigravity" | "gemini" | "droid" | "reasonix" | "roocode" | "kilo-code" | "cline" | "muse" | "command-code" | "craft" | "kilo-cli" | "workbuddy" | "workbuddy-ai" | "goose" | "hermes" | "devin" | "openclaw" | "deepai" | "free-pi" | "prime-agent" | "minimax-code" | "codebuddy" | "zed" | "trae" | "acode" | "every-code" | "copilot" | "unsloth" | "mimo" | "dumate" | "omo" | "qoder" | "qoder-cn" | "kiro";
 
 export interface SessionPerformance {
   estimated_output_tokens: number;
@@ -96,8 +96,11 @@ export interface SessionRow {
   model_usage?: SessionModelUsage[];
   started_at: string | null;
   ended_at: string | null;
-  duration_ms: number;
-  turns: number;
+  duration_ms: number | null;
+  metadata_activity_observed?: boolean;
+  usage_time_precision?: "event" | "half_hour" | "session_snapshot";
+  account_identity?: null;
+  turns: number | null;
   edit_turns: number;
   retry_turns: number;
   subagent_calls: number;

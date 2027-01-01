@@ -985,5 +985,18 @@
   "whats_new.empty_description": "Les notes de version détaillées sont disponibles sur GitHub Releases.",
   "whats_new.error_title": "Impossible de charger les notes de version",
   "whats_new.error_description": "Vérifiez votre connexion réseau ou ouvrez GitHub Releases directement.",
-  "whats_new.retry": "Réessayer"
+  "whats_new.retry": "Réessayer",
+  "sessions.platforms.coverage": "Couverture des sessions : {{supported}} plateformes sur {{total}}",
+  "sessions.platforms.scope": "Seules les métadonnées locales sont utilisées. La disponibilité ne confirme ni une identité de compte ni un historique complet. Aucune session n’est inventée à partir des totaux.",
+  "sessions.platforms.observed": "Sessions locales détectées",
+  "sessions.platforms.partial": "Analyse partielle",
+  "sessions.platforms.not_observed": "Aucune session locale détectée",
+  "sessions.platforms.account_only": "Compte ou quota uniquement",
+  "sessions.platforms.request_only": "Compteurs de requêtes uniquement",
+  "sessions.platforms.routed": "Inclus dans le routage pi",
+  "sessions.platforms.alias": "Inclus sous sa source canonique",
+  "sessions.platforms.reconciliation_required": "Attribution aux sessions non implémentée",
+  "sessions.platforms.snapshot_time": "Instantané cumulatif : répartition journalière et vitesse non enregistrées.",
+  "sessions.platforms.bucket_time": "Usage par tranches de 30 minutes ; vitesse et heure exacte des événements non enregistrées.",
+  "sessions.platforms.event_time": "Usage attribué aux horodatages enregistrés ; vitesse non enregistrée."
 }

@@ -574,7 +574,7 @@ test("an incomplete first rescan after a version bump serves the previous versio
   fs.rmSync(path.join(file.replace(/\.jsonl$/i, ""), "l"), { recursive: true, force: true });
   const recovered = await buildSessionAnalytics({ home });
   assert.equal(piRows(recovered).length, 1);
-  assert.equal(piRows(recovered)[0].version, 33);
+  assert.equal(piRows(recovered)[0].version, 36);
   assert.equal(fs.existsSync(`${sidecar}.meta.json.pi-incomplete`), false);
   assert.notEqual(fs.readFileSync(sidecar, "utf8"), kept);
 });

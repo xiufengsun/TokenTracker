@@ -137,7 +137,7 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
     { label: copy("sessions.detail.subagents"), tokens: subagentTokens, cost: subagentCost, partial: descendants.costIsPartial },
   ];
   const title = session.agent_nickname || session.title || session.project_key || copy("sessions.project.unknown");
-  const duration = formatDuration(session.duration_ms);
+  const duration = formatDuration(session.duration_ms, { observed: session.metadata_activity_observed === true });
   const metaParts = [
     session.project_key && session.project_key !== title ? session.project_key : null,
     formatWhen(session.started_at, resolvedLocale),
@@ -205,6 +205,7 @@ export function SessionDetailModal({ session, subagents = [], onClose }) {
             </p>
           </section>
 
+          {session.usage_time_precision ? <p className="mt-3 text-xs leading-5 text-oai-gray-500 dark:text-oai-gray-400">{copy(session.usage_time_precision === "session_snapshot" ? "sessions.platforms.snapshot_time" : session.usage_time_precision === "half_hour" ? "sessions.platforms.bucket_time" : "sessions.platforms.event_time")}</p> : null}
           <section className="mt-6">
             <h3 className="text-sm font-medium text-oai-black dark:text-white">{copy("sessions.detail.tokens")}</h3>
             <dl className="mt-2 grid grid-cols-1 gap-x-8 gap-y-1.5 sm:grid-cols-2">
