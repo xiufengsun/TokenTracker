@@ -6548,6 +6548,12 @@ async function repairGrokQueueFromSessionSnapshots({ cursors, queuePath, queueSt
   if (hasAppliedGrokRepairMigration(migrations[GROK_APPEND_ONLY_REPAIR_MIGRATION_KEY])) {
     return false;
   }
+  // The legacy repair estimates an entire session in one bucket at 80/20.
+  // It cannot reproduce a turn ledger, even if some 1.x files are missing.
+  if (Object.values(grokState.sessionSnapshots || {}).some((snapshot) => snapshot?.source === "turn_usage") ||
+      Object.values(grokState.updateOffsets || {}).some((offset) => offset?.format === "agent-host")) {
+    return false;
+  }
 
   let raw = "";
   try {
@@ -6593,6 +6599,11 @@ async function repairGrokQueueFromSessionSnapshots({ cursors, queuePath, queueSt
     return false;
   }
 
+  if ([...latestGrokRows.values()].some((row) =>
+    row.usage_precision === "reported" || row.usage_precision === "mixed" ||
+    row.cost_coverage || row.total_cost_usd > 0)) {
+    return false;
+  }
   const repairRows = buildGrokRepairRowsFromSnapshots(grokState.sessionSnapshots);
   if (repairRows.length === 0) {
     migrations[GROK_APPEND_ONLY_REPAIR_MIGRATION_KEY] = {
