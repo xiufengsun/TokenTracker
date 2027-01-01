@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330" viewBox="0 0 760 330">
+  <rect width="760" height="330" fill="#f7f8fa"/>
+  <text x="24" y="34" font-family="sans-serif" font-size="16" font-weight="600" fill="#1f2937">Display timezone — synthetic UI comparison (not a live screenshot)</text>
+  <rect x="24" y="52" width="340" height="252" rx="10" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="42" y="80" font-family="sans-serif" font-size="13" font-weight="600" fill="#374151">Before: 420 IANA IDs</text>
+  <rect x="42" y="96" width="304" height="34" rx="6" fill="#ffffff" stroke="#9ca3af"/>
+  <text x="54" y="118" font-family="sans-serif" font-size="12" fill="#4b5563">Africa/Abidjan ▾</text>
+  <text x="42" y="158" font-family="sans-serif" font-size="11" fill="#6b7280">Long technical list; DST rules implicit</text>
+  <rect x="24" y="316" width="340" height="1" fill="transparent"/>
+  <rect x="396" y="52" width="340" height="252" rx="10" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="414" y="80" font-family="sans-serif" font-size="13" font-weight="600" fill="#374151">After: offset slider + DST switch</text>
+  <text x="414" y="108" font-family="sans-serif" font-size="12" fill="#374151">☐ Automatic daylight saving time</text>
+  <text x="628" y="108" font-family="sans-serif" font-size="11" fill="#6b7280">UTC+2</text>
+  <rect x="414" y="132" width="304" height="6" rx="3" fill="#e5e7eb"/>
+  <circle cx="634" cy="135" r="8" fill="#2563eb"/>
+  <text x="414" y="160" font-family="sans-serif" font-size="12" font-weight="600" fill="#1f2937">UTC+2</text>
+  <text x="474" y="160" font-family="sans-serif" font-size="11" fill="#6b7280">Eastern European Time · +3 more</text>
+  <text x="414" y="190" font-family="sans-serif" font-size="11" fill="#6b7280">Fixed UTC offset all year; no regional DST</text>
+  <text x="414" y="220" font-family="sans-serif" font-size="11" fill="#374151">Manual adjustment: [+1 hour] [+30 min]</text>
+  <text x="414" y="252" font-family="sans-serif" font-size="11" fill="#6b7280">300 ms debounce · no Save button</text>
+  <text x="414" y="276" font-family="sans-serif" font-size="11" fill="#6b7280">Follow system remains default</text>
+</svg>

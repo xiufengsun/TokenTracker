@@ -52,14 +52,7 @@ internal static partial class NativeLocalization
     public static void StorePreference(string? value)
     {
         var normalized = NormalizePreference(value);
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var settings = ReadSettingsObject();
-            settings["Locale"] = normalized;
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch { /* best-effort native preference cache */ }
+        NativeSettingsFile.TryUpdate("Locale", normalized);
     }
 
     private static string? ReadStoredPreference()
@@ -75,19 +68,6 @@ internal static partial class NativeLocalization
         catch
         {
             return null;
-        }
-    }
-
-    private static JsonObject ReadSettingsObject()
-    {
-        try
-        {
-            if (!File.Exists(SettingsPath)) return new JsonObject();
-            return JsonNode.Parse(File.ReadAllText(SettingsPath))?.AsObject() ?? new JsonObject();
-        }
-        catch
-        {
-            return new JsonObject();
         }
     }
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceSection } from "./AppearanceSection.jsx";
@@ -132,4 +132,72 @@ describe("AppearanceSection opening range", () => {
     expect(month).toHaveAttribute("aria-pressed", "true");
     expect(week).toHaveAttribute("aria-pressed", "false");
   });
+});
+
+describe("AppearanceSection timezone preference", () => {
+  it("defaults to system, previews the UTC slider, stores fixed offsets and optional IANA refinement", async () => {
+    window.localStorage.removeItem("tokentracker.display_timezone");
+    const user = userEvent.setup();
+    render(<AppearanceSection />);
+    const slider = screen.getByRole("slider", { name: "settings.appearance.timezone.slider" });
+    const autoDst = screen.getByRole("checkbox", { name: "settings.appearance.timezone.autoDst" });
+    const region = screen.getByRole("combobox", { name: "settings.appearance.timezone.region" });
+    expect(autoDst).toBeChecked();
+    expect(region).toHaveValue("system");
+    expect(slider).toBeInTheDocument();
+
+    await user.selectOptions(region, "Asia/Singapore");
+    expect(region).toHaveValue("Asia/Singapore");
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("Asia/Singapore");
+    act(() => {
+      window.localStorage.setItem("tokentracker.display_timezone", "UTC");
+      window.dispatchEvent(new StorageEvent("storage", {key: "tokentracker.display_timezone", newValue:"UTC"}));
+    });
+    expect(region).toHaveValue("UTC");
+    expect(slider).toHaveValue("0");
+
+    // Dragging the slider previews the offset immediately and commits a fixed
+    // offset after the 300ms debounce.
+    fireEvent.change(slider, { target: { value: "120" } });
+    expect(screen.getByText("UTC+2")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("fixed:120");
+    });
+    expect(autoDst).not.toBeChecked();
+
+    // Re-enabling automatic DST restores region selection and allows system.
+    await user.click(autoDst);
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("UTC");
+    await user.selectOptions(screen.getByRole("combobox", { name: "settings.appearance.timezone.region" }), "system");
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("system");
+    window.localStorage.removeItem("tokentracker.display_timezone");
+  });
+});
+
+
+it("previews a paused pointer drag without committing or changing the surrounding layout", async () => {
+  vi.useFakeTimers();
+  try {
+    window.localStorage.setItem("tokentracker.display_timezone", "fixed:0");
+    render(<AppearanceSection />);
+    const slider = screen.getByRole("slider", { name: "settings.appearance.timezone.slider" });
+    const stableRow = slider.closest("[class*=\"sm:items-start\"]");
+    expect(stableRow).toBeTruthy();
+    expect(stableRow.querySelector("[class*=\"sm:w-1/2\"]")).toBeTruthy();
+    const slot = slider.parentElement.querySelector(".h-8");
+    expect(slot).toBeTruthy();
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "480" } });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("fixed:0");
+    expect(screen.getByText("UTC+8")).toBeInTheDocument();
+    fireEvent.change(slider, { target: { value: "-720" } });
+    expect(slider.parentElement.querySelector(".h-8")).toBe(slot);
+    fireEvent.pointerUp(window);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(window.localStorage.getItem("tokentracker.display_timezone")).toBe("fixed:-720");
+  } finally {
+    vi.useRealTimers();
+    window.localStorage.removeItem("tokentracker.display_timezone");
+  }
 });

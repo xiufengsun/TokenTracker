@@ -1,3 +1,5 @@
+import { useDisplayTimeZone } from "../hooks/use-display-timezone";
+import { displayDayKey, shiftDayKey, zonedDayStartMs } from "../lib/timezone";
 import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
 import { Control } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -75,18 +77,12 @@ const DATE_RANGES = [
 function rangeStartMs(rangeId) {
   const days = DATE_RANGES.find((range) => range.id === rangeId)?.days || 0;
   if (!days) return 0;
-  const start = new Date();
-  // Inclusive range: "7d" is today plus the previous six local calendar days.
-  start.setDate(start.getDate() - (days - 1));
-  start.setHours(0, 0, 0, 0);
-  return start.getTime();
+  // Inclusive range: today plus the previous calendar days in display zone.
+  return zonedDayStartMs(shiftDayKey(displayDayKey(), -(days - 1)));
 }
 
 function dayKeyFromMs(ms) {
-  const date = new Date(ms);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+  return displayDayKey(new Date(ms));
 }
 
 // A session counts as inside the window when it *overlaps* it: one that started
@@ -479,6 +475,7 @@ export function SessionsPage() {
   const legacyFilterOptionsRef = useRef({ projects: [], models: [] });
   const { resolvedLocale } = useLocale();
   const { currency, rate } = useCurrency();
+  const { timeZone, tzOffsetMinutes } = useDisplayTimeZone();
 
   // Fetch the list for the selected date range. The response is metadata-only
   // (usage buckets stay on the server), so a range switch is one cheap local
@@ -488,11 +485,10 @@ export function SessionsPage() {
   // midnight and re-derives the query.
   const [dayTick, setDayTick] = useState(0);
   useEffect(() => {
-    const next = new Date();
-    next.setHours(24, 0, 0, 250);
-    const timer = setTimeout(() => setDayTick((tick) => tick + 1), Math.max(1000, next.getTime() - Date.now()));
+    const next = zonedDayStartMs(shiftDayKey(displayDayKey(), 1));
+    const timer = setTimeout(() => setDayTick((tick) => tick + 1), Math.max(1000, next + 250 - Date.now()));
     return () => clearTimeout(timer);
-  }, [dayTick]);
+  }, [dayTick, timeZone, tzOffsetMinutes]);
 
   const rangeQuery = useMemo(() => {
     if (rangeFilter === "custom") {
@@ -507,7 +503,7 @@ export function SessionsPage() {
     return { from: dayKeyFromMs(startMs), to: dayKeyFromMs(Date.now()) };
     // dayTick is the trigger, not an input: it re-runs this memo after midnight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rangeFilter, customFrom, customTo, dayTick]);
+  }, [rangeFilter, customFrom, customTo, dayTick, timeZone, tzOffsetMinutes]);
 
   const load = useCallback(async (refresh = false) => {
     const requestId = ++requestIdRef.current;
@@ -630,15 +626,15 @@ export function SessionsPage() {
     const startMs = rangeStartMs(rangeFilter);
     let fromMs = startMs, toMs = Infinity;
     if (rangeFilter === "custom") {
-      fromMs = customFrom ? new Date(`${customFrom}T00:00:00`).getTime() : 0;
-      toMs = customTo ? new Date(`${customTo}T23:59:59.999`).getTime() : Infinity;
+      fromMs = customFrom ? zonedDayStartMs(customFrom) : 0;
+      toMs = customTo ? zonedDayStartMs(shiftDayKey(customTo, 1)) - 1 : Infinity;
       if (fromMs > toMs) {
-        fromMs = new Date(`${customTo}T00:00:00`).getTime();
-        toMs = new Date(`${customFrom}T23:59:59.999`).getTime();
+        fromMs = zonedDayStartMs(customTo);
+        toMs = zonedDayStartMs(shiftDayKey(customFrom, 1)) - 1;
       }
     }
     return scopeSessionsToRange(allSessions, fromMs, toMs);
-  }, [allSessions, rangeFilter, customFrom, customTo]);
+  }, [allSessions, rangeFilter, customFrom, customTo, timeZone, tzOffsetMinutes]);
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -702,7 +698,7 @@ export function SessionsPage() {
   }, [allSessions]);
 
   const visible = useMemo(() => grouped.roots.slice(0, visibleCount), [grouped.roots, visibleCount]);
-  const visibleGroups = useMemo(() => groupSessions(visible, groupMode), [visible, groupMode]);
+  const visibleGroups = useMemo(() => groupSessions(visible, groupMode), [visible, groupMode, timeZone, tzOffsetMinutes]);
   const detailSubagents = useMemo(() => detailSession
     ? scopedSessions.filter((session) => session.session_hash !== detailSession.session_hash
       && (session.root_session_hash === detailSession.session_hash || session.parent_session_hash === detailSession.session_hash))

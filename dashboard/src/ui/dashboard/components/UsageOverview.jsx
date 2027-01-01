@@ -33,6 +33,7 @@ function AllToolsIcon({ size = 15, className = "" }) {
 import { Popover } from "@base-ui/react/popover";
 import { Card, Button, Counter } from "../../components";
 import { Select } from "../../components/Select.jsx";
+import { displayDayKey } from "../../../lib/timezone";
 import { useTheme } from "../../../hooks/useTheme.js";
 import { useCurrency } from "../../../hooks/useCurrency.js";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
@@ -363,7 +364,7 @@ export function UsageOverview({
   const showProfileSelect = profileOptions.length > 1;
   const wrappedSource = useWrappedSource();
   const wrappedToolbarKey = wrappedSource.scope === "loading" ? null : toolbarYearKey(wrappedSource);
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(displayDayKey().slice(0, 4));
   const [dismissedRecord, setDismissedRecord] = useState(() => ({
     key: wrappedToolbarKey,
     year: wrappedToolbarKey ? Number(safeGetItem(wrappedToolbarKey)) || 0 : 0,

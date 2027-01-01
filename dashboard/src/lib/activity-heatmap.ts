@@ -1,10 +1,13 @@
 import { formatDateLocal, formatDateUTC } from "./date-range";
+import { getLocalDayKey, displayDayKey } from "./timezone";
 import { toFiniteNumber } from "./format";
 
 type HeatmapRangeOptions = {
   weeks?: number;
   now?: Date;
   weekStartsOn?: string;
+  timeZone?: string;
+  offsetMinutes?: number;
 };
 
 type BuildHeatmapOptions = {
@@ -63,18 +66,27 @@ export function getHeatmapRangeLocal({
   weeks = 52,
   now,
   weekStartsOn = "sun",
+  timeZone,
+  offsetMinutes,
 }: HeatmapRangeOptions = {}) {
   const baseDate = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
-  const to = formatDateLocal(baseDate);
+  const to = timeZone || Number.isFinite(offsetMinutes)
+    ? getLocalDayKey({ date: baseDate, timeZone, offsetMinutes }) : formatDateLocal(baseDate);
   const end =
     parseDateString(to) ||
     new Date(Date.UTC(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate()));
 
+  return rangeFromEnd(end, weeks, weekStartsOn);
+}
+
+// Date-key arithmetic is UTC on purpose: the end value is already a
+// calendar key, not an instant to convert a second time.
+function rangeFromEnd(end: Date, weeks: number, weekStartsOn: string) {
   const desired = weekStartsOn === "mon" ? 1 : 0;
   const endDow = end.getUTCDay();
   const endWeekStart = addUtcDays(end, -((endDow - desired + 7) % 7));
   const start = addUtcDays(endWeekStart, -7 * (Math.max(1, weeks) - 1));
-  return { from: formatDateUTC(start), to };
+  return { from: formatDateUTC(start), to: formatDateUTC(end) };
 }
 
 export function buildActivityHeatmap({
@@ -85,12 +97,8 @@ export function buildActivityHeatmap({
 }: BuildHeatmapOptions = {}) {
   const end =
     parseDateString(to) ||
-    new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()));
-  const { from } = getHeatmapRangeLocal({
-    weeks,
-    now: end,
-    weekStartsOn,
-  });
+    parseDateString(displayDayKey())!;
+  const { from } = rangeFromEnd(end, weeks, weekStartsOn);
   const start = parseDateString(from) || addUtcDays(end, -(weeks * 7 - 1));
 
   const startAligned = (() => {
@@ -173,7 +181,7 @@ export function buildActivityHeatmap({
 export function computeActiveStreakDays({ dailyRows, to }: ActiveStreakOptions = {}) {
   const end =
     parseDateString(to) ||
-    new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()));
+    parseDateString(displayDayKey())!;
   const valuesByDay = new Map();
   for (const row of Array.isArray(dailyRows) ? dailyRows : []) {
     const day = typeof row?.day === "string" ? row.day : null;

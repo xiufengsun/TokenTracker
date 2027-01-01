@@ -1,17 +1,27 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextBreakdownPanel } from "../ContextBreakdownPanel.jsx";
 import { getUsageCategoryBreakdown } from "../../../../lib/api";
 import { copy } from "../../../../lib/copy";
+
+const tzState = vi.hoisted(() => ({ zone: "Asia/Shanghai", offset: 480 }));
 
 vi.mock("../../../../lib/api", () => ({
   getUsageCategoryBreakdown: vi.fn(),
 }));
 
 vi.mock("../../../../lib/timezone", () => ({
-  getBrowserTimeZone: () => "Asia/Shanghai",
-  getBrowserTimeZoneOffsetMinutes: () => -480,
+  DISPLAY_TIMEZONE_CHANGED: "tt:display-timezone-changed",
+  DISPLAY_TIMEZONE_KEY: "tokentracker.display_timezone",
+  getBrowserTimeZone: () => tzState.zone,
+  getBrowserTimeZoneOffsetMinutes: () => tzState.offset,
 }));
+
+beforeEach(() => {
+  tzState.zone = "Asia/Shanghai";
+  tzState.offset = 480;
+  getUsageCategoryBreakdown.mockReset();
+});
 
 describe("ContextBreakdownPanel", () => {
   it("forwards the selected device and explains missing imported session history", async () => {
@@ -803,6 +813,37 @@ describe("ContextBreakdownPanel", () => {
     await waitFor(() => {
       expect(screen.getByText(copy("dashboard.context_breakdown.category.tool_calls"))).toBeInTheDocument();
     });
+  });
+
+  it("invalidates range cache and refetches when the display timezone changes", async () => {
+    getUsageCategoryBreakdown
+      .mockResolvedValueOnce({ scope: "unsupported", reason: "local_history_only" })
+      .mockResolvedValueOnce({
+        source: "codex",
+        scope: "supported",
+        totals: { total_tokens: 42 },
+        tool_calls_breakdown: { total_calls: 1, categories: [] },
+        exec_command_breakdown: { by_type: [], by_exit: [] },
+      });
+
+    render(<ContextBreakdownPanel from="2026-05-09" to="2026-05-09" source="codex" />);
+    expect(await screen.findByText(copy("settings.local_data.local_history_only"))).toBeVisible();
+    expect(getUsageCategoryBreakdown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeZone: "Asia/Shanghai", tzOffsetMinutes: 480 }),
+    );
+
+    // Fixed-offset switch: same date range must not reuse the IANA cache entry.
+    tzState.zone = null;
+    tzState.offset = -180;
+    act(() => { window.dispatchEvent(new Event("tt:display-timezone-changed")); });
+
+    await waitFor(() => {
+      expect(getUsageCategoryBreakdown).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeZone: null, tzOffsetMinutes: -180 }),
+      );
+    });
+    expect(await screen.findByText(copy("dashboard.context_breakdown.category.tool_calls"))).toBeInTheDocument();
+    expect(screen.queryByText(copy("settings.local_data.local_history_only"))).not.toBeInTheDocument();
   });
 
 });

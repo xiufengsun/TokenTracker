@@ -6,7 +6,7 @@ import { copy } from "../../../lib/copy";
 import { formatCompactNumber } from "../../../lib/format";
 import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { getUsageCategoryBreakdown } from "../../../lib/api";
-import { getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "../../../lib/timezone";
+import { DISPLAY_TIMEZONE_CHANGED, DISPLAY_TIMEZONE_KEY, getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "../../../lib/timezone";
 import { oklchColor } from "../../../lib/oklch-fallback";
 
 // We collapse the 7 raw categories from the API into 5 display groups that
@@ -707,14 +707,36 @@ export function ContextBreakdownPanel({ from, to, source = "claude", referenceTo
   // (Claude ↔ Codex ↔ Grok) does not flash the full "Scanning session logs…"
   // skeleton when the server already has a warm cache.
   const cacheRef = useRef({});
+  // Date-range-scoped breakdown cache must not survive a display-timezone
+  // switch (including fixed UTC offsets), otherwise the same from/to shows
+  // the previous timezone's cached buckets.
+  const [tzRevision, setTzRevision] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const bump = () => setTzRevision((n) => n + 1);
+    const onStorage = (event) => {
+      if (event.key == null || event.key === DISPLAY_TIMEZONE_KEY) bump();
+    };
+    if (DISPLAY_TIMEZONE_CHANGED) window.addEventListener(DISPLAY_TIMEZONE_CHANGED, bump);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", bump);
+    return () => {
+      if (DISPLAY_TIMEZONE_CHANGED) window.removeEventListener(DISPLAY_TIMEZONE_CHANGED, bump);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", bump);
+    };
+  }, []);
 
   function toggleRow(key) {
     setOpenRows((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
+  const timeZone = getBrowserTimeZone();
+  const tzOffsetMinutes = getBrowserTimeZoneOffsetMinutes();
+
   useEffect(() => {
     let cancelled = false;
-    const cacheKey = `${from || ""}|${to || ""}|${source || "claude"}|${deviceId || ""}`;
+    const cacheKey = `${from || ""}|${to || ""}|${source || "claude"}|${deviceId || ""}|${timeZone || ""}|${tzOffsetMinutes}`;
     const cached = cacheRef.current[cacheKey];
     // On a cache miss, reset data so the previous source's payload never
     // renders under the new source's display branch while the fetch runs.
@@ -727,8 +749,8 @@ export function ContextBreakdownPanel({ from, to, source = "claude", referenceTo
       to,
       source,
       device: deviceId,
-      timeZone: getBrowserTimeZone(),
-      tzOffsetMinutes: getBrowserTimeZoneOffsetMinutes(),
+      timeZone,
+      tzOffsetMinutes,
     })
       .then((res) => {
         if (!cancelled) {
@@ -749,7 +771,7 @@ export function ContextBreakdownPanel({ from, to, source = "claude", referenceTo
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [from, to, source, deviceId]);
+  }, [from, to, source, deviceId, timeZone, tzOffsetMinutes, tzRevision]);
 
   // No internal header — the parent (UsageOverview) renders the title and
   // receives loading state via onLoadingChange so the spinner sits inline

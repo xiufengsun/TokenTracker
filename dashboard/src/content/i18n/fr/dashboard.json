@@ -1230,5 +1230,20 @@
   "radar.alert.body_confirmed": "Votre quota local {{provider}} vient d'être réinitialisé.",
   "radar.alert.body_rolling": "Un reset global des quotas {{provider}} est en cours.",
   "radar.alert.body_announced": "Un nouveau reset global des quotas {{provider}} vient d'être annoncé.",
-  "radar.sidebar.active_aria": "Signal de reset actif"
+  "radar.sidebar.active_aria": "Signal de reset actif",
+  "settings.appearance.timezone.slider": "Curseur de décalage UTC",
+  "settings.appearance.timezone.autoDst": "Appliquer automatiquement l’heure d’été",
+  "settings.appearance.timezone.autoDstHint": "Suit les règles historiques d’heure d’été de la région choisie ; n’ajoute pas aveuglément une heure.",
+  "settings.appearance.timezone.fixedHint": "Décalage UTC fixe toute l’année, sans heure d’été régionale.",
+  "settings.appearance.timezone.region": "Règle de région",
+  "settings.appearance.timezone.search": "Rechercher une région ou un fuseau IANA",
+  "settings.appearance.timezone.regionsMore": "+{{count}} autres",
+  "settings.appearance.timezone.customOffset": "Décalage personnalisé",
+  "settings.appearance.timezone.effective": "Décalage effectif : {{offset}}",
+  "settings.appearance.timezone.manualAdjust": "Ajustement manuel",
+  "settings.appearance.timezone.plus1h": "+1 heure",
+  "settings.appearance.timezone.plus30m": "+30 min",
+  "settings.appearance.timezone.minus1h": "-1 heure",
+  "settings.appearance.timezone.minus30m": "-30 min",
+  "settings.appearance.timezone.regionsNote": "Régions représentatives uniquement ; liste non exhaustive des régions à ce décalage."
 }

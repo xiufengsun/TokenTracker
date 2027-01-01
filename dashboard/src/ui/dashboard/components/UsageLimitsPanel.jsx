@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "../../../lib/timezone";
 import { Control, GlassTextField } from "../../components/GlassControls.jsx";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, Gift, Globe, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
@@ -158,13 +159,7 @@ function paceForSpec(spec, mode, now) {
 
 function formatExactReset(ms) {
   if (!Number.isFinite(ms)) return null;
-  return new Intl.DateTimeFormat(getCopyLocale(), {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(ms));
+  return formatDisplayInstant(ms, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }, getCopyLocale());
 }
 
 /**
@@ -566,13 +561,13 @@ function SubscriptionBar({ subscription, now, mode = LIMIT_DISPLAY_MODES.USED })
 function SubscriptionDetail({ subscription, now }) {
   const view = cycleView(subscription, now);
   if (!view) return null;
-  const dateFormat = new Intl.DateTimeFormat(getCopyLocale(), {
+  const formatInstant = (ms) => formatDisplayInstant(ms, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  });
+  }, getCopyLocale());
   return (
     <div className="text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <span>{copy("subscriptions.inline.label")}</span>
@@ -584,7 +579,7 @@ function SubscriptionDetail({ subscription, now }) {
       </span>
       <span> </span>
       <span className="font-mono tabular-nums">
-        {dateFormat.format(new Date(view.endMs))}
+        {formatInstant(view.endMs)}
       </span>
       <span className="text-oai-gray-300 dark:text-oai-gray-600"> · </span>
       <span className={view.expired ? "text-oai-error" : undefined}>

@@ -94,10 +94,12 @@ test("the rich-stat guards read this poll's authority, not the last publish's", 
   );
   for (const call of [
     /var heatmapTask = FetchHeatmapAsync\(tzQuery, retainAccount, refreshQuery, cancellationToken\);/,
-    /var modelsTask = FetchTopModelsAsync\(today, tzQuery, retainAccount, refreshQuery, cancellationToken\);/,
+    /var modelsTask = FetchTopModelsAsync\(from, today, tzQuery, retainAccount, refreshQuery, cancellationToken\);/,
   ]) {
     assert.match(usagePoller, call, "both rich sub-fetches must be told the current authority");
   }
+  assert.match(usagePoller, /var from = DisplayTimeZone\.DayKeyDaysAgo\(29, now, pref\);/,
+    "Top models must use the same display-timezone date snapshot as this poll.");
   // The flag must not be consulted directly inside the helpers any more.
   const heatmapBody = usagePoller.slice(usagePoller.indexOf("FetchHeatmapAsync(string tzQuery"));
   assert.doesNotMatch(

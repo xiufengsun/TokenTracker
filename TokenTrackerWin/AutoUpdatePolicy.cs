@@ -54,37 +54,11 @@ internal static class AutoUpdatePolicy
         return false;
     }
 
-    public static void SetOpenAfterUpdateEnabled(bool enabled)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var settings = ReadSettings();
-            settings[OpenAfterUpdateKey] = enabled;
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch
-        {
-            // Preferences are best effort. A failed write leaves the default-off
-            // behaviour intact for the next launch.
-        }
-    }
+    public static void SetOpenAfterUpdateEnabled(bool enabled) =>
+        NativeSettingsFile.TryUpdate(OpenAfterUpdateKey, enabled);
 
-    public static void SetEnabled(bool enabled)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var settings = ReadSettings();
-            settings[EnabledKey] = enabled;
-            File.WriteAllText(SettingsPath, settings.ToJsonString());
-        }
-        catch
-        {
-            // Preferences are best effort. A failed write leaves the default-on
-            // behaviour intact for the next launch.
-        }
-    }
+    public static void SetEnabled(bool enabled) =>
+        NativeSettingsFile.TryUpdate(EnabledKey, enabled);
 
     private static JsonObject ReadSettings()
     {

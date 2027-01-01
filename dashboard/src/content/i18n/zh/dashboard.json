@@ -1233,5 +1233,20 @@
   "radar.alert.body_confirmed": "你的本地 {{provider}} 额度已收到全局重置并恢复。",
   "radar.alert.body_rolling": "{{provider}} 全局额度正在重置中。",
   "radar.alert.body_announced": "监测到新的 {{provider}} 全局额度重置公告。",
-  "radar.sidebar.active_aria": "有活跃的重置信号"
+  "radar.sidebar.active_aria": "有活跃的重置信号",
+  "settings.appearance.timezone.slider": "UTC 偏移量滑块",
+  "settings.appearance.timezone.autoDst": "自动夏令时",
+  "settings.appearance.timezone.autoDstHint": "按所选地区的历史夏令时规则换算，不机械地固定加 1 小时。",
+  "settings.appearance.timezone.fixedHint": "全年固定 UTC 偏移量，不套用地区夏令时。",
+  "settings.appearance.timezone.region": "地区规则",
+  "settings.appearance.timezone.search": "搜索地区或 IANA 时区",
+  "settings.appearance.timezone.regionsMore": "+{{count}} 个",
+  "settings.appearance.timezone.customOffset": "自定义偏移",
+  "settings.appearance.timezone.effective": "生效偏移：{{offset}}",
+  "settings.appearance.timezone.manualAdjust": "手动调整",
+  "settings.appearance.timezone.plus1h": "+1 小时",
+  "settings.appearance.timezone.plus30m": "+30 分钟",
+  "settings.appearance.timezone.minus1h": "-1 小时",
+  "settings.appearance.timezone.minus30m": "-30 分钟",
+  "settings.appearance.timezone.regionsNote": "仅显示代表地区，并非使用该偏移的全部地区。"
 }

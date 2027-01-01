@@ -1,3 +1,4 @@
+import { formatDisplayInstant } from "../lib/timezone";
 import { Control } from "../ui/components/GlassControls.jsx";
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -31,13 +32,7 @@ const MACOS_NOTIFICATION_SETTINGS_URL = "x-apple.systempreferences:com.apple.pre
 function formatRefreshedAt(iso) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return String(iso);
-  return new Intl.DateTimeFormat(getCopyLocale(), {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(ms));
+  return formatDisplayInstant(ms, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }, getCopyLocale());
 }
 
 /**

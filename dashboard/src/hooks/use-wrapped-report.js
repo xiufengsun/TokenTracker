@@ -1,3 +1,4 @@
+import { displayDayKey } from "../lib/timezone";
 import { useEffect, useMemo, useState } from "react";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
 import { isLocalDashboardHost } from "../lib/host-mode";
@@ -87,7 +88,7 @@ export function useWrappedReport(source, {
 } = {}) {
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(displayDayKey().slice(0, 4));
   const tzOffsetMinutes = getBrowserTimeZoneOffsetMinutes();
   const scope = localOnly && source.localHost ? "local" : source.scope;
   const request = useMemo(() => ({

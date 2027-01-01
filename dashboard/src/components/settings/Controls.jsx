@@ -32,16 +32,16 @@ export function ToggleSwitch({ checked, onChange, disabled, ariaLabel, ariaDescr
   );
 }
 
-export function SettingsRow({ label, hint, control }) {
+export function SettingsRow({ label, hint, control, wideControl = false }) {
   return (
-    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+    <div className={cn("flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4", wideControl && "sm:items-start")}>
       <div className="min-w-0 flex-1">
         <div className="text-sm text-oai-gray-900 dark:text-oai-gray-200">{label}</div>
         {hint ? (
           <div className="mt-0.5 text-xs text-oai-gray-500 dark:text-oai-gray-400">{hint}</div>
         ) : null}
       </div>
-      <div className="self-end sm:shrink-0 sm:self-auto">{control}</div>
+      <div className={cn("self-end sm:shrink-0 sm:self-auto", wideControl && "w-full min-w-0 sm:w-1/2 sm:max-w-md")}>{control}</div>
     </div>
   );
 }

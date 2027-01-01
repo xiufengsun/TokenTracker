@@ -1,5 +1,7 @@
 import React from "react";
 import { Info, Languages, Monitor, Moon, Sun } from "lucide-react";
+import { formatDisplayInstant } from "../../lib/timezone";
+import { TimeZoneControl } from "./TimeZoneControl.jsx";
 import { useTheme } from "../../hooks/useTheme.js";
 import { useLocale } from "../../hooks/useLocale.js";
 import { useCurrency } from "../../hooks/useCurrency.js";
@@ -49,7 +51,7 @@ function formatUpdatedAt(ts) {
   try {
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return null;
-    return d.toLocaleString();
+    return formatDisplayInstant(d);
   } catch {
     return null;
   }
@@ -172,6 +174,12 @@ export function AppearanceSection() {
         label={copy("settings.appearance.language.label")}
         hint={copy("settings.appearance.language.hint")}
         control={<LanguageDropdown locale={locale} setLocale={setLocale} />}
+      />
+      <SettingsRow
+        wideControl
+        label={copy("settings.appearance.timezone.label")}
+        hint={copy("settings.appearance.timezone.hint")}
+        control={<TimeZoneControl />}
       />
       <SettingsRow
         label={copy("settings.appearance.currency.label")}

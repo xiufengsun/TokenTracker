@@ -819,5 +819,20 @@
   "radar.alert.body_confirmed": "Dein lokales {{provider}}-Kontingent wurde durch einen globalen Reset wiederhergestellt.",
   "radar.alert.body_rolling": "Ein globaler {{provider}}-Kontingent-Reset läuft gerade.",
   "radar.alert.body_announced": "Ein neuer globaler {{provider}}-Kontingent-Reset wurde angekündigt.",
-  "radar.sidebar.active_aria": "Aktives Reset-Signal"
+  "radar.sidebar.active_aria": "Aktives Reset-Signal",
+  "settings.appearance.timezone.slider": "UTC-Abweichungsregler",
+  "settings.appearance.timezone.autoDst": "Sommerzeit automatisch anwenden",
+  "settings.appearance.timezone.autoDstHint": "Folgt den historischen Sommerzeitregeln der gewählten Region; keine pauschale +1 Stunde.",
+  "settings.appearance.timezone.fixedHint": "Ganzjährig feste UTC-Abweichung ohne regionale Sommerzeit.",
+  "settings.appearance.timezone.region": "Regionsregel",
+  "settings.appearance.timezone.search": "Region oder IANA-Zeitzone suchen",
+  "settings.appearance.timezone.regionsMore": "+{{count}} weitere",
+  "settings.appearance.timezone.customOffset": "Benutzerdefinierte Abweichung",
+  "settings.appearance.timezone.effective": "Wirksame Abweichung: {{offset}}",
+  "settings.appearance.timezone.manualAdjust": "Manuelle Anpassung",
+  "settings.appearance.timezone.plus1h": "+1 Stunde",
+  "settings.appearance.timezone.plus30m": "+30 Minuten",
+  "settings.appearance.timezone.minus1h": "-1 Stunde",
+  "settings.appearance.timezone.minus30m": "-30 Minuten",
+  "settings.appearance.timezone.regionsNote": "Nur repräsentative Regionen; keine vollständige Liste aller Regionen mit diesem Offset."
 }
