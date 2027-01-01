@@ -11,6 +11,7 @@ import {
 import { copy, getCopyLocale } from "../lib/copy";
 import { cn } from "../lib/cn";
 import { isLocalDashboardHost } from "../lib/host-mode";
+import { getLocalApiAuthHeaders } from "../lib/local-api-auth";
 import { isNativeEmbed, postNativeMessage } from "../lib/native-bridge.js";
 import {
   RADAR_CACHE_STORAGE_KEY,
@@ -19,6 +20,7 @@ import {
   sendWebResetRadarAlerts,
 } from "../lib/reset-radar-alerts.js";
 import { useResetRadarAlertPrefs } from "../hooks/use-reset-radar-alert-prefs.js";
+import { hiddenProviderIds } from "../hooks/use-limits-display-prefs.js";
 import { useLocale } from "../hooks/useLocale.js";
 import { Control } from "../ui/components/GlassControls.jsx";
 import { SegmentedControl } from "../components/settings/Controls.jsx";
@@ -699,12 +701,27 @@ export function ResetRadarPage() {
     requestSeqRef.current = seq;
 
     setRefreshing(true);
-    const endpoint = isLocalDashboardHost()
-      ? `/functions/tokentracker-reset-radar${force ? "?refresh=1" : ""}`
-      : `${PUBLIC_RADAR_FALLBACK_URL}${force ? "?refresh=1" : ""}`;
     try {
+      let endpoint;
+      let headers = { Accept: "application/json" };
+      if (isLocalDashboardHost()) {
+        // Provider visibility gate (#1401): hidden providers stay skipped for
+        // the radar's local quota read too, through the same authenticated
+        // hidden=<csv> contract as the usage-limits route.
+        const hiddenProviders = hiddenProviderIds();
+        const params = new URLSearchParams();
+        if (force) params.set("refresh", "1");
+        if (hiddenProviders.length > 0) {
+          params.set("hidden", hiddenProviders.join(","));
+          headers = { ...headers, ...(await getLocalApiAuthHeaders()) };
+        }
+        const query = params.toString();
+        endpoint = `/functions/tokentracker-reset-radar${query ? `?${query}` : ""}`;
+      } else {
+        endpoint = `${PUBLIC_RADAR_FALLBACK_URL}${force ? "?refresh=1" : ""}`;
+      }
       const res = await fetch(endpoint, {
-        headers: { Accept: "application/json" },
+        headers,
         signal: controller.signal,
       });
       if (res.ok) {
