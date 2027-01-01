@@ -24425,7 +24425,7 @@ async function parseCopilotAppDbIncremental({
 
 const GROK_ESTIMATED_INPUT_RATIO = 0.8;
 // v5: split cache creation + reasoning correctly and retain reported cost.
-const GROK_CURSOR_VERSION = 6;
+const GROK_CURSOR_VERSION = 7; // byte-accurate tail cursor
 
 function resolveGrokBuildHome(env = process.env) {
   if (env.TOKENTRACKER_GROK_HOME) return env.TOKENTRACKER_GROK_HOME;
@@ -24644,28 +24644,6 @@ function grokEventId(value, fallback) {
   return fallback;
 }
 
-function grokFileEndsWithNewline(filePath, size) {
-  if (!(size > 0)) return false;
-  let fd;
-  try {
-    fd = fssync.openSync(filePath, "r");
-    const buf = Buffer.alloc(1);
-    const read = fssync.readSync(fd, buf, 0, 1, size - 1);
-    return read === 1 && buf[0] === 0x0a; // trailing "\n"
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fssync.closeSync(fd);
-      } catch {
-        /* ignore close failure */
-      }
-    }
-  }
-}
-
-
 function canonicalizeGrokUsageModel(model) {
   const raw = normalizeModelInput(model) || "grok-build";
   const lower = raw.toLowerCase();
@@ -24796,26 +24774,16 @@ async function readGrokUpdateTokenEvents(updatesPath, fallbackTimestamp, prevOff
     };
   }
 
-  // Only advance the stored offset to the end of the last newline-terminated
-  // line. If Grok is mid-write, the final JSONL line has no trailing "\n" yet;
-  // its bytes are left unconsumed so the next scan re-reads the line once it is
-  // complete instead of skipping it forever (which would undercount tokens).
-  const endsWithNewline = grokFileEndsWithNewline(updatesPath, stat.size);
-
+  // Advance only after consuming each byte range: valid JSON without a final
+  // newline is a complete record, while an incomplete tail waits for the next sync.
   const turnEvents = [];
   const contextEvents = [];
   let lineIndex = 0;
-  let lastLine = "";
-  const input = fssync.createReadStream(updatesPath, {
-    encoding: "utf8",
-    start: startOffset,
-    end: stat.size - 1, // inclusive; bound the read to the stat'd size
-  });
-  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  let committedSize = startOffset;
   try {
-    for await (const line of rl) {
+    for await (const { line, end } of claudeLines(updatesPath, startOffset, stat.size)) {
       lineIndex++;
-      lastLine = line;
+      committedSize = end;
       if (!line || !line.trim()) continue;
       let record;
       try {
@@ -24843,11 +24811,6 @@ async function readGrokUpdateTokenEvents(updatesPath, fallbackTimestamp, prevOff
     return { turnEvents: [], contextEvents: [], offsetEntry: prevOffsetEntry || null, readFailed: true };
   }
 
-  // When the file does not end on a newline, the final emitted line is a
-  // partial tail still being written. Exclude its bytes so the committed offset
-  // stays on a complete-line boundary and the line is re-read once finished.
-  const trailingPartialBytes = endsWithNewline ? 0 : Buffer.byteLength(lastLine, "utf8");
-  const committedSize = Math.max(startOffset, stat.size - trailingPartialBytes);
   return {
     turnEvents,
     contextEvents,
@@ -25073,6 +25036,14 @@ async function parseGrokBuildIncremental({
   // Keep v5 bucket baselines and extend them incrementally while old logs are
   // absent. Leaving the migration pending lets a future complete scan rebuild
   // the source even if previously counted logs appear under different paths.
+  // v6 may have counted a complete unterminated tail without advancing either
+  // cursor. Do not incrementally process an ambiguous cursor while the rebuild
+  // is incomplete. A full, inventory-checked replay is required for v7.
+  if (prevVersion === 6 && (unavailableSessions.size > 0 ||
+      (!projectEnabled && (Object.keys(grokState.projectSessionSnapshots || {}).length > 0 ||
+        Object.keys(grokState.projectUpdateOffsets || {}).length > 0)))) {
+    throw new Error("Grok usage rebuild deferred: complete global and project history required for tail cursor upgrade");
+  }
   const historicalRebuildDeferred = unavailableSessions.size > 0;
   const needsTurnUsageMigration = pendingTurnUsageMigration && !historicalRebuildDeferred;
   const hourlyState = normalizeHourlyState(pendingTurnUsageMigration ? structuredClone(cursors?.hourly) : cursors?.hourly);
@@ -25107,7 +25078,7 @@ async function parseGrokBuildIncremental({
   }
   const prevUpdateOffsets = needsTurnUsageMigration ? {} : previousOffsets;
 
-  const migrateProjectCosts = needsTurnUsageMigration && prevVersion === 5;
+  const migrateProjectCosts = needsTurnUsageMigration && (prevVersion === 5 || prevVersion === 6);
   const projectState = projectEnabled ? normalizeProjectState(pendingTurnUsageMigration ? structuredClone(cursors?.projectHourly) : cursors?.projectHourly) : null;
   const projectTouchedBuckets = projectEnabled ? new Set() : null;
   const projectMetaCache = projectEnabled ? new Map() : null;
