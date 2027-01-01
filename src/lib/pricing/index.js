@@ -194,6 +194,7 @@ function withCatalogPriceSchedule(cacheKey, result) {
   // Exact reseller/custom prices (including zero) remain authoritative.
   if (/(?:^|\/)hy4(?:-agent)?$/.test(model) &&
       !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(model) &&
+      !model.includes("cline-free/") && !model.includes("cline-pass/") &&
       !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(model)) {
     const base = curatedOverrides.exact.hy4;
     const value = result.value;

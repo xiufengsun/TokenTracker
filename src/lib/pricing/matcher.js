@@ -425,6 +425,7 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
   const rawHy4 = model.trim().toLowerCase();
   const officialHy4 = /(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
     !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+    !rawHy4.includes("cline-free/") && !rawHy4.includes("cline-pass/") &&
     !rawHasDelivery;
   if (officialHy4 && curated.exact?.hy4) {
     // A provider's explicitly different catalog rate must not be discounted.

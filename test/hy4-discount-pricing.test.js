@@ -453,7 +453,7 @@ test("Hy4 database tiers and cache invalidation match JavaScript whitespace trim
 });
 
 test("cloud Hy4 pricing preserves existing Cline gateway substring exclusions", () => {
-  const cloud = [["worker account", account.computeRowCost], ["worker public", publicPricing.publicRowCost],
+  const cloud = [["local", pricing.computeRowCost], ["worker account", account.computeRowCost], ["worker public", publicPricing.publicRowCost],
     ...loadEdges().map(([name, edge]) => [name, edge.computeRowCost])];
   for (const model of ["gateway-cline-free/hy4", "gateway-cline-pass/hy4-agent", "cline-free/hy4"]) {
     for (const at of [BEFORE, AFTER]) for (const [name, cost] of cloud) {
