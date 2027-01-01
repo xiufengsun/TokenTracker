@@ -95,7 +95,7 @@ Pronto. A primeira execução instala os hooks, sincroniza seus dados e abre o p
 > **Quer um aplicativo nativo de desktop?**
 > - **macOS** — [Baixe `TokenTrackerBar.dmg`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTrackerBar.dmg) → arraste para Aplicativos. Ícone de status na barra de menus, widgets de desktop e painel em WKWebView.
 > - **Windows** — [Baixe `TokenTracker-Setup.exe`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-Setup.exe) → execute o instalador por usuário (sem administrador). Aplicativo na bandeja do sistema com painel em WebView2. ZIP portátil também na [página de versões](https://github.com/xiufengsun/TokenTracker/releases/latest).
-> - **Linux** — [Baixe `TokenTracker-linux-x86_64.AppImage`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-linux-x86_64.AppImage) → execute `chmod +x` e abra. Aplicativo na bandeja com painel em janela WebKitGTK. Inclui seu próprio GTK/WebKit, exigindo apenas uma glibc recente da distribuição; no GNOME o ícone da bandeja ainda requer a [extensão AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Pacotes `.deb` e `.rpm` também estão na [página de versões](https://github.com/xiufengsun/TokenTracker/releases/latest), mas vinculam `webkit2gtk-4.1`, `gtk3` e appindicator da distribuição; por isso o `.deb` não instala no Debian 12 (use o AppImage).
+> - **Linux** — [Baixe `TokenTracker-linux-x86_64.AppImage`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTracker-linux-x86_64.AppImage) → execute `chmod +x` e abra. Aplicativo na bandeja com painel em janela WebKitGTK. Inclui seu próprio GTK/WebKit, exigindo uma glibc recente da distribuição e FUSE para executar o AppImage diretamente (consulte as instruções de instalação e extração em [TokenTrackerLinux/README.md](./TokenTrackerLinux/README.md)); no GNOME o ícone da bandeja ainda requer a [extensão AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Pacotes `.deb` e `.rpm` também estão na [página de versões](https://github.com/xiufengsun/TokenTracker/releases/latest), mas vinculam `webkit2gtk-4.1`, `gtk3` e appindicator da distribuição; por isso o `.deb` não instala no Debian 12 (use o AppImage).
 
 Instale globalmente para usar comandos mais curtos:
 
@@ -160,7 +160,7 @@ Há um `PKGBUILD` do Arch para instalação local pelo pacman em `TokenTrackerLi
 - 🎨 **4 widgets de desktop** — fixe Uso / Mapa de atividade / Principais modelos / Limites de uso no seu desktop
 - 🏆 **15 trilhas de conquistas** — transforme uso diário, sequências, ferramentas, modelos e marcos em emblemas colecionáveis para compartilhar
 - 📈 **Limites de uso em tempo real** — janelas de cotas de Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / OpenKodo / Ark Coding Plan / Ark Agent Plan / Devin / Muse Code / Doubao, com cache do último valor válido quando o aplicativo local do provedor estiver temporariamente fechado
-- **Gateways de créditos personalizados** — no painel local, abra **Configurações → Uso e limites → Serviço de créditos personalizado** para conectar um gateway compatível com a API de uso por modelo. O painel e a Dynamic Island do macOS apresentam uso de créditos diário, semanal e mensal. Expanda o cartão para ver até 31 dias de créditos faturados ou estimados.
+- **Gateways de créditos personalizados** — no painel local, abra **Configurações → Uso e limites → Serviço de créditos personalizado** (**Settings → Usage & Limits → Custom credit service**) para conectar um gateway compatível com a API de uso por modelo. O painel e a Dynamic Island do macOS apresentam uso de créditos diário, semanal e mensal. Expanda o cartão para ver até 31 dias de créditos faturados ou estimados.
 - 🟢 **Página de status dos serviços** — estado operacional e incidentes em tempo real de 8 páginas oficiais de provedores
 - 💰 **Motor de custos** — mais de 2.200 modelos com preços via [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (atualizados automaticamente todos os dias) e ajustes selecionados para ferramentas de nicho (Kiro, Cursor Composer, Kimi, CodeBuddy hy3); cache em disco de 24h e uma captura offline integrada oferecem estimativas precisas em USD sem internet. Modelos sem preços publicados pelo fornecedor (por exemplo, Tencent hy3-preview) têm tokens acompanhados, mas exibem custo $0 até a publicação de uma tarifa.
 - 🌐 **Ranking opcional** — compare-se com desenvolvedores do mundo todo; arraste para reordenar as colunas dos provedores que lhe interessam (opt-in, faça login para participar)
@@ -398,11 +398,11 @@ A maioria dos usuários nunca precisa disso — os padrões são sensatos. Para 
 | `TOKENTRACKER_DEEPAI_CODE_USERDATA` | Redefine raiz de dados do usuário DeepAI Code usada pelo leitor passivo de sessões | `~/.deepai-code/userdata` |
 | `TOKENTRACKER_DEEPAI_CODE_AGENT_DIR` | Redefine um diretório de agente pi embutido do DeepAI Code | automático |
 | `TOKENTRACKER_FREE_PI_HOME` | Redefine raiz free-pi usada pelo leitor passivo de sessões | `~/.free-pi` |
-| `TOKENTRACKER_FREE_PI_AGENT_DIR` | Redefine diretório de agente free-pi usado pelo leitor passivo de sessões | `~/.free-pi/agent` |
+| `TOKENTRACKER_FREE_PI_AGENT_DIR` | Redefine diretório de agente free-pi usado pelo leitor passivo de sessões (por padrão, o subdiretório `agent` de `TOKENTRACKER_FREE_PI_HOME`, se definido, ou da instalação detectada; por exemplo, `~/.free-pi/agent`. No Windows, a detecção pode selecionar uma instalação do WSL) | automático |
 
 ### Transferência de uso offline
 
-No painel local, abra **Configurações → Aplicativo → Dados locais**. Exporte o uso em um computador, selecione o arquivo JSON em outro, revise a prévia e confirme a mesclagem. Computadores importados aparecem no seletor de dispositivos e no cartão de distribuição por dispositivo existentes no painel. Você pode remover uma origem importada pela mesma página de configurações.
+No painel local, abra **Configurações → Aplicativo → Dados locais** (**Settings → App → Local data**). Exporte o uso em um computador, selecione o arquivo JSON em outro, revise a prévia e confirme a mesclagem. Computadores importados aparecem no seletor de dispositivos e no cartão de distribuição por dispositivo existentes no painel. Você pode remover uma origem importada pela mesma página de configurações.
 
 Totais da prévia e contribuições por dispositivo seguem a métrica de exibição atual do painel; os contadores originais permanecem no instantâneo. Detalhamento de contexto está disponível com o dispositivo selecionado. Análises de projeto, sessão e resultados permanecem locais a este computador, com aviso de escopo quando fontes offline estiverem presentes.
 
@@ -669,8 +669,8 @@ Exiba seu uso de tokens no perfil GitHub ou README do projeto.
 
 Para obter `YOUR_USER_ID`:
 1. Execute `tokentracker`, abra o painel e entre no ranking.
-2. Vá a **Configurações → Conta**.
-3. Use o **ID do usuário** exibido. Em computadores sem interface gráfica, `tokentracker device-login` também grava o mesmo `user_id` em `~/.tokentracker/tracker/config.json`.
+2. Vá a **Configurações → Conta** (**Settings → Account**).
+3. Use o **ID do usuário** (**User ID**) exibido. Em computadores sem interface gráfica, `tokentracker device-login` também grava o mesmo `user_id` em `~/.tokentracker/tracker/config.json`.
 
 Depois, adicione um destes:
 
