@@ -189,7 +189,7 @@ function writeCapabilityCache(fingerprint, supported, nowMs) {
 
 function isExplicitUnsupportedCommandOutput(text) {
   if (typeof text !== "string" || !text.trim()) return false;
-  return /(?:unknown|unrecognized|invalid|unexpected)\s+(?:sub)?command\b|(?:unknown|unrecognized)\s+(?:flag|option)\b|\bno such (?:sub)?command\b|^Usage:\s+agy(?:\.exe)?(?:\s+\[(?:flags|options)\])?\s*$/im.test(
+  return /(?:unknown|unrecognized|invalid|unexpected)\s+(?:sub)?command\b|(?:unknown|unrecognized)\s+(?:flag|option)\b|\bno such (?:sub)?command\b|^Usage:\s+(?:agy(?:\.exe)?|antigravity)(?:\s+\[(?:flags|options)\])?\s*$/im.test(
     text,
   );
 }
@@ -204,7 +204,7 @@ function isNotSignedInOutput(text) {
 function classifyHelpResult(help) {
   if (help?.error || help?.status == null) return null;
   const combined = `${help.stdout || ""}\n${help.stderr || ""}`;
-  if (help.status === 0 && /^Usage:\s+agy(?:\.exe)? usage\b/m.test(combined)) return true;
+  if (help.status === 0 && /^Usage:\s+(?:agy(?:\.exe)?|antigravity) usage\b/m.test(combined)) return true;
   if (help.status === 0 && /\b(?:usage|commands?|flags?|options?)\b/i.test(combined)) return false;
   if (isExplicitUnsupportedCommandOutput(combined)) return false;
   return null;
