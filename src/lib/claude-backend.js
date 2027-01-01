@@ -298,8 +298,19 @@ function mergeBackendUsage(target, delta) {
 // `unknown` provenance is the default for every Claude Code install that never
 // sets ANTHROPIC_BASE_URL (and for subagent transcripts, which get no hooks), so
 // treating it as unpriced turned all new default-setup Claude usage into $0.
+// The official BuildItOmi endpoint has known list prices for Arka models only.
+function isKnownArkaBackend(model, part) {
+  if (part?.backend !== "custom" || part?.backend_origin !== "https://api.builditomi.com" || typeof model !== "string") return false;
+  const raw = model.toLowerCase().trim();
+  const parts = raw.split("/");
+  if (parts.some((p) => !p.trim())) return false;
+  if (parts.slice(0, -1).some((p) => !["openai", "builditomi"].includes(p.trim()))) return false;
+  const base = parts[parts.length - 1].trim().replace(/\s+/g, "-");
+  return /^arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(base);
+}
+
 function hasUnknownBackendCost(row) {
-  return baseSource(row?.source) === "claude" && row.backend_usage?.some((p) => p.backend === "custom" && p.total_tokens > 0);
+  return baseSource(row?.source) === "claude" && row.backend_usage?.some((p) => p.backend === "custom" && p.total_tokens > 0 && !isKnownArkaBackend(row.model, p));
 }
 function readCustomBackend({ home, env = process.env }) {
   // Current configuration is ONLY for the limits card, never usage attribution.
@@ -314,4 +325,4 @@ function readCustomBackend({ home, env = process.env }) {
   } catch { return { backend: "unknown" }; }
 }
 
-module.exports = { preserveLegacyClaudeGroups, preserveLegacyClaudePrefix, hashClaudeRange, claudeLines, backendFromUrl, backendPartIdentity, captureClaudeBackend, createBackendResolver, mergeBackendUsage, hasUnknownBackendCost, routedBackendParts, readCustomBackend, TOKEN_FIELDS };
+module.exports = { preserveLegacyClaudeGroups, preserveLegacyClaudePrefix, hashClaudeRange, claudeLines, backendFromUrl, backendPartIdentity, captureClaudeBackend, createBackendResolver, mergeBackendUsage, hasUnknownBackendCost, isKnownArkaBackend, routedBackendParts, readCustomBackend, TOKEN_FIELDS };

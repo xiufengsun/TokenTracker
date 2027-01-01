@@ -333,7 +333,7 @@ function lookupContainedExactCaseInsensitive(table, model) {
   const lower = model.toLowerCase();
   const keys = Object.keys(table).sort((a, b) => b.length - a.length);
   for (const key of keys) {
-    if (key === "step-5" || key === "step-5-preview") continue;
+    if (key === "step-5" || key === "step-5-preview" || key === "arka-1.3-max" || key === "arka-1.2-max") continue;
     const start = lower.indexOf(key.toLowerCase());
     if (start < 0) continue;
     // A model generation must not match a later numeric version (Opus 5.5
@@ -372,7 +372,7 @@ function explicitModelProvider(model) {
     || (prefixes.length && !MODEL_ROUTERS.has(prefixes.at(-1)) ? prefixes.at(-1) : null);
 }
 
-function lookupPricing(model, { curated, litellm, source } = {}) {
+function lookupPricingInternal(model, { curated, litellm, source } = {}, arkaContext = null) {
   if (!model || typeof model !== "string") {
     return { hit: false, source: "empty", value: null };
   }
@@ -426,6 +426,60 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  // BuildItOmi Arka, verified 2027-01-01: https://arka.builditomi.com/billing
+  // and https://arka.builditomi.com/docs. "arka" names the newest version.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const rawArka = model.toLowerCase().trim();
+    const arkaParts = rawArka.split("/");
+    let arkaBase = arkaParts[arkaParts.length - 1].trim().replace(/\s+/g, "-");
+    if (typeof source === "string" && source.toLowerCase() === "antigravity" && /^antigravity-arka(?:$|[-_: ])/.test(arkaBase)) {
+      arkaBase = arkaBase.slice("antigravity-".length);
+    }
+    if (/^arka(?:$|[-_: ])/.test(arkaBase)) {
+      const arkaAlias = /^(arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?)(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.exec(arkaBase);
+      const arkaName = arkaAlias ? arkaAlias[1].replace(/^arka-1[-.]([123])/, "arka-1.$1") : "";
+      const arkaKey = arkaName === "arka" || arkaName === "arka-1.3-max" ? "arka-1.3-max"
+        : arkaName === "arka-1.1" || arkaName === "arka-1.2" || arkaName === "arka-1.2-max" ? "arka-1.2-max" : "";
+      const arkaFree =
+        /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka) ||
+        /cline-(?:free|pass)[-/]/.test(rawArka) ||
+        (typeof source === "string" && ["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.toLowerCase()));
+      const arkaBlocked =
+        arkaFree ||
+        /(?:^|\/)(?:local|unpriced|custom|ollama|mlx|lmstudio)\//.test(arkaParts.map((part) => part.trim()).join("/")) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawArka) ||
+        arkaParts.some((part) => !part.trim());
+      if (!arkaBlocked && arkaKey && lookupModel !== "__tokentracker_unpriced_unsloth_model__" && curated.exact?.[arkaKey]) {
+        return { hit: true, source: rawArka === arkaKey ? "curated:exact" : "curated:" + arkaKey, value: curated.exact[arkaKey] };
+      }
+      if (arkaFree) {
+        const isCline = /cline-(?:free|pass)/.test(rawArka);
+        const gateway = isCline && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: isCline ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
+  // Source normalizers can strip decorations such as "(Free)" or a trailing
+  // slash. Only the raw-id check above may assign an Arka list price.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const normalizedArka = String(lookupModel || "").toLowerCase();
+    if (/(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/.test(normalizedArka) ||
+        /(?:^|\/)arka(?:$|[-_: ])/.test(model.toLowerCase().trim())) {
+      if (arkaContext) {
+        arkaContext.fallback = true;
+        arkaContext.normalized = normalizedArka;
+      }
+      if (curated?.exact) {
+        const { "arka-1.3-max": arka13, "arka-1.2-max": arka12, ...exact } = curated.exact;
+        curated = { ...curated, exact };
+      }
+    }
+  }
   // Only raw official aliases receive the schedule. Other variants must keep
   // their existing exact/catalog/fuzzy lookup, including source-specific zeros.
   const rawHy4 = model.trim().toLowerCase();
@@ -1217,6 +1271,34 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  return { hit: false, source: "miss", value: null };
+}
+
+function lookupPricing(model, options = {}) {
+  const context = { fallback: false, normalized: "" };
+  const result = lookupPricingInternal(model, options, context);
+  if (!context.fallback) return result;
+
+  const raw = model.toLowerCase().trim();
+  const segments = raw.split("/").filter((part) => /[a-z0-9]/.test(part.replace(/\([^)]*\)/g, " ")));
+  const finalSegment = (segments[segments.length - 1] || "").replace(/\([^)]*\)/g, " ").trim();
+  const arkaToken = /(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/;
+  const arkaRates = [
+    options?.curated?.exact?.["arka-1.3-max"],
+    options?.curated?.exact?.["arka-1.2-max"],
+  ].filter(Boolean);
+  const routedArka = segments.slice(0, -1).some((part) => /^arka(?:-1[.-](?:3-max|2(?:-max)?|1))?$/.test(part.trim())) &&
+    /^(?:thinking|minimal|low|medium|high|xhigh|max|free|batch|flex)(?:$|[-_: ])/.test(finalSegment);
+
+  // Only an Arka result or an Arka model identity is restricted here; other
+  // models retain their prices even when a provider or label mentions Arka.
+  if (!arkaRates.includes(result.value) && finalSegment &&
+      !arkaToken.test(finalSegment) && !routedArka) {
+    return result;
+  }
+  if (/(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(raw)) {
+    return { hit: true, source: "curated:free-suffix", value: { input: 0, output: 0, cache_read: 0, cache_write: 0 } };
+  }
   return { hit: false, source: "miss", value: null };
 }
 

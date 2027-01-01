@@ -247,6 +247,31 @@ it("prices iFlytek Spark-X2.6 series across Worker account and public pricing", 
   expect(getUsageModelPricing("spark-x2.6", "cursor").status).toBe("unpriced");
 });
 
+it("prices BuildItOmi Arka across Worker account and public pricing", () => {
+  const row = (model: string) =>
+    ({
+      bucket: "",
+      source: "claude",
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+      reasoning_output_tokens: 0,
+    }) as Parameters<typeof computeRowCost>[0];
+
+  for (const model of ["arka-1.3-max", "arka-1.2-max", "arka", "ARKA-1.3-MAX", "openai/arka-1.3-max", "builditomi/arka-1.2-max", "openrouter/builditomi/arka", "Arka 1.3 Max", "Arka 1.2 Max", "Arka 1.2", "arka-1.3-max-high", "arka-1.2-max-max", "openai/arka-1-3-max", "arka-1-2-max", "Arka\t1.3 Max", "arka-1.1", "Arka 1.1"]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(0.7, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(0.7, 9);
+    expect(getUsageModelPricing(model, "claude").status, model).toBe("priced");
+  }
+  for (const model of ["arka-1.4-max", "arka-1.3", "arka-1.3-max-fast", "arka-1.3-max-preview", "arka-1.3-max-free", "arka-1.2-max:free", "arka-free", "arka-1.3-max-batch", "arka-1.3-max-flex", "cline-free/arka-1.3-max", "cline-pass/arka", "local/arka-1.3-max", "unpriced/arka-1.2-max", "lmstudio/arka", "cline-pass-openai/arka-1.3-max", "cline-free-openai/arka-1.2-max", "(Free) openai/arka-1.3-max", "openai (Free) /arka-1.2-max", "gateway.cline-pass/arka", "gateway.cline-free/arka-1.3-max"]) {
+    expect(computeRowCost(row(model)), model).toBe(0);
+    expect(publicRowCost(row(model)), model).toBe(0);
+  }
+});
+
 it("prices Grok 5 Beta and Grok 5 Beta 576k across Worker account and public pricing", () => {
   const row = (model: string, source = "grok") =>
     ({
@@ -1308,4 +1333,69 @@ it("keeps the same tie winner when only one device has moved to the archive", as
     await db.prepare("INSERT INTO hourly_restore SELECT * FROM hourly_restore WHERE model='tie-check'").run();
     await db.prepare("DELETE FROM tokentracker_hourly WHERE model='tie-check'").run();
   }
+});
+
+it("distinguishes free local Arka usage and free routes from unknown models", () => {
+  for (const source of ["ollama", "mlx", "lmstudio"]) {
+    const row = {
+      bucket: "",
+      source,
+      model: "arka-1.3-max",
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      reasoning_output_tokens: 0,
+    } as Parameters<typeof computeRowCost>[0];
+    expect(computeRowCost(row), source).toBe(0);
+    expect(publicRowCost(row), source).toBe(0);
+  }
+  expect(getUsageModelPricing("arka-1.3-max", "ollama").status).toBe("free");
+  expect(getUsageModelPricing("arka-1.2-max:free", "opencode").status).toBe("free");
+  expect(getUsageModelPricing("arka-1.4-max", "opencode").status).toBe("unpriced");
+  for (const model of ["(Free) Arka 1.3 Max", "(Free) openai/arka-1.3-max", "cline-pass-openai/arka-1.3-max", "cline-free-openai/arka-1.2-max"]) {
+    expect(getUsageModelPricing(model, "cursor").status, model).toBe("free");
+  }
+});
+
+it("counts Muse reasoning once and keeps routed Arka subscription usage free", () => {
+  const row = {
+    bucket: "",
+    source: "muse",
+    model: "arka-1.3-max",
+    pricing_tier: "peak",
+    input_tokens: 0,
+    output_tokens: 1_000_000,
+    cached_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    reasoning_output_tokens: 250_000,
+  } as Parameters<typeof computeRowCost>[0];
+  expect(computeRowCost(row)).toBeCloseTo(0.4, 9);
+  expect(publicRowCost(row)).toBeCloseTo(0.4, 9);
+  for (const source of ["pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"]) {
+    expect(computeRowCost({ ...row, source }), source).toBe(0);
+    expect(publicRowCost({ ...row, source }), source).toBe(0);
+  }
+});
+
+it("prices Antigravity Arka IDs and ignores local routes with surrounding whitespace", () => {
+  const row = (model: string, source: string) =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 0,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      reasoning_output_tokens: 0,
+    }) as Parameters<typeof computeRowCost>[0];
+  for (const model of ["antigravity-arka-1.3-max", "antigravity-arka-1.2-max"]) {
+    expect(computeRowCost(row(model, "antigravity")), model).toBeCloseTo(0.1, 9);
+    expect(publicRowCost(row(model, "antigravity")), model).toBeCloseTo(0.1, 9);
+  }
+  expect(computeRowCost(row("local / Arka 1.3 Max", "cursor"))).toBe(0);
+  expect(publicRowCost(row("local / Arka 1.3 Max", "cursor"))).toBe(0);
 });
