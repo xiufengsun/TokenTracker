@@ -165,8 +165,16 @@ actor APIClient {
         return response.subscriptions ?? []
     }
 
-    func fetchResetRadar() async throws -> ResetRadarResponse {
-        try await fetch("/functions/tokentracker-reset-radar")
+    func fetchResetRadar(hiddenProviders: [String] = []) async throws -> ResetRadarResponse {
+        var items: [URLQueryItem] = []
+        if !hiddenProviders.isEmpty {
+            items.append(URLQueryItem(name: "hidden", value: hiddenProviders.joined(separator: ",")))
+        }
+        return try await fetch(
+            "/functions/tokentracker-reset-radar",
+            queryItems: items,
+            requiresLocalAuth: !hiddenProviders.isEmpty
+        )
     }
 
     func triggerSync(drain: Bool = false, auto: Bool = false) async throws -> SyncResponse {

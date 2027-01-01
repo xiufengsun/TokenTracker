@@ -5384,15 +5384,25 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const { getLocalResetRadar } = require("./reset-radar");
       const {
         getUsageLimits,
+        normalizeHiddenProviders,
         publicUsageLimitsSnapshot,
         USAGE_LIMITS_PROVIDER_IDS,
       } = require("./usage-limits");
       try {
         const refreshParam = url.searchParams.get("refresh");
         const forceRefresh = refreshParam === "1" || refreshParam === "true";
+        // Provider visibility gate (#1401): hidden=<csv> shares the
+        // usage-limits contract — an explicit list is honored only together
+        // with the loopback auth header, and unknown ids are dropped.
+        const hiddenRequested = normalizeHiddenProviders(url.searchParams.get("hidden"));
+        if (hiddenRequested && !isAuthorizedLocalMutation(req)) {
+          json(res, { error: "Unauthorized" }, 401);
+          return true;
+        }
         const radarProviders = new Set(["codex", "claude", "antigravity"]);
+        const hiddenSet = new Set(hiddenRequested || []);
         const hiddenProviders = USAGE_LIMITS_PROVIDER_IDS.filter(
-          (id) => !radarProviders.has(id),
+          (id) => !radarProviders.has(id) || hiddenSet.has(id),
         );
 
         // Best-effort read of local cached limits (scoped strictly to the three

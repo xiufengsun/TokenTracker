@@ -1269,7 +1269,11 @@ class DashboardViewModel: ObservableObject {
         defer { resetRadarFetchInFlight = false }
 
         do {
-            let response = try await APIClient.shared.fetchResetRadar()
+            // Visibility gate (#1401): the radar's local quota read honors the
+            // same hidden providers as the usage-limits fetch.
+            let response = try await APIClient.shared.fetchResetRadar(
+                hiddenProviders: Self.fetchGateHiddenProviders()
+            )
             guard response.isUsableForBaseline else {
                 Self.logger.debug("Reset radar response unusable; keeping existing baseline and bubble")
                 return
