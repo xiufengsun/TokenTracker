@@ -247,6 +247,65 @@ it("prices iFlytek Spark-X2.6 series across Worker account and public pricing", 
   expect(getUsageModelPricing("spark-x2.6", "cursor").status).toBe("unpriced");
 });
 
+it("prices Grok 5 Beta and Grok 5 Beta 576k across Worker account and public pricing", () => {
+  const row = (model: string, source = "grok") =>
+    ({
+      bucket: "",
+      source,
+      model,
+      pricing_tier: "peak",
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cached_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+      reasoning_output_tokens: 0,
+    }) as Parameters<typeof computeRowCost>[0];
+
+  for (const model of [
+    "grok-5-beta",
+    "xai/grok-5-beta",
+    "Grok 5 Beta",
+    "grok-5-beta-low",
+    "grok-5-beta-medium",
+    "grok-5-beta-high",
+    "grok-5-beta-max",
+    "grok-5-beta-thinking",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(4.1, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(4.1, 9);
+    expect(getUsageModelPricing(model, "grok").status, model).toBe("priced");
+  }
+
+  for (const model of [
+    "grok-5-beta-576k",
+    "xai/grok-5-beta-576k",
+    "Grok 5 Beta 576k",
+    "grok-5-beta-576k-low",
+    "grok-5-beta-576k-medium",
+    "grok-5-beta-576k-high",
+    "grok-5-beta-576k-max",
+    "grok-5-beta-576k-thinking",
+  ]) {
+    expect(computeRowCost(row(model)), model).toBeCloseTo(8.2, 9);
+    expect(publicRowCost(row(model)), model).toBeCloseTo(8.2, 9);
+    expect(getUsageModelPricing(model, "grok").status, model).toBe("priced");
+  }
+
+  for (const blocked of [
+    "grok-5-beta-fast",
+    "grok-5-betamax",
+    "grok-5-beta-576k-preview",
+    "grok-5-beta-free",
+    "grok-5-beta-free-high",
+    "grok-5-beta-576k-free-thinking",
+    "grok-5-beta-batch",
+    "cline-free/grok-5-beta",
+  ]) {
+    expect(computeRowCost(row(blocked)), blocked).toBe(0);
+    expect(publicRowCost(row(blocked)), blocked).toBe(0);
+  }
+});
+
 it("prices Meituan LongCat-2.5 and Tencent Hy4.1 flash across Worker account and public pricing", () => {
   const row = (model: string, source: string) =>
     ({

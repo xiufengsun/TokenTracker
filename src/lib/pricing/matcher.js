@@ -152,6 +152,12 @@ function normalizeCursorModel(model) {
     return "muse-wonder-1.0";
   }
 
+  if (/^(?:cursor-)?grok-5-beta-576k(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(m)) {
+    return "grok-5-beta-576k";
+  }
+  if (/^(?:cursor-)?grok-5-beta(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(m)) {
+    return "grok-5-beta";
+  }
   if (/^(?:cursor-)?grok-4[.-]7(?:-|$)/.test(m)) {
     return isFast ? "cursor-grok-4.7-fast" : "cursor-grok-4.7";
   }
@@ -698,6 +704,50 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
         return {
           hit: true,
           source: clineRoute ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
+  // xAI / Grok Build Grok 5 Beta (standard <256k: $1/$0.10/$3, long-context
+  // 576k >=256k: $2/$0.20/$6; 50% off list during beta, verified 2027-01-01).
+  // Keyed on the raw id before exact/LiteLLM lookups so provider prefixes,
+  // display names ("Grok 5 Beta" / "Grok 5 Beta 576k"), and effort suffixes
+  // resolve cleanly, stale LiteLLM entries cannot override them, and
+  // unpublished SKUs (-fast, -preview, grok-5-betamax), -free, Batch/Flex,
+  // Cline free/pass gateways, and local routes never inherit beta rates.
+  {
+    const rawGrok5Id = String(model).toLowerCase().trim();
+    const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const grok5Sku = foldedGrok5Id.match(
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
+    );
+    if (grok5Sku) {
+      const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
+      const suffix = (grok5Sku[2] || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const isClineFree =
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawGrok5Id) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(foldedGrok5Id);
+      const isFree =
+        isClineFree ||
+        /(?:^|-)free(?:-|$)/.test(suffix) ||
+        rawGrok5Id.endsWith("-free") ||
+        rawGrok5Id.endsWith(":free");
+      const blockedRoute =
+        isFree ||
+        /^(?:local|unpriced)\//.test(rawGrok5Id) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawGrok5Id);
+      if (!blockedRoute && allowed.test(suffix) && curated.exact?.[key]) {
+        const exactSource = rawGrok5Id === key ? "curated:exact" : `curated:${key}`;
+        return { hit: true, source: exactSource, value: curated.exact[key] };
+      }
+      if (isFree) {
+        const gateway = isClineFree && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: isClineFree ? "curated:cline-gateway" : "curated:free-suffix",
           value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
         };
       }

@@ -451,6 +451,10 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "grok-4.7": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-latest": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-build-fast": { input: 4, output: 12, cache_read: 1, cache_write: 0 },
+  // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
+  // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6; no cache-write rate.
+  "grok-5-beta": { input: 1, output: 3, cache_read: 0.1, cache_write: 0 },
+  "grok-5-beta-576k": { input: 2, output: 6, cache_read: 0.2, cache_write: 0 },
   "grok-4-0709": { input: 3.00, output: 15.00, cache_read: 0.75 },
   "grok-4": { input: 3.00, output: 15.00, cache_read: 0.75 },
   "grok-4-latest": { input: 3.00, output: 15.00, cache_read: 0.75 },
@@ -701,6 +705,34 @@ function getModelPricing(model: string, source = "") {
         /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawNewId) ||
         rawNewId.endsWith("-free") ||
         rawNewId.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return MODEL_PRICING[key];
+    }
+  }
+  // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
+  // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6.
+  // Strict raw-id check mirrors matcher.js: allows provider prefixes, display
+  // names ("Grok 5 Beta" / "Grok 5 Beta 576k"), and effort suffixes while
+  // keeping unpublished SKUs (-fast, -preview, grok-5-betamax), -free,
+  // Batch/Flex, Cline free/pass gateways, and local routes at zero.
+  {
+    const rawGrok5Id = model.toLowerCase().trim();
+    const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const grok5Sku = foldedGrok5Id.match(
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
+    );
+    if (grok5Sku) {
+      const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
+      const suffix = (grok5Sku[2] || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawGrok5Id) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawGrok5Id) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawGrok5Id) ||
+        /(?:^|-)free(?:-|$)/.test(suffix) ||
+        rawGrok5Id.endsWith("-free") ||
+        rawGrok5Id.endsWith(":free");
       if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
       return MODEL_PRICING[key];
     }

@@ -117,6 +117,34 @@ function getModelPricing(model: string, source = "", gemini2027 = false) {
       return PUBLIC_MODEL_PRICING[key];
     }
   }
+  // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
+  // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6.
+  // Strict raw-id check mirrors matcher.js: allows provider prefixes, display
+  // names ("Grok 5 Beta" / "Grok 5 Beta 576k"), and effort suffixes while
+  // keeping unpublished SKUs (-fast, -preview, grok-5-betamax), -free,
+  // Batch/Flex, Cline free/pass gateways, and local routes at zero.
+  {
+    const rawGrok5Id = model.toLowerCase().trim();
+    const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const grok5Sku = foldedGrok5Id.match(
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
+    );
+    if (grok5Sku) {
+      const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
+      const suffix = (grok5Sku[2] || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawGrok5Id) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawGrok5Id) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawGrok5Id) ||
+        /(?:^|-)free(?:-|$)/.test(suffix) ||
+        rawGrok5Id.endsWith("-free") ||
+        rawGrok5Id.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return PUBLIC_MODEL_PRICING[key];
+    }
+  }
   // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
   // Same raw-id rule as report-pricing.ts. Without it opus-5-5-fast bills at
   // the Opus 5.5 standard rate and fable-5-1 at the Fable 5 cache-hit rate.
