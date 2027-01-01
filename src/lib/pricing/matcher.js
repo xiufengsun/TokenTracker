@@ -420,6 +420,27 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  // Only raw official aliases receive the schedule. Other variants must keep
+  // their existing exact/catalog/fuzzy lookup, including source-specific zeros.
+  const rawHy4 = model.trim().toLowerCase();
+  const officialHy4 = /(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
+    !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+    !rawHy4.includes("cline-free/") && !rawHy4.includes("cline-pass/") &&
+    !rawHasDelivery;
+  if (officialHy4 && curated.exact?.hy4) {
+    // A provider's explicitly different catalog rate must not be discounted.
+    const catalog = lookupExactCaseInsensitive(litellm, model.trim());
+    if (catalog && rawHy4.includes("/")) return { hit: true, source: "litellm:exact", value: catalog };
+    return { hit: true, source: "curated:hy4", value: curated.exact.hy4 };
+  }
+  if (rawHy4.includes("hy4") && curated.exact?.hy4) {
+    // Hide the new scheduled keys from generic matching: normalizers can turn
+    // hy4-thinking into hy4, and contained matching can capture hy4-latest.
+    // The existing hy4 -> hy4-preview fuzzy rule retains the prior list rate.
+    const { hy4, "hy4-agent": hy4Agent, ...exact } = curated.exact;
+    curated = { ...curated, exact };
+  }
+
   // Source normalizers (antigravity, cursor) strip unsupported effort suffixes
   // such as -minimal / -thinking, which would turn e.g.
   // gpt-6-luna-healthcare-minimal into the bare curated Healthcare key. Validate

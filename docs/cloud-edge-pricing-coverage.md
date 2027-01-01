@@ -106,6 +106,70 @@ the same change, so the cloud edge tables and the curated/edge parity guard keep
 - Re-run the reconciliation periodically (or after notable new-model adoption); the
   contained-exact hazard means a promotion is not always a mechanical one-line diff.
 
+## Official Hy4 discount through March 2027
+
+The [Tencent TokenHub pricing page](https://cloud.tencent.com/document/product/1823/130055),
+verified by the requester on 2026-12-31 (page updated at 14:15), extends Hy4's
+50% pay-as-you-go discount through March 31, 2027, 23:59:59 Beijing time.
+The exclusive end is **`2027-03-31T16:00:00Z`**, or April 1 at 00:00 Asia/Shanghai.
+The discount has applied since release, so historical usage before the previously
+announced December 31 expiry is discounted too.
+
+At the existing 7.2 RMB/USD conversion, the stored USD rates per million tokens are:
+
+| Period | Input | Output | Cache read | Cache write |
+| --- | ---: | ---: | ---: | ---: |
+| Before the boundary | 0.4167 | 1.25 | 0.020833 | 0.4167 |
+| At/after the boundary | 0.833 | 2.5 | 0.042 | 0.833 |
+
+The discounted RMB rates are 3/9/0.15 for input/output/cache hit. Expiry restores
+the repository's existing rounded list rates for 6/18/0.3 RMB; there is no separate
+cache-write surcharge, so cache writes follow input in both periods.
+
+Only `hy4`, `hy4-agent`, case equivalents and provider-prefixed equivalents use
+the schedule. Preview, Preview Agent, Flash, Flash Agent, Hy3 and Gemini retain
+their existing prices. Other Hy4 variants (including `hy4-thinking`, dated IDs,
+`hy4:latest`, `hy4-latest` and `hy4-custom`) retain their previous list-rate
+fallback, not the discount. Free, local and custom routes keep their existing
+source-specific lookup behavior; a route name alone does not make it free.
+Distinct explicit reseller catalog rates remain authoritative.
+Catalog entries that mirror the official rates inherit the usage-time schedule.
+
+This reuses Gemini's `price_change`, pricing-revision invalidation and dated
+session/skill groups, extending scheduled pricing to cache writes. Valid usage
+timestamps take precedence over aggregate tiers. Postgres and SQLite preserve
+`hy4_list` for eligible new-period rows before dropping timestamps; legacy `peak`
+rows retain discounted history. Undated local lookups/cards use today's rates;
+cloud aggregates without dates or a new-period tier retain historical rates.
+Legacy sessions lacking complete dated buckets fall back to the recorded session
+start/end date, as with Gemini.
+
+Prepared rollout artifacts, **not applied by this local fix**:
+
+- Ship the local runtime through the normal npm/macOS/Windows/Linux release.
+- Release the Worker through the documented clean-main `release:live` workflow,
+  verify it, then apply `cloudflare/migrations/0092_hy4_discount_report_rates.sql`.
+  It conservatively invalidates Hy4 cached rates, including variant rows that
+  regenerate at their unchanged prior rates, and preserves Preview/Flash and
+  unrelated rates. Let
+  `updateReportRates` regenerate the period-specific rates and refresh public
+  week/month/total rankings and profile snapshots through the normal workflow.
+- Deploy all five edge pricing patches with
+  `migrations/20261231070000_hy4-discount-time-pricing.sql`, after the Gemini
+  migration. The self-host installer appends step `16-hy4-discount-time-pricing`
+  without changing previous step checksums. Existing aggregation caches retain
+  their normal TTLs.
+
+Roll out before the boundary. A late rollout requires rebuilding affected
+post-boundary rollups that were stored as `peak` before publishing rankings;
+the migrations neither rewrite token history nor rebuild published snapshots.
+No second code change is needed when the discount expires.
+
+`test/hy4-discount-pricing.test.js` checks all eight cost engines, individual token
+rates, exact boundary/offsets, siblings, catalog overrides, cache rollover,
+sessions, SQLite rates, Postgres grouping and fresh/upgraded self-host installs.
+The OpenCode session and local skills API suites also cover warm persisted caches.
+
 ## Gemini Flash transition on 2027-01-01
 
 The [Google pricing page](https://aistudio.google.com/docs/pricing), checked

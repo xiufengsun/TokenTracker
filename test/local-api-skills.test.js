@@ -266,6 +266,64 @@ describe("/functions/tokentracker-skills auth + input", () => {
     }
   });
 
+  it("prices Hy4 skill usage through warm disk caches without discounting Preview or Flash", async (t) => {
+    const { computeRowCost, getModelPricingInfo } = require("../src/lib/pricing");
+    const before = "2027-03-31T15:59:59.999Z";
+    const after = "2027-03-31T16:00:00.000Z";
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(before) });
+    const projDir = path.join(sandboxHome, ".claude/projects/hy4-rollover");
+    fs.mkdirSync(projDir, { recursive: true });
+    t.after(() => fs.rmSync(projDir, { recursive: true, force: true }));
+    const tokens = { input_tokens: 1e6, output_tokens: 1e6, cached_input_tokens: 1e6,
+      cache_creation_input_tokens: 1e6, reasoning_output_tokens: 0, total_tokens: 4e6 };
+    const expected = new Map();
+    const lines = [];
+    const add = (skill, model, dates, cost) => {
+      expected.set(skill, { cost, count: dates.length });
+      for (const [i, timestamp] of dates.entries()) {
+        lines.push(JSON.stringify({ type: "assistant", timestamp,
+          message: { model, usage: { input_tokens: 1e6, output_tokens: 1e6,
+            cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 },
+          content: [{ type: "tool_use", id: `${skill}-${i}`, name: "Skill", input: { skill, args: "private-arguments" } },
+            { type: "text", text: "private-message-body" }] } }));
+      }
+    };
+    for (const [i, model] of ["hy4", "hy4-agent", "TENCENT/HY4"].entries()) {
+      add(`hy4-old-${i}`, model, ["2026-12-30T12:00:00Z"], 2.104233);
+      add(`hy4-new-${i}`, model, [after], 4.208);
+      add(`hy4-mixed-${i}`, model, [before, after], 6.312233);
+    }
+    for (const model of ["hy4:free", "hy4-free", "hy4-batch"]) {
+      add(`hy4-free-${expected.size}`, model, [before, after], 0);
+    }
+    for (const model of ["hy4-thinking", "hy4-20261101", "hy4:latest", "hy4-latest", "hy4-custom"]) {
+      add(`hy4-variant-${expected.size}`, model, [before, after], 8.416);
+    }
+    for (const model of ["hy4-preview", "hy4-preview-agent", "hy4-flash", "hy4-flash-agent", "hy3-preview", "gemini-3.8-flash"]) {
+      add(`hy4-other-${expected.size}`, model, [before, after], 2 * computeRowCost({ ...tokens, model, source: "claude", hour_start: before }));
+    }
+    fs.writeFileSync(path.join(projDir, "session.jsonl"), lines.join("\n") + "\n");
+    let initial;
+    for (const now of [before, after]) {
+      t.mock.timers.setTime(Date.parse(now));
+      const { status, body } = await call({ search: "?mode=skill_usage" });
+      assert.equal(status, 200);
+      assert.equal(body.cached, now === after, "rollover must also work with a warm disk cache");
+      for (const [name, { cost, count }] of expected) {
+        const skill = body.skills.find((entry) => entry.skill === name);
+        assert.ok(skill, name);
+        assert.ok(Math.abs(skill.cost - cost) < 1e-9, `${name}: ${skill.cost} != ${cost}`);
+        assert.equal(skill.invocations, count);
+        assert.deepEqual(skill.tokens, Object.fromEntries(Object.entries(tokens).map(([key, value]) => [key, value * count])));
+        assert.deepEqual(Object.keys(skill).sort(), ["skill", "invocations", "lastUsedAt", "tokens", "cost", "installed", "skillId", "directory"].sort());
+      }
+      assert.doesNotMatch(JSON.stringify(body), /private-arguments|private-message-body|usageGroups/);
+      if (initial) assert.deepEqual(body.skills, initial.skills);
+      else initial = body;
+      assert.equal(getModelPricingInfo("hy4").input, now === before ? 0.4167 : 0.833, "current rate cards still advance");
+    }
+  });
+
   it("GET mode=skill_usage joins nested installed skills by leaf name", async () => {
     writeLocalSkill(".hermes/skills", "apple/apple-notes", "---\nname: Apple Notes\ndescription: Nested\n---\n");
     writeSkillUsageTranscript("apple-notes");

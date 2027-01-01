@@ -232,10 +232,14 @@ const hourTotals = "h.hour_start,h.source,h.model,h.total_tokens";
 // and doesn't check it again. Weekends are Beijing weekends, off-peak since
 // 2026-08-22T16:00Z.
 export function pricingTierSql(model: string, time: string) {
+  // Match JavaScript String.trim(), including tabs, newlines and Unicode whitespace.
+  const HY4_WHITESPACE_SQL = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
   // Split before aggregation, even when a user's local day spans UTC New Year.
   // SKU eligibility is still decided by the pricing matcher, not this partition.
   return `CASE WHEN (lower(${model}) GLOB '*gemini-3.[678]-flash*' OR lower(${model}) GLOB '*gemini-3-[678]-flash*')
     AND julianday(${time}) >= julianday('2027-01-01T00:00:00Z') THEN 'gemini_2027'
+    WHEN (lower(trim(${model}, ${HY4_WHITESPACE_SQL})) IN ('hy4','hy4-agent') OR lower(trim(${model}, ${HY4_WHITESPACE_SQL})) GLOB '*/hy4' OR lower(trim(${model}, ${HY4_WHITESPACE_SQL})) GLOB '*/hy4-agent')
+    AND julianday(${time}) >= julianday('2027-03-31T16:00:00Z') THEN 'hy4_list'
     WHEN (instr(lower(${model}),'deepseek-v4-flash')>0 OR instr(lower(${model}),'deepseek-v4.1-flash')>0
     OR instr(lower(${model}),'deepseek-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
   AND (substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09')

@@ -102,6 +102,74 @@ sqliteTest("OpenCode Gemini history and session caches retain usage-time prices 
   assert.equal(fs.readFileSync(sidecarPath, "utf8"), sidecar, "repricing does not require rescanning or rewriting the sidecar");
 });
 
+sqliteTest("OpenCode Hy4 history and session caches retain discounted costs after expiry", async (t) => {
+  const f = fixture(t);
+  const before = Date.parse("2026-12-31T12:00:00Z");
+  const boundary = Date.parse("2027-03-31T16:00:00Z");
+  const tokens = { input: 1e6, output: 1e6, cache: { read: 1e6, write: 1e6 } };
+  for (const [id, times] of [["historical", [before]], ["new", [boundary]], ["spanning", [before + 60_000, boundary + 60_000]]]) {
+    session(f, id);
+    for (const start of times) message(f, { id: `${id}-${start}`, sessionId: id, start, model: "tencent/hy4-agent", tokens });
+  }
+  const variants = ["hy4-thinking", "hy4-20261101", "hy4:latest", "hy4-latest"];
+  for (const model of variants) {
+    session(f, model);
+    for (const start of [before, boundary]) message(f, { id: `${model}-${start}`, sessionId: model, start, model, tokens });
+  }
+  f.db.close();
+  t.mock.timers.enable({ apis: ["Date"], now: boundary - 1 });
+  t.mock.method(os, "homedir", () => f.home);
+  const analytics = require("../src/lib/session-analytics");
+  const { peekCachedSessionAnalytics } = analytics;
+  const { getPricingRevision } = require("../src/lib/pricing");
+  const { createLocalApiHandler } = require("../src/lib/local-api");
+  const assertCosts = (rows) => {
+    for (const [id, expected] of [["historical", 2.104233], ["new", 4.208], ["spanning", 6.312233], ...variants.map((model) => [model, 8.416])]) {
+      const row = rows.find((item) => item.session_id === id);
+      assert.ok(row, id);
+      assert.ok(Math.abs(row.cost_usd - expected) < 1e-9, `${id}: ${row.cost_usd}`);
+      assert.ok(Math.abs(row.model_usage[0].cost_usd - expected) < 1e-9, `${id}/model`);
+      assert.ok(Math.abs(row.usage_buckets.reduce((sum, bucket) => sum + bucket.cost_usd, 0) - expected) < 1e-9, `${id}/buckets`);
+    }
+  };
+  const scanned = await scanOpencodeSessions(f.dbPath);
+  assertCosts(scanned);
+  assertCosts(await buildSessionAnalytics({ home: f.home, force: true }));
+  const sidecarPath = resolveSessionSidecarPath(f.home);
+  const sidecar = fs.readFileSync(sidecarPath, "utf8");
+  const cached = peekCachedSessionAnalytics({ home: f.home }).rows;
+  assertCosts(cached);
+  const warm = peekCachedSessionAnalytics({ home: f.home }).rows;
+  assertCosts(warm);
+  assert.equal(warm[0].model_usage, cached[0].model_usage, "unchanged pricing reuses parsed sidecar rows");
+  const browserCalls = t.mock.method(analytics, "listSessionsForBrowser");
+  const handler = createLocalApiHandler({ queuePath: path.join(f.home, "queue.jsonl") });
+  const read = async () => {
+    let body;
+    const url = new URL("http://localhost/functions/tokentracker-sessions?from=&to=&tz=UTC");
+    const res = { statusCode: 200, setHeader() {}, writeHead(code) { this.statusCode = code; }, end(value) { body = value; } };
+    assert.equal(await handler({ method: "GET", headers: { host: "localhost" } }, res, url), true);
+    assert.equal(res.statusCode, 200);
+    return JSON.parse(body).sessions;
+  };
+  assertCosts(await read());
+  assertCosts(await read());
+  assert.equal(browserCalls.mock.callCount(), 1, "warm responses reuse the serialized payload");
+  const revision = getPricingRevision();
+  // Keep file identities, scan TTL and response TTL unchanged: only pricing
+  // revision invalidation should run when the clock advances by one ms.
+  t.mock.timers.setTime(boundary);
+  assert.equal(getPricingRevision(), revision + 1);
+  assertCosts(listSessionsForBrowser(scanned).sessions);
+  assertCosts(listSessionsForBrowser(cached).sessions);
+  const repriced = peekCachedSessionAnalytics({ home: f.home }).rows;
+  assertCosts(repriced);
+  assert.notEqual(repriced[0].model_usage, cached[0].model_usage, "pricing revision invalidates parsed sidecar rows");
+  assertCosts(await read());
+  assert.equal(browserCalls.mock.callCount(), 2, "pricing revision invalidates the serialized payload");
+  assert.equal(fs.readFileSync(sidecarPath, "utf8"), sidecar, "repricing does not require rescanning or rewriting the sidecar");
+});
+
 for (const [name, options, table] of [
   ["v1 with an empty v2 table", { v2: true }, "message"],
   ["v2 beta session_v2", { v1: false, v2: true, sessionTable: "session_v2" }, "session_message"],

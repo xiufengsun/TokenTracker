@@ -482,6 +482,9 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // Dated preview snapshots stay unpriced (strict lookup below).
   "qwen4-max": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
   "qwen4-max-preview": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
+  // Official Hy4 discount ends at midnight Beijing time on 2027-04-01.
+  "hy4": { input: 0.4167, output: 1.25, cache_read: 0.020833, cache_write: 0.4167 },
+  "hy4-agent": { input: 0.4167, output: 1.25, cache_read: 0.020833, cache_write: 0.4167 },
   "hy4-preview": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   "hy4-preview-agent": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   // Hy4.1 flash: 0.5 / 0.02 (cache hit) / 2 RMB per MTok at ~7.2 RMB/USD (TokenHub, 2026-12-30).
@@ -620,9 +623,16 @@ function normalizeIFlytekMaasModel(model: string) {
   return lower;
 }
 
-// Google specifies the date but no timezone: assume 2027-01-01T00:00:00Z.
+// Select the usage-time rate, or today's rate for an undated model card.
 // Match by resolved table entry so free routes and unknown variants stay zero.
 function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string) {
+  if (pricing === MODEL_PRICING.hy4 || pricing === MODEL_PRICING["hy4-agent"]) {
+    const parsed = at ? Date.parse(at) : NaN;
+    const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-03-31T16:00:00Z")
+      : tier ? tier === "hy4_list" : Date.now() >= Date.parse("2027-03-31T16:00:00Z");
+    return regular ? { ...pricing, input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 } : pricing;
+  }
+  // Google specifies the date but no timezone: assume 2027-01-01T00:00:00Z.
   if (pricing !== MODEL_PRICING["gemini-3.6-flash"] &&
       pricing !== MODEL_PRICING["gemini-3.7-flash"] &&
       pricing !== MODEL_PRICING["gemini-3.8-flash"]) return pricing;
@@ -648,6 +658,15 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Apply the schedule only to official aliases. All other Hy4 names keep
+  // the existing free/delivery guards and Preview-rate family fallback below.
+  const rawHy4 = model.trim().toLowerCase();
+  if (/(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
+      !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+      !lower.includes("cline-free/") && !lower.includes("cline-pass/") &&
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawHy4)) {
+    return MODEL_PRICING.hy4;
+  }
   // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
   // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
   // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
