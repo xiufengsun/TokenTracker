@@ -28,6 +28,7 @@ import { LoginCard } from "../../../components/LoginCard.jsx";
 import { DashboardSkeleton } from "../../../components/DashboardSkeleton.jsx";
 import { cn } from "../../../lib/cn";
 import { isMockEnabled } from "../../../lib/mock-mode";
+import { isOfficialInsforgeInstance } from "../../../lib/insforge-config";
 import { LogoCarousel } from "../../marketing/LogoCarousel.jsx";
 import { AGENT_LOGOS } from "../../marketing/agent-logos.js";
 
@@ -220,7 +221,7 @@ export function DashboardView(props) {
 
   // The permanent entry is independent of the period, filters and dismissed announcement.
   const wrappedHref = (isLocalMode || accountView) && !publicMode && !screenshotMode && !isMockEnabled()
-    ? "/wrapped?from=dashboard" : null;
+    && isOfficialInsforgeInstance() ? "/wrapped?from=dashboard" : null;
 
   // Ignore removed promotional cards in older saved layouts before registering sortable items.
   const leftVisible = {

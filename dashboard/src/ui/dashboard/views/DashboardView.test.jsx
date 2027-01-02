@@ -50,6 +50,7 @@ it("retains an annual entry after the announcement or an empty period without ex
     authState.value = null;
     localStorage.setItem(seen, String(year - 1));
     vi.stubEnv("VITE_TOKENTRACKER_MOCK", "0");
+    vi.stubGlobal("__TOKENTRACKER_RUNTIME_CONFIG__", {baseUrl:"https://api.tokentracker.cc",anonKey:`anon_${"a".repeat(40)}`});
     const view = render(page());
     expect(banner().href).toMatch(/^https:\/\/www\.tokentracker\.cc\/wrapped\?from=dashboard&lang=/);
     expect(banner()).toHaveTextContent(String(year - 1));
@@ -68,6 +69,28 @@ it("retains an annual entry after the announcement or an empty period without ex
     expect(banner()).toBeNull();
   } finally {
     localStorage.removeItem(seen);
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("hides the annual banner and toolbar on nonofficial backends in local account view", () => {
+  try {
+    authState.value = null;
+    vi.stubEnv("VITE_TOKENTRACKER_MOCK", "0");
+    vi.stubGlobal("__TOKENTRACKER_RUNTIME_CONFIG__", {baseUrl:"https://tracker.example.com",anonKey:`anon_${"a".repeat(40)}`});
+    render(
+      <MemoryRouter>
+        <DashboardView copy={copy} isLocalMode accountView activeDays={12}
+          leftCardOrder={["statsPanel", "annualReview"]} rightCardOrder={["usageOverview"]} />
+      </MemoryRouter>
+    );
+    expect(screen.queryByRole("link", { name: new RegExp(copy("wrapped.open")) })).toBeNull();
+    expect(screen.getByTestId("usage")).not.toHaveAttribute("data-wrapped");
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   }
 });
@@ -94,6 +117,7 @@ it("offers the annual film with account or local usage, including on an empty da
   const entry = () => screen.getByTestId("usage").getAttribute("data-wrapped");
   try {
     vi.stubEnv("VITE_TOKENTRACKER_MOCK", "0");
+    vi.stubGlobal("__TOKENTRACKER_RUNTIME_CONFIG__", {baseUrl:"https://api.tokentracker.cc",anonKey:`anon_${"a".repeat(40)}`});
     const view = render(page());
     expect(entry()).toBe("/wrapped?from=dashboard");
     view.rerender(page({ activeDays: 0, summaryTotalTokensRaw: 8 }));
@@ -111,6 +135,8 @@ it("offers the annual film with account or local usage, including on an empty da
     view.rerender(page());
     expect(entry()).toBeNull();
   } finally {
+    cleanup();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   }
 });
