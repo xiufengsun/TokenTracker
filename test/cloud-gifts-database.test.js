@@ -212,6 +212,10 @@ test('expiry and revocation give read grace only to intervals that actually bega
   const old = await user(); await historical(old,new Date(Date.now()-62*86400000).toISOString());
   assert.equal((await member(old)).can_read_cloud,false);
   const active = await user(), result = await redeem(active,(await batch()).codes[0]);
+  // cloud_revoke_gift stamps clock_timestamp(), so a revoke issued in the same
+  // microsecond as the redemption would leave a zero-length interval that
+  // never began. Wait for the clock to move before revoking.
+  await new Promise(resolve => setTimeout(resolve, 5));
   const revoked = await rpc('cloud_revoke_gift',['sandbox',result.gift.id]);
   assert.deepEqual(await rpc('cloud_revoke_gift',['sandbox',result.gift.id]),revoked);
   state = await member(active); assert.equal(state.status,'expired'); assert.equal(state.can_upload_cloud,false); assert.equal(state.can_read_cloud,true);
