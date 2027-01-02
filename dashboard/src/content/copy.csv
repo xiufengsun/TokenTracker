@@ -2551,3 +2551,29 @@ radar.alert.body_confirmed,ui,ResetRadarPage,ResetRadarPage,alert_confirmed,"You
 radar.alert.body_rolling,ui,ResetRadarPage,ResetRadarPage,alert_rolling,"A global {{provider}} quota reset is rolling out now.",,active
 radar.alert.body_announced,ui,ResetRadarPage,ResetRadarPage,alert_announced,"A global {{provider}} quota reset was just announced.",,active
 radar.sidebar.active_aria,ui,*,Sidebar,sidebar_active_radar,"Active reset signal",,active
+pet.state.agent_completed,dashboard,PetPage,PetPage,state_agent_completed,"Turn completed",,active
+pet.import.avatar,dashboard,PetPage,PetPage,import_avatar,"Import local avatar",,active
+pet.import.avatar_hint,dashboard,PetPage,PetPage,import_avatar_hint,"Choose a PNG, JPEG or WebP image you have permission to use. It stays on this device.",,active
+pet.import.avatar_invalid,dashboard,PetPage,PetPage,import_avatar_invalid,"Choose a PNG, JPEG or WebP image under 5 MB, up to 4096 × 4096 pixels.",,active
+pet.import.avatar_failed,dashboard,PetPage,PetPage,import_avatar_failed,"Could not create the avatar. Try a different image or a standard pet package.",,active
+pet.import.avatar_local,dashboard,PetPage,PetPage,import_avatar_local,"Avatars can only be imported from the local dashboard.",,active
+pet.activity.completed,dashboard,PetPage,PetActivity,completed,{{agent}} finished a turn ✓,,active
+pet.activity.waiting,dashboard,PetPage,PetActivity,waiting,{{agent}} is waiting for you 👋,,active
+pet.activity.thinking,dashboard,PetPage,PetActivity,thinking,{{agent}} is thinking…,,active
+pet.activity.command,dashboard,PetPage,PetActivity,command,Running a command 💻,,active
+pet.activity.code,dashboard,PetPage,PetActivity,code,Writing code ✍️,,active
+pet.activity.read,dashboard,PetPage,PetActivity,read,Reading files 📖,,active
+pet.activity.web,dashboard,PetPage,PetActivity,web,Searching the web 🌐,,active
+pet.activity.agent,dashboard,PetPage,PetActivity,agent,Delegating to a sub-agent 🤝,,active
+pet.activity.tool,dashboard,PetPage,PetActivity,tool,Using a tool 🔧,,active
+pet.activity.provider.claude,dashboard,PetPage,PetActivity,provider-claude,Claude,,active
+pet.activity.provider.codex,dashboard,PetPage,PetActivity,provider-codex,Codex,,active
+pet.activity.provider.gemini,dashboard,PetPage,PetActivity,provider-gemini,Gemini,,active
+pet.activity.provider.codebuddy,dashboard,PetPage,PetActivity,provider-codebuddy,CodeBuddy,,active
+pet.activity.provider.workbuddy,dashboard,PetPage,PetActivity,provider-workbuddy,WorkBuddy,,active
+pet.activity.provider.workbuddy-ai,dashboard,PetPage,PetActivity,provider-workbuddy-ai,WorkBuddy AI,,active
+pet.activity.provider.opencode,dashboard,PetPage,PetActivity,provider-opencode,OpenCode,,active
+pet.activity.provider.acode,dashboard,PetPage,PetActivity,provider-acode,AStudio,,active
+pet.activity.provider.every-code,dashboard,PetPage,PetActivity,provider-every-code,Every Code,,active
+pet.activity.provider.unknown,dashboard,PetPage,PetActivity,provider-unknown,AI,,active
+pet.import.avatar_name,dashboard,PetPage,PetPage,avatar_name,Avatar,,active

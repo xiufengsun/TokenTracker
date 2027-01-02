@@ -52,7 +52,15 @@ final class StatusBarController: NSObject {
         settleDelay: BackgroundRefreshPolicy.defaultAccountUploadVisibilityDelay,
         publishInitialState: true
     )
-    private let agentActivityMonitor = QueueActivityMonitor(
+    // v3 events are immutable files inside hourly buckets under agent-activity.d;
+    // AgentActivityMonitor watches the root and every bucket. The legacy snapshot
+    // monitor covers pre-upgrade hooks until the event directory exists.
+    private let agentActivityMonitor = AgentActivityMonitor(
+        directoryURL: AgentActivity.directoryURL,
+        settleDelay: 0.2,
+        publishInitialState: true
+    )
+    private let legacyAgentActivityMonitor = QueueActivityMonitor(
         queueURL: AgentActivity.fileURL,
         settleDelay: 0.2,
         publishInitialState: true
@@ -371,6 +379,10 @@ final class StatusBarController: NSObject {
             self?.refreshAgentActivity()
         }
         agentActivityMonitor.start()
+        legacyAgentActivityMonitor.onSettledActivity = { [weak self] in
+            self?.refreshAgentActivity()
+        }
+        legacyAgentActivityMonitor.start()
 
         // Cross-device account summaries are authoritative only after upload
         // advances queue.state.json. Local queue writes happen earlier.
@@ -393,16 +405,16 @@ final class StatusBarController: NSObject {
     }
 
     private func refreshAgentActivity() {
-        let summary = (try? Data(contentsOf: AgentActivity.fileURL))
-            .map { AgentActivity.summary(data: $0) } ?? AgentActivity.Summary()
+        let summary = AgentActivity.loadSummary(at: AgentActivity.trackerDirectoryURL)
         let count = summary.activeSessions
         viewModel.updateAgentActivity(summary)
         agentActivityRecheck?.cancel()
         agentActivityRecheck = nil
         // A missing Stop hook must not keep the pet busy forever: re-read so stale sessions expire.
-        guard count > 0 else { return }
+        guard count > 0 || summary.completedSource != nil else { return }
+        let delay: UInt64 = summary.completedSource != nil ? 5_000_000_000 : 60_000_000_000
         agentActivityRecheck = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
             self?.refreshAgentActivity()
         }

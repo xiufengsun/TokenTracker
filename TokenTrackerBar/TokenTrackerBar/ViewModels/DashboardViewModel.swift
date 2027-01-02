@@ -65,12 +65,16 @@ class DashboardViewModel: ObservableObject {
     @Published var isSyncing = false
     @Published private(set) var syncWarnings: Set<String> = []
     @Published private(set) var cloudUploadPausedUntil: Date?
-    /// Claude Code sessions mid-turn (agent-activity.json), drives the pet's working state.
+    /// Local agent sessions mid-turn (agent-activity.d events, legacy snapshot
+    /// fallback), drives the pet's working state.
     @Published private(set) var activeAgentSessions = 0
     /// Tool the most recent active agent session is using (nil while it thinks).
     @Published private(set) var agentTool: String?
     /// Sessions blocked on the user (permission prompt, question, plan approval).
     @Published private(set) var agentWaitingSessions = 0
+    @Published private(set) var agentLatestSource: String?
+    @Published private(set) var agentWaitingSource: String?
+    @Published private(set) var agentCompletedSource: String?
     /// Short working burst after any queue write, for agents without start hooks.
     @Published private(set) var isAgentBursting = false
     private var agentBurstTask: Task<Void, Never>?
@@ -591,6 +595,9 @@ class DashboardViewModel: ObservableObject {
         if activeAgentSessions != summary.activeSessions { activeAgentSessions = summary.activeSessions }
         if agentTool != summary.latestTool { agentTool = summary.latestTool }
         if agentWaitingSessions != summary.waitingSessions { agentWaitingSessions = summary.waitingSessions }
+        if agentLatestSource != summary.latestSource { agentLatestSource = summary.latestSource }
+        if agentWaitingSource != summary.waitingSource { agentWaitingSource = summary.waitingSource }
+        if agentCompletedSource != summary.completedSource { agentCompletedSource = summary.completedSource }
     }
 
     func noteAgentBurst() {

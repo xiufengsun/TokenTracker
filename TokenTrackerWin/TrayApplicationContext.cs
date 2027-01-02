@@ -598,19 +598,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private static IEnumerable<(string Id, string Name)> InstalledCustomPets()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var root = Path.Combine(home, ".tokentracker", "pets");
-        var legacyRoot = Path.Combine(home, ".codex", "pets");
+        var (root, privateRoot, legacyRoot) = PetCatalogPaths.Resolve(
+            home, Environment.GetEnvironmentVariable);
         var migrationComplete = File.Exists(Path.Combine(root, ".migrated-v1"));
+        var migratedOrdinary = migrationComplete ? null : CustomPetCatalog.ReadMigratedIds(root, false);
         // The tray can build its menu before the embedded Node server migrates
         // legacy packages. Keep a read-only fallback until Node writes the marker.
-        var roots = migrationComplete ? new[] { root } : new[] { root, legacyRoot };
+        var roots = migrationComplete ? new[] { privateRoot, root } : new[] { privateRoot, root, legacyRoot };
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sourceRoot in roots)
         {
             if (!Directory.Exists(sourceRoot)) continue;
-            foreach (var directory in Directory.EnumerateDirectories(sourceRoot))
+            foreach (var directory in CustomPetCatalog.EnumerateRoot(sourceRoot, Directory.EnumerateDirectories))
             {
                 var id = Path.GetFileName(directory).ToLowerInvariant();
+                // Windows renders through the server catalog, not a direct
+                // atlas path. An unmigrated private avatar cannot be displayed
+                // until Node moves it into the private store. Match its namespace
+                // split while retaining the ordinary legacy-pet fallback.
+                var privateAvatar = id.StartsWith("avatar-", StringComparison.Ordinal);
+                if ((sourceRoot == privateRoot) != privateAvatar) continue;
+                var legacyFallback = string.Equals(sourceRoot, legacyRoot, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceRoot, root, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceRoot, privateRoot, StringComparison.OrdinalIgnoreCase);
+                if (legacyFallback && !CustomPetCatalog.AllowsLegacyFallback(migratedOrdinary, id)) continue;
                 if (seen.Contains(id) || PetWindow.NormalizeCharacter(id) != id || id is PetWindow.CharacterClawd or PetWindow.CharacterBot or PetWindow.CharacterSprout or PetWindow.CharacterByte or PetWindow.CharacterEmber) continue;
                 var manifestPath = Path.Combine(directory, "pet.json");
                 var spritesheetPath = Path.Combine(directory, "spritesheet.webp");

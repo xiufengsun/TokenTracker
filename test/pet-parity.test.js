@@ -528,13 +528,17 @@ test("desktop dragging selects directional running rows for imported pets", () =
   assert.match(atlasSwiftSource, /row: dragDirection == \.left \? 2 : 1/);
 });
 
-test("native pet catalogs preserve legacy selections until the Node migration runs", () => {
+test("native pet catalogs preserve ordinary legacy selections; Windows lists only server-visible private avatars", () => {
   assert.match(macControllerSource, /legacyRoot/);
   assert.match(macControllerSource, /\.migrated-v1/);
-  assert.match(macControllerSource, /migrationComplete[\s\S]*\[root\][\s\S]*\[root, legacyRoot\]/);
+  assert.match(macControllerSource, /migrationComplete[\s\S]*\[privateRoot, root\][\s\S]*\[privateRoot, root, legacyRoot\]/);
+  assert.match(macControllerSource, /DesktopPetPrivateAvatarCharacter/);
+  assert.match(macControllerSource, /let moved = \(character\.rawValue\.hasPrefix\("avatar-"\) \? privateRoot : root\)/);
+  assert.doesNotMatch(macControllerSource, /sourceRoot != legacyRoot \|\| !character.rawValue.hasPrefix/);
   assert.match(windowsTraySource, /legacyRoot/);
+  assert.match(windowsTraySource, /if \(\(sourceRoot == privateRoot\) != privateAvatar\) continue;/);
   assert.match(windowsTraySource, /\.migrated-v1/);
-  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ root \}[\s\S]*new\[\] \{ root, legacyRoot \}/);
+  assert.match(windowsTraySource, /migrationComplete[\s\S]*new\[\] \{ privateRoot, root \}[\s\S]*new\[\] \{ privateRoot, root, legacyRoot \}/);
 });
 
 test("desktop pet tooltips stay readable and use native macOS glass when available", () => {
@@ -579,4 +583,64 @@ test("desktop pet tooltips stay readable and use native macOS glass when availab
   assert.match(windowsPetSource, /_ => \(WindowWidth, 254\)/);
   assert.match(windowsPetSource, /PetCenterX/);
   assert.match(windowsPetSource, /ClampXToVirtualScreen/);
+});
+
+test("macOS catalog retains per-root last-known-good only on real read failures", () => {
+  assert.match(macControllerSource, /NSFileReadNoSuchFileError/);
+  assert.match(macControllerSource, /NSFileReadInvalidFileNameError/);
+  // Restore on the failed root's catch branch, before inspecting a later
+  // root's directory entries, so a lower-priority same-id cannot win.
+  assert.match(macControllerSource, /if missing \{ continue \}[\s\S]*?PetCatalogRootCache\.eligibleIDs\([\s\S]*?seen\.insert\(id\)[\s\S]*?continue[\s\S]*?for directory in directories/);
+  assert.doesNotMatch(macControllerSource, /for failedRoot in roots/);
+  assert.doesNotMatch(macControllerSource, /existing\.atlasURL\.path\.hasPrefix\(\$0\)/);
+  assert.doesNotMatch(macControllerSource, /guard FileManager\.default\.fileExists\(atPath: sourceRoot\.path/);
+  assert.doesNotMatch(macControllerSource, /let directories = \(try\? FileManager\.default\.contentsOfDirectory/);
+  assert.doesNotMatch(macControllerSource, /if readFailed && !metadata\.isEmpty \{ return \}/);
+});
+
+test("macOS private avatar fallback contract preserves private selection on cold start", () => {
+  // Model of PetCharacterStore.init() for static contract verification only,
+  // NOT a macOS runtime test.
+  function coldStart(defaults, catalog) {
+    const raw = defaults.DesktopPetCharacter;
+    const savedAvatar = defaults.DesktopPetPrivateAvatarCharacter;
+    const next = { ...defaults };
+    const candidate = raw ?? savedAvatar;
+    if (catalog.includes(candidate)) {
+      next.DesktopPetCharacter = candidate;
+      if (candidate.startsWith("avatar-")) next.DesktopPetPrivateAvatarCharacter = candidate;
+      else delete next.DesktopPetPrivateAvatarCharacter;
+      return { character: candidate, defaults: next };
+    }
+    if (raw && raw.startsWith("avatar-")) next.DesktopPetPrivateAvatarCharacter = raw;
+    if (raw !== undefined) delete next.DesktopPetCharacter;
+    return { character: "clawd", defaults: next };
+  }
+  const first = coldStart(
+    { DesktopPetCharacter: "avatar-secret", DesktopPetPrivateAvatarCharacter: "avatar-secret" },
+    [],
+  );
+  assert.equal(first.character, "clawd");
+  assert.equal(first.defaults.DesktopPetPrivateAvatarCharacter, "avatar-secret");
+  assert.equal(first.defaults.DesktopPetCharacter, undefined);
+  const recovered = coldStart(first.defaults, ["avatar-secret"]);
+  assert.equal(recovered.character, "avatar-secret");
+  assert.equal(recovered.defaults.DesktopPetCharacter, "avatar-secret");
+  assert.match(macControllerSource, /if let raw, raw\.hasPrefix\("avatar-"\)/);
+  assert.match(macControllerSource, /defaults\.set\(raw, forKey: Self\.privateAvatarDefaultsKey\)/);
+});
+
+test("native pet catalogs honor Node's custom pets dir env overrides", () => {
+  assert.match(macControllerSource, /TOKENTRACKER_PETS_DIR/);
+  assert.match(macControllerSource, /TOKENTRACKER_CODEX_PETS_DIR/);
+  assert.match(macControllerSource, /root\.path \+ "-avatars"/);
+  assert.match(windowsTraySource, /PetCatalogPaths\.Resolve/);
+});
+
+test("native migration ledger suppresses only fallback entries including retained macOS legacy cache", () => {
+  assert.match(macControllerSource, /PetMigrationLedger\.read\(root: root, privateAvatar: false\)/);
+  assert.match(macControllerSource, /PetMigrationLedger\.read\(root: privateRoot, privateAvatar: true\)/);
+  assert.match(macControllerSource, /!isLegacyFallback\(sourceRoot\) \|\| allowsLegacyFallback\(character.rawValue\)/);
+  assert.match(macControllerSource, /!isLegacyFallback\(sourceRoot\) \|\| allowsLegacyFallback\(id\)/);
+  assert.match(windowsTraySource, /if \(legacyFallback && !CustomPetCatalog.AllowsLegacyFallback\(migratedOrdinary, id\)\) continue;/);
 });

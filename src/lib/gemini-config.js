@@ -2,8 +2,8 @@ const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 
-const { ensureDir, readJson, writeJson } = require("./fs");
-const { buildNotifyCommand } = require("./notify-command");
+const { ensureDir, readJson, readJsonStrict, writeJson } = require("./fs");
+const { buildNotifyCommand, notifyIdentity } = require("./notify-command");
 
 const DEFAULT_EVENT = "SessionEnd";
 const DEFAULT_HOOK_NAME = "tokentracker";
@@ -26,19 +26,21 @@ async function upsertGeminiHook({
   matcher = DEFAULT_MATCHER,
   event = DEFAULT_EVENT,
 }) {
-  const existing = await readJson(settingsPath);
+  const existing = await readHookSettings(settingsPath);
   const settings = normalizeSettings(existing);
   const enableResult = ensureHooksEnabled(settings);
   const baseSettings = enableResult.settings;
   const hooks = normalizeHooks(settings.hooks);
   const entries = normalizeEntries(hooks[event]);
 
-  const normalized = normalizeEntriesForHook(entries, { hookCommand, hookName });
+  // Hook names are user-facing labels, not ownership credentials.
+  const ownedName = availableHookName(entries, hookCommand, hookName);
+  const normalized = normalizeEntriesForHook(entries, { hookCommand, hookName: ownedName });
   let nextEntries = normalized.entries;
   let changed = normalized.changed || enableResult.changed;
 
   if (!hasHook(nextEntries, { hookCommand, hookName })) {
-    nextEntries = nextEntries.concat([buildHookEntry({ hookCommand, hookName, matcher })]);
+    nextEntries = nextEntries.concat([buildHookEntry({ hookCommand, hookName: ownedName, matcher })]);
     changed = true;
   }
 
@@ -56,7 +58,7 @@ async function removeGeminiHook({
   hookName = DEFAULT_HOOK_NAME,
   event = DEFAULT_EVENT,
 }) {
-  const existing = await readJson(settingsPath);
+  const existing = await readHookSettings(settingsPath);
   if (!existing) return { removed: false, skippedReason: "settings-missing" };
 
   const settings = normalizeSettings(existing);
@@ -86,6 +88,39 @@ async function removeGeminiHook({
   return { removed: true, skippedReason: null, backupPath };
 }
 
+// Gemini documents these lifecycle and tool events. SessionEnd remains the
+// usage-sync hook; the other events update only the local pet state.
+const GEMINI_ACTIVITY_EVENTS = ["BeforeAgent", "BeforeTool", "AfterTool", "AfterAgent"];
+
+function geminiActivityCommand(hookCommand) {
+  // The Windows command builder may wrap a quoted inner PowerShell invocation.
+  // Add the flag inside that invocation, not as an argument to powershell.exe.
+  return /^powershell\.exe -NoProfile -Command "/i.test(hookCommand) && hookCommand.endsWith('"')
+    ? hookCommand.slice(0, -1) + ' --activity-only"'
+    : hookCommand + " --activity-only";
+}
+
+async function upsertGeminiUsageHooks(options) {
+  const initial = await upsertGeminiHook(options);
+  let changed = initial.changed;
+  for (const event of GEMINI_ACTIVITY_EVENTS) {
+    const result = await upsertGeminiHook({ ...options, hookCommand: geminiActivityCommand(options.hookCommand), event, matcher: event.endsWith("Tool") ? ".*" : "" });
+    changed = changed || result.changed;
+  }
+  return { ...initial, changed };
+}
+
+async function removeGeminiUsageHooks(options) {
+  const initial = await removeGeminiHook(options);
+  let removed = initial.removed;
+  for (const event of GEMINI_ACTIVITY_EVENTS) {
+    const result = await removeGeminiHook({ ...options, hookCommand: geminiActivityCommand(options.hookCommand), event });
+    const legacy = await removeGeminiHook({ ...options, event });
+    removed = removed || result.removed || legacy.removed;
+  }
+  return { ...initial, removed, skippedReason: removed ? null : initial.skippedReason };
+}
+
 async function isGeminiHookConfigured({
   settingsPath,
   hookCommand,
@@ -97,7 +132,16 @@ async function isGeminiHookConfigured({
   const hooks = settings.hooks;
   if (!hooks || typeof hooks !== "object") return false;
   const entries = normalizeEntries(hooks[event]);
-  return hasHook(entries, { hookCommand, hookName });
+  return entries.some(entry => entryMatches(entry, { hookCommand, hookName, requireCommand: true }));
+}
+
+async function areGeminiUsageHooksConfigured(options) {
+  const settings = await readJson(options.settingsPath);
+  const hooks = normalizeHooks(settings?.hooks);
+  const required = (event, command) => normalizeEntries(hooks[event]).some(entry =>
+    entryMatches(entry, { hookCommand: command, hookName: options.hookName || DEFAULT_HOOK_NAME, requireCommand: true }));
+  return required("SessionEnd", options.hookCommand)
+    && GEMINI_ACTIVITY_EVENTS.every(event => required(event, geminiActivityCommand(options.hookCommand)));
 }
 
 function buildGeminiHookCommand(notifyPath, options) {
@@ -151,16 +195,45 @@ function ensureHooksEnabled(settings) {
   return { settings: { ...settings, tools: nextTools }, changed: true };
 }
 
-function hookMatches(hook, { hookCommand, hookName, requireCommand = false }) {
+async function readHookSettings(settingsPath) {
+  const result = await readJsonStrict(settingsPath);
+  if (result.status === "missing") return null;
+  if (result.status !== "ok" || !result.value || typeof result.value !== "object" || Array.isArray(result.value)) {
+    throw new Error(`Cannot verify Gemini hooks in ${settingsPath}; repair the settings file and retry.`);
+  }
+  return result.value;
+}
+
+function baseNotifyCommand(command) {
+  return typeof command === "string"
+    ? command.replace(/ --activity-only("?)$/, "$1")
+    : command;
+}
+
+function hookMatches(hook, { hookCommand, requireCommand = false }) {
   if (!hook || typeof hook !== "object") return false;
-  const name = normalizeName(hook.name);
-  const targetName = normalizeName(hookName);
   const cmd = normalizeCommand(hook.command);
   const targetCmd = normalizeCommand(hookCommand);
-  const commandMatches = Boolean(cmd && targetCmd && cmd === targetCmd);
-  if (requireCommand) return commandMatches;
-  const nameMatches = Boolean(name && targetName && name === targetName);
-  return Boolean(commandMatches || nameMatches);
+  if (!cmd || !targetCmd) return false;
+  if (cmd === targetCmd) return true;
+  if (requireCommand) return false;
+  // Recognize only complete managed commands (including old preview and
+  // platform-specific executable quoting). A matching display name proves nothing.
+  const identity = notifyIdentity(baseNotifyCommand(cmd));
+  return Boolean(identity && identity === notifyIdentity(baseNotifyCommand(targetCmd)));
+}
+
+function availableHookName(entries, hookCommand, hookName) {
+  const foreignNames = new Set();
+  for (const entry of entries) {
+    const hooks = entry?.command || entry?.name ? [entry] : Array.isArray(entry?.hooks) ? entry.hooks : [];
+    for (const hook of hooks) {
+      if (!hookMatches(hook, { hookCommand })) foreignNames.add(normalizeName(hook?.name));
+    }
+  }
+  let name = hookName;
+  for (let suffix = 2; foreignNames.has(name); suffix++) name = `${hookName}-${suffix}`;
+  return name;
 }
 
 function entryMatches(entry, { hookCommand, hookName, requireCommand = false }) {
@@ -236,7 +309,7 @@ function stripHookFromEntry(entry, { hookCommand, hookName }) {
   if (!entry || typeof entry !== "object") return { entry, removed: false };
 
   if (entry.command || entry.name) {
-    if (hookMatches(entry, { hookCommand, hookName, requireCommand: true }))
+    if (hookMatches(entry, { hookCommand, hookName }))
       return { entry: null, removed: true };
     return { entry, removed: false };
   }
@@ -245,7 +318,7 @@ function stripHookFromEntry(entry, { hookCommand, hookName }) {
   if (!hooks) return { entry, removed: false };
 
   const nextHooks = hooks.filter(
-    (hook) => !hookMatches(hook, { hookCommand, hookName, requireCommand: true }),
+    (hook) => !hookMatches(hook, { hookCommand, hookName }),
   );
   if (nextHooks.length === hooks.length) return { entry, removed: false };
   if (nextHooks.length === 0) return { entry: null, removed: true };
@@ -287,5 +360,9 @@ module.exports = {
   buildGeminiHookCommand,
   upsertGeminiHook,
   removeGeminiHook,
+  upsertGeminiUsageHooks,
+  removeGeminiUsageHooks,
   isGeminiHookConfigured,
+  areGeminiUsageHooksConfigured,
+  geminiActivityCommand,
 };

@@ -1,7 +1,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
-const { ensureDir, readJson, writeJson } = require("./fs");
+const { ensureDir, readJson, readJsonStrict, writeJson } = require("./fs");
 const { buildNotifyCommand, notifyIdentity } = require("./notify-command");
 
 const DEFAULT_EVENT = "SessionEnd";
@@ -30,8 +30,11 @@ async function upsertClaudeUsageHooks({ settingsPath, hookCommand }) {
 }
 
 async function upsertClaudeHooks({ settingsPath, hookCommand, events }) {
-  const existing = await readJson(settingsPath);
-  const settings = normalizeSettings(existing);
+  const result = await readJsonStrict(settingsPath);
+  if (result.status !== "missing" && (result.status !== "ok" || !result.value || typeof result.value !== "object" || Array.isArray(result.value))) {
+    throw new Error(`Cannot verify hooks in ${settingsPath}; repair the settings file and retry.`);
+  }
+  const settings = normalizeSettings(result.value);
   const hooks = normalizeHooks(settings.hooks);
   const nextHooks = { ...hooks };
   let changed = false;
@@ -66,8 +69,12 @@ async function removeClaudeUsageHooks({ settingsPath, hookCommand }) {
 }
 
 async function removeClaudeHooks({ settingsPath, hookCommand, events }) {
-  const existing = await readJson(settingsPath);
-  if (!existing) return { removed: false, skippedReason: "settings-missing" };
+  const result = await readJsonStrict(settingsPath);
+  if (result.status === "missing") return { removed: false, skippedReason: "settings-missing" };
+  const existing = result.value;
+  if (result.status !== "ok" || !existing || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error(`Cannot verify hooks in ${settingsPath}; repair the settings file and retry.`);
+  }
 
   const settings = normalizeSettings(existing);
   const hooks = normalizeHooks(settings.hooks);

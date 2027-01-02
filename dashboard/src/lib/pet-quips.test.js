@@ -271,11 +271,18 @@ describe("French pet copy", () => {
 });
 
 describe("agent activity bubble", () => {
+  it("uses the waiting provider, never the latest unrelated working provider", () => {
+    expect(agentActivityLabel("zh-CN", { activeSessions: 2, waitingSessions: 1, latestSource: "codex", waitingSource: "workbuddy" })).toBe("WorkBuddy 在等你回复 👋");
+    expect(agentActivityLabel("ja", { activeSessions: 1, latestTool: "Bash", latestSource: "gemini" })).toBe("Gemini · コマンド実行中 💻");
+    expect(agentActivityLabel("zh-CN", { activeSessions: 0, completedSource: "codex" })).toBe("Codex 已完成一轮回复 ✓");
+    expect(agentActivityLabel("en", { activeSessions: 1, latestSource: "private-message", latestTool: "__proto__" })).toBe("AI · Using a tool 🔧");
+    expect(agentActivityLabel("fr", { activeSessions: 1, latestSource: "private-message" })).toContain("IA");
+  });
   it("names the kind of tool a working agent uses, never more", () => {
     expect(agentActivityLabel("en", { activeSessions: 0, latestTool: "Bash" })).toBeNull();
     expect(agentActivityLabel("en", { activeSessions: 1, latestTool: null })).toBe("Claude is thinking…");
-    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: "Edit" })).toBe("Writing code ✍️");
-    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: "Edit" })).toBe("Claude · Writing code ✍️");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Claude · Using a tool 🔧");
     expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "Bash", waitingSessions: 1 })).toBe("Claude is waiting for you 👋");
   });
 });

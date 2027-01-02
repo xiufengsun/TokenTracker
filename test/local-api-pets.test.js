@@ -12,17 +12,7 @@ process.env.TOKENTRACKER_CODEX_PETS_DIR = path.join(sandbox, "codex-pets");
 process.env.TOKENTRACKER_CODEX_ASAR = path.join(sandbox, "no-such-app.asar");
 const { createLocalApiHandler } = require("../src/lib/local-api");
 
-function webpHeader(width, height) {
-  const buffer = Buffer.alloc(30);
-  buffer.write("RIFF", 0, "ascii");
-  buffer.writeUInt32LE(22, 4);
-  buffer.write("WEBP", 8, "ascii");
-  buffer.write("VP8X", 12, "ascii");
-  buffer.writeUInt32LE(10, 16);
-  buffer.writeUIntLE(width - 1, 24, 3);
-  buffer.writeUIntLE(height - 1, 27, 3);
-  return buffer;
-}
+const { petWebpFixture } = require("./helpers/pet-webp-fixture");
 
 function seedPet() {
   const directory = path.join(process.env.TOKENTRACKER_PETS_DIR, "api-v2-pet");
@@ -35,7 +25,7 @@ function seedPet() {
     spriteVersionNumber: 2,
     kind: "creature",
   }));
-  fs.writeFileSync(path.join(directory, "spritesheet.webp"), webpHeader(1536, 2288));
+  fs.writeFileSync(path.join(directory, "spritesheet.webp"), petWebpFixture(2288));
 }
 
 function seedCodexPet() {
@@ -48,7 +38,7 @@ function seedCodexPet() {
     spritesheetPath: "spritesheet.webp",
     spriteVersionNumber: 2,
   }));
-  fs.writeFileSync(path.join(directory, "spritesheet.webp"), webpHeader(1536, 2288));
+  fs.writeFileSync(path.join(directory, "spritesheet.webp"), petWebpFixture(2288));
 }
 
 function request({ method = "GET", pathname, headers = {}, body }) {

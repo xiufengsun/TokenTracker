@@ -67,12 +67,12 @@ type TranslationRegistry = Record<string, string>;
 
 let currentLocale = resolvePreferredLocale(getInitialLocalePreference());
 
-function getLocaleRegistry() {
-  return (LOCALE_REGISTRIES[currentLocale] || {}) as TranslationRegistry;
+function getLocaleRegistry(locale = currentLocale) {
+  return (LOCALE_REGISTRIES[locale] || {}) as TranslationRegistry;
 }
 
-function getTranslatedText(key: any) {
-  const value = getLocaleRegistry()[String(key)];
+function getTranslatedText(key: any, locale = currentLocale) {
+  const value = getLocaleRegistry(locale)[String(key)];
   return typeof value === "string" && value.trim() ? value : null;
 }
 
@@ -99,7 +99,7 @@ export function getCopyLocale() {
   return currentLocale;
 }
 
-export function copy(key: any, params?: AnyRecord) {
+export function copy(key: any, params?: AnyRecord, locale = currentLocale) {
   const normalizedKey = String(key);
   const baseText = Object.hasOwn(copyRegistry, normalizedKey)
     ? copyRegistry[normalizedKey]
@@ -107,6 +107,6 @@ export function copy(key: any, params?: AnyRecord) {
   if (typeof baseText !== "string" && import.meta?.env?.DEV) {
     console.warn(`Missing copy key: ${normalizedKey}`);
   }
-  const text = getTranslatedText(normalizedKey) || baseText || normalizedKey;
+  const text = getTranslatedText(normalizedKey, normalizeResolvedLocale(locale)) || baseText || normalizedKey;
   return interpolate(normalizeText(text), params);
 }

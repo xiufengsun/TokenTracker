@@ -86,6 +86,7 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        PetCatalog.shared.refresh()
         let panel = panel ?? makePanel()
         self.panel = panel
         uiState.isWindowVisible = true
@@ -508,8 +509,9 @@ final class DesktopPetWindowController: NSObject, NSWindowDelegate {
     func setCharacter(_ character: PetCharacter) {
         PetCatalog.shared.refresh()
         guard PetCatalog.shared.contains(character) else { return }
-        guard character != PetCharacterStore.shared.character else { return }
+        let changed = character != PetCharacterStore.shared.character
         PetCharacterStore.shared.setCharacter(character)
+        guard changed else { return }
         keepActive()
         NativeBridge.shared.pushPetSettings()
     }
@@ -682,13 +684,29 @@ final class PetCatalog: ObservableObject {
 
     @Published private(set) var characters: [PetCharacter] = builtins
     private var metadata: [String: Metadata] = [:]
+    private var root = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".tokentracker/pets", isDirectory: true)
+    private var privateRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".tokentracker/pets-avatars", isDirectory: true)
+
+    private static func resolveRoot(envKey: String, defaultRelative: String, home: URL) -> URL {
+        // Match Node's `env || default`: only an empty value falls back; never
+        // trim a user-supplied path.
+        if let custom = ProcessInfo.processInfo.environment[envKey], !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return home.appendingPathComponent(defaultRelative, isDirectory: true)
+    }
 
     private init() { refresh() }
 
     func refresh() {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let root = home
-            .appendingPathComponent(".tokentracker/pets", isDirectory: true)
+        // Match Node's resolvePetsDir()/resolveCodexPetsDir() env overrides so the
+        // native catalog never disagrees with the embedded server's pet store.
+        root = Self.resolveRoot(
+            envKey: "TOKENTRACKER_PETS_DIR", defaultRelative: ".tokentracker/pets", home: home)
+        privateRoot = URL(fileURLWithPath: root.path + "-avatars", isDirectory: true)
         let hiddenBuiltinIDs: Set<String> = {
             let url = root.appendingPathComponent(Self.hiddenBuiltinsFilename)
             guard let data = try? Data(contentsOf: url),
@@ -697,28 +715,71 @@ final class PetCatalog: ObservableObject {
             }
             return Set(ids)
         }()
-        let legacyRoot = home
-            .appendingPathComponent(".codex/pets", isDirectory: true)
+        let legacyRoot = Self.resolveRoot(
+            envKey: "TOKENTRACKER_CODEX_PETS_DIR", defaultRelative: ".codex/pets", home: home)
         let migrationComplete = FileManager.default.fileExists(
             atPath: root.appendingPathComponent(".migrated-v1").path
         )
+        let migratedOrdinary = migrationComplete ? nil : PetMigrationLedger.read(root: root, privateAvatar: false)
+        let migratedPrivate = migrationComplete ? nil : PetMigrationLedger.read(root: privateRoot, privateAvatar: true)
+        func allowsLegacyFallback(_ id: String) -> Bool {
+            let ids = id.hasPrefix("avatar-") ? migratedPrivate : migratedOrdinary
+            return ids?.contains(id) == false
+        }
+        func isLegacyFallback(_ sourceRoot: URL) -> Bool {
+            sourceRoot == legacyRoot && sourceRoot != root && sourceRoot != privateRoot
+        }
         // The native catalog initializes before the embedded Node server. Until
         // Node has copied legacy packages and written its marker, retain a read-only
         // fallback so an existing selection is not reset during the upgrade.
-        let roots = migrationComplete ? [root] : [root, legacyRoot]
+        let roots = migrationComplete ? [privateRoot, root] : [privateRoot, root, legacyRoot]
         var discovered: [(PetCharacter, Metadata)] = []
         var seen = Set<String>()
         for sourceRoot in roots {
-            let directories = (try? FileManager.default.contentsOfDirectory(
-                at: sourceRoot,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
+            // Read directly instead of pre-checking fileExists: a false result can
+            // also mean the parent directory denied access, which is a real failure.
+            // Only explicit missing / not-a-directory errors are a normal absent
+            // private-avatar or legacy root; permission/IO errors are retained.
+            let directories: [URL]
+            do {
+                directories = try FileManager.default.contentsOfDirectory(
+                    at: sourceRoot,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                let ns = error as NSError
+                let missing = ns.domain == NSCocoaErrorDomain
+                    && (ns.code == NSFileReadNoSuchFileError
+                        || ns.code == NSFileReadInvalidFileNameError)
+                if missing { continue }
+                // Restore this root's last-known-good entries *now*, before
+                // lower-priority roots can claim the same id. A real absence
+                // is authoritative; only read errors take this path.
+                let cached = PetCatalogRootCache.eligibleIDs(
+                    metadata: metadata, root: sourceRoot, seen: seen,
+                    atlasURL: { $0.atlasURL },
+                    permits: { id in
+                        (sourceRoot != privateRoot || id.hasPrefix("avatar-"))
+                            && (!isLegacyFallback(sourceRoot) || allowsLegacyFallback(id))
+                    }
+                )
+                for id in cached {
+                    guard let existing = metadata[id], let character = PetCharacter(rawValue: id),
+                          !Self.builtins.contains(character) else { continue }
+                    seen.insert(id)
+                    discovered.append((character, existing))
+                }
+                continue
+            }
             for directory in directories {
                 let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 guard values?.isDirectory == true, values?.isSymbolicLink != true,
                       let character = PetCharacter(rawValue: directory.lastPathComponent),
                       !Self.builtins.contains(character),
+                      // Native-only fallback for previews saved before Node moves them.
+                      (sourceRoot != privateRoot || character.rawValue.hasPrefix("avatar-")),
+                      (!isLegacyFallback(sourceRoot) || allowsLegacyFallback(character.rawValue)),
                       !seen.contains(character.rawValue) else { continue }
                 let manifestURL = directory.appendingPathComponent("pet.json")
                 let atlasURL = directory.appendingPathComponent("spritesheet.webp")
@@ -757,7 +818,16 @@ final class PetCatalog: ObservableObject {
     func displayName(for character: PetCharacter) -> String? { metadata[character.rawValue]?.displayName }
     func spriteVersion(for character: PetCharacter) -> Int { metadata[character.rawValue]?.spriteVersionNumber ?? 1 }
     func atlasURL(for character: PetCharacter) -> URL? {
-        if let custom = metadata[character.rawValue]?.atlasURL { return custom }
+        if let custom = metadata[character.rawValue]?.atlasURL {
+            if FileManager.default.fileExists(atPath: custom.path) { return custom }
+            // Node can move a package after the native catalog has been initialized.
+            // Resolve the validated ID in its new store until the next catalog refresh.
+            let moved = (character.rawValue.hasPrefix("avatar-") ? privateRoot : root)
+                .appendingPathComponent(character.rawValue, isDirectory: true)
+                .appendingPathComponent("spritesheet.webp")
+            if FileManager.default.fileExists(atPath: moved.path) { return moved }
+            return nil
+        }
         // Only atlas-rendered characters have a sheet to find.
         guard character.renderer == .atlas else { return nil }
         let name = "pet-\(character.rawValue)"
@@ -776,6 +846,9 @@ final class PetCatalog: ObservableObject {
 final class PetCharacterStore: ObservableObject {
     static let shared = PetCharacterStore()
     private static let defaultsKey = "DesktopPetCharacter"
+    // Older apps remove DesktopPetCharacter when a private atlas is invisible.
+    // This companion preference is ignored by old apps and allows recovery.
+    private static let privateAvatarDefaultsKey = "DesktopPetPrivateAvatarCharacter"
     private static let botColorKey = "DesktopPetBotColor"
 
     @Published private(set) var character: PetCharacter
@@ -786,14 +859,25 @@ final class PetCharacterStore: ObservableObject {
 
     private init() {
         botColor = Self.normalizeBotColor(UserDefaults.standard.string(forKey: Self.botColorKey))
-        let raw = UserDefaults.standard.string(forKey: Self.defaultsKey)
+        let defaults = UserDefaults.standard
+        let raw = defaults.string(forKey: Self.defaultsKey)
+        let savedAvatar = defaults.string(forKey: Self.privateAvatarDefaultsKey)
         PetCatalog.shared.refresh()
-        if let candidate = raw.flatMap(PetCharacter.init(rawValue:)),
+        if let candidate = (raw ?? savedAvatar).flatMap(PetCharacter.init(rawValue:)),
            PetCatalog.shared.contains(candidate) {
             character = candidate
+            defaults.set(candidate.rawValue, forKey: Self.defaultsKey)
+            if candidate.rawValue.hasPrefix("avatar-") {
+                defaults.set(candidate.rawValue, forKey: Self.privateAvatarDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: Self.privateAvatarDefaultsKey)
+            }
         } else {
             character = .clawd
-            if raw != nil { UserDefaults.standard.removeObject(forKey: Self.defaultsKey) }
+            if let raw, raw.hasPrefix("avatar-") {
+                defaults.set(raw, forKey: Self.privateAvatarDefaultsKey)
+            }
+            if raw != nil { defaults.removeObject(forKey: Self.defaultsKey) }
         }
     }
 
@@ -817,9 +901,14 @@ final class PetCharacterStore: ObservableObject {
     func setCharacter(_ character: PetCharacter) {
         PetCatalog.shared.refresh()
         guard PetCatalog.shared.contains(character) else { return }
-        guard self.character != character else { return }
-        self.character = character
-        UserDefaults.standard.set(character.rawValue, forKey: Self.defaultsKey)
+        if self.character != character { self.character = character }
+        let defaults = UserDefaults.standard
+        defaults.set(character.rawValue, forKey: Self.defaultsKey)
+        if character.rawValue.hasPrefix("avatar-") {
+            defaults.set(character.rawValue, forKey: Self.privateAvatarDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.privateAvatarDefaultsKey)
+        }
     }
 }
 

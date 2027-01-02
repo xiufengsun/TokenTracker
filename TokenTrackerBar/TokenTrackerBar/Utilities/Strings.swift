@@ -741,17 +741,38 @@ enum Strings {
         , "Le repère indique le rythme régulier ; au-delà signifie que vous avez de l'avance.")
     }
 
-    /// Pet bubble while an AI agent is blocked on the user.
-    static var agentWaiting: String {
-        t("Claude is waiting for you 👋", "Claude 在等你回复 👋", "Claude 在等你回覆 👋", "Claude があなたを待っています 👋", "Claude가 답을 기다려요 👋", "Claude t'attend 👋")
+    private static func agentName(_ source: String?) -> String {
+        switch source {
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        case "gemini": return "Gemini"
+        case "codebuddy": return "CodeBuddy"
+        case "workbuddy": return "WorkBuddy"
+        case "workbuddy-ai": return "WorkBuddy AI"
+        case "opencode": return "OpenCode"
+        case "acode": return "AStudio"
+        case "every-code": return "Every Code"
+        default: return "AI"
+        }
     }
 
-    /// Pet bubble while an AI agent works: what kind of tool it is using (never its input).
-    static func agentActivity(tool: String?, sessions: Int) -> String {
+    /// Pet bubble while an AI agent is blocked on the user.
+    static func agentWaitingFor(source: String?) -> String {
+        let name = agentName(source)
+        return t("\(name) is waiting for you 👋", "\(name) 在等你回复 👋", "\(name) 在等你回覆 👋", "\(name) があなたを待っています 👋", "\(name)가 답을 기다려요 👋", "\(name) t'attend 👋")
+    }
+
+    static func agentCompleted(source: String) -> String {
+        let name = agentName(source)
+        return t("\(name) finished a turn ✓", "\(name) 已完成一轮回复 ✓", "\(name) 已完成一輪回覆 ✓", "\(name) の応答が完了 ✓", "\(name) 응답 완료 ✓", "\(name) a terminé son tour ✓")
+    }
+
+    /// Pet bubble while an AI agent works: tool kind only.
+    static func agentActivity(tool: String?, sessions: Int, source: String? = nil) -> String {
         let label: String
         switch tool {
         case nil:
-            label = t("Claude is thinking…", "Claude 正在思考…", "Claude 正在思考…", "Claude が考え中…", "Claude가 생각 중…", "Claude réfléchit…")
+            label = t("Thinking…", "正在思考…", "正在思考…", "考え中…", "생각 중…", "Réfléchit…")
         case "Bash":
             label = t("Running a command 💻", "正在运行命令 💻", "正在執行指令 💻", "コマンド実行中 💻", "명령 실행 중 💻", "Exécution d'une commande 💻")
         case "Edit", "Write", "MultiEdit", "NotebookEdit":
@@ -765,7 +786,8 @@ enum Strings {
         default:
             label = t("Using a tool 🔧", "正在使用工具 🔧", "正在使用工具 🔧", "ツールを使用中 🔧", "도구 사용 중 🔧", "Utilisation d'un outil 🔧")
         }
-        return sessions > 1 ? "×\(sessions) · \(label)" : label
+        let text = "\(agentName(source)) · \(label)"
+        return sessions > 1 ? "×\(sessions) · \(text)" : text
     }
 
     static func randomTokenIncrementMessage(delta: String) -> String {

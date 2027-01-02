@@ -11,11 +11,13 @@ import { useNativeSettings } from "../hooks/use-native-settings.js";
 import { refreshNativePetCatalog } from "../lib/native-bridge.js";
 import {
   importCodexPets,
+  importAvatarImage,
   importPetPackage,
   installPetFromUrl,
   listCodexImportable,
   removePet,
 } from "../lib/pets-api.js";
+import { isLocalAvatarOrigin } from "../lib/pet-avatar.js";
 import { copy, getCopyLocale } from "../lib/copy";
 import { agentActivityLabel } from "../lib/pet-quips.js";
 import { cn } from "../lib/cn";
@@ -67,10 +69,11 @@ const PREVIEW_STATES = [
   { id: "working-wizard", labelKey: "pet.state.streak" },
   { id: "happy", labelKey: "pet.state.celebrate" },
   { id: "sleeping", labelKey: "pet.state.rest" },
-  // Live Claude Code states (agent-activity.json): working names the tool kind,
+  // Sample local harness states: working names the tool kind,
   // waiting waves for attention. The sample activity drives the preview bubble.
-  { id: "working-typing", labelKey: "pet.state.agent_working", activity: { activeSessions: 1, latestTool: "Edit" } },
-  { id: "notification", labelKey: "pet.state.agent_waiting", activity: { activeSessions: 1, waitingSessions: 1 } },
+  { id: "working-typing", labelKey: "pet.state.agent_working", activity: { activeSessions: 1, latestTool: "Edit", latestSource: "codex" } },
+  { id: "agent-completed", animation: "happy", labelKey: "pet.state.agent_completed", activity: { activeSessions: 0, completedSource: "gemini" } },
+  { id: "notification", labelKey: "pet.state.agent_waiting", activity: { activeSessions: 1, waitingSessions: 1, waitingSource: "workbuddy" } },
 ];
 
 function CharacterCard({ character, selected, onSelect, onRemove, removeDisabled }) {
@@ -232,7 +235,7 @@ function PetStage({ pet, state, onStateChange, botColor, onBotColorChange }) {
           ) : null}
           <div className="origin-bottom lg:scale-[1.18]">
             <ClawdAnimated
-              state={state}
+              state={stateSpec?.animation || state}
               character={pet?.id || "clawd"}
               pet={pet}
               size={190}
@@ -385,11 +388,20 @@ export function PetPage() {
     : (importError ? { kind: "error", text: importError } : null);
   const hasCodexImportable = codexImportable.length !== 0;
 
+  // A missing HTTP entry is not a user choice. The native catalog can still
+  // resolve a private avatar even when the HTTP catalog is partial or offline.
+  // selectedPet provides the visual fallback without persisting it. User-initiated
+  // selection, import and removal remain the only dashboard writes to that preference.
   useEffect(() => {
-    if (!catalogLoading && pets.length > 0 && !pets.some((pet) => pet.id === selectedCharacter)) {
-      setSetting("character", "clawd");
-    }
-  }, [catalogLoading, pets, selectedCharacter, setSetting]);
+    const retryCatalog = () => {
+      if (!catalogLoading && !importBusy && !codexBusy
+          && (!catalogAvailable || !pets.some((pet) => pet.id === selectedCharacter))) {
+        refresh();
+      }
+    };
+    window.addEventListener("focus", retryCatalog);
+    return () => window.removeEventListener("focus", retryCatalog);
+  }, [catalogLoading, catalogAvailable, importBusy, codexBusy, pets, selectedCharacter, refresh]);
 
   async function runImport(operation, successMessage = copy("pet.import.success")) {
     setImportBusy(true);
@@ -402,7 +414,10 @@ export function PetPage() {
       showToast({ title: successMessage, timeout: 4000 });
       setImportUrl("");
     } catch (error) {
-      setImportError(error?.message || copy("pet.import.failed"));
+      const avatarError = error?.message === "invalid_avatar_image" ? copy("pet.import.avatar_invalid")
+        : error?.message === "avatar_encoding_failed" ? copy("pet.import.avatar_failed")
+        : error?.message === "avatar_local_only" ? copy("pet.import.avatar_local") : null;
+      setImportError(avatarError || error?.message || copy("pet.import.failed"));
     } finally {
       setImportBusy(false);
     }
@@ -606,6 +621,21 @@ export function PetPage() {
                         />
                       </label>
                     </div>
+                    {isLocalAvatarOrigin() ? (
+                      <div className="mt-3">
+                        <label className={cn("flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-oai-gray-300 text-xs font-medium text-oai-gray-500 transition-colors hover:border-oai-gray-500 hover:text-oai-black focus-within:ring-2 focus-within:ring-oai-brand-500 focus-within:ring-offset-2 dark:border-oai-gray-600 dark:hover:text-white dark:focus-within:ring-offset-oai-gray-950", importBusy && "pointer-events-none opacity-40")}>
+                          <Upload className="h-3.5 w-3.5" aria-hidden />
+                          {copy("pet.import.avatar")}
+                          <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" aria-describedby="pet-avatar-import-hint"
+                            disabled={importBusy} onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) runImport(() => importAvatarImage(file));
+                              event.target.value = "";
+                            }} />
+                        </label>
+                        <p id="pet-avatar-import-hint" className="mt-1 text-xs leading-relaxed text-oai-gray-500 dark:text-oai-gray-400">{copy("pet.import.avatar_hint")}</p>
+                      </div>
+                    ) : null}
                     {importLine ? (
                       <p
                         role={importLine.kind === "error" ? "alert" : "status"}

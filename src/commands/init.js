@@ -32,19 +32,17 @@ const {
   isManagedNotifyCmd,
 } = require("../lib/codex-config");
 const {
-  upsertClaudeHook,
   upsertClaudeUsageHooks,
   buildClaudeHookCommand,
   buildHookCommand,
-  isClaudeHookConfigured,
   areClaudeUsageHooksConfigured,
 } = require("../lib/claude-config");
 const {
   resolveGeminiConfigDir,
   resolveGeminiSettingsPath,
   buildGeminiHookCommand,
-  upsertGeminiHook,
-  isGeminiHookConfigured,
+  upsertGeminiUsageHooks,
+  areGeminiUsageHooksConfigured,
 } = require("../lib/gemini-config");
 const {
   resolveOpencodeConfigDir,
@@ -593,19 +591,19 @@ async function repairRuntimeIntegrations({
       settingsPath: context.claudeSettingsPath,
       hookCommand: context.claudeHookCommand,
     })],
-    ["gemini", context.geminiConfigDir, () => upsertGeminiHook({
+    ["gemini", context.geminiConfigDir, () => upsertGeminiUsageHooks({
       settingsPath: context.geminiSettingsPath,
       hookCommand: context.geminiHookCommand,
     })],
-    ["codebuddy", context.codebuddyDir, () => upsertClaudeHook({
+    ["codebuddy", context.codebuddyDir, () => upsertClaudeUsageHooks({
       settingsPath: context.codebuddySettingsPath,
       hookCommand: context.codebuddyHookCommand,
     })],
-    ["workbuddy", context.workbuddyDir, () => upsertClaudeHook({
+    ["workbuddy", context.workbuddyDir, () => upsertClaudeUsageHooks({
       settingsPath: context.workbuddySettingsPath,
       hookCommand: context.workbuddyHookCommand,
     })],
-    ["workbuddy-ai", context.workbuddyAiDir, () => upsertClaudeHook({
+    ["workbuddy-ai", context.workbuddyAiDir, () => upsertClaudeUsageHooks({
       settingsPath: context.workbuddyAiSettingsPath,
       hookCommand: context.workbuddyAiHookCommand,
     })],
@@ -755,7 +753,7 @@ async function applyIntegrationSetup({
 
   const geminiConfigExists = await isDir(context.geminiConfigDir);
   if (geminiConfigExists) {
-    await upsertGeminiHook({
+    await upsertGeminiUsageHooks({
       settingsPath: context.geminiSettingsPath,
       hookCommand: context.geminiHookCommand,
     });
@@ -1123,7 +1121,7 @@ async function applyIntegrationSetup({
   // safety net for sessions that don't fire SessionEnd cleanly.
   const codebuddyDirExists = await isDir(context.codebuddyDir);
   if (codebuddyDirExists) {
-    await upsertClaudeHook({
+    await upsertClaudeUsageHooks({
       settingsPath: context.codebuddySettingsPath,
       hookCommand: context.codebuddyHookCommand,
     });
@@ -1136,7 +1134,7 @@ async function applyIntegrationSetup({
   // tracker sync; passive scan still runs as a safety net.
   const workbuddyDirExists = await isDir(context.workbuddyDir);
   if (workbuddyDirExists) {
-    await upsertClaudeHook({
+    await upsertClaudeUsageHooks({
       settingsPath: context.workbuddySettingsPath,
       hookCommand: context.workbuddyHookCommand,
     });
@@ -1148,7 +1146,7 @@ async function applyIntegrationSetup({
   // WorkBuddy AI: international build, same hook schema, sibling home.
   const workbuddyAiDirExists = await isDir(context.workbuddyAiDir);
   if (workbuddyAiDirExists) {
-    await upsertClaudeHook({
+    await upsertClaudeUsageHooks({
       settingsPath: context.workbuddyAiSettingsPath,
       hookCommand: context.workbuddyAiHookCommand,
     });
@@ -1282,7 +1280,7 @@ async function previewIntegrations({ context }) {
 
   const codebuddyDirExists = await isDir(context.codebuddyDir);
   if (codebuddyDirExists) {
-    const configured = await isClaudeHookConfigured({
+    const configured = await areClaudeUsageHooksConfigured({
       settingsPath: context.codebuddySettingsPath,
       hookCommand: context.codebuddyHookCommand,
     });
@@ -1297,7 +1295,7 @@ async function previewIntegrations({ context }) {
 
   const workbuddyDirExists = await isDir(context.workbuddyDir);
   if (workbuddyDirExists) {
-    const configured = await isClaudeHookConfigured({
+    const configured = await areClaudeUsageHooksConfigured({
       settingsPath: context.workbuddySettingsPath,
       hookCommand: context.workbuddyHookCommand,
     });
@@ -1312,7 +1310,7 @@ async function previewIntegrations({ context }) {
 
   const workbuddyAiDirExists = await isDir(context.workbuddyAiDir);
   if (workbuddyAiDirExists) {
-    const configured = await isClaudeHookConfigured({
+    const configured = await areClaudeUsageHooksConfigured({
       settingsPath: context.workbuddyAiSettingsPath,
       hookCommand: context.workbuddyAiHookCommand,
     });
@@ -1327,7 +1325,7 @@ async function previewIntegrations({ context }) {
 
   const geminiConfigExists = await isDir(context.geminiConfigDir);
   if (geminiConfigExists) {
-    const configured = await isGeminiHookConfigured({
+    const configured = await areGeminiUsageHooksConfigured({
       settingsPath: context.geminiSettingsPath,
       hookCommand: context.geminiHookCommand,
     });
@@ -1531,6 +1529,7 @@ function normalizePlatform(value) {
 
 function buildNotifyHandler({ trackerDir, packageName }) {
   const { backendFromUrl, captureClaudeBackend, hashClaudeRange } = require("../lib/claude-backend");
+  const { buildAgentActivityRuntime } = require("../lib/agent-activity");
   // Keep this file dependency-free: Node built-ins only.
   // It must never block Codex; it spawns sync in the background and exits 0.
   const queueSignalPath = path.join(trackerDir, "notify.signal");
@@ -1548,9 +1547,11 @@ const cp = require('node:child_process');
 
 const rawArgs = process.argv.slice(2);
 let source = 'codex';
+let activityOnly = false;
 const payloadArgs = [];
 for (let i = 0; i < rawArgs.length; i++) {
   const arg = rawArgs[i];
+  if (arg === '--activity-only') { activityOnly = true; continue; }
   if (arg === '--source') {
     source = rawArgs[i + 1] || source;
     i += 1;
@@ -1580,12 +1581,32 @@ const debugMaxBytes = Number.isFinite(debugMaxBytesRaw) && debugMaxBytesRaw > 0
   ? debugMaxBytesRaw
   : 1_000_000;
 
+${buildAgentActivityRuntime()}
+// Capture before the throttle. Only allowlisted metadata reaches the pet file.
+let hookEvent = null;
+let payload = null;
+if (['claude', 'gemini', 'codebuddy', 'workbuddy', 'workbuddy-ai'].includes(source) || activityOnly) {
+  try {
+    payload = JSON.parse(payloadArgs[0] || fs.readFileSync(0, 'utf8'));
+  } catch (_) {}
+} else if (['codex', 'acode', 'every-code'].includes(source)) {
+  try { payload = JSON.parse(payloadArgs[payloadArgs.length - 1]); } catch (_) {}
+}
+if (payload && typeof payload === 'object') {
+  hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
+}
+// Also recognize activity events installed by the first preview, before any
+// shared notify signal, debug log or accounting operation can be touched.
+if (source === 'gemini' && ['BeforeAgent', 'BeforeTool', 'AfterTool', 'AfterAgent'].includes(hookEvent)) activityOnly = true;
+if (['codebuddy', 'workbuddy', 'workbuddy-ai'].includes(source)
+    && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'Stop'].includes(hookEvent)) activityOnly = true;
+
 try {
   fs.mkdirSync(trackerDir, { recursive: true });
-  fs.writeFileSync(signalPath, new Date().toISOString(), { encoding: 'utf8' });
+  if (!activityOnly) fs.writeFileSync(signalPath, new Date().toISOString(), { encoding: 'utf8' });
 } catch (_) {}
 
-if (debugEnabled) {
+if (debugEnabled && !activityOnly) {
   try {
     let size = 0;
     try {
@@ -1604,63 +1625,16 @@ if (debugEnabled) {
   } catch (_) {}
 }
 
-// Capture before the throttle and before spawning sync. Never persist stdin.
-let hookEvent = null;
-if (source === 'claude') {
-  let payload = null;
-  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch (_) {}
-  if (payload) {
-    hookEvent = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : null;
+if (payload && typeof payload === 'object') {
+  if (source === 'claude' && !activityOnly) {
     try { captureClaudeBackend(trackerDir, payload); } catch (_) {}
-    try { recordAgentActivity(payload.session_id, hookEvent, payload); } catch (_) {}
   }
+  try { recordAgentActivity(trackerDir, source, hookEvent, payload); } catch (_) {}
 }
-
-// Live "agent is working" state for the desktop pet: session id -> active flag,
-// current tool name and timestamp only (no prompt, no tool input, no cwd).
-// Atomic replace so watchers never see a half-written file.
-function recordAgentActivity(sessionId, event, payload) {
-  const toolName = payload && payload.tool_name;
-  if (!event) return;
-  const activityPath = path.join(trackerDir, 'agent-activity.json');
-  let sessions = {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(activityPath, 'utf8'));
-    if (parsed && parsed.sessions && typeof parsed.sessions === 'object') sessions = parsed.sessions;
-  } catch (_) {}
-  const now = Date.now();
-  for (const key of Object.keys(sessions)) {
-    const at = Date.parse(sessions[key] && sessions[key].at);
-    if (!(now - at < 3_600_000)) delete sessions[key];
-  }
-  const previous = sessions[String(sessionId || 'default')] || {};
-  // Claude is waiting on the user: a permission prompt, or a tool that asks a
-  // question / a plan approval. The idle reminder after a finished turn is not.
-  const notificationType = payload && typeof payload.notification_type === 'string' ? payload.notification_type : '';
-  const asksUser = event === 'PreToolUse' && (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode');
-  const waiting = asksUser
-    || (event === 'Notification' && notificationType !== 'idle_prompt' && notificationType !== 'auth_success');
-  const working = event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'PostToolUse'
-    || (event === 'Notification' && previous.active === true);
-  const entry = {
-    source,
-    active: working || waiting,
-    at: new Date(now).toISOString()
-  };
-  if (waiting) entry.waiting = true;
-  // A notification or a finished tool keeps naming the tool that was in use.
-  if ((event === 'Notification' || event === 'PostToolUse') && typeof previous.tool === 'string' && entry.active) {
-    entry.tool = previous.tool;
-  }
-  if (event === 'PreToolUse' && typeof toolName === 'string') {
-    // MCP tool names embed server names; keep only the generic kind.
-    const tool = toolName.startsWith('mcp__') ? 'mcp' : toolName;
-    if (/^[A-Za-z0-9_.:-]{1,64}$/.test(tool)) entry.tool = tool;
-  }
-  sessions[String(sessionId || 'default')] = entry;
-  const tmpPath = activityPath + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, sessions }), 'utf8');
-  fs.renameSync(tmpPath, activityPath);
+// New hook callbacks do not trigger a sync or chain the existing notify command.
+if (activityOnly) {
+  if (source === 'gemini') process.stdout.write('{}');
+  process.exit(0);
 }
 ${backendFromUrl.toString()}
 ${hashClaudeRange.toString()}
@@ -1668,7 +1642,7 @@ ${captureClaudeBackend.toString()}
 
 // Throttle spawn: at most once per 20 seconds. Prompt submits, tool events and
 // notifications carry no new usage; only turn/session ends trigger a sync.
-if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification'].includes(hookEvent)) try {
+if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'BeforeAgent', 'BeforeTool', 'AfterTool', 'AfterAgent', 'PermissionRequest'].includes(hookEvent)) try {
     const throttlePath = path.join(trackerDir, 'sync.throttle');
     const now = Date.now();
     let last = 0;
@@ -1709,6 +1683,7 @@ try {
   }
 } catch (_) {}
 
+if (source === 'gemini') process.stdout.write('{}');
 process.exit(0);
 
 function spawnDetached(argv) {

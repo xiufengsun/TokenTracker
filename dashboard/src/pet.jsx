@@ -20,6 +20,7 @@ import { BOT_COLOR_CHOICES } from "./lib/bot-appearance.js";
 import { petVisualScale } from "./lib/pet-appearance.js";
 import { BotAnimated } from "./ui/foundation/BotAnimated.jsx";
 import { PetAtlasAnimated } from "./ui/foundation/PetAtlasAnimated.jsx";
+import { getLocalApiAuthHeaders, clearLocalApiAuthToken } from "./lib/local-api-auth";
 import { usePetCatalog } from "./hooks/use-pet-catalog.js";
 import { startLinuxPetHost } from "./lib/pet-linux-host.js";
 
@@ -684,26 +685,31 @@ function Pet() {
     window.addEventListener("pet:dark", apply);
     return () => window.removeEventListener("pet:dark", apply);
   }, []);
-  // Live AI-agent activity (Claude Code hooks), polled from the bundled local server:
+  // Live AI-agent activity (local harness hooks), polled from the bundled local server:
   // the Windows/Linux twin of the macOS app's agent-activity.json watcher.
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
     const poll = async () => {
       try {
-        const resp = await fetch("/functions/tokentracker-agent-activity", { cache: "no-store" });
+        const headers = await getLocalApiAuthHeaders();
+        const resp = await fetch("/functions/tokentracker-agent-activity", { cache: "no-store", headers });
+        if (resp.status === 401) clearLocalApiAuthToken();
         // A failed poll drops to idle rather than freezing a stale "waiting" state.
         const next = resp.ok ? await resp.json() : { activeSessions: 0, latestTool: null, waitingSessions: 0 };
         if (!cancelled && next) {
           setAgentActivity((prev) =>
             prev.activeSessions === next.activeSessions
               && prev.latestTool === next.latestTool
-              && prev.waitingSessions === next.waitingSessions ? prev : next);
+              && prev.waitingSessions === next.waitingSessions
+              && prev.latestSource === next.latestSource
+              && prev.waitingSource === next.waitingSource
+              && prev.completedSource === next.completedSource ? prev : next);
         }
       } catch {
         // Server unreachable: same as above, never keep a stale activity forever.
         if (!cancelled) {
-          setAgentActivity((prev) => (prev.activeSessions === 0 && prev.waitingSessions === 0 && !prev.latestTool
+          setAgentActivity((prev) => (prev.activeSessions === 0 && prev.waitingSessions === 0 && !prev.latestTool && !prev.completedSource
             ? prev
             : { activeSessions: 0, latestTool: null, waitingSessions: 0 }));
         }
@@ -829,9 +835,11 @@ function Pet() {
 
   // Several agents at once juggle, like macOS' workingJuggling; an agent blocked on
   // the user (permission prompt, question) waves for attention instead.
+  if (connected && !rage && !isSyncing && !modelStatus && !userTyping && agentActivity.activeSessions === 0 && agentActivity.completedSource) autoState = "happy";
   if (autoState === "working-typing" && agentActivity.activeSessions > 1) autoState = "working-juggling";
   if (autoState === "working-typing" || autoState === "working-juggling") {
     if (agentActivity.waitingSessions > 0) autoState = "notification";
+
   }
 
   // Apply sleep/wake override — but never mask an active working/celebration/error/
