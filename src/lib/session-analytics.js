@@ -125,8 +125,9 @@ const PREVIOUS_SIDECAR_VERSION = 32;
 const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
-// Invalidate Claude session rows after the usage-aware dedup rule change.
-const CLAUDE_DEDUP_VERSION = 1;
+// Invalidate Claude session rows after the usage-aware dedup rule change and
+// after counting the tool calls on every line of a reply.
+const CLAUDE_DEDUP_VERSION = 2;
 // Invalidate Claude session rows when title resolution changes (prefer /rename custom-title).
 const CLAUDE_TITLE_VERSION = 1;
 // Invalidate pi session rows after counting usage outside assistant messages.
@@ -729,6 +730,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   // this set across that group stays deterministic. Unrelated files (including
   // same-UUID siblings inside one root) are never grouped here.
   const seenMessages = new Set();
+  const seenToolIds = new Set();
   const performanceCollector = createClaudePerformanceCollector();
   const modelUsageByModel = new Map();
   const usageBuckets = new Map();
@@ -772,6 +774,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
   let skippedFiles = 0;
   for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Set();
+    const priorMessages = new Set(seenMessages);
     try {
       const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
       for await (const { line, start, end } of claudeLines(currentFilePath)) {
@@ -821,6 +824,29 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
           continue;
         }
         if (obj.type !== "assistant" || !obj.message) continue;
+        // An earlier copy of the session already counted this message.
+        if (claudeMessageAlreadySeen(priorMessages, dedupKeys)) continue;
+        // Claude writes each content block on its own line and repeats the message
+        // ID and usage. Read the tool calls on every line, but bill only the first.
+        const content = Array.isArray(obj.message.content) ? obj.message.content : [];
+        for (const block of content) {
+          if (!block || block.type !== "tool_use") continue;
+          if (block.id && obj.message.id) {
+            // Some compatible providers reuse tool IDs in other messages.
+            const toolId = `${obj.message.id}:${block.id}`;
+            if (seenToolIds.has(toolId)) continue;
+            seenToolIds.add(toolId);
+          }
+          const name = String(block.name || "").toLowerCase();
+          if (EDIT_TOOLS.has(name)) currentHadEdit = true;
+          if (name === "agent" || name === "task") {
+            subagentCalls += 1;
+            const subtype = typeof block.input?.subagent_type === "string"
+              ? block.input.subagent_type.trim().slice(0, 64)
+              : "unspecified";
+            subagentTypes.set(subtype || "unspecified", (subagentTypes.get(subtype || "unspecified") || 0) + 1);
+          }
+        }
         if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
         const usage = usagePreview || normalizeClaudeUsage(obj.message.usage);
         // Only claim the dedup key once a record carries usage. A zero-usage
@@ -850,19 +876,6 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
             mergeUsageMetadata(bucket, usage);
             bucket.usage_events = finite(bucket.usage_events) + 1;
             usageBuckets.set(bucketKey, bucket);
-          }
-        }
-        const content = Array.isArray(obj.message.content) ? obj.message.content : [];
-        for (const block of content) {
-          if (!block || block.type !== "tool_use") continue;
-          const name = String(block.name || "").toLowerCase();
-          if (EDIT_TOOLS.has(name)) currentHadEdit = true;
-          if (name === "agent" || name === "task") {
-            subagentCalls += 1;
-            const subtype = typeof block.input?.subagent_type === "string"
-              ? block.input.subagent_type.trim().slice(0, 64)
-              : "unspecified";
-            subagentTypes.set(subtype || "unspecified", (subagentTypes.get(subtype || "unspecified") || 0) + 1);
           }
         }
       }
