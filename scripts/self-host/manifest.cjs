@@ -73,6 +73,7 @@ GRANT EXECUTE ON FUNCTION public.leaderboard_pricing_tier(text,timestamptz) TO p
     ].join("\n")},
     {id:"15-gemini-flash-time-pricing",sql:read("migrations/20261229120000_gemini-flash-time-pricing.sql")},
     {id:"16-hy4-discount-time-pricing",sql:read("migrations/20261231070000_hy4-discount-time-pricing.sql")},
+    {id:"17-december-2026-postpromo-time-pricing",sql:read("migrations/20270101090000_december-2026-postpromo-time-pricing.sql")},
   ];
 }
 module.exports={root,read,functionSql,privateFunctions,steps};

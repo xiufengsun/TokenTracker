@@ -250,7 +250,7 @@ test("index: Kimi K3.1 Pro and gemini-4-argon priced via public API", () => {
   assert.equal(hs.input, 4);
   assert.equal(hs.output, 20);
   // Gemini 4 Argon already curated at Google introductory list rate
-  const argon = pricing.getModelPricingInfo("gemini-4-argon");
+  const argon = pricing.getModelPricingInfo("gemini-4-argon", { at: "2026-11-30T23:59:59Z" });
   assert.equal(argon.status, "priced");
   assert.equal(argon.input, 2);
   assert.equal(argon.output, 10);
@@ -265,14 +265,14 @@ test("index: Antigravity gemini-4-argon backend variants inherit the published A
   // Do not invent a new SKU; match Cloud Edge's substring matcher.
   for (const model of ["gemini-4-argon-b", "gemini-4-argon-trial", "gemini-4.argon-b"]) {
     for (const source of [undefined, "antigravity", "cursor"]) {
-      const info = pricing.getModelPricingInfo(model, source ? { source } : {});
+      const info = pricing.getModelPricingInfo(model, source ? { source, at: "2026-11-30T23:59:59Z" } : { at: "2026-11-30T23:59:59Z" });
       assert.equal(info.status, "priced", `${model} ${source || "no-source"}`);
       assert.equal(info.input, expected.input, `${model} input`);
       assert.equal(info.output, expected.output, `${model} output`);
       assert.equal(info.cache_read, expected.cache_read, `${model} cache_read`);
     }
   }
-  const base = pricing.getModelPricingInfo("gemini-4-argon", { source: "antigravity" });
+  const base = pricing.getModelPricingInfo("gemini-4-argon", { source: "antigravity", at: "2026-11-30T23:59:59Z" });
   assert.equal(base.status, "priced");
   assert.equal(base.input, 2);
 });
@@ -1441,6 +1441,7 @@ test("index: computeRowCost applies GPT-5.6 Sol long-context pricing to only the
   const row = {
     source: "codex",
     model: "gpt-5.6-sol-high",
+    hour_start: "2026-11-30T23:59:59Z",
     input_tokens: 100_000,
     cached_input_tokens: 200_000,
     cache_creation_input_tokens: 10_000,

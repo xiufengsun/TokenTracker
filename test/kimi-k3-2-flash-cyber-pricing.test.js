@@ -198,7 +198,7 @@ test("local pricing keeps unverified suffixes and blocked routes unpriced or fre
 });
 
 test("neighbouring Kimi and GPT SKUs keep their rates", () => {
-  for (const [id, expected] of NEIGHBOURS) assert.deepEqual(rates(pricing.getModelPricing(id)), expected, id);
+  for (const [id, expected] of NEIGHBOURS) assert.deepEqual(rates(pricing.getModelPricing(id, id === "gpt-5.6-sol" ? { at: "2026-11-30T23:59:59Z" } : undefined)), expected, id);
 });
 
 test("cost calculation uses the new cache rates and the Cyber long-context tier", () => {

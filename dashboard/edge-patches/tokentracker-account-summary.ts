@@ -598,9 +598,57 @@ function normalizeIFlytekMaasModel(model: string) {
   return lower;
 }
 
+// Schedule eligibility is separate from lookup: older cloud matchers can resolve
+// a free, gateway or delivery route to a paid table entry.
+function isDecemberStandardRoute(model = "", source = "") {
+  const raw = model.trim().toLowerCase();
+  const providerPath = raw.slice(0, Math.max(0, raw.lastIndexOf("/")));
+  return !["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot",
+    "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.trim().toLowerCase()) &&
+    !/(?:^|[^a-z0-9])(?:local|unpriced|custom|reseller|ollama|mlx|lmstudio)(?:$|[^a-z0-9])/.test(providerPath) &&
+    !/(?:^|[^a-z0-9])(?:free|cline-pass|batch|flex|priority)(?:$|[^a-z0-9])/.test(raw);
+}
+
+function isDecemberSolAlias(model = "", source = "") {
+  const raw = model.trim().toLowerCase();
+  const name = raw.slice(raw.lastIndexOf("/") + 1).trim()
+    .replace(/\(\s*(thinking|minimal|low|medium|high|xhigh|max)\s*\)/g, " $1")
+    .replace(/[\s_()]+/g, "-");
+  const sol = /^(?:cursor-|gemini-)?gpt-5[.-]6(?:-?sol(?:thinking|minimal|low|medium|high|xhigh|max)?)?(?:-\d{4}-\d{2}-\d{2}|-\d{8})?(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+  if (sol.test(name)) return true;
+  // Apply the same lookup decorations as the local source normalizers, only
+  // after the cloud lookup has resolved the entry to Sol.
+  const origin = source.toLowerCase();
+  if (!["cursor", "antigravity", "zed", "claude", "pi-anthropic", "prime-agent-anthropic"].includes(origin)) return false;
+  let normalized = (origin === "cursor" || origin === "antigravity" ? raw : raw.slice(raw.lastIndexOf("/") + 1))
+    .replace(/\([^)]*\)/g, " ");
+  if (origin === "antigravity") normalized = normalized.replace(/\b(thinking|minimal|xhigh|high|medium|low|fast)\b/g, " ");
+  normalized = normalized.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+  if (origin === "cursor") normalized = normalized.split("-").filter((part) =>
+    !["thinking", "minimal", "xhigh", "high", "medium", "low"].includes(part)).join("-");
+  return sol.test(normalized);
+}
+
 // Select the usage-time rate, or today's rate for an undated model card.
 // Match by resolved table entry so free routes and unknown variants stay zero.
-function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string) {
+function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string, model?: string, source?: string) {
+  // Both promotions ended after 2026-11-30. Neither provider specifies a
+  // timezone; assume 2026-12-01T00:00:00Z. Argon routes to Carbon from
+  // 2026-12-15 at the same rate. Gemini 4 cache writes remain unchanged.
+  if (pricing === MODEL_PRICING["gemini-4-carbon"] ||
+      pricing === MODEL_PRICING["gemini-4-argon"] ||
+      pricing === MODEL_PRICING["gpt-5.6-sol"]) {
+    if (!isDecemberStandardRoute(model, source)) return pricing;
+    if (pricing === MODEL_PRICING["gpt-5.6-sol"] && model !== undefined && !isDecemberSolAlias(model, source)) return pricing;
+    const parsed = at ? Date.parse(at) : NaN;
+    const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2026-12-01T00:00:00Z")
+      : tier ? tier === "december_2026"
+      : Date.now() >= Date.parse("2026-12-01T00:00:00Z");
+    if (!regular) return pricing;
+    return pricing === MODEL_PRICING["gpt-5.6-sol"]
+      ? { ...pricing, input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 }
+      : { ...pricing, input: 4, output: 20, cache_read: 0.2 };
+  }
   if (pricing === MODEL_PRICING.hy4 || pricing === MODEL_PRICING["hy4-agent"]) {
     const parsed = at ? Date.parse(at) : NaN;
     const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-03-31T16:00:00Z")
@@ -1071,7 +1119,7 @@ function getModelPricing(model: string, source = "") {
 
 function getRowPricing(row: { model?: string; source?: string; hour_start?: string; timestamp?: string; pricing_tier?: string }) {
   // Undated usage is legacy history, even after the wall clock crosses 2027.
-  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source), row.hour_start || row.timestamp, row.pricing_tier || "peak");
+  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source), row.hour_start || row.timestamp, row.pricing_tier || "peak", row.model || "", row.source);
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (

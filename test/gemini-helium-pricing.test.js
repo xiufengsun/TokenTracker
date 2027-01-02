@@ -86,8 +86,8 @@ test("gemini-helium does not alter sibling Gemini 4 rates", () => {
   assert.notDeepEqual(actual, argon);
   assert.deepEqual(rates(pricing.getModelPricing("gemini-4-neon", { source: "cursor" })), neon);
   assert.deepEqual(rates(pricing.getModelPricing("gemini-4-hydrogen", { source: "cursor" })), hydrogen);
-  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor" })), carbon);
-  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-argon", { source: "cursor" })), argon);
+  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor", at: "2026-11-30T23:59:59Z" })), carbon);
+  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-argon", { source: "cursor", at: "2026-11-30T23:59:59Z" })), argon);
 });
 
 test("Cline gateway namespaces and -free suffix keep official Helium ids at zero cost", () => {

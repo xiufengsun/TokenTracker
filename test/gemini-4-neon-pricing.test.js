@@ -84,8 +84,8 @@ test("gemini-4-neon does not inherit Carbon, Argon, or Hydrogen rates", () => {
   assert.notDeepEqual(actual, carbon);
   assert.notDeepEqual(actual, argon);
   assert.deepEqual(rates(pricing.getModelPricing("gemini-4-hydrogen", { source: "cursor" })), hydrogen);
-  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor" })), carbon);
-  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-argon", { source: "cursor" })), argon);
+  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor", at: "2026-11-30T23:59:59Z" })), carbon);
+  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-argon", { source: "cursor", at: "2026-11-30T23:59:59Z" })), argon);
 });
 
 test("Cline gateway namespaces keep official Neon ids at zero cost", () => {
@@ -305,6 +305,7 @@ test("Cloudflare Worker account and public pricing cover Gemini 4 -control and -
   const pub = loadWorkerModule("report-public-pricing.ts");
   const row = (model, source = "antigravity") => ({
     bucket: "",
+    hour_start: "2026-11-30T23:59:59Z",
     source,
     model,
     pricing_tier: "peak",
@@ -338,7 +339,7 @@ test("Cloudflare Worker account and public pricing cover Gemini 4 -control and -
     ["gemini-4-hydrogen-minimal", hydrogen],
   ]) {
     const expectedCost = expected.input + expected.output + expected.cache_read;
-    const info = account.getUsageModelPricing(model, "antigravity");
+    const info = account.getUsageModelPricing(model, "antigravity", "2026-11-30T23:59:59Z");
     assert.equal(info.status, "priced", `account status ${model}`);
     assert.deepEqual(rates(info), expected, `account rates ${model}`);
     assert.ok(

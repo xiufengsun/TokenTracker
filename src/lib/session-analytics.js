@@ -330,37 +330,227 @@ function serializeSessionRecord(row) {
 
 // GPT-6.2's Ultrafast promotion, Gemini Flash and Hy4's rate changes
 // must use usage time, never the date a session is opened.
-function sessionModelCost(record, row) {
+function sessionModelCost(record, row, details = null) {
   if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
     const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
     if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
       return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
     }
   }
-  // A scoped pi row may only contain timed, unassigned minutes of a model
-  // with routed shares outside the range.
-  if (rowHasRoutedParts(row) || (record.source === "pi" && Array.isArray(record.usage_buckets)
-    && record.usage_buckets.some((bucket) => bucket.model === row.model && bucket.hour_start))) {
-    const fromBuckets = routedSessionModelCost(record, row);
-    if (fromBuckets !== null) return fromBuckets;
+  const december = isDecemberSessionModel(row.model);
+  const recorded = Array.isArray(record.usage_buckets) ? record.usage_buckets : [];
+  if (!december && (rowHasRoutedParts(row) || (record.source === "pi" &&
+      recorded.some((bucket) => bucket.model === row.model && bucket.hour_start)))) {
+    const cost = routedSessionModelCost(record, row);
+    if (cost !== null) return cost;
   }
-  // Include provider prefixes, display names and serving-arm aliases. The
-  // pricing engine still decides which variants/routes are priced or free.
   const model = String(row.model).toLowerCase().replace(/[^a-z0-9.]+/g, "-");
-  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))
+  if (!december && !/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))
     && !/(?:^|-)gemini-3[.-][678]-flash(?:-|$)/.test(model)
     && !/(?:^|\/)hy4(?:-agent)?$/i.test(String(row.model).trim())) {
     return computeRowCost({ source: record.source, ...row });
   }
-  const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
-    bucket.model === row.model && Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp)));
-  const complete = buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
+  const fallbackAt = december ? sessionFallbackTime(record, row)
+    : row.hour_start || row.timestamp || record.started_at || record.ended_at;
+  const hasModelUsage = Array.isArray(record.model_usage) && record.model_usage.length > 0;
+  const originals = recorded.filter((bucket) =>
+    (bucket.model === row.model || (december && !hasModelUsage)) &&
+    (december || Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp))));
+  const buckets = december
+    ? originals.map((bucket) => {
+        const dated = sessionDatedBucket(bucket, fallbackAt);
+        return !hasModelUsage && dated.model !== row.model ? { ...dated, model: row.model } : dated;
+      })
+    : originals;
+  const sumBuckets = (items) => items.reduce((sum, bucket, index) => {
+    const cost = computeRowCost({ source: record.source, ...bucket });
+    if (details) details.set(originals[index], { priced: bucket, cost });
+    return sum + cost;
+  }, 0);
+  if (december) {
+    const remainder = partialDecemberSessionUsage(record, row, buckets);
+    if (remainder) {
+      return sumBuckets(remainder.pricedBuckets) + (remainder.hasRemainder
+        ? computeRowCost({ source: record.source, ...remainder, hour_start: fallbackAt }) : 0);
+    }
+  }
+  const hasUnallocatedBackend = december && Array.isArray(row.backend_usage) && row.backend_usage.length > 0;
+  const complete = !hasUnallocatedBackend && buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
     .filter((field) => field.endsWith("_tokens"))
     .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
-  if (complete) return buckets.reduce((sum, bucket) =>
-    sum + computeRowCost({ source: record.source, ...bucket }), 0);
-  return computeRowCost({ source: record.source, ...row,
-    hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
+  if (complete) return sumBuckets(buckets);
+  const fallbackCost = computeRowCost({ source: record.source, ...row, hour_start: fallbackAt });
+  if (details && hasUnallocatedBackend && fallbackCost === 0) {
+    originals.forEach((orig, index) => details.set(orig, { priced: buckets[index], cost: 0 }));
+  }
+  return fallbackCost;
+}
+
+// Every reader uses the same precedence for the time of a usage bucket.
+function sessionBucketTime(bucket) {
+  if (!bucket) return undefined;
+  for (const value of [bucket.hour_start, bucket.timestamp, bucket.date]) {
+    if (value && Number.isFinite(Date.parse(value))) return value;
+  }
+  return undefined;
+}
+
+function sessionFallbackTime(record, row) {
+  return row.hour_start || row.timestamp || row.date || record.started_at || record.ended_at;
+}
+
+function sessionDatedBucket(bucket, fallbackAt) {
+  const at = sessionBucketTime(bucket) || fallbackAt;
+  if (!at) return bucket;
+  if ((bucket.hour_start || bucket.timestamp) === at) return bucket;
+  return { ...bucket, hour_start: at };
+}
+
+function isDecemberSessionModel(model) {
+  const normalized = String(model || "").toLowerCase().replace(/[^a-z0-9.]+/g, "-");
+  return /(?:gemini-4[.-](?:carbon|argon)|gpt-5[.-]6(?!-(?:terra|luna|cyber)))/.test(normalized);
+}
+
+// Dated buckets may describe only part of a session. Keep their actual dates
+// and subtract their counters so only the undated remainder uses the fallback.
+function partialDecemberSessionUsage(record, row, buckets) {
+  if (row.cost_coverage ||
+      ((record.source === "grok" || record.source === "cline") && Number(row.total_cost_usd) > 0)) return null;
+  const remainder = { ...row };
+  const foldsReasoning = ["codex", "acode", "every-code", "omo", "cline", "muse", "free-pi"].includes(record.source);
+  const rowBaseSum = finite(row.input_tokens) + finite(row.cached_input_tokens) +
+    finite(row.cache_creation_input_tokens) + finite(row.output_tokens) +
+    (foldsReasoning ? 0 : finite(row.reasoning_output_tokens));
+  const tokenOnlySummary = rowBaseSum === 0 && finite(row.total_tokens) > 0;
+  for (const field of MODEL_USAGE_SUM_FIELDS.filter((key) => key.endsWith("_tokens"))) {
+    const known = buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0);
+    const total = finite(row[field]);
+    // Inconsistent buckets cannot be safely subtracted without double counting.
+    if (known > total) {
+      // total_tokens, optional subset annotations, or component counters on a
+      // token-only summary may be omitted on legacy aggregate rows.
+      if (total === 0 && (field === "total_tokens" || /^(?:long_context_|priority_|ultrafast_)/.test(field) ||
+          (tokenOnlySummary && known <= finite(row.total_tokens)))) {
+        remainder[field] = 0;
+        continue;
+      }
+      return null;
+    }
+    remainder[field] = total - known;
+  }
+  if (!finite(row.total_tokens)) {
+    remainder.total_tokens = remainder.input_tokens + remainder.cached_input_tokens
+      + remainder.cache_creation_input_tokens + remainder.output_tokens;
+  }
+  const pricedBuckets = buckets.slice();
+  const replaceBucket = (index, changes) => {
+    pricedBuckets[index] = { ...pricedBuckets[index], ...changes };
+  };
+
+  // Some summaries record subset annotations that their dated buckets omit.
+  // Keep annotations that fit in the undated remainder and place any excess
+  // in dated buckets with remaining capacity, without mutating the session.
+  const baseFields = ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens",
+    "output_tokens", "reasoning_output_tokens"];
+  const prefixes = ["long_context_", "priority_", "ultrafast_",
+    "priority_long_context_", "ultrafast_long_context_"];
+  for (const prefix of prefixes) {
+    for (const base of baseFields) {
+      const field = prefix + base;
+      if (!MODEL_USAGE_SUM_FIELDS.includes(field)) continue;
+      const capacity = (item) => {
+        let limit = finite(item[base]);
+        if (prefix === "priority_long_context_" || prefix === "ultrafast_long_context_") {
+          limit = Math.min(limit, finite(item[prefix.slice(0, prefix.indexOf("long_context_")) + base]),
+            finite(item["long_context_" + base]));
+        }
+        return limit;
+      };
+      const limit = capacity(remainder);
+      if (finite(remainder[field]) <= limit) continue;
+      let excess = finite(remainder[field]) - limit;
+      remainder[field] = limit;
+      for (let i = 0; i < pricedBuckets.length && excess > 0; i++) {
+        const bucket = pricedBuckets[i];
+        const available = Math.max(0, capacity(bucket) - finite(bucket[field]));
+        const moved = Math.min(available, excess);
+        if (moved > 0) {
+          replaceBucket(i, { [field]: finite(bucket[field]) + moved });
+          excess -= moved;
+        }
+      }
+      // Preserve inconsistent legacy annotations when there is no capacity.
+      if (excess > 0) remainder[field] += excess;
+    }
+  }
+
+  if (Array.isArray(row.backend_usage) && row.backend_usage.length > 0) {
+    const backendFields = [...baseFields, "total_tokens"];
+    const parts = row.backend_usage.map((part) => ({ ...part }));
+    const sameBackend = (part, candidate) => {
+      if ((typeof part?.source === "string" && part.source) ||
+          (typeof candidate?.source === "string" && candidate.source)) {
+        return part?.source === candidate?.source &&
+          (!part?.backend || !candidate?.backend || part.backend === candidate.backend);
+      }
+      return part?.backend === candidate?.backend && part?.backend_origin === candidate?.backend_origin;
+    };
+    const only = parts.length === 1 ? row.backend_usage[0] : null;
+    const singleBackend = only && (only.source || only.backend_origin) &&
+      baseFields.some((field) => finite(row[field]) > 0) &&
+      baseFields.every((field) => finite(only[field]) === finite(row[field]));
+    for (let i = 0; i < pricedBuckets.length; i++) {
+      const bucket = pricedBuckets[i];
+      let shares = [];
+      if (Array.isArray(bucket.backend_usage) && bucket.backend_usage.length > 0) {
+        shares = bucket.backend_usage;
+      } else if (singleBackend && !only.source && (!bucket.source || bucket.source === record.source)) {
+        // Claude gateway provenance lives inside backend_usage, keyed by origin.
+        const share = { backend: only.backend, backend_origin: only.backend_origin, ...tokenTotals(bucket) };
+        if (bucket.total_tokens != null) share.total_tokens = bucket.total_tokens;
+        replaceBucket(i, { backend_usage: [share] });
+        shares = [share];
+      } else if (typeof bucket.source === "string" && bucket.source) {
+        const candidate = { backend: bucket.backend, source: bucket.source };
+        if (parts.some((part) => sameBackend(part, candidate))) shares = [bucket];
+        else if (bucket.source !== record.source) return null;
+      } else if (singleBackend) {
+        const identity = { backend: only.backend || only.source, source: only.source };
+        replaceBucket(i, identity);
+        shares = [{ ...bucket, ...identity }];
+      }
+      for (const share of shares) {
+        const part = parts.find((candidate) => sameBackend(candidate, share));
+        if (!part) return null;
+        for (const field of backendFields) {
+          const used = finite(share[field]);
+          const available = finite(part[field]);
+          if (used > available) {
+            if (field === "total_tokens") {
+              part[field] = 0;
+              continue;
+            }
+            return null;
+          }
+          if (field in part || used > 0) part[field] = available - used;
+        }
+      }
+    }
+    const remainingParts = parts.filter((part) => baseFields.some((field) => finite(part[field]) > 0));
+    for (const field of baseFields) {
+      const attributed = remainingParts.reduce((sum, part) => sum + finite(part[field]), 0);
+      if (attributed > finite(remainder[field])) return null;
+    }
+    if (remainingParts.length) remainder.backend_usage = remainingParts;
+    else remainder.backend_usage = undefined;
+  }
+  Object.defineProperty(remainder, "pricedBuckets", { value: pricedBuckets });
+  const hasComponentRemainder = MODEL_USAGE_SUM_FIELDS.some((field) =>
+    field.endsWith("_tokens") && field !== "total_tokens" && remainder[field] > 0);
+  const hasTokenOnlyRemainder = finite(remainder.total_tokens) > 0 && finite(row.total_tokens) > rowBaseSum;
+  const hasRemainder = hasComponentRemainder || hasTokenOnlyRemainder;
+  Object.defineProperty(remainder, "hasRemainder", { value: hasRemainder });
+  return remainder;
 }
 
 // Whether a row carries a router agent's share: one that names a source.
@@ -375,7 +565,8 @@ function rowHasRoutedParts(row) {
 function sessionBucketCost(record, bucket, useBucketTime = false) {
   const timed = useBucketTime || (typeof bucket.source === "string" && bucket.source);
   return computeRowCost({ source: record.source, ...bucket,
-    ...(timed ? { hour_start: bucket.hour_start || bucket.timestamp } : {}) });
+    ...(timed ? { hour_start: isDecemberSessionModel(bucket.model)
+      ? sessionBucketTime(bucket) : bucket.hour_start || bucket.timestamp } : {}) });
 }
 
 // A routed model row's cost from its minutes, when they account for the whole
@@ -399,7 +590,32 @@ function rateCardKey(card) {
 // Show a rate card only when it describes every routed share and any
 // unassigned remainder. An entirely Copilot row shows its subscription rate.
 function sessionModelPricing(record, row) {
-  const at = record.started_at || record.ended_at;
+  let at = record.started_at || record.ended_at;
+  if (isDecemberSessionModel(row.model) && Array.isArray(record.usage_buckets)) {
+    const fallbackAt = sessionFallbackTime(record, row);
+    const hasModelUsage = Array.isArray(record.model_usage) && record.model_usage.length > 0;
+    const buckets = record.usage_buckets
+      .filter((bucket) => bucket.model === row.model || !hasModelUsage)
+      .map((bucket) => {
+        const dated = sessionDatedBucket(bucket, fallbackAt);
+        return !hasModelUsage && dated.model !== row.model ? { ...dated, model: row.model } : dated;
+      });
+    const times = buckets.filter((bucket) =>
+      ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_output_tokens"]
+        .some((field) => finite(bucket[field]) > 0)).map(sessionBucketTime);
+    if (times.length) {
+      const cutoff = Date.parse("2026-12-01T00:00:00Z");
+      const remainder = partialDecemberSessionUsage(record, row, buckets);
+      if (remainder?.hasRemainder) times.push(fallbackAt);
+      const periods = new Set(times.map((time) => {
+        const parsed = Date.parse(time);
+        return (Number.isFinite(parsed) ? parsed : Date.now()) >= cutoff;
+      }));
+      // A single card can describe this view only when all of its usage is in
+      // the same price period. Mixed views retain the session's original card.
+      if (periods.size === 1) at = times[0];
+    }
+  }
   const card = (source) => getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source, at });
   const routed = routedBackendParts(row);
   if (routed.length === 0) {
@@ -446,10 +662,30 @@ function repriceSessionRecord(record) {
       return { ...priced, cost_usd: sessionBucketCost(record, priced) };
     });
   }
+  // Return the same adjusted buckets whose costs make up each model total.
+  const priceModel = (row) => {
+    if (!isDecemberSessionModel(row.model) || !Array.isArray(record.usage_buckets)) {
+      return sessionModelCost(record, row);
+    }
+    const details = new Map();
+    const cost = sessionModelCost(record, row, details);
+    record.usage_buckets = record.usage_buckets.map((bucket) => {
+      const detail = details.get(bucket);
+      if (!detail) return bucket;
+      const adjusted = { ...detail.priced, cost_usd: detail.cost };
+      // Keep the recorded time fields; fallback time is only used for pricing.
+      if (detail.priced !== bucket && !(bucket.hour_start || bucket.timestamp)) {
+        if (Object.hasOwn(bucket, "hour_start")) adjusted.hour_start = bucket.hour_start;
+        else delete adjusted.hour_start;
+      }
+      return adjusted;
+    });
+    return cost;
+  };
   if (modelUsage.length > 0) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
-      row.cost_usd = sessionModelCost(record, row);
+      row.cost_usd = priceModel(row);
       row.pricing = sessionModelPricing(record, row);
       if (sessionRowHasUnpricedUsage(record, row)) hasUnpricedUsage = true;
     }
@@ -458,6 +694,23 @@ function repriceSessionRecord(record) {
     if (record.cost_source === "provider_reported" && Number.isFinite(Number(record.provider_cost_usd)) && Number(record.provider_cost_usd) >= 0) {
       record.cost_usd = Number(record.provider_cost_usd);
       if (modelUsage.length === 1) modelUsage[0].cost_usd = record.cost_usd;
+      if (Array.isArray(record.usage_buckets) && record.usage_buckets.length > 0 &&
+          modelUsage.some((row) => isDecemberSessionModel(row.model)) &&
+          !record.usage_buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+        const recordedCost = record.usage_buckets.reduce((s, b) => s + finite(b.provider_cost_usd), 0);
+        const unitemized = Math.max(0, record.cost_usd - recordedCost);
+        const uncosted = record.usage_buckets.filter((b) => b.provider_cost_usd == null || !Number.isFinite(Number(b.provider_cost_usd)));
+        for (const b of record.usage_buckets) {
+          if (!isDecemberSessionModel(b.model) || getModelPricingInfo(b.model, { source: record.source }).status === "free") continue;
+          if (b.provider_cost_usd != null && Number.isFinite(Number(b.provider_cost_usd))) {
+            b.cost_usd = Number(b.provider_cost_usd);
+          } else if (uncosted.length === 1 && b === uncosted[0]) {
+            b.cost_usd = unitemized;
+          } else {
+            b.cost_usd = 0;
+          }
+        }
+      }
     } else {
       record.cost_usd = modelUsage.reduce((sum, row) => sum + finite(row.cost_usd), 0);
       record.cost_source = "model_pricing";
@@ -472,7 +725,7 @@ function repriceSessionRecord(record) {
       && Number.isFinite(providerCost)
       && providerCost >= 0
       ? providerCost
-      : sessionModelCost(record, { model: record.model, ...record.tokens });
+      : priceModel({ model: record.model, ...record.tokens, total_tokens: finite(record.total_tokens || record.tokens?.total_tokens) });
     if (record.cost_source !== "provider_reported" && finite(record.total_tokens || record.tokens?.total_tokens) > 0
       && getModelPricingInfo(record.model, { source: record.source }).status === "unpriced") record.cost_is_partial = true;
   }
@@ -525,14 +778,17 @@ function modelUsageForAggregation(record) {
     Array.isArray(record?.model_usage);
   const rows = alreadyPriced ? record.model_usage : normalizeModelUsageRows(record?.model_usage);
   if (rows.length === 0) {
-    return [denseModelUsageRow({
+    const fallbackRow = {
       model: normalizeSessionModel(record?.model) || "unknown",
       ...record?.tokens,
       total_tokens: finite(record?.total_tokens || record?.tokens?.total_tokens),
       cost_usd: finite(record?.cost_usd),
       edit_turns: editTurns,
       performance: normalizePerformance(record?.performance),
-      pricing: getModelPricingInfo(record?.model, { source: record?.source }),
+    };
+    return [denseModelUsageRow({
+      ...fallbackRow,
+      pricing: sessionModelPricing(record, fallbackRow),
     })];
   }
   const priced = rows.map((row) => denseModelUsageRow({
@@ -3585,16 +3841,88 @@ function withinDayRange(row, from, to, context) {
 }
 
 function scopeSessionUsage(row, from, to, context) {
-  if ((!from && !to) || !Array.isArray(row.usage_buckets)) {
+  const hasModelUsage = Array.isArray(row.model_usage) && row.model_usage.length > 0;
+  const fallbackTotalTokens = finite(row.total_tokens || row.tokens?.total_tokens);
+  const scopeUsage = hasModelUsage ? row.model_usage
+    : row.model && (row.tokens || fallbackTotalTokens > 0)
+      ? [{ ...(row.tokens || {}), total_tokens: fallbackTotalTokens, model: row.model }]
+      : [];
+  const hasBuckets = Array.isArray(row.usage_buckets);
+  if ((!from && !to) || (!hasBuckets && !scopeUsage.some((usage) => isDecemberSessionModel(usage?.model)))) {
     const copy = { ...row };
     const rev = repricedAtRevision.get(row);
     if (rev !== undefined) repricedAtRevision.set(copy, rev);
     return copy;
   }
-  const buckets = row.usage_buckets.filter((bucket) => {
-    const day = sessionUsageDay(bucket.timestamp, context);
+  const inRange = (at) => {
+    const day = sessionUsageDay(at || "", context);
     return (!from || day >= from) && (!to || day <= to);
+  };
+  // In a legacy single-model session the session's label owns all buckets.
+  // Establish it before matching, subtracting and pricing any of them.
+  const recorded = (hasBuckets ? row.usage_buckets : []).map((bucket) =>
+    !hasModelUsage && isDecemberSessionModel(row.model) && bucket.model !== row.model
+      ? { ...bucket, model: row.model } : bucket);
+  const selected = recorded.map((bucket) => {
+    const december = isDecemberSessionModel(bucket.model);
+    const fallbackAt = sessionFallbackTime(row, {});
+    const at = december ? sessionBucketTime(bucket) || fallbackAt : (bucket.timestamp || sessionBucketTime(bucket));
+    if (!inRange(at)) return null;
+    return december ? sessionDatedBucket(bucket, fallbackAt) : bucket;
   });
+  const extraFallbacks = [];
+
+  // Partition every December model into recorded buckets and an unrecorded
+  // remainder. Undated recorded buckets count toward that partition exactly once.
+  const seenModels = new Set();
+  for (const usage of scopeUsage) {
+    if (!usage || (hasBuckets && !isDecemberSessionModel(usage.model)) || seenModels.has(usage.model)) continue;
+    seenModels.add(usage.model);
+    const usages = scopeUsage.filter((item) => item?.model === usage.model);
+    const modelUsage = usages.length === 1 ? usage
+      : normalizeModelUsageRows(usages).find((item) => item.model === usage.model);
+    if (!modelUsage) continue;
+    const fallbackAt = sessionFallbackTime(row, modelUsage);
+    const fallbackInRange = !!sessionUsageDay(fallbackAt || "", context) && inRange(fallbackAt);
+    const indices = [];
+    recorded.forEach((bucket, index) => {
+      if (bucket.model === usage.model) indices.push(index);
+    });
+    const modelBuckets = indices.map((index) => sessionDatedBucket(recorded[index], fallbackAt));
+    const remainder = partialDecemberSessionUsage(row, modelUsage, modelBuckets);
+    if (!remainder && modelBuckets.length > 0) {
+      // Routinely authoritative or inconsistent usage retains its recorded
+      // buckets. Still assign fallback dates to the undated ones.
+      indices.forEach((index, i) => {
+        const original = recorded[index];
+        if (!sessionBucketTime(original)) selected[index] = fallbackInRange ? modelBuckets[i] : null;
+      });
+      continue;
+    }
+    if (!remainder) continue;
+    indices.forEach((index, i) => {
+      const original = recorded[index];
+      const included = sessionBucketTime(original) ? inRange(sessionBucketTime(original)) : fallbackInRange;
+      selected[index] = included ? remainder.pricedBuckets[i] : null;
+    });
+    if (!remainder.hasRemainder) continue;
+    const fallback = { model: usage.model, timestamp: fallbackAt,
+      ...Object.fromEntries(MODEL_USAGE_SUM_FIELDS.filter((field) => field !== "edit_turns")
+        .map((field) => [field, field.endsWith("_tokens") ? finite(remainder[field])
+          : Math.max(0, finite(modelUsage[field]) - modelBuckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0))])) };
+    const parts = Array.isArray(remainder.backend_usage) ? remainder.backend_usage : [];
+    if (parts.length === 1 && typeof parts[0].source === "string" && parts[0].source &&
+        ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_output_tokens"]
+          .every((field) => finite(parts[0][field]) === finite(fallback[field]))) {
+      fallback.source = parts[0].source;
+      fallback.backend = parts[0].backend;
+    } else if (parts.length > 0) {
+      fallback.backend_usage = parts.map((part) => ({ ...part }));
+    }
+    extraFallbacks.push(fallback);
+  }
+  const buckets = [...selected.filter((bucket) => bucket !== null),
+    ...extraFallbacks.filter((bucket) => sessionBucketTime(bucket) && inRange(bucket.timestamp))];
   const tokens = emptyTotals();
   const byModel = new Map();
   // Grok reports its own cost per turn; keep the in-range subset so a single
@@ -3629,7 +3957,10 @@ function scopeSessionUsage(row, from, to, context) {
     // session is. The share keeps the bucket's own total, which the model row
     // above was summed with: a pi total can carry reasoning tokens that
     // tokenTotals leaves out of its sum.
-    if (typeof bucket.source === "string" && bucket.source) {
+    const prevHasGatewayOnly = Array.isArray(previousModelUsage?.backend_usage) &&
+      previousModelUsage.backend_usage.length > 0 &&
+      previousModelUsage.backend_usage.every((part) => !part?.source && typeof part?.backend_origin === "string" && part.backend_origin);
+    if (typeof bucket.source === "string" && bucket.source && !bucket.backend_usage?.length && !prevHasGatewayOnly) {
       mergeBackendUsage(model, { backend_usage: [
         { backend: bucket.backend, source: bucket.source, ...tokenTotals(bucket), total_tokens: finite(bucket.total_tokens) },
       ] });
@@ -3637,11 +3968,77 @@ function scopeSessionUsage(row, from, to, context) {
     if (!bucket.usage_events) model.usage_events += 1;
     byModel.set(modelName, model);
   }
+  // Preserve non-routed gateway attribution (e.g. multi-origin custom Claude
+  // gateways) when buckets did not carry per-bucket backend metadata.
+  if (Array.isArray(row.model_usage)) {
+    for (const [modelName, model] of byModel.entries()) {
+      if (!isDecemberSessionModel(modelName)) continue;
+      const prev = row.model_usage.find((usage) => usage.model === modelName);
+      if (!Array.isArray(prev?.backend_usage) || prev.backend_usage.length === 0) continue;
+      const covered = Array.isArray(model.backend_usage)
+        ? model.backend_usage.reduce((s, p) => s + finite(p.total_tokens), 0) : 0;
+      if (covered >= finite(model.total_tokens) && model.backend_usage?.length) continue;
+      if (prev.backend_usage.every((part) => !part?.source && typeof part?.backend_origin === "string" && part.backend_origin)) {
+        model.backend_usage = prev.backend_usage.map((part) => ({ ...part }));
+      }
+    }
+  }
+  // Legacy provider totals cover the entire session. Recorded amounts stay
+  // on their event dates. Any unitemized balance follows the session fallback
+  // date once, even when several models contributed unrecorded usage.
+  const providerTotal = Number(row.provider_cost_usd);
+  const hasRecordedProviderCost = recorded.some(
+    (bucket) => bucket.provider_cost_usd != null && Number.isFinite(Number(bucket.provider_cost_usd)),
+  );
+  const hasDecemberModel = scopeUsage.some((usage) => isDecemberSessionModel(usage?.model));
+  const partitionProviderTotal = (extraFallbacks.length > 0 || hasRecordedProviderCost || hasDecemberModel)
+    && row.cost_source === "provider_reported"
+    && row.provider_cost_usd != null && Number.isFinite(providerTotal) && providerTotal >= 0;
+  let scopedBuckets = buckets;
+  if (partitionProviderTotal) {
+    const recordedCost = recorded.reduce((total, bucket) => total + finite(bucket.provider_cost_usd), 0);
+    const unitemizedCost = Math.max(0, providerTotal - recordedCost);
+    if (extraFallbacks.length === 1) extraFallbacks[0].provider_cost_usd = unitemizedCost;
+    const uncostedRecorded = extraFallbacks.length === 0
+      ? recorded.filter((b) => b.provider_cost_usd == null || !Number.isFinite(Number(b.provider_cost_usd)))
+      : [];
+    const fallbackAt = extraFallbacks.length > 0
+      ? sessionBucketTime(extraFallbacks[0])
+      : uncostedRecorded.length === 1
+        ? (sessionBucketTime(uncostedRecorded[0]) || sessionFallbackTime(row, {}))
+        : sessionFallbackTime(row, {});
+    if (fallbackAt && inRange(fallbackAt)) {
+      bucketProviderCost += unitemizedCost;
+      if (extraFallbacks.length === 0 && unitemizedCost >= 0) {
+        const uncostedIndices = [];
+        scopedBuckets.forEach((b, idx) => {
+          if (b.provider_cost_usd == null || !Number.isFinite(Number(b.provider_cost_usd))) uncostedIndices.push(idx);
+        });
+        if (uncostedIndices.length === 1) {
+          scopedBuckets = scopedBuckets.slice();
+          scopedBuckets[uncostedIndices[0]] = { ...scopedBuckets[uncostedIndices[0]], provider_cost_usd: unitemizedCost };
+        }
+      }
+    }
+    bucketProviderCostEvents++;
+  }
   const providerScoped = row.cost_source === "provider_reported" && bucketProviderCostEvents > 0;
-  return repriceSessionRecord({ ...row, tokens, total_tokens: tokens.total_tokens,
-    model_usage: [...byModel.values()], usage_buckets: buckets, cost_usd: 0,
+  const scoped = repriceSessionRecord({ ...row, tokens, total_tokens: tokens.total_tokens,
+    model_usage: [...byModel.values()], usage_buckets: scopedBuckets, cost_usd: 0,
     ...(providerScoped ? { provider_cost_usd: bucketProviderCost } : {}),
     lifetime_total_tokens: row.total_tokens, lifetime_cost_usd: row.cost_usd });
+  if (partitionProviderTotal && scoped.cost_source === "provider_reported") {
+    for (const bucket of scoped.usage_buckets) {
+      if (bucket.cost_coverage || !isDecemberSessionModel(bucket.model) ||
+          getModelPricingInfo(bucket.model, { source: scoped.source }).status === "free") continue;
+      if (bucket.provider_cost_usd != null && Number.isFinite(Number(bucket.provider_cost_usd))) {
+        bucket.cost_usd = Number(bucket.provider_cost_usd);
+      } else {
+        bucket.cost_usd = 0;
+      }
+    }
+  }
+  return scoped;
 }
 
 function summarizeSessions(sessions, { from = "", to = "", includeSessions = true, timeZone, offsetMinutes } = {}) {
@@ -4226,7 +4623,7 @@ function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, inclu
   const filtered = annotateThreadUsage(merged
     .filter((row) => withinDayRange(row, from, to, context))
     .map((row) => scopeSessionUsage(row, from, to, context))
-    .filter((row) => !Array.isArray(row.usage_buckets) || finite(row.total_tokens) > 0));
+    .filter((row) => !Array.isArray(row.usage_buckets) || finite(row.total_tokens) > 0 || finite(row.cost_usd) > 0));
   filtered.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
   const cap = Number(limit) > 0 ? Number(limit) : 0;
   const limited = cap > 0 ? filtered.slice(0, cap) : filtered;

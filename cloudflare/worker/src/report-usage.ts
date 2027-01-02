@@ -244,7 +244,16 @@ export function pricingTierSql(model: string, time: string) {
     OR instr(lower(${model}),'deepseek-flash')>0 OR instr(lower(${model}),'deepseek-v4-pro')>0)
   AND (substr(${time},12,2) NOT IN ('01','02','03','06','07','08','09')
     OR (${time}>='2026-08-22T16' AND strftime('%w',${time},'+8 hours') IN ('0','6')))
-  THEN 'off_peak' ELSE 'peak' END`;
+  THEN 'off_peak' WHEN (instr(lower(${model}),'gpt-5.6')>0 OR instr(lower(${model}),'gemini-4-carbon')>0 OR instr(lower(${model}),'gemini-4.carbon')>0 OR instr(lower(${model}),'gemini-4-argon')>0 OR instr(lower(${model}),'gemini-4.argon')>0)
+    AND julianday(${time}) >= julianday('2026-12-01T00:00:00Z') THEN 'december_2026' ELSE 'peak' END`;
+}
+// Late rollout: daily UTC rollups written before this change are still "peak".
+// Derive the effective tier at read time without rewriting stored usage.
+export function reportPricingTierSql(alias = ""): string {
+  const p = alias ? alias + "." : "";
+  return `CASE WHEN ${p}pricing_tier='peak' AND ${p}day>='2026-12-01'
+    AND (instr(lower(${p}model),'gpt-5.6')>0 OR instr(lower(${p}model),'gemini-4-carbon')>0 OR instr(lower(${p}model),'gemini-4.carbon')>0 OR instr(lower(${p}model),'gemini-4-argon')>0 OR instr(lower(${p}model),'gemini-4.argon')>0)
+    THEN 'december_2026' ELSE ${p}pricing_tier END`;
 }
 const pricingTier = pricingTierSql("model", "hour_start");
 function rollingQuery(
