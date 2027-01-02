@@ -377,6 +377,97 @@ test("a leftover Antigravity row in the shared registry is migrated without drop
   assert.deepEqual(shared.map(profile => profile.provider), ["codex"]);
 });
 
+test("a damaged Antigravity sidecar leaves shared profiles usable and stays intact", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  const codex = path.join(home, "codex");
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(codex);
+  const row = { id: "11111111-1111-4111-8111-111111111111", provider: "codex", name: "Codex", root: fs.realpathSync(codex) };
+  const sharedFile = path.join(home, "limit-profiles.json");
+  const sidecarFile = path.join(home, "limit-profiles-antigravity.json");
+  fs.writeFileSync(sharedFile, JSON.stringify([row]));
+  const damaged = "{ not json";
+  fs.writeFileSync(sidecarFile, damaged);
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  assert.deepEqual(profiles.list(), [{ id: row.id, provider: "codex", name: "Codex" }]);
+  assert.deepEqual(await profiles.refresh(row.id), { status: "signin" });
+  profiles.change("rename", { id: row.id, name: "Renamed" });
+  assert.equal(profiles.list()[0].name, "Renamed");
+  assert.equal(fs.readFileSync(sidecarFile, "utf8"), damaged);
+  assert.throws(() => profiles.change("add", { provider: "antigravity", root: work, name: "Work" }), ProfileError);
+  assert.equal(fs.readFileSync(sidecarFile, "utf8"), damaged);
+});
+
+test("migration saves the sidecar before removing shared rows and retries safely", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  const codex = path.join(home, "codex");
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(codex);
+  const codexRow = { id: "11111111-1111-4111-8111-111111111111", provider: "codex", name: "Codex", root: fs.realpathSync(codex) };
+  const agRow = { id: "33333333-3333-4333-8333-333333333333", provider: "antigravity", name: "Work", root: fs.realpathSync(work) };
+  const sharedFile = path.join(home, "limit-profiles.json");
+  const sidecarFile = path.join(home, "limit-profiles-antigravity.json");
+  fs.writeFileSync(sharedFile, JSON.stringify([codexRow, agRow]));
+  const realRename = fs.renameSync;
+  let blockSidecar = true;
+  let blockShared = false;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (blockSidecar && to === sidecarFile) throw Object.assign(new Error("sidecar denied"), { code: "EACCES" });
+    if (blockShared && to === sharedFile) throw Object.assign(new Error("shared denied"), { code: "EACCES" });
+    return realRename(from, to);
+  });
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  assert.deepEqual(profiles.list().map(p => p.name), ["Codex", "Work"]);
+  assert.equal(fs.existsSync(sidecarFile), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sharedFile, "utf8")).map(p => p.id), [codexRow.id, agRow.id]);
+  blockSidecar = false;
+  assert.deepEqual(profiles.list().map(p => p.name), ["Codex", "Work"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sidecarFile, "utf8")).map(p => p.id), [agRow.id]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sharedFile, "utf8")).map(p => p.id), [codexRow.id]);
+  fs.writeFileSync(sharedFile, JSON.stringify([codexRow, agRow]));
+  blockShared = true;
+  assert.deepEqual(profiles.list().map(p => p.name), ["Codex", "Work"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sidecarFile, "utf8")).map(p => p.id), [agRow.id]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sharedFile, "utf8")).map(p => p.id), [codexRow.id, agRow.id]);
+  blockShared = false;
+  assert.deepEqual(profiles.list().map(p => p.name), ["Codex", "Work"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sharedFile, "utf8")).map(p => p.id), [codexRow.id]);
+});
+
+test("ordinary profile changes write only the affected registry", async t => {
+  const home = fs.realpathSync(temp(t));
+  const work = path.join(home, "work");
+  const codex = path.join(home, "codex");
+  fs.mkdirSync(path.join(work, ".gemini", "antigravity-cli"), { recursive: true });
+  fs.mkdirSync(codex);
+  const profiles = createLimitProfiles({ trackerDir: home, home });
+  const codexId = profiles.change("add", { provider: "codex", root: codex, name: "Codex" })
+    .find(p => p.provider === "codex").id;
+  const agId = profiles.change("add", { provider: "antigravity", root: work, name: "Work" })
+    .find(p => p.provider === "antigravity").id;
+  const sharedFile = path.join(home, "limit-profiles.json");
+  const sidecarFile = path.join(home, "limit-profiles-antigravity.json");
+  const beforeSidecar = fs.readFileSync(sidecarFile, "utf8");
+  const realRename = fs.renameSync;
+  let blockSidecar = true;
+  let blockShared = false;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (blockSidecar && to === sidecarFile) throw Object.assign(new Error("sidecar denied"), { code: "EACCES" });
+    if (blockShared && to === sharedFile) throw Object.assign(new Error("shared denied"), { code: "EACCES" });
+    return realRename(from, to);
+  });
+  profiles.change("rename", { id: codexId, name: "Renamed Codex" });
+  assert.equal(fs.readFileSync(sidecarFile, "utf8"), beforeSidecar);
+  assert.equal(JSON.parse(fs.readFileSync(sharedFile, "utf8")).find(p => p.id === codexId).name, "Renamed Codex");
+  blockSidecar = false;
+  blockShared = true;
+  profiles.change("rename", { id: agId, name: "Renamed Work" });
+  assert.equal(JSON.parse(fs.readFileSync(sidecarFile, "utf8")).find(p => p.id === agId).name, "Renamed Work");
+  assert.equal(JSON.parse(fs.readFileSync(sharedFile, "utf8")).some(p => p.id === agId), false);
+});
+
 test("a profile unsupported CLI result does not poison the main-account capability cache", async t => {
   resetAntigravityCliCache();
   t.after(() => resetAntigravityCliCache());

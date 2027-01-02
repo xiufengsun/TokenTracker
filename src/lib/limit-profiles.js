@@ -152,22 +152,54 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
     return { known, unknown };
   }
 
-  function persist(mainKnown, unknown, antigravity) {
-    writeJsonAtomicSync(file, [...mainKnown, ...unknown]);
-    writeJsonAtomicSync(antigravityFile, antigravity);
+  // A damaged sidecar must not hide the shared registry, and it stays on disk
+  // until an Antigravity write can replace it so no profile is silently lost.
+  function readSidecar() {
+    try {
+      return { list: partition(readList(antigravityFile)).known.filter(profile => profile.provider === "antigravity"), damaged: false };
+    } catch {
+      return { list: [], damaged: true };
+    }
   }
 
   function loadState() {
     const main = partition(readList(file));
-    const extra = partition(readList(antigravityFile));
+    const sidecar = readSidecar();
     const migrated = main.known.filter(profile => profile.provider === "antigravity");
-    const mainKnown = main.known.filter(profile => profile.provider !== "antigravity");
-    const antigravity = extra.known.filter(profile => profile.provider === "antigravity");
-    for (const profile of migrated) {
-      if (!antigravity.some(existing => existing.id === profile.id)) antigravity.push(profile);
+    let mainKnown = main.known.filter(profile => profile.provider !== "antigravity");
+    let antigravity = sidecar.list;
+    let damaged = sidecar.damaged;
+    if (migrated.length) {
+      if (damaged) {
+        mainKnown = main.known;
+      } else {
+        const merged = [...antigravity];
+        for (const profile of migrated) {
+          if (!merged.some(existing => existing.id === profile.id)) merged.push(profile);
+        }
+        try {
+          // Save migrated rows to the sidecar before removing them from the shared registry.
+          writeJsonAtomicSync(antigravityFile, merged);
+        } catch {
+          damaged = true;
+        }
+        if (damaged) {
+          mainKnown = main.known;
+        } else {
+          antigravity = merged;
+          try { writeJsonAtomicSync(file, [...mainKnown, ...main.unknown]); }
+          catch { /* rows stay in the sidecar; the next load retries the registry cleanup */ }
+        }
+      }
     }
-    if (migrated.length) persist(mainKnown, main.unknown, antigravity);
-    return { profiles: [...mainKnown, ...antigravity], unknown: main.unknown, mainKnown, antigravity };
+    const profiles = [];
+    const seen = new Set();
+    for (const profile of [...mainKnown, ...antigravity]) {
+      if (seen.has(profile.id)) continue;
+      seen.add(profile.id);
+      profiles.push(profile);
+    }
+    return { profiles, unknown: main.unknown, mainKnown, antigravity, damaged };
   }
 
   function load() {
@@ -179,27 +211,40 @@ function createLimitProfiles({ trackerDir, home = os.homedir(), fetchImpl = fetc
   function change(action, input) {
     const state = loadState();
     const list = state.profiles;
+    let provider;
     if (action === "add") {
       if (!PROVIDERS.has(input.provider) || list.length >= 20) throw new ProfileError("invalid_provider");
       const root = directory(input.root, home);
-      if (input.provider === "antigravity") checkAntigravityHome(root, home);
+      if (input.provider === "antigravity") {
+        checkAntigravityHome(root, home);
+        if (state.damaged) throw new ProfileError("profiles_unavailable");
+      }
       if (list.some(p => p.root === root && p.provider === input.provider)) throw new ProfileError("duplicate");
-      list.push({ id: crypto.randomUUID(), provider: input.provider, name: label(input.name), root });
+      provider = input.provider;
+      list.push({ id: crypto.randomUUID(), provider, name: label(input.name), root });
     } else {
       const i = list.findIndex(p => p.id === input.id);
       if (i < 0) throw new ProfileError("not_found");
+      if (!["remove", "rename"].includes(action)) throw new ProfileError("invalid_action");
+      provider = list[i].provider;
+      if (provider === "antigravity" && state.damaged) throw new ProfileError("profiles_unavailable");
       if (action === "remove") {
         list.splice(i, 1);
         cache.delete(input.id);
         fs.rmSync(historyFile(input.id), { force: true });
-      } else if (action === "rename") list[i].name = label(input.name);
-      else throw new ProfileError("invalid_action");
+      } else list[i].name = label(input.name);
     }
-    persist(
-      list.filter(profile => profile.provider !== "antigravity"),
-      state.unknown,
-      list.filter(profile => profile.provider === "antigravity"),
-    );
+    if (provider === "antigravity") {
+      writeJsonAtomicSync(antigravityFile, list.filter(profile => profile.provider === "antigravity"));
+    } else {
+      const mainIds = new Set(state.mainKnown.map(profile => profile.id));
+      // Rows still in the shared registry (such as when the sidecar could not be
+      // read) must stay there when only another provider changes.
+      writeJsonAtomicSync(file, [
+        ...list.filter(profile => profile.provider !== "antigravity" || mainIds.has(profile.id)),
+        ...state.unknown,
+      ]);
+    }
     return list.map(metadata);
   }
 

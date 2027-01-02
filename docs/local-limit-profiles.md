@@ -16,12 +16,13 @@ Each profile stores a display name, provider, random identifier and directory in
 
 Antigravity can share an OS keyring login across the CLI, desktop app and IDE extensions. A second installation alone may show the same account. Use a separate home where the official CLI already has an independent file-based login. TokenTracker does not create logins or move credentials.
 
-For example, if the second CLI keeps its data in `~/agy-work/.gemini/antigravity-cli`, enter **`~/agy-work`**. On macOS or Linux, check the two readings in a terminal before adding the profile. Run the same executable TokenTracker discovers: `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` when that variable is a non-empty absolute path, otherwise `agy` from `PATH`, then the official install directory (`~/.local/bin/agy`), then common global bin directories such as `/opt/homebrew/bin` and `/usr/local/bin`. See [CLI discovery](antigravity-limits.md#cli-discovery). If the override is set, replace `agy` below with that path. An invalid override fails closed instead of falling back to another binary. The environment assignments apply only to the second command.
+For example, if the second CLI keeps its data in `~/agy-work/.gemini/antigravity-cli`, enter **`~/agy-work`**. On macOS or Linux, check the two readings in a terminal before adding the profile. Run the same executable TokenTracker discovers: `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` when that variable is a non-empty absolute path, otherwise `agy` from `PATH`, then the official install directory (`~/.local/bin/agy`), then common global bin directories such as `/opt/homebrew/bin` and `/usr/local/bin`. See [CLI discovery](antigravity-limits.md#cli-discovery). The examples below select that executable first, so set `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` in the shell when you use the override. An invalid override fails closed instead of falling back to another binary. The environment assignments apply only to the middle command.
 
 ```sh
-agy usage --json
-HOME="$HOME/agy-work" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy usage --json
-agy usage --json
+AGY="${TOKENTRACKER_ANTIGRAVITY_CLI_PATH:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
+"$AGY" usage --json
+HOME="$HOME/agy-work" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 "$AGY" usage --json
+"$AGY" usage --json
 ```
 
 Confirm the middle command shows the intended account and the last still shows your usual one. If the CLI asks you to sign in or only shows the default account, check the separate login in the CLI first. Keep the output private.
