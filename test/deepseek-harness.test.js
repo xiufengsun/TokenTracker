@@ -29,6 +29,7 @@ const zlib = require("node:zlib");
 const {
   resolveDshHome,
   resolveDshHomes,
+  resolveTokenworksDesktopHomes,
   resolveDshSessionFiles,
   isDshSessionLogName,
   parseDshVersion,
@@ -176,6 +177,112 @@ test("resolveDshHomes keeps explicit overrides authoritative and never probes WS
     resolveDshHomes({}, { platform: "darwin", nativeHome: "/Users/dev/.dsh" }),
     ["/Users/dev/.dsh"],
   );
+});
+
+test("resolveDshHomes adds an existing TokenWorks Desktop harness home on Windows", () => {
+  const nativeHome = path.join(os.homedir(), ".dsh");
+  const appData = path.join(os.tmpdir(), "tt-desktop-appdata");
+  const desktopHome = path.join(appData, "tokenworks-desktop-harness");
+  const deps = {
+    platform: "win32",
+    nativeHome,
+    existsSync: (candidate) => candidate === nativeHome || candidate === desktopHome,
+    discoverWslHome: () => null,
+  };
+
+  assert.deepEqual(
+    resolveDshHomes({ APPDATA: appData }, deps),
+    [nativeHome, desktopHome],
+    "the desktop home is an extra native root, never a replacement",
+  );
+  assert.deepEqual(
+    resolveDshHomes({ APPDATA: appData, TOKENTRACKER_WSL_MODE: "both" }, deps),
+    [nativeHome, desktopHome],
+  );
+  assert.deepEqual(
+    resolveDshHomes({ APPDATA: appData, TOKENTRACKER_WSL_MODE: "wsl-only" }, deps),
+    [],
+    "wsl-only means WSL only",
+  );
+  assert.deepEqual(
+    resolveDshHomes({ TOKENTRACKER_DSH_HOME: "/custom/.dsh", APPDATA: appData }, deps),
+    [nativeHome],
+    "an explicit home stays authoritative and suppresses desktop discovery",
+  );
+  assert.deepEqual(
+    resolveDshHomes(
+      { TOKENTRACKER_DSH_HOME: "/custom/.dsh", APPDATA: appData },
+      { platform: "win32", existsSync: () => true, discoverWslHome: () => null },
+    ),
+    [path.resolve("/custom/.dsh")],
+  );
+  assert.deepEqual(
+    resolveDshHomes({ APPDATA: appData }, { platform: "darwin", nativeHome: "/Users/dev/.dsh" }),
+    ["/Users/dev/.dsh"],
+    "the desktop home is Windows-only",
+  );
+});
+
+test("resolveTokenworksDesktopHomes keeps fixture homes isolated and missing roots out", () => {
+  const appData = path.join(os.tmpdir(), "tt-desktop-appdata-2");
+  const desktopHome = path.join(appData, "tokenworks-desktop-harness");
+
+  assert.deepEqual(
+    resolveTokenworksDesktopHomes({ APPDATA: appData }, {
+      platform: "win32",
+      nativeHome: path.join(os.tmpdir(), "fixture", ".dsh"),
+      existsSync: () => true,
+    }),
+    [],
+    "an injected fixture home must stay isolated from the real %APPDATA%",
+  );
+  assert.deepEqual(
+    resolveTokenworksDesktopHomes({ APPDATA: appData }, {
+      platform: "win32",
+      nativeHome: path.join(os.homedir(), ".dsh"),
+      existsSync: () => false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    resolveTokenworksDesktopHomes({}, {
+      platform: "win32",
+      nativeHome: path.join(os.homedir(), ".dsh"),
+      existsSync: () => true,
+    }),
+    [],
+    "no APPDATA means no desktop root",
+  );
+  assert.deepEqual(
+    resolveTokenworksDesktopHomes({ APPDATA: appData }, { platform: "win32", desktopHome }),
+    [desktopHome],
+  );
+});
+
+test("resolveDshSessionFiles unions the TokenWorks Desktop home with ~/.dsh", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-desktop-files-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nativeHome = path.join(dir, "home", ".dsh");
+  const desktopHome = path.join(dir, "appdata", "tokenworks-desktop-harness");
+  const nativeLog = path.join(nativeHome, "sessions", "--proj--", "sess-native", "session.jsonl");
+  const desktopLog = path.join(desktopHome, "sessions", "--proj--", "sess-desktop", "session.jsonl.zstd");
+  fs.mkdirSync(path.dirname(nativeLog), { recursive: true });
+  fs.mkdirSync(path.dirname(desktopLog), { recursive: true });
+  fs.writeFileSync(nativeLog, "x\n");
+  fs.writeFileSync(desktopLog, "y\n");
+
+  const files = await resolveDshSessionFiles(
+    { TOKENTRACKER_WSL_MODE: "native-only" },
+    {
+      platform: "win32",
+      nativeHome,
+      desktopHome,
+      existsSync: fs.existsSync,
+      discoverWslHome: () => null,
+    },
+  );
+
+  assert.deepEqual(files, [nativeLog, desktopLog].sort((a, b) => a.localeCompare(b)));
 });
 
 test("normalizeDshModelName drops provider-qualified prefixes", () => {
