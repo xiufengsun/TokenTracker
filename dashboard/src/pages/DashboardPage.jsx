@@ -379,6 +379,41 @@ export function DashboardPage({
   const timeZone = useMemo(() => getBrowserTimeZone(), []);
   const tzOffsetMinutes = useMemo(() => getBrowserTimeZoneOffsetMinutes(), []);
   const mockNow = useMemo(() => getMockNow(), []);
+  const [dayChangedAt, setDayChangedAt] = useState(null);
+  const todayKey = useMemo(
+    () =>
+      getLocalDayKey({
+        timeZone,
+        offsetMinutes: tzOffsetMinutes,
+        date: mockNow || dayChangedAt || new Date(),
+      }),
+    [dayChangedAt, mockNow, timeZone, tzOffsetMinutes],
+  );
+
+  useEffect(() => {
+    if (mockNow) return undefined;
+    let timer;
+    const checkDay = () => {
+      clearTimeout(timer);
+      const now = new Date();
+      const currentDay = getLocalDayKey({ timeZone, offsetMinutes: tzOffsetMinutes, date: now });
+      if (currentDay !== todayKey) setDayChangedAt(now);
+      const next = new Date(now);
+      next.setHours(24, 0, 0, 250);
+      timer = setTimeout(checkDay, Math.max(1000, next.getTime() - now.getTime()));
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "hidden") checkDay();
+    };
+    checkDay();
+    window.addEventListener("focus", checkDay);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", checkDay);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [mockNow, timeZone, todayKey, tzOffsetMinutes]);
   const cacheKey = publicMode ? null : auth?.userId || auth?.email || "default";
   const location = useLocation();
   const [, setSearchParams] = useSearchParams();
@@ -404,9 +439,9 @@ export function DashboardPage({
     return getRangeForPeriod(period, {
       timeZone,
       offsetMinutes: tzOffsetMinutes,
-      now: mockNow,
+      now: dayChangedAt || mockNow,
     });
-  }, [mockNow, period, timeZone, tzOffsetMinutes, customFrom, customTo]);
+  }, [dayChangedAt, mockNow, period, timeZone, tzOffsetMinutes, customFrom, customTo]);
   const from = range.from;
   const to = range.to;
   const allowTimes = isLocalMode && !accountView && !publicMode && !mockEnabled && !screenshotMode;
@@ -534,15 +569,6 @@ export function DashboardPage({
   const trendTimeZone = timeZone;
   const trendTzOffsetMinutes = tzOffsetMinutes;
   const trendTimeZoneLabel = timeZoneLabel;
-  const todayKey = useMemo(
-    () =>
-      getLocalDayKey({
-        timeZone,
-        offsetMinutes: tzOffsetMinutes,
-        date: mockNow || new Date(),
-      }),
-    [mockNow, timeZone, tzOffsetMinutes],
-  );
   const dailyBreakdownRange = useMemo(() => {
     return buildDailyBreakdownRange({
       period,
@@ -740,7 +766,7 @@ export function DashboardPage({
     cacheKey,
     timeZone,
     tzOffsetMinutes,
-    now: mockNow,
+    now: dayChangedAt || mockNow,
     accountView,
     accountAccessToken,
     accountRevision,
