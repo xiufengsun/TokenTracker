@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { runSql } = require("./helpers/sqlite-write");
+const { resolveQoderCnMainDbPath, readQoderCnTurnTotals } = require("../src/lib/qoder-cn-turns");
 
 const {
   parseQoderNewIncremental,
@@ -1541,6 +1543,344 @@ function qoderSyncFixture(t) {
   return { home, trackerDir, sync };
 }
 
+test("#1285 main.sqlite stays with the CN installation, independent of legacy and international overrides", () => {
+  const home = os.homedir();
+  const env = { APPDATA: path.join(home, "roaming"), QODER_CN_DB_PATH: "local.db", QODER_HOME: "other" };
+  const db = path.join("com.qodercn.app.stable", "main.sqlite");
+  const resolve = (platform, projectsDir) => resolveQoderCnMainDbPath({ home, env, platform, projectsDir });
+  assert.equal(resolve("win32"), path.join(env.APPDATA, db));
+  assert.equal(resolve("darwin"), path.join(home, "Library", "Application Support", db));
+  assert.equal(resolve("linux"), path.join(home, ".config", db));
+  const wslHome = String.raw`\\wsl$\Distro\home\user`;
+  assert.equal(resolve("win32", path.win32.join(wslHome, ".qoder-cn", "projects")),
+    path.win32.join(wslHome, ".config", db));
+  env.TOKENTRACKER_QODER_CN_MAIN_DB_PATH = path.join(home, "custom.sqlite");
+  assert.equal(resolve("win32"), env.TOKENTRACKER_QODER_CN_MAIN_DB_PATH);
+});
+
+test("#1285 SQLite reader tolerates old schemas and malformed payloads and keeps one valid total per set", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "main.sqlite");
+  assert.equal(await readQoderCnTurnTotals(db), null);
+  assert.equal(fs.existsSync(db), false);
+  runSql(db, "CREATE TABLE chat_session_messages (turn_credits_request_set_id TEXT, turn_credits REAL)");
+  assert.equal(await readQoderCnTurnTotals(db), null);
+  runSql(db, `
+    ALTER TABLE chat_session_messages ADD COLUMN turn_total_tokens INTEGER;
+    INSERT INTO chat_session_messages VALUES ('A', 0.11, 90085), ('A', 0.06, 59245);
+  `);
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map([["A", 90085]]));
+  runSql(db, `
+    ALTER TABLE chat_session_messages ADD COLUMN payload_json TEXT;
+    INSERT INTO chat_session_messages VALUES
+      ('', NULL, 24715, '{"requestSetId":"B"}'), ('C', NULL, 27100, 'broken'),
+      (NULL, NULL, 200, 'broken'), (' ', NULL, 1, '{}'), ('D', NULL, NULL, NULL),
+      ('E', NULL, -1, NULL), ('F', NULL, 1.25, NULL), ('G', NULL, 9223372036854775807, NULL);
+  `);
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map([["A", 90085], ["B", 24715], ["C", 27100]]));
+});
+
+test("#1285 CN snapshots preserve model history, ignore unmatched totals and survive an unreadable DB", async (t) => {
+  const { dir, queuePath } = tempQueue();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const session = path.join(dir, "main.jsonl");
+  const cursors = {};
+  const parse = cnTurnTotals => parseQoderNewIncremental({
+    sessionFiles: [session], queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew", cursors, cnTurnTotals,
+  });
+  const empty = { billable: false, credits: 0, input_tokens: 0, output_tokens: 0 };
+  const auto = { ...qRec(empty), parentUuid: "user" };
+  auto.message.model = "auto";
+  const fast = { ...qRec({ credits: 1 }, { id: "fast" }), requestSetId: "fast-set" };
+  fast.message.model = "fast";
+  const records = [
+    { type: "user", uuid: "user", requestSetId: "auto-set" },
+    { ...qRec(empty, { id: "stream" }), parentUuid: "user" },
+    auto, fast, { ...qRec(empty, { id: "orphan" }), parentUuid: "missing" },
+  ];
+  writeJsonl(session, records);
+  await parse(new Map([["auto-set", 27635], ["fast-set", 27049], ["unrelated", 100]]));
+  assert.deepEqual(queueRows(queuePath).map(row => [row.model, row.total_tokens, row.conversation_count]).sort(),
+    [["auto", 27635, 1], ["fast", 27049, 1]]);
+  const broken = path.join(dir, "broken.sqlite");
+  fs.writeFileSync(broken, "unreadable database");
+  const unavailable = await readQoderCnTurnTotals(broken);
+  assert.equal(unavailable, null);
+  assert.equal((await parse(unavailable)).eventsAggregated, 0);
+  fast.message.usage.output_tokens = 12;
+  writeJsonl(session, records);
+  await parse(unavailable);
+  assert.equal(queueRows(queuePath).at(-1).total_tokens, 12);
+  writeJsonl(session, [fast]);
+  await parse(unavailable);
+  assert.equal(queueRows(queuePath).at(-1).total_tokens, 0, "deleting the matched transcript retracts the total");
+});
+
+test("#1285 sync replaces Qoder CN turn totals after hover without duplicating calls or projects", async (t) => {
+  const { home, trackerDir, sync } = qoderSyncFixture(t);
+  const { computeRowCost } = require("../src/lib/pricing");
+  const db = resolveQoderCnMainDbPath({ home });
+  const file = path.join(home, ".qoder-cn", "projects", "session.jsonl");
+  const repo = path.join(home, "project");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\nurl = https://example.com/fixture/cn.git\n');
+  const call = (id, parentUuid, request_id) => ({
+    ...qRec({ billable: false, credits: 0.0322181112, request_id, input_tokens: 0, output_tokens: 0 }, { id }),
+    parentUuid, cwd: repo,
+  });
+  const records = [
+    { type: "user", uuid: "u", requestSetId: "set-A" },
+    call("thinking", "u", "A-1"),
+    call("tool", "thinking", "A-1"),
+    { type: "user", uuid: "result", parentUuid: "tool" },
+    call("text", "result", "A-2"),
+  ];
+  writeJsonl(file, records);
+  writeJsonl(path.join(home, ".qoder", "projects", "session.jsonl"), records);
+  fs.mkdirSync(path.dirname(db), { recursive: true });
+  runSql(db, `
+    CREATE TABLE chat_session_messages (turn_credits_request_set_id TEXT, payload_json TEXT,
+      turn_total_tokens INTEGER, turn_credits REAL);
+    INSERT INTO chat_session_messages VALUES
+      (NULL, '{"requestSetId":"set-A","content":"private body"}', NULL, NULL),
+      ('other', NULL, 999, 1.0);
+  `);
+  const latest = (name = "queue.jsonl", source = "qoder-cn") =>
+    queueRows(path.join(trackerDir, name)).filter(row => row.source === source).at(-1);
+  await sync();
+  assert.equal(latest().total_tokens, 0);
+  runSql(db, "UPDATE chat_session_messages SET turn_total_tokens = 140948 WHERE rowid = 1");
+  await sync();
+  assert.equal(latest().total_tokens, 140948);
+  runSql(db, `
+    UPDATE chat_session_messages SET turn_total_tokens = 169538, turn_credits = 0.45 WHERE rowid = 1;
+    INSERT INTO chat_session_messages VALUES ('set-A', 'broken', 140948, 0.42);
+  `);
+  await sync();
+  const row = latest();
+  assert.equal(row.model, "qfmodel");
+  assert.equal(row.conversation_count, 2);
+  assert.equal(row.total_tokens, 169538);
+  assert.equal(row.billable_total_tokens, 169538);
+  assert.equal(row.input_tokens + row.output_tokens + row.cached_input_tokens + row.cache_creation_input_tokens, 0);
+  assert.equal(row.total_cost_usd, 0);
+  assert.equal(computeRowCost(row), 0);
+  assert.equal(latest("project.queue.jsonl").total_tokens, 169538);
+  assert.equal(latest("queue.jsonl", "qoder").total_tokens, 0);
+  const queues = () => ["queue.jsonl", "project.queue.jsonl"].map(name => fs.readFileSync(path.join(trackerDir, name), "utf8"));
+  const before = queues();
+  await sync();
+  assert.deepEqual(queues(), before);
+  assert.doesNotMatch(before.join("") + fs.readFileSync(path.join(trackerDir, "cursors.json"), "utf8"),
+    /private body|set-A|A-1|turn_credits|0\.0322181112/);
+
+  // Precise usage on a later tool call supersedes SQLite for the whole request set.
+  records.at(-1).message.usage.input_tokens = 27;
+  writeJsonl(file, records);
+  await sync();
+  assert.equal(latest().total_tokens, 27);
+  assert.equal(latest("project.queue.jsonl").total_tokens, 27);
+  assert.equal(latest().conversation_count, 2);
+});
+
+test("#1285 a vanished main.sqlite between schema and totals reads returns null", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "main.sqlite");
+  runSql(db, `
+    CREATE TABLE chat_session_messages (turn_credits_request_set_id TEXT, turn_total_tokens INTEGER);
+    INSERT INTO chat_session_messages VALUES ('A', 90085);
+  `);
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map([["A", 90085]]));
+
+  runSql(db, "DELETE FROM chat_session_messages");
+  assert.deepEqual(await readQoderCnTurnTotals(db), new Map(), "a successful empty query stays an empty Map");
+
+  runSql(db, "INSERT INTO chat_session_messages VALUES ('A', 90085)");
+  const origExists = fs.existsSync.bind(fs);
+  let dbExistsChecks = 0;
+  t.mock.method(fs, "existsSync", (p) => {
+    if (p === db) {
+      dbExistsChecks += 1;
+      // 1: reader entry, 2: schema existence check, 3: totals existence check.
+      if (dbExistsChecks >= 3) {
+        try { fs.unlinkSync(db); } catch (_e) { /* already gone */ }
+        return false;
+      }
+    }
+    return origExists(p);
+  });
+  assert.equal(await readQoderCnTurnTotals(db), null);
+  assert.equal(origExists(db), false);
+});
+
+test("#1285 latest JSONL rewrite wins when a later fragment shares its request ID", async (t) => {
+  const { dir, queuePath } = tempQueue();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const session = path.join(dir, "main.jsonl");
+  const usage = (output_tokens) => ({
+    billable: true, credits: 1, request_id: "A-1", input_tokens: 0, output_tokens,
+  });
+  writeJsonl(session, [
+    { type: "user", uuid: "user", requestSetId: "set-A" },
+    { ...qRec(usage(50), { id: "thinking" }), parentUuid: "user" },
+    { ...qRec(usage(50), { id: "text" }), parentUuid: "thinking" },
+    { ...qRec(usage(100), { id: "thinking" }), parentUuid: "user" },
+  ]);
+  await parseQoderNewIncremental({
+    sessionFiles: [session], queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew", cursors: {},
+  });
+  const row = queueRows(queuePath).at(-1);
+  assert.equal(row.total_tokens, 100);
+  assert.equal(row.output_tokens, 100);
+  assert.equal(row.conversation_count, 1);
+});
+
+test("#1285 a turn-only main row claims the DB total over a mirrored subagent copy in either file order", async (t) => {
+  const tmp = tempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, "proj", "sess-1.jsonl");
+  const sub = path.join(tmp, "proj", "sess-1", "subagents", "agent-1.jsonl");
+  writeJsonl(main, [
+    { type: "user", uuid: "user", sessionId: "sess-1", requestSetId: "set-A" },
+    {
+      ...qRec({ billable: false, credits: 0, request_id: "A-1", input_tokens: 0, output_tokens: 0 }, { id: "shared" }),
+      parentUuid: "user",
+    },
+  ]);
+  writeJsonl(sub, [qRec({ input_tokens: 7 }, { id: "shared", ts: "2026-09-10T08:00:01.000Z" })]);
+  for (const [label, files] of [["main first", [main, sub]], ["subagent first", [sub, main]]]) {
+    const { dir, queuePath } = tempQueue();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    await parseQoderNewIncremental({
+      sessionFiles: files, cursors: {}, queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew",
+      cnTurnTotals: new Map([["set-A", 100]]),
+    });
+    const rows = queueRows(queuePath).filter((row) => row.source === "qoder-cn");
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 100, `${label}: turn total wins`);
+    assert.equal(rows.reduce((sum, row) => sum + row.conversation_count, 0), 1, `${label}: one main call`);
+  }
+});
+
+test("#1285 a displaced subagent copy still counts when another main response owns the turn", async (t) => {
+  const tmp = tempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, "proj", "sess-1.jsonl");
+  const sub = path.join(tmp, "proj", "sess-1", "subagents", "agent-1.jsonl");
+  const turnOnly = { billable: false, credits: 0, request_id: "A-1", input_tokens: 0, output_tokens: 0 };
+  writeJsonl(main, [
+    { type: "user", uuid: "user", sessionId: "sess-1", requestSetId: "set-A" },
+    { ...qRec(turnOnly, { id: "shared" }), parentUuid: "user" },
+    {
+      ...qRec({ credits: 1, request_id: "A-2", input_tokens: 50 }, { id: "precise", ts: "2026-09-10T08:00:02.000Z" }),
+      parentUuid: "user",
+    },
+  ]);
+  writeJsonl(sub, [qRec({ input_tokens: 7 }, { id: "shared", ts: "2026-09-10T08:00:01.000Z" })]);
+  for (const [label, files] of [["main first", [main, sub]], ["subagent first", [sub, main]]]) {
+    const { dir, queuePath } = tempQueue();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    await parseQoderNewIncremental({
+      sessionFiles: files, cursors: {}, queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew",
+      cnTurnTotals: new Map([["set-A", 100]]),
+    });
+    const rows = queueRows(queuePath).filter((row) => row.source === "qoder-cn");
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 57, `${label}: precise main + subagent copy`);
+  }
+});
+
+test("#1285 a mirrored subagent copy is not restored once its turn total is booked elsewhere", async (t) => {
+  const tmp = tempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, "proj", "sess-1.jsonl");
+  const sub = path.join(tmp, "proj", "sess-1", "subagents", "agent-1.jsonl");
+  const turnOnly = { billable: false, credits: 0, input_tokens: 0, output_tokens: 0 };
+  writeJsonl(main, [
+    { type: "user", uuid: "user", sessionId: "sess-1", requestSetId: "set-A" },
+    { ...qRec(turnOnly, { id: "shared" }), parentUuid: "user" },
+    { ...qRec(turnOnly, { id: "last", ts: "2026-09-10T08:00:02.000Z" }), parentUuid: "user" },
+  ]);
+  writeJsonl(sub, [qRec({ input_tokens: 7 }, { id: "shared", ts: "2026-09-10T08:00:01.000Z" })]);
+  for (const [label, files] of [["main first", [main, sub]], ["subagent first", [sub, main]]]) {
+    const { dir, queuePath } = tempQueue();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    await parseQoderNewIncremental({
+      sessionFiles: files, cursors: {}, queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew",
+      cnTurnTotals: new Map([["set-A", 100]]),
+    });
+    const rows = queueRows(queuePath).filter((row) => row.source === "qoder-cn");
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 100, `${label}: turn total counted once`);
+  }
+});
+
+test("#1285 provisional fragments do not mark the whole snapshot partial on Git config failure", async (t) => {
+  const tmp = tempDir();
+  const { dir, queuePath } = tempQueue();
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const projectQueuePath = path.join(dir, "project.queue.jsonl");
+  const goodRepo = path.join(tmp, "good-repo");
+  const badRepo = path.join(tmp, "bad-repo");
+  for (const repo of [goodRepo, badRepo]) {
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "config"),
+      `[remote "origin"]\nurl = https://example.com/fixture/${path.basename(repo)}.git\n`);
+  }
+  const goodFile = path.join(tmp, "good.jsonl");
+  const siblingFile = path.join(tmp, "sibling.jsonl");
+  const writeGood = (tokens) => writeJsonl(goodFile, [{
+    ...qRec({ input_tokens: tokens }, { id: "good", sessionId: "good-sess" }), cwd: goodRepo,
+  }]);
+  const empty = { billable: false, credits: 0, request_id: "B-1", input_tokens: 0, output_tokens: 0 };
+  writeGood(10);
+  writeJsonl(siblingFile, [
+    { type: "user", uuid: "user", sessionId: "sib-sess", requestSetId: "bad-set" },
+    { ...qRec(empty, { id: "thinking", sessionId: "sib-sess" }), parentUuid: "user", cwd: badRepo },
+    { ...qRec({ input_tokens: 7 }, { id: "text", sessionId: "sib-sess" }), parentUuid: "thinking", cwd: goodRepo },
+  ]);
+  const cursors = {};
+  const parse = (files, cnTurnTotals) => parseQoderNewIncremental({
+    sessionFiles: files, cursors, queuePath, projectQueuePath,
+    sourceKey: "qoder-cn", cursorKey: "qoderCnNew", cnTurnTotals,
+  });
+  await parse([goodFile], null);
+  assert.equal(queueRows(queuePath).at(-1).total_tokens, 10);
+
+  const badConfig = path.join(badRepo, ".git", "config");
+  const fsp = require("node:fs/promises");
+  for (const method of ["readFile", "stat"]) {
+    const original = fsp[method];
+    t.mock.method(fsp, method, async (p, ...args) => {
+      if (p === badConfig) throw Object.assign(new Error("config access denied"), { code: "EPERM", path: p });
+      return original(p, ...args);
+    });
+  }
+  writeGood(20);
+  const updated = await parse([goodFile, siblingFile], new Map([["bad-set", 999]]));
+  assert.equal(updated.unreadableFiles, 0, "a discarded provisional fragment must not fail the snapshot");
+  assert.equal(latestQoderTokens(queuePath, "qoder-cn"), 27, "readable sessions still publish corrected counts");
+
+  t.mock.restoreAll();
+  const creditedOnly = path.join(tmp, "credited.jsonl");
+  writeJsonl(creditedOnly, [
+    { type: "user", uuid: "u2", sessionId: "credit-sess", requestSetId: "credit-set" },
+    { ...qRec(empty, { id: "only", sessionId: "credit-sess" }), parentUuid: "u2", cwd: badRepo },
+  ]);
+  for (const method of ["readFile", "stat"]) {
+    const original = fsp[method];
+    t.mock.method(fsp, method, async (p, ...args) => {
+      if (p === badConfig) throw Object.assign(new Error("config access denied"), { code: "EPERM", path: p });
+      return original(p, ...args);
+    });
+  }
+  const blocked = await parse([goodFile, siblingFile, creditedOnly], new Map([["bad-set", 999], ["credit-set", 50]]));
+  assert.ok(blocked.unreadableFiles > 0, "an attributed fragment still requires project verification");
+  assert.equal(latestQoderTokens(queuePath, "qoder-cn"), 27, "partial attributed lookup preserves prior totals");
+});
+
 test("#1242 full sync preserves both sources' project history through a Git config access failure", async (t) => {
   const { home, trackerDir, sync } = qoderSyncFixture(t);
   const repo = path.join(home, "repo");
@@ -1625,7 +1965,6 @@ for (const [providerDir, resolveProjects] of [
 test("#1242 sync migrates each edition's WSL JSONL cursor before the native DB flattens it", async (t) => {
   const { home, trackerDir, sync } = qoderSyncFixture(t);
   const { openCursorStore } = require("../src/lib/cursor-store");
-  const { runSql } = require("./helpers/sqlite-write");
   const queue = path.join(trackerDir, "queue.jsonl");
   const openStore = () => openCursorStore({ trackerDir, forceV2: true });
   for (const [source, cursorKey, db] of [

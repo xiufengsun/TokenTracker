@@ -13,6 +13,7 @@ const crypto = require("node:crypto");
 const { ensureDir, writeJson, chmod600IfPossible } = require("./fs");
 const { physicalJsonlRecords } = require("./jsonl-lines");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
+const { trackQoderCnRequestSet, qoderCnTurnTokens, applyQoderCnTurnTotals } = require("./qoder-cn-turns");
 const { findAntigravityProtoFields, extractAntigravityGenInfo, antigravityGenerationIdentity } = require("./antigravity-usage");
 const wsl = require("./wsl-probe");
 const { resolveInstallPaths } = require("./install-resolver");
@@ -7941,6 +7942,7 @@ async function parseQoderNewIncremental({
   onProgress,
   sourceKey = "qoder",
   cursorKey = "qoderNew",
+  cnTurnTotals = null,
   publicRepoResolver,
   listingUnreadable = null,
 } = {}) {
@@ -7972,6 +7974,11 @@ async function parseQoderNewIncremental({
 
   // Build current snapshot from all JSONL files
   const currentByKey = new Map();
+  // Mirrored subagent copies displaced by a turn-only main row, keyed to the
+  // request set that would have claimed them. Kept outside currentByKey so
+  // they cannot block the turn total's attribution, and put back only when
+  // that request set never received the database total.
+  const displacedSubagentRows = sourceKey === "qoder-cn" ? new Map() : null;
   const fileCount = files.length;
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
     const filePath = files[fileIdx];
@@ -7985,6 +7992,7 @@ async function parseQoderNewIncremental({
     // Separator-agnostic: WSL installs are walked over \\wsl$ UNC paths where
     // path.join emits backslashes (#307).
     const isMainSession = !/[\\/]subagents[\\/]/.test(filePath);
+    const requestSets = sourceKey === "qoder-cn" ? new Map() : null;
     const lines = raw.split("\n");
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
@@ -7995,6 +8003,7 @@ async function parseQoderNewIncremental({
       } catch (_e) {
         continue;
       }
+      const requestSetId = requestSets && trackQoderCnRequestSet(requestSets, record);
       if (record?.type !== "assistant") continue;
       const msg = record?.message;
       if (!msg || msg.role !== "assistant") continue;
@@ -8010,17 +8019,20 @@ async function parseQoderNewIncremental({
       //                   reports billable=false for its free model while still
       //                   reporting real credits, and gate-on-billable alone
       //                   discarded every row so the whole source vanished.
-      // Rows that are not billable AND carry no credits stay dropped: that is
-      // the synthetic / cancelled / empty-call case we must not count.
+      // Empty, non-billable fragments are only candidates when a matching
+      // CN turn has actual tokens in main.sqlite (#1285).
       const isBillable = usage.billable !== false;
       const nominalCredits = readQoderNominalCredits(usage);
-      if (!base && !isBillable && nominalCredits <= 0) continue;
+      const messageKey = qoderNewMessageKey(record, filePath, lineIdx);
+      const turnTokens = requestSetId && isMainSession
+        ? qoderCnTurnTokens(cnTurnTotals, requestSetId, qoderState.messages[messageKey])
+        : 0;
+      const turnOnly = !base && !isBillable && nominalCredits <= 0;
+      if (turnOnly && !turnTokens) continue;
       const timestampMs = qoderNewTimestampMs(record);
       if (!timestampMs) continue;
       const bucketStart = toUtcHalfHourStart(new Date(timestampMs).toISOString());
       if (!bucketStart) continue;
-      const messageKey = qoderNewMessageKey(record, filePath, lineIdx);
-      if (!messageKey) continue;
       const model = resolveQoderRuntimeModel(record, runtimeModels, qoderNewModelFromRecord(record));
       const totals = base ? {
         input_tokens: base.input_tokens,
@@ -8046,24 +8058,32 @@ async function parseQoderNewIncremental({
       };
       let projectKey = null;
       let projectRef = null;
+      let pendingProjectCwd = "";
       if (projectEnabled) {
         const rawCwd = typeof record?.cwd === "string" ? record.cwd.trim() : "";
         if (rawCwd) {
-          const startDir = wsl.mapWslCwdToUnc(rawCwd, filePath);
-          const context = await resolveProjectContextForPath({
-            startDir,
-            projectMetaCache,
-            publicRepoCache,
-            publicRepoResolver,
-            projectState,
-          });
-          if (context?.configError) {
-            const { path: configPath, code } = context.configError;
-            unreadableFiles.push({ path: configPath || startDir, code });
-            break;
+          // Turn-only CN fragments may be discarded after the request-set
+          // match. Defer their Git lookup so an unreadable config on a
+          // provisional row cannot mark the whole snapshot partial.
+          if (turnOnly) {
+            pendingProjectCwd = rawCwd;
+          } else {
+            const startDir = wsl.mapWslCwdToUnc(rawCwd, filePath);
+            const context = await resolveProjectContextForPath({
+              startDir,
+              projectMetaCache,
+              publicRepoCache,
+              publicRepoResolver,
+              projectState,
+            });
+            if (context?.configError) {
+              const { path: configPath, code } = context.configError;
+              unreadableFiles.push({ path: configPath || startDir, code });
+              break;
+            }
+            projectKey = context?.projectKey || null;
+            projectRef = context?.projectRef || null;
           }
-          projectKey = context?.projectKey || null;
-          projectRef = context?.projectRef || null;
         }
       }
       // Same sessionId+msgId can appear in both the main transcript and a
@@ -8074,9 +8094,9 @@ async function parseQoderNewIncremental({
       // record always wins a subagent copy; within the same class, last-wins
       // stands so a streamed rewrite (the later, final token counts) is what
       // gets booked — first-wins here would under-count subagent tokens.
-      const existing = currentByKey.get(messageKey);
-      if (existing?.isMainSession && !isMainSession) continue;
-      currentByKey.set(messageKey, {
+      const nextRow = {
+        ...(requestSetId ? { requestSetId, requestId: normalizeMessageKeyPart(usage.request_id), turnTokens, turnOnly } : {}),
+        ...(pendingProjectCwd ? { pendingProjectCwd } : {}),
         totals,
         bucketStart,
         model,
@@ -8084,7 +8104,20 @@ async function parseQoderNewIncremental({
         projectRef,
         filePath,
         isMainSession,
-      });
+      };
+      const existing = currentByKey.get(messageKey);
+      if (existing?.isMainSession && !isMainSession) {
+        if (existing.turnOnly) displacedSubagentRows.set(messageKey, { row: nextRow, requestSetId: existing.requestSetId });
+        continue;
+      }
+      if (turnOnly && existing && existing.isMainSession && !existing.turnOnly) continue;
+      if (turnOnly && existing && !existing.isMainSession) {
+        displacedSubagentRows.set(messageKey, { row: existing, requestSetId: nextRow.requestSetId });
+      }
+      // Map.set keeps the first insertion position. Delete first so a later
+      // rewrite of an earlier fragment is visited after its siblings.
+      currentByKey.delete(messageKey);
+      currentByKey.set(messageKey, nextRow);
     }
     if (cb && (fileIdx % 50 === 0 || fileIdx === files.length - 1)) {
       cb({
@@ -8097,6 +8130,35 @@ async function parseQoderNewIncremental({
     }
   }
 
+  if (sourceKey === "qoder-cn") {
+    const creditedSets = applyQoderCnTurnTotals(currentByKey);
+    for (const [key, { row, requestSetId }] of displacedSubagentRows) {
+      if (currentByKey.has(key) || creditedSets.has(requestSetId)) continue;
+      currentByKey.delete(key);
+      currentByKey.set(key, row);
+    }
+    if (projectEnabled) {
+      for (const cur of currentByKey.values()) {
+        if (!cur.pendingProjectCwd) continue;
+        const startDir = wsl.mapWslCwdToUnc(cur.pendingProjectCwd, cur.filePath);
+        const context = await resolveProjectContextForPath({
+          startDir,
+          projectMetaCache,
+          publicRepoCache,
+          publicRepoResolver,
+          projectState,
+        });
+        if (context?.configError) {
+          const { path: configPath, code } = context.configError;
+          unreadableFiles.push({ path: configPath || startDir, code });
+          break;
+        }
+        cur.projectKey = context?.projectKey || null;
+        cur.projectRef = context?.projectRef || null;
+        delete cur.pendingProjectCwd;
+      }
+    }
+  }
   let messagesProcessed = currentByKey.size;
   let eventsAggregated = 0;
 
