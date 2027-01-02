@@ -162,7 +162,8 @@ export function useInstanceSettings() {
         mode: "no-cors",
         credentials: "omit",
         cache: "no-store",
-        redirect: "error",
+        // Any other mode makes the browser reject a cross-origin no-cors request before sending it.
+        redirect: "follow",
         referrerPolicy: "no-referrer",
         signal: controller.signal,
       });
