@@ -13,7 +13,7 @@ function signature(stat) {
 // yields between bounded chunks so a cold/replaced queue cannot monopolize the
 // HTTP event loop. Keep committed newline-terminated rows separate from a tail
 // that a concurrent writer may still be completing.
-function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
+function createAsyncQueueReader({ parseRow, label, maxEntries = 4, throwOnError = false, rejectMalformed = false }) {
   const cache = new Map();
   const pending = new Map();
 
@@ -39,6 +39,9 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
       // Stat the opened file, rather than a path which can be atomically replaced
       // between stat and open. Its signature always describes the bytes we read.
       const stat = await file.stat({ bigint: true });
+      // Windows opens a directory for reading and reports its size as 0, so a
+      // missing isFile check would parse it as an empty queue.
+      if (!stat.isFile()) throw new Error("Queue path is not a regular file");
       const nextSignature = signature(stat);
       const identity = `${stat.dev}:${stat.ino}`;
       const size = Number(stat.size);
@@ -65,12 +68,18 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
 
       const changes = new Map();
       let malformed = 0;
-      function parse(line, target) {
+      function parse(line, target, complete) {
         if (!line.trim()) return;
         try {
           const entry = parseRow(JSON.parse(line));
           if (entry) target.set(entry.key, entry.row);
-        } catch { malformed++; }
+        } catch (error) {
+          // A newline-terminated record is complete, so a strict reader cannot
+          // skip it without understating the rows it stands for. An unterminated
+          // tail is a writer in progress and stays provisional.
+          if (complete && rejectMalformed) throw new Error("Malformed queue record");
+          malformed++;
+        }
       }
 
       const decoder = new StringDecoder("utf8");
@@ -94,7 +103,7 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
         let start = 0;
         let end;
         while ((end = remainder.indexOf("\n", start)) !== -1) {
-          parse(remainder.slice(start, end), changes);
+          parse(remainder.slice(start, end), changes, true);
           start = end + 1;
         }
         remainder = remainder.slice(start);
@@ -103,7 +112,7 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
       remainder += decoder.end();
       for (const [key, row] of changes) seen.set(key, row);
       const tail = new Map();
-      parse(remainder, tail);
+      parse(remainder, tail, false);
       // Legacy files without a final newline are readable, but their provisional
       // key never enters the committed map (completion may change that key).
       const rows = tail.size ? Array.from(new Map([...seen, ...tail]).values()) : Array.from(seen.values());
@@ -121,6 +130,7 @@ function createAsyncQueueReader({ parseRow, label, maxEntries = 4 }) {
         return [];
       }
       console.error(`[LocalAPI] ${label}: failed to read queue:`, error.message);
+      if (throwOnError) throw error;
       return cached?.rows || [];
     } finally {
       if (file) await file.close();

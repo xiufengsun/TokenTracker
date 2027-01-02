@@ -375,18 +375,31 @@ function normalizeQueueRow(row) {
   return normalized;
 }
 
+function parseUsageQueueRow(row) {
+  if (isSupersededHourlySnapshot(row)) {
+    delete row.kind;
+    delete row.superseded_hourly;
+  } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
+  return {
+    key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
+    row: normalizeQueueRow(row),
+  };
+}
+
 const readQueueData = createAsyncQueueReader({
   label: "readQueueData",
-  parseRow(row) {
-    if (isSupersededHourlySnapshot(row)) {
-      delete row.kind;
-      delete row.superseded_hourly;
-    } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
-    return {
-      key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
-      row: normalizeQueueRow(row),
-    };
-  },
+  parseRow: parseUsageQueueRow,
+});
+
+// Reconciliation must not treat a failed queue read as "no local records" or
+// reuse a cached snapshot, and a malformed record it cannot count must not
+// shrink the local total into a false match. Other dashboard endpoints keep
+// the resilient reader.
+const readQueueDataOrThrow = createAsyncQueueReader({
+  label: "readQueueDataOrThrow",
+  parseRow: parseUsageQueueRow,
+  throwOnError: true,
+  rejectMalformed: true,
 });
 
 function rowDayKey(row, timeZoneContext) {
@@ -1655,7 +1668,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null, readCodexDays: readCodexDaysOverride = null } = {}) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
@@ -1689,6 +1702,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   // Persisted to disk so cookies survive server restarts.
   const csrfRelayCookieName = "insforge_csrf_token";
   let relayCookies = new Map();
+  let codexUsageInFlight;
   const localAuthToken = crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
   const { createLimitProfiles, ProfileError } = require("./limit-profiles");
@@ -2662,6 +2676,37 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
       json(res, { error: "Method Not Allowed" }, 405);
+      return true;
+    }
+    if (p === "/api/codex-reconciliation") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.method !== "POST") { json(res, { error: "Method Not Allowed" }, 405); return true; }
+      if (!isAuthorizedLocalMutation(req) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, { error: "Unauthorized" }, 401);
+        return true;
+      }
+      const { readCodexDays, dailyTotals } = require("./codex-reconciliation");
+      const readOfficialDays = readCodexDaysOverride || readCodexDays;
+      try {
+        // All callers sharing a read must use its original UTC cutoff, even
+        // when the RPC or subsequent queue read crosses midnight.
+        codexUsageInFlight ??= {
+          cutoff: new Date(),
+          request: readOfficialDays().finally(() => { codexUsageInFlight = null; }),
+        };
+        const { cutoff, request } = codexUsageInFlight;
+        const result = await request;
+        if (result.error) json(res, { error: result.error });
+        else {
+          try {
+            json(res, { days: dailyTotals(await readQueueDataOrThrow(qp), result.counts, cutoff) });
+          } catch {
+            json(res, { error: "localRead" });
+          }
+        }
+      } catch {
+        json(res, { error: "unavailable" });
+      }
       return true;
     }
     if (p === "/api/local-usage") {

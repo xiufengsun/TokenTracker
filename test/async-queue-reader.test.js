@@ -90,7 +90,7 @@ test("same-size rewrites invalidate snapshots even when file timestamps collide"
               mtimeNs: currentStat.mtimeNs,
               ctimeNs: currentStat.ctimeNs,
             };
-            return { ...currentStat, ...frozenTimestamps };
+            return { ...currentStat, ...frozenTimestamps, isFile: () => currentStat.isFile() };
           };
         }
         return file;
@@ -120,6 +120,38 @@ test("growth with rewritten interior rows discards stale cached buckets", async 
   assert.ok(refreshed.some(row => row.key === "appended" && row.value === 30));
   assert.ok(!refreshed.some(row => row.key === "old"));
   assert.ok(snapshot.some(row => row.key === "old"));
+});
+
+test("a queue path that is not a regular file is a read failure, not an empty queue", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-async-queue-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const queuePath = path.join(dir, "queue.jsonl");
+  await fs.mkdir(queuePath);
+  const parseRow = (row) => ({ key: row.key, row });
+  const strict = createAsyncQueueReader({ parseRow, label: "strictQueue", throwOnError: true });
+  await assert.rejects(strict(queuePath));
+  const tolerant = createAsyncQueueReader({ parseRow, label: "tolerantQueue" });
+  assert.deepEqual(await tolerant(queuePath), []);
+});
+
+test("strict readers reject a malformed complete record but still tolerate an incomplete tail", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-async-queue-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "queue.jsonl");
+  const parseRow = (row) => ({ key: row.key, row });
+  const strict = createAsyncQueueReader({
+    parseRow, label: "strictQueue", throwOnError: true, rejectMalformed: true,
+  });
+  await fs.writeFile(file, line("good", 10) + "not json\n");
+  await assert.rejects(strict(file), /Malformed queue record/);
+  // The tolerant dashboard reader keeps the rows it can parse.
+  const tolerant = createAsyncQueueReader({ parseRow, label: "tolerantQueue" });
+  assert.deepEqual(await tolerant(file), [{ key: "good", value: 10 }]);
+  // A record a concurrent writer has not finished is not a malformed record yet.
+  await fs.writeFile(file, line("good", 10) + '{"key":"partial","value":');
+  assert.deepEqual(await strict(file), [{ key: "good", value: 10 }]);
+  await fs.appendFile(file, "42}\n");
+  assert.deepEqual(await strict(file), [{ key: "good", value: 10 }, { key: "partial", value: 42 }]);
 });
 
 test("partial tails, UTF-8 chunk boundaries and malformed lines preserve completed rows", async (t) => {

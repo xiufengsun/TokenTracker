@@ -557,5 +557,5 @@ async function readHourlyRepairBatch(file, ranges) {
 module.exports = {
   BACKLOG_BYTES, compactPendingQueue, discoverCanonicalHourlyRepairs, hasPendingHourlyRepairs, needsHourlyRepairDiscovery,
   hourlyUploadIdentity, isSupersededHourlySnapshot, iterateQueueLines, localHourlyKey, planCanonicalHourlyRepairs, prepareRecentFirstQueue, queueFileIdentity,
-  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, withQueueFile,
+  readHourlyRepairBatch, readQueueLine, sessionVerificationStamp, uploadTimestamp, withQueueFile,
 };
