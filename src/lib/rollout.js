@@ -7918,6 +7918,10 @@ async function parseQoderNewIncremental({
 
   // Build current snapshot from all JSONL files
   const currentByKey = new Map();
+  // Mirrored subagent copies displaced by a turn-only main row. Kept outside
+  // currentByKey so they cannot block the turn total's attribution, and put
+  // back if that turn-only row ends up unused.
+  const displacedSubagentRows = sourceKey === "qoder-cn" ? new Map() : null;
   const fileCount = files.length;
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
     const filePath = files[fileIdx];
@@ -8033,13 +8037,7 @@ async function parseQoderNewIncremental({
       // record always wins a subagent copy; within the same class, last-wins
       // stands so a streamed rewrite (the later, final token counts) is what
       // gets booked — first-wins here would under-count subagent tokens.
-      const existing = currentByKey.get(messageKey);
-      if (existing?.isMainSession && !isMainSession) continue;
-      if (turnOnly && existing && !existing.turnOnly) continue;
-      // Map.set keeps the first insertion position. Delete first so a later
-      // rewrite of an earlier fragment is visited after its siblings.
-      currentByKey.delete(messageKey);
-      currentByKey.set(messageKey, {
+      const nextRow = {
         ...(requestSetId ? { requestSetId, requestId: normalizeMessageKeyPart(usage.request_id), turnTokens, turnOnly } : {}),
         ...(pendingProjectCwd ? { pendingProjectCwd } : {}),
         totals,
@@ -8049,7 +8047,18 @@ async function parseQoderNewIncremental({
         projectRef,
         filePath,
         isMainSession,
-      });
+      };
+      const existing = currentByKey.get(messageKey);
+      if (existing?.isMainSession && !isMainSession) {
+        if (existing.turnOnly) displacedSubagentRows.set(messageKey, nextRow);
+        continue;
+      }
+      if (turnOnly && existing && existing.isMainSession && !existing.turnOnly) continue;
+      if (turnOnly && existing && !existing.isMainSession) displacedSubagentRows.set(messageKey, existing);
+      // Map.set keeps the first insertion position. Delete first so a later
+      // rewrite of an earlier fragment is visited after its siblings.
+      currentByKey.delete(messageKey);
+      currentByKey.set(messageKey, nextRow);
     }
     if (cb && (fileIdx % 50 === 0 || fileIdx === files.length - 1)) {
       cb({
@@ -8064,6 +8073,11 @@ async function parseQoderNewIncremental({
 
   if (sourceKey === "qoder-cn") {
     applyQoderCnTurnTotals(currentByKey);
+    for (const [key, row] of displacedSubagentRows) {
+      if (currentByKey.has(key)) continue;
+      currentByKey.delete(key);
+      currentByKey.set(key, row);
+    }
     if (projectEnabled) {
       for (const cur of currentByKey.values()) {
         if (!cur.pendingProjectCwd) continue;

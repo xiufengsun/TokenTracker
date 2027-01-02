@@ -1737,6 +1737,59 @@ test("#1285 latest JSONL rewrite wins when a later fragment shares its request I
   assert.equal(row.conversation_count, 1);
 });
 
+test("#1285 a turn-only main row claims the DB total over a mirrored subagent copy in either file order", async (t) => {
+  const tmp = tempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, "proj", "sess-1.jsonl");
+  const sub = path.join(tmp, "proj", "sess-1", "subagents", "agent-1.jsonl");
+  writeJsonl(main, [
+    { type: "user", uuid: "user", sessionId: "sess-1", requestSetId: "set-A" },
+    {
+      ...qRec({ billable: false, credits: 0, request_id: "A-1", input_tokens: 0, output_tokens: 0 }, { id: "shared" }),
+      parentUuid: "user",
+    },
+  ]);
+  writeJsonl(sub, [qRec({ input_tokens: 7 }, { id: "shared", ts: "2026-09-10T08:00:01.000Z" })]);
+  for (const [label, files] of [["main first", [main, sub]], ["subagent first", [sub, main]]]) {
+    const { dir, queuePath } = tempQueue();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    await parseQoderNewIncremental({
+      sessionFiles: files, cursors: {}, queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew",
+      cnTurnTotals: new Map([["set-A", 100]]),
+    });
+    const rows = queueRows(queuePath).filter((row) => row.source === "qoder-cn");
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 100, `${label}: turn total wins`);
+    assert.equal(rows.reduce((sum, row) => sum + row.conversation_count, 0), 1, `${label}: one main call`);
+  }
+});
+
+test("#1285 a displaced subagent copy still counts when another main response owns the turn", async (t) => {
+  const tmp = tempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const main = path.join(tmp, "proj", "sess-1.jsonl");
+  const sub = path.join(tmp, "proj", "sess-1", "subagents", "agent-1.jsonl");
+  const turnOnly = { billable: false, credits: 0, request_id: "A-1", input_tokens: 0, output_tokens: 0 };
+  writeJsonl(main, [
+    { type: "user", uuid: "user", sessionId: "sess-1", requestSetId: "set-A" },
+    { ...qRec(turnOnly, { id: "shared" }), parentUuid: "user" },
+    {
+      ...qRec({ credits: 1, request_id: "A-2", input_tokens: 50 }, { id: "precise", ts: "2026-09-10T08:00:02.000Z" }),
+      parentUuid: "user",
+    },
+  ]);
+  writeJsonl(sub, [qRec({ input_tokens: 7 }, { id: "shared", ts: "2026-09-10T08:00:01.000Z" })]);
+  for (const [label, files] of [["main first", [main, sub]], ["subagent first", [sub, main]]]) {
+    const { dir, queuePath } = tempQueue();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    await parseQoderNewIncremental({
+      sessionFiles: files, cursors: {}, queuePath, sourceKey: "qoder-cn", cursorKey: "qoderCnNew",
+      cnTurnTotals: new Map([["set-A", 100]]),
+    });
+    const rows = queueRows(queuePath).filter((row) => row.source === "qoder-cn");
+    assert.equal(rows.reduce((sum, row) => sum + row.total_tokens, 0), 57, `${label}: precise main + subagent copy`);
+  }
+});
+
 test("#1285 provisional fragments do not mark the whole snapshot partial on Git config failure", async (t) => {
   const tmp = tempDir();
   const { dir, queuePath } = tempQueue();
