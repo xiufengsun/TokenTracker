@@ -89,7 +89,7 @@ function applyQoderCnTurnTotals(messages) {
     if (!row.requestSetId) continue;
     let group = groups.get(row.requestSetId);
     if (!group) {
-      group = { calls: new Map(), hasTokens: false, tokens: 0, response: null };
+      group = { requestSetId: row.requestSetId, calls: new Map(), hasTokens: false, tokens: 0, response: null };
       groups.set(row.requestSetId, group);
     }
     if (row.totals.total_tokens > 0) group.hasTokens = true;
@@ -117,6 +117,7 @@ function applyQoderCnTurnTotals(messages) {
     }
     group.response = row;
   }
+  const credited = new Set();
   for (const group of groups.values()) {
     if (!group.tokens || group.hasTokens) continue;
     if (!group.response) {
@@ -127,7 +128,9 @@ function applyQoderCnTurnTotals(messages) {
     // no evidence for an input/output split, cache attribution or USD cost.
     group.response.totals.total_tokens = group.tokens;
     group.response.totals.billable_total_tokens = group.tokens;
+    credited.add(group.requestSetId);
   }
+  return credited;
 }
 
 module.exports = {

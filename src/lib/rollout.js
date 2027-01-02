@@ -7918,9 +7918,10 @@ async function parseQoderNewIncremental({
 
   // Build current snapshot from all JSONL files
   const currentByKey = new Map();
-  // Mirrored subagent copies displaced by a turn-only main row. Kept outside
-  // currentByKey so they cannot block the turn total's attribution, and put
-  // back if that turn-only row ends up unused.
+  // Mirrored subagent copies displaced by a turn-only main row, keyed to the
+  // request set that would have claimed them. Kept outside currentByKey so
+  // they cannot block the turn total's attribution, and put back only when
+  // that request set never received the database total.
   const displacedSubagentRows = sourceKey === "qoder-cn" ? new Map() : null;
   const fileCount = files.length;
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
@@ -8050,11 +8051,13 @@ async function parseQoderNewIncremental({
       };
       const existing = currentByKey.get(messageKey);
       if (existing?.isMainSession && !isMainSession) {
-        if (existing.turnOnly) displacedSubagentRows.set(messageKey, nextRow);
+        if (existing.turnOnly) displacedSubagentRows.set(messageKey, { row: nextRow, requestSetId: existing.requestSetId });
         continue;
       }
       if (turnOnly && existing && existing.isMainSession && !existing.turnOnly) continue;
-      if (turnOnly && existing && !existing.isMainSession) displacedSubagentRows.set(messageKey, existing);
+      if (turnOnly && existing && !existing.isMainSession) {
+        displacedSubagentRows.set(messageKey, { row: existing, requestSetId: nextRow.requestSetId });
+      }
       // Map.set keeps the first insertion position. Delete first so a later
       // rewrite of an earlier fragment is visited after its siblings.
       currentByKey.delete(messageKey);
@@ -8072,9 +8075,9 @@ async function parseQoderNewIncremental({
   }
 
   if (sourceKey === "qoder-cn") {
-    applyQoderCnTurnTotals(currentByKey);
-    for (const [key, row] of displacedSubagentRows) {
-      if (currentByKey.has(key)) continue;
+    const creditedSets = applyQoderCnTurnTotals(currentByKey);
+    for (const [key, { row, requestSetId }] of displacedSubagentRows) {
+      if (currentByKey.has(key) || creditedSets.has(requestSetId)) continue;
       currentByKey.delete(key);
       currentByKey.set(key, row);
     }
