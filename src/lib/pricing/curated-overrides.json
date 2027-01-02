@@ -555,7 +555,14 @@
       "output": 20,
       "cache_read": 0.4,
       "cache_write": 5,
-      "note": "Official GPT-5.6 Sol standard pricing: $4 input, $0.40 cached input, $5 cache write, and $20 output per MTok. Requests above 272K input are repriced from their preserved per-request long-context subset. Codex emits gpt-5.6-sol plus reasoning-effort variants caught by fuzzy matching."
+      "price_change": {
+        "at": "2026-12-01T00:00:00Z",
+        "input": 5,
+        "output": 30,
+        "cache_read": 0.5,
+        "cache_write": 6.25
+      },
+      "note": "Official GPT-5.6 Sol standard pricing: promotional $4/$20/$0.40/$5 input/output/cache read/cache write through 2026-11-30; from 2026-12-01 $5/$30/$0.50/$6.25 (30m write) per MTok. OpenAI specifies no timezone; assume UTC midnight. Requests above 272K input are repriced from their preserved per-request long-context subset at 2x input/cache and 1.5x output. Codex emits gpt-5.6-sol plus reasoning-effort variants caught by fuzzy matching. Source: https://developers.openai.com/api/docs/pricing"
     },
     "gpt-5.6-terra": {
       "input": 2,
@@ -768,14 +775,28 @@
       "output": 10,
       "cache_read": 0.1,
       "cache_write": 0,
-      "note": "Google Gemini 4 Argon introductory list rate (through 2026-11-30) matching Cursor Other Models pool: $2/M input, $0.10/M cached input, $10/M output. Effort suffixes (-high/-medium/-low/-minimal) are stripped by normalizeCursorModel. Sources: https://cursor.com/docs/models-and-pricing and https://ai.google.dev/gemini-api/docs/pricing"
+      "price_change": {
+        "at": "2026-12-01T00:00:00Z",
+        "input": 4,
+        "output": 20,
+        "cache_read": 0.2,
+        "cache_write": 0
+      },
+      "note": "Google Gemini 4 Argon Standard: introductory $2/$10/$0.10 input/output/cache read through 2026-11-30; from 2026-12-01 $4/$20/$0.20 per MTok. From 2026-12-15 existing requests route to gemini-4-carbon at the same rates. Google specifies no timezone; assume UTC midnight. Implicit caching only; cache write retained at 0. Sources: https://ai.google.dev/gemini-api/docs/models and https://ai.google.dev/gemini-api/docs/changelog"
     },
     "gemini-4-carbon": {
       "input": 2,
       "output": 10,
       "cache_read": 0.1,
       "cache_write": 0,
-      "note": "Cursor/Google introductory Standard rates through 2026-11-30, verified 2026-11-16: https://cursor.com/docs/models/gemini-4-carbon . From 2026-12-01 the published rate becomes $4/$20/$0.20 per MTok input/output/cache read. Reasoning effort does not change the per-token rate."
+      "price_change": {
+        "at": "2026-12-01T00:00:00Z",
+        "input": 4,
+        "output": 20,
+        "cache_read": 0.2,
+        "cache_write": 0
+      },
+      "note": "Google Gemini 4 Carbon Standard: introductory $2/$10/$0.10 input/output/cache read through 2026-11-30; from 2026-12-01 $4/$20/$0.20 per MTok. Google specifies no timezone; assume UTC midnight. Implicit caching only; cache write retained at 0. Reasoning effort does not change the per-token rate. Sources: https://cursor.com/docs/models-and-pricing and https://ai.google.dev/gemini-api/docs/pricing"
     },
     "gemini-4-hydrogen": {
       "input": 1.5,

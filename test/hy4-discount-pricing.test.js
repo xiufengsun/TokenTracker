@@ -314,11 +314,12 @@ test("self-host upgrade adds Hy4 after the unchanged Gemini step and is repeatab
   try {
     // Simulate the pre-Hy4 schema, then apply only the appended migration.
     const all = steps();
-    for (const step of all.slice(0, -1)) await db.exec(step.sql);
+    const hy4Index = all.findIndex((step) => step.id === "16-hy4-discount-time-pricing");
+    for (const step of all.slice(0, hy4Index)) await db.exec(step.sql);
     const definition = async () => (await db.query("SELECT pg_get_functiondef('account_usage_grouped(uuid,uuid[],timestamptz,timestamptz,text,text,integer)'::regprocedure) AS def")).rows[0].def;
     const before = await definition();
-    assert.equal(all.at(-1).id, "16-hy4-discount-time-pricing");
-    for (let i = 0; i < 2; i++) await db.exec(all.at(-1).sql);
+    assert.equal(all[hy4Index].id, "16-hy4-discount-time-pricing");
+    for (let i = 0; i < 2; i++) await db.exec(all[hy4Index].sql);
     assert.equal(await definition(), before, "upgrade preserves the existing aggregation function");
     assert.equal((await db.query("SELECT leaderboard_pricing_tier('hy4', $1) AS tier", [AFTER])).rows[0].tier, "hy4_list");
   } finally { await db.close(); }

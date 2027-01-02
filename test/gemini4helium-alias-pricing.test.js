@@ -118,7 +118,7 @@ test("Gemini4Helium alias does not change sibling Gemini 4 or gemini-helium rate
   assert.deepEqual(rates(pricing.getModelPricing("gemini-helium", { source: "cursor" })), helium);
   assert.deepEqual(rates(pricing.getModelPricing("gemini-4-hydrogen", { source: "cursor" })), helium);
   assert.deepEqual(rates(pricing.getModelPricing("gemini-4-neon", { source: "cursor" })), { input: 3, output: 15, cache_read: 0.15, cache_write: 0 });
-  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor" })), { input: 2, output: 10, cache_read: 0.1, cache_write: 0 });
+  assert.deepEqual(rates(pricing.getModelPricing("gemini-4-carbon", { source: "cursor", at: "2026-11-30T23:59:59Z" })), { input: 2, output: 10, cache_read: 0.1, cache_write: 0 });
 });
 
 for (const slug of EDGE_SLUGS) {

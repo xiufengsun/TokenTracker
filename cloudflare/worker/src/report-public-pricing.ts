@@ -500,7 +500,7 @@ function getRowPricing(row: {
     ? at >= Date.parse("2027-01-01T00:00:00Z")
     : row.pricing_tier === "gemini_2027";
   const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source, gemini2027),
-    row.hour_start || row.timestamp, row.pricing_tier || "peak");
+    row.hour_start || row.timestamp, row.pricing_tier || "peak", row.model || "", row.source);
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (

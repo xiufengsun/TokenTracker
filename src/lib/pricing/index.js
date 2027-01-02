@@ -13,7 +13,20 @@ const curatedOverrides = require("./curated-overrides.json");
 const {
   lookupPricing,
   buildLitellmPerMillionMap,
+  normalizeAntigravityModel,
+  normalizeCursorModel,
+  normalizeZedModel,
+  normalizeClaudeModel,
 } = require("./matcher");
+
+const SOURCE_MODEL_NORMALIZERS = {
+  antigravity: normalizeAntigravityModel,
+  cursor: normalizeCursorModel,
+  zed: normalizeZedModel,
+  claude: normalizeClaudeModel,
+  "pi-anthropic": normalizeClaudeModel,
+  "prime-agent-anthropic": normalizeClaudeModel,
+};
 const { loadLitellmData } = require("./litellm-fetcher");
 
 const ZERO_PRICING = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
@@ -184,12 +197,85 @@ function resolveLookupSource(opts) {
   return null;
 }
 
+// Pricing-only identity: generic matcher fallbacks for other tiers and custom
+// models must not inherit Sol's December schedule or long-context premium.
+function decemberModelName(model) {
+  const segments = String(model || "").toLowerCase().trim().split("/");
+  return segments[segments.length - 1].trim()
+    .replace(/\(\s*(thinking|minimal|low|medium|high|xhigh|max)\s*\)/g, " $1")
+    .replace(/[\s_()]+/g, "-");
+}
+const STANDARD_SOL_ALIAS = /^(?:cursor-|gemini-)?gpt-5[.-]6(?:-?sol(?:thinking|minimal|low|medium|high|xhigh|max)?)?(?:-\d{4}-\d{2}-\d{2}|-\d{8})?(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+function isDecemberDeliveryTier(model) {
+  return /(?:^|[^a-z0-9])(?:batch|flex|priority)(?:$|[^a-z0-9])/i.test(String(model || ""));
+}
+function isDecemberExemptRoute(model) {
+  const raw = String(model || "").toLowerCase().trim();
+  const segments = raw.split("/");
+  const name = segments.pop();
+  return isDecemberDeliveryTier(raw) ||
+    /(?:^|[^a-z0-9])(?:local|unpriced|custom|reseller|free|ollama|mlx|lmstudio)(?:$|[^a-z0-9])/.test(segments.join("/")) ||
+    /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(name) ||
+    /(?:^|[^a-z0-9])cline-(?:free|pass)(?:$|[^a-z0-9])/.test(raw);
+}
+// Reuse the same source normalizers as lookupPricing (Antigravity, Cursor,
+// Zed, etc.), checking the raw ID first because normalizers remove decorations.
+function decemberModelNames(model, source) {
+  const names = [decemberModelName(model)];
+  const normalize = typeof source === "string" && Object.hasOwn(SOURCE_MODEL_NORMALIZERS, source.toLowerCase())
+    ? SOURCE_MODEL_NORMALIZERS[source.toLowerCase()] : null;
+  if (normalize && typeof model === "string" && !isDecemberExemptRoute(model)) {
+    const normalized = decemberModelName(normalize(model));
+    if (!names.includes(normalized)) names.push(normalized);
+  }
+  return names;
+}
+function pricingCacheIdentity(cacheKey) {
+  const key = String(cacheKey);
+  const separator = key.indexOf("\0");
+  return {
+    source: separator >= 0 ? key.slice(0, separator) : null,
+    model: key.slice(separator + 1),
+  };
+}
+function isStandardSolAlias(model, source = null) {
+  if (isDecemberDeliveryTier(model)) return false;
+  return decemberModelNames(model, source).some((name) => STANDARD_SOL_ALIAS.test(name));
+}
+
 // LiteLLM provider matches can precede curated scheduled aliases.
 // Apply the published schedule to catalog entries mirroring official rates.
 function withCatalogPriceSchedule(cacheKey, result) {
   if (!result.hit || !String(result.source || "").startsWith("litellm:") || !result.value) return result;
   const key = String(cacheKey);
   const model = key.slice(key.indexOf("\0") + 1).toLowerCase().trim();
+  // December 2026 promotion boundary: only standard catalog entries that
+  // mirror either published rate set inherit the usage-time schedule.
+  const identity = pricingCacheIdentity(cacheKey);
+  const decemberNames = decemberModelNames(model, identity.source);
+  const solCatalog = isStandardSolAlias(model, identity.source);
+  let geminiFamily = null;
+  for (const decemberName of decemberNames) {
+    const geminiCatalog = decemberName.match(/^gemini-4[.-](carbon|argon)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/);
+    if (geminiCatalog) geminiFamily = geminiCatalog[1];
+    else if (decemberName.includes("gemini-4-argon") || decemberName.includes("gemini-4.argon")) geminiFamily = "argon";
+    if (geminiFamily) break;
+  }
+  const decemberKey = solCatalog ? "gpt-5.6-sol" : geminiFamily ? "gemini-4-" + geminiFamily : null;
+  if (decemberKey) {
+    if (isDecemberExemptRoute(model)) return result;
+    const base = curatedOverrides.exact[decemberKey];
+    const value = result.value;
+    const tokenRates = ["input", "output", "cache_read", "cache_write"];
+    const mirrors = (rate) => value.input === rate.input && value.output === rate.output &&
+      ["cache_read", "cache_write"].every((field) => value[field] == null || value[field] === rate[field]);
+    if (!base?.price_change || ![base, base.price_change].some(mirrors)) return result;
+    return { ...result, value: {
+      ...value,
+      ...Object.fromEntries(tokenRates.map((field) => [field, base[field]])),
+      price_change: base.price_change,
+    } };
+  }
   // Only catalog entries mirroring Hy4's published rates inherit its schedule.
   // Exact reseller/custom prices (including zero) remain authoritative.
   if (/(?:^|\/)hy4(?:-agent)?$/.test(model) &&
@@ -244,8 +330,21 @@ function withCatalogPriceSchedule(cacheKey, result) {
   return { ...result, value: valueWithSchedule };
 }
 
+function withoutUnrelatedDecemberSchedule(cacheKey, result) {
+  if (!result.value?.price_change) return result;
+  for (const name of ["gpt-5.6-sol", "gemini-4-carbon", "gemini-4-argon"]) {
+    const base = curatedOverrides.exact[name];
+    if (!base?.price_change || result.value.price_change !== base.price_change) continue;
+    const { source, model } = pricingCacheIdentity(cacheKey);
+    if (!isDecemberExemptRoute(model) && (name !== "gpt-5.6-sol" || isStandardSolAlias(model, source))) return result;
+    const { price_change, ...value } = result.value;
+    return { ...result, value };
+  }
+  return result;
+}
+
 function cachePositiveLookup(cacheKey, lookupResult) {
-  const result = withCatalogPriceSchedule(cacheKey, lookupResult);
+  const result = withoutUnrelatedDecemberSchedule(cacheKey, withCatalogPriceSchedule(cacheKey, lookupResult));
   const priceChangeAtMs = Date.parse(result.value?.price_change?.at);
   const promotionEndsAtMs = result.value?.ultrafast_promotion_ends_at
     ? Date.parse(result.value.ultrafast_promotion_ends_at)
@@ -455,6 +554,35 @@ function reasoningFoldsIntoOutput(row) {
   );
 }
 
+function resolvedPricingEntry(row) {
+  const source = resolveLookupSource(row);
+  const key = source ? source + "\0" + row.model : row.model;
+  if (state.negativeCache.has(key)) return null;
+  const cached = state.positiveCache.get(key);
+  if (cached) return cached;
+  const result = lookupPricing(row.model, {
+    curated: curatedOverrides,
+    litellm: state.litellmPerMillionMap,
+    source,
+  });
+  return result.hit ? withoutUnrelatedDecemberSchedule(key, withCatalogPriceSchedule(key, result)) : null;
+}
+function hasStandardSolSchedule(entry) {
+  const sol = curatedOverrides.exact["gpt-5.6-sol"];
+  return !!sol?.price_change && entry?.value?.price_change === sol.price_change;
+}
+function isResolvedSolLongContext(row, model) {
+  if (typeof row?.model !== "string") return false;
+  if (!isStandardSolAlias(row.model, resolveLookupSource(row))) return false;
+  if (isDecemberExemptRoute(model)) return false;
+  if (!["long_context_input_tokens", "long_context_cached_input_tokens",
+    "long_context_cache_creation_input_tokens", "long_context_output_tokens",
+    "long_context_reasoning_output_tokens"].some((field) => Number(row[field]) > 0)) return false;
+  // Only the rate actually resolved for this row can qualify. Retrying without
+  // the catalog would replace a distinct provider price with the official one.
+  return hasStandardSolSchedule(resolvedPricingEntry(row));
+}
+
 // One row's observed-subset context: the bounded long-context columns that the
 // speed-tier subsets intersect with, plus whether the row's model prices a
 // long-context tier at all. Pure arithmetic on the row; both computeRowCost
@@ -465,8 +593,9 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     Math.max(0, Number(total) || 0),
   );
   const model = String(row?.model || "").toLowerCase();
+  const legacySolLongContext = model === "gpt-5.6" || model.includes("gpt-5.6-sol");
   const usesOpenAILongContextTier =
-    model === "gpt-5.6" || model.includes("gpt-5.6-sol") || model.includes("gpt-6-astra") ||
+    legacySolLongContext || model.includes("gpt-6-astra") ||
     model.includes("gpt-6-sol") || model.includes("gpt-6.1-sol") ||
     model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model) ||
     (/gpt-6[.-]3-(?:astra-law|astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
@@ -483,7 +612,9 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     // for gpt-6.2-cyber and gpt-6-cyber, same alias set as the lookup matcher.
     // gpt-5.6-cyber has no published long-context tier (max input 272K).
     (/(?:^|[^a-z0-9])(?:gpt-6[.-]2-cyber|gpt-6-cyber)(?![0-9])(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(model) &&
-      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model));
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model)) ||
+    isResolvedSolLongContext(row, model);
+
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns

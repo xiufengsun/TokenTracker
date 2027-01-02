@@ -785,9 +785,9 @@ test("Kimi K3.1 Pro / Highspeed priced distinctly from kimi-k3 locally and in al
         { input: 2, output: 10, cache_read: 0.1, cache_write: 0 },
         `${name}: ${argon}`,
       );
-      assert.equal(localPricing(argon).input, 2, `local ${argon}`);
-      assert.equal(localPricing(argon).output, 10, `local ${argon}`);
-      assert.equal(localPricing(argon).cache_read, 0.1, `local ${argon}`);
+      assert.equal(localPricing(argon, { at: "2026-11-30T23:59:59Z" }).input, 2, `local ${argon}`);
+      assert.equal(localPricing(argon, { at: "2026-11-30T23:59:59Z" }).output, 10, `local ${argon}`);
+      assert.equal(localPricing(argon, { at: "2026-11-30T23:59:59Z" }).cache_read, 0.1, `local ${argon}`);
     }
     for (const flash of ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]) {
       assert.deepEqual(
@@ -939,9 +939,9 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     for (const [model, expected] of pricedCases) {
       assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), expected, `${name}: ${model}`);
       for (const source of ["antigravity", "cursor", undefined]) {
-        const local = localPricing(model, { source, at: "2026-12-31T00:00:00Z" });
+        const local = localPricing(model, { source, at: expected === carbon ? "2026-11-30T23:59:59Z" : "2026-12-31T00:00:00Z" });
         assert.deepEqual(norm(local), expected, `local(${source || "default"}) ${model}`);
-        assert.equal(getModelPricingInfo(model, { source, at: "2026-12-31T00:00:00Z" }).status, "priced", `status(${source || "default"}) ${model}`);
+        assert.equal(getModelPricingInfo(model, { source, at: expected === carbon ? "2026-11-30T23:59:59Z" : "2026-12-31T00:00:00Z" }).status, "priced", `status(${source || "default"}) ${model}`);
       }
     }
 
@@ -1049,7 +1049,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       expected,
       `worker report-pricing: ${model}`,
     );
-    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity", "2026-12-31T00:00:00Z");
+    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity", expected === carbon ? "2026-11-30T23:59:59Z" : "2026-12-31T00:00:00Z");
     assert.equal(usagePricing.status, "priced", `worker getUsageModelPricing status: ${model}`);
     assert.deepEqual(norm(usagePricing), expected, `worker getUsageModelPricing rates: ${model}`);
     assert.ok(

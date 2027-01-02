@@ -8,6 +8,7 @@ import { publicRowCost as computeRowCost } from "./report-public-pricing";
 import {
   archiveRange,
   pricingTierSql,
+  reportPricingTierSql,
   reportClusterKey,
   shiftDay,
 } from "./report-usage";
@@ -488,7 +489,7 @@ async function populateHistoricalCosts(
       ), grouped AS MATERIALIZED (${rollupSelect("?1", "?2", undefined, undefined, true, "SELECT user_id FROM pending_owners")})
       UPDATE ${reportTable} AS r SET cost_provenance=g.proof FROM grouped g
       WHERE r.day=?3 AND r.cost_provenance IS NULL AND r.day=g.day AND r.user_id=g.user_id AND r.source=g.source
-        AND r.model=g.model AND r.pricing_tier=g.tier AND ${matching}`,
+        AND r.model=g.model AND ${reportPricingTierSql("r")}=g.tier AND ${matching}`,
       )
       .bind(
         day + "T00:00:00.000000Z",
@@ -566,10 +567,10 @@ async function updateReportRates(
     await db
       .prepare(
         owners
-          ? `SELECT DISTINCT r.source,r.model,r.pricing_tier FROM ${reportTable} r INDEXED BY report_rollup_user
-          LEFT JOIN report_model_rates p USING(source,model,pricing_tier) WHERE r.day BETWEEN ? AND ?
+          ? `SELECT DISTINCT r.source,r.model,${reportPricingTierSql("r")} AS pricing_tier FROM ${reportTable} r INDEXED BY report_rollup_user
+          LEFT JOIN report_model_rates p ON p.source=r.source AND p.model=r.model AND p.pricing_tier=${reportPricingTierSql("r")} WHERE r.day BETWEEN ? AND ?
           AND r.user_id ${owners.first ? ">=" : ">"} ? AND r.user_id<=? AND p.model IS NULL`
-          : "SELECT DISTINCT source,model,pricing_tier FROM " +
+          : `SELECT DISTINCT source,model,${reportPricingTierSql()} AS pricing_tier FROM ` +
               reportTable +
               " WHERE day BETWEEN ? AND ? EXCEPT SELECT source,model,pricing_tier FROM report_model_rates",
       )
@@ -729,7 +730,7 @@ async function publishRanking(
           WHEN 'kilocode' THEN 'kilo-code' WHEN 'deepseek' THEN 'dsh'
           WHEN 'kimi-code' THEN 'kimi' ELSE ${baseSource} END AS tool,
           sum(r.total_tokens) AS tokens,sum(${costSql}) AS tool_cost
-        FROM ${reportTable} r ${ownerFilter ? "INDEXED BY report_rollup_user" : ""} JOIN report_model_rates p USING(source,model,pricing_tier)
+        FROM ${reportTable} r ${ownerFilter ? "INDEXED BY report_rollup_user" : ""} JOIN report_model_rates p ON p.source=r.source AND p.model=r.model AND p.pricing_tier=${reportPricingTierSql("r")}
         WHERE r.day BETWEEN ?2 AND ?3 AND r.day<=substr(?4,1,10) AND ${claimIsCurrent} ${ownerFilter} AND r.user_id NOT IN(SELECT value FROM json_each(?5))
           AND NOT EXISTS(SELECT 1 FROM tokentracker_leaderboard_anomaly_flags f WHERE f.user_id=r.user_id AND f.status='auto_excluded')
         GROUP BY user_id,tool

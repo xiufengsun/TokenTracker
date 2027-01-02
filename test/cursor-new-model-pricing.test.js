@@ -44,7 +44,7 @@ test("Gemini 4 and Muse Wonder effort variants resolve offline at their publishe
       const hit = lookupPricing(name, { curated, litellm: {}, source: "cursor" });
       assert.equal(hit.hit, true, name);
       assert.deepEqual(rates(hit.value), expected, name);
-      assert.deepEqual(rates(pricing.getModelPricing(name, { source: "cursor" })), expected, name);
+      assert.deepEqual(rates(pricing.getModelPricing(name, { source: "cursor", at: "2026-11-30T23:59:59Z" })), expected, name);
       assert.equal(pricing.getModelPricingInfo(name, { source: "cursor" }).status, "priced", name);
     }
   }
@@ -71,7 +71,7 @@ test("normalizeCursorModel maps Cursor screenshot ids to curated keys", () => {
 
 test("Cursor screenshot models resolve offline at published rates", () => {
   assert.deepEqual(
-    rates(pricing.getModelPricing("gemini-4-argon-high", { source: "cursor" })),
+    rates(pricing.getModelPricing("gemini-4-argon-high", { source: "cursor", at: "2026-11-30T23:59:59Z" })),
     argon,
   );
   assert.deepEqual(
@@ -159,6 +159,7 @@ test("1MTok row costs match published Cursor rates", () => {
   assert.ok(Math.abs(pricing.computeRowCost({
     source: "cursor",
     model: "gemini-4-argon-high",
+    hour_start: "2026-11-30T23:59:59Z",
     input_tokens: 1_000_000,
     cached_input_tokens: 1_000_000,
     output_tokens: 1_000_000,

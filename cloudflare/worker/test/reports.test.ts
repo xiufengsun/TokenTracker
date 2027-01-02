@@ -1,3 +1,4 @@
+import decemberPricingMigration from "../../migrations/0095_december_2026_postpromo_report_rates.sql?raw";
 import { hourlySchema } from "./hourly-schema";
 import profileGeneration from "../../migrations/0071_profile_generation.sql?raw";
 import cacheConsent from "../../migrations/0081_consent_cache_invalidation.sql?raw";
@@ -1232,6 +1233,96 @@ it("publishes the current UTC week even with more than 32 unresolved historical 
   await db.prepare("DELETE FROM report_dirty_days WHERE day LIKE '2020-%'").run();
   await db.prepare("DELETE FROM tokentracker_hourly WHERE model='week-rollover'").run();
   await db.prepare("DELETE FROM report_refresh_claim WHERE kind='week'").run();
+});
+
+it("recovers provider-reported costs for legacy December peak rollups before publishing", async () => {
+  const who = "december-legacy-cost", dev = "december-legacy-cost-device";
+  await account(who);
+  await publish(who, true);
+  await db.prepare("INSERT INTO tokentracker_devices(id,user_id,device_name,created_at) VALUES(?,?,?,?)").bind(dev,who,"cost",t).run();
+  const days = ["2026-11-30", "2026-12-01"];
+  const models = ["gemini-4-carbon-control", "gemini-4-argon", "gpt-5.6-sol"];
+  for (const day of days) for (const model of models) {
+    await db.prepare(
+      "INSERT INTO tokentracker_hourly(user_id,device_id,source,model,hour_start,total_tokens,input_tokens,total_cost_usd,created_at,updated_at) VALUES(?,?,'grok',?,?,1000000,1000000,'1.25',?,?)"
+    ).bind(who,dev,model,day+"T02:00:00.000000Z",t,t).run();
+  }
+  for (const day of days) {
+    await db.batch(rebuildReportDayStatements(db,day));
+    await db.prepare("UPDATE tokentracker_leaderboard_rollup_daily_v2 SET pricing_tier='peak',cost_provenance=NULL WHERE user_id=? AND day=?").bind(who,day).run();
+  }
+  await db.batch(days.flatMap(day => [
+    db.prepare("DELETE FROM report_dirty_days WHERE day=?").bind(day),
+    db.prepare("DELETE FROM report_changed_accounts WHERE day=?").bind(day),
+  ]));
+  const rollups = async () => (await db.prepare("SELECT day,model,pricing_tier,input_tokens,cost_provenance FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id=? ORDER BY day,model").bind(who).all<any>()).results;
+  expect((await rollups()).every(r => r.pricing_tier === "peak" && r.cost_provenance === null)).toBe(true);
+  const e = {DB:db,LEADERBOARD_BLOCKED_USER_IDS:""};
+  try {
+    await refreshRanking(e,"total",true);
+    const recovered = await rollups();
+    expect(recovered).toHaveLength(6);
+    for (const r of recovered) {
+      expect(r.pricing_tier).toBe("peak");
+      expect(r.input_tokens).toBe(1000000);
+      expect(JSON.parse(r.cost_provenance).reported_usd).toBeCloseTo(1.25,8);
+    }
+    const snapshot = () => db.prepare("SELECT estimated_cost_usd FROM tokentracker_leaderboard_snapshots WHERE user_id=? AND period='total' ORDER BY generated_at DESC LIMIT 1").bind(who).first<string>("estimated_cost_usd");
+    expect(Number(await snapshot())).toBeCloseTo(7.5,2);
+
+    // Matching effective tiers must still require matching token counters.
+    await db.prepare("UPDATE tokentracker_leaderboard_rollup_daily_v2 SET cost_provenance=NULL,input_tokens=input_tokens+1 WHERE user_id=? AND day='2026-12-01' AND model='gpt-5.6-sol'").bind(who).run();
+    await expect(refreshRanking(e,"total",true)).rejects.toThrow("Historical cost basis unavailable");
+    expect((await rollups()).find(r => r.day === "2026-12-01" && r.model === "gpt-5.6-sol").cost_provenance).toBeNull();
+  } finally {
+    await db.prepare("DELETE FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id=?").bind(who).run();
+    await db.prepare("DELETE FROM tokentracker_hourly WHERE user_id=?").bind(who).run();
+    for (const day of days) await db.batch([
+      db.prepare("DELETE FROM report_dirty_days WHERE day=?").bind(day),
+      db.prepare("DELETE FROM report_changed_accounts WHERE day=?").bind(day),
+    ]);
+  }
+});
+
+it("regenerates December rates from the current Worker resolver without copying stale peak rates", async () => {
+  const who = "december-stale-rates";
+  await account(who);
+  await publish(who,true);
+  const entries = [
+    ["antigravity","gemini-4-carbon-control",[0,0,0,0,0],[4,20,0.2,0,20]],
+    ["codex","gpt-5.6-cyber",[4,20,0.4,5,20],[12.5,75,1.25,15.625,0]],
+    ["cursor","gpt-5.6-sol",[4,20,0.4,5,20],[5,30,0.5,6.25,30]],
+  ] as const;
+  const select = async (source:string,model:string,tier:string) => {
+    const r=await db.prepare("SELECT input,output,cached,creation,reasoning FROM report_model_rates WHERE source=? AND model=? AND pricing_tier=?").bind(source,model,tier).first<any>();
+    return r ? [r.input,r.output,r.cached,r.creation,r.reasoning] : null;
+  };
+  try {
+    for (const [source,model,old] of entries) {
+      await db.prepare("DELETE FROM report_model_rates WHERE source=? AND model=?").bind(source,model).run();
+      for (const tier of ["peak","december_2026"]) {
+        await db.prepare("INSERT INTO report_model_rates(source,model,pricing_tier,input,output,cached,creation,reasoning) VALUES(?,?,?,?,?,?,?,?)").bind(source,model,tier,...old).run();
+      }
+      for (const day of ["2026-11-29","2026-12-02"]) {
+        await db.prepare("INSERT INTO tokentracker_leaderboard_rollup_daily_v2(user_id,source,model,day,pricing_tier,total_tokens,input_tokens,output_tokens,cached_input_tokens,cache_creation_input_tokens,reasoning_output_tokens) VALUES(?,?,?,?, 'peak',1000000,1000000,0,0,0,0)").bind(who,source,model,day).run();
+      }
+    }
+    await db.prepare(decemberPricingMigration.replace(/^--.*$/gm,"").trim().replace(/;$/, "")).run();
+    for (const [source,model,old] of entries) {
+      expect(await select(source,model,"peak")).toEqual(old);
+      expect(await select(source,model,"december_2026")).toBeNull();
+    }
+    await refreshRanking({DB:db,LEADERBOARD_BLOCKED_USER_IDS:""},"total",true);
+    for (const [source,model,old,current] of entries) {
+      expect(await select(source,model,"peak")).toEqual(old);
+      expect(await select(source,model,"december_2026")).toEqual(current);
+    }
+    const snapshot=await db.prepare("SELECT estimated_cost_usd FROM tokentracker_leaderboard_snapshots WHERE user_id=? AND period='total' ORDER BY generated_at DESC LIMIT 1").bind(who).first<string>("estimated_cost_usd");
+    // Historical published values remain tied to the preserved peak cache.
+    expect(Number(snapshot)).toBeCloseTo(0+4+4+4+12.5+5,2);
+  } finally {
+    await db.prepare("DELETE FROM tokentracker_leaderboard_rollup_daily_v2 WHERE user_id=?").bind(who).run();
+  }
 });
 
 it("matches recorded, partial, explicit zero, allocated and legacy costs across all five consumers",async()=>{
