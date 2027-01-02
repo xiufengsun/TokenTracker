@@ -148,6 +148,31 @@ describe("TrendMonitor", () => {
     expect(zoomed.textContent).toContain("14:30");
   });
 
+  it("keeps bars one color until By model is chosen, and only stacks a real model breakdown", () => {
+    window.localStorage.clear();
+    const rows = [
+      { billable_total_tokens: 100, models: { "gpt-test": 70, "claude-test": 30 } },
+      { billable_total_tokens: 40 },
+      { future: true },
+    ];
+    const { container } = render(<TrendMonitor rows={rows} showTimeZoneLabel={false} />);
+    const colors = () => Array.from(container.querySelectorAll("[data-trend-bar]"), (bar) => bar.dataset.trendColors);
+
+    expect(screen.getByRole("tab", { name: "Total", selected: true })).toBeTruthy();
+    expect(colors()).toEqual(["uniform", "uniform", undefined]);
+    expect(container.querySelector("[data-trend-slice]")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "By model" }));
+    expect(colors()).toEqual(["model", "uniform", undefined]);
+    const slices = Array.from(container.querySelectorAll("[data-trend-slice]"));
+    expect(slices.map((slice) => slice.dataset.trendSlice)).toEqual(["gpt-test", "claude-test"]);
+    expect(slices.reduce((sum, slice) => sum + parseFloat(slice.style.height), 0)).toBe(100);
+    expect(container.querySelector('[data-trend-kind="predicted"]').querySelector("[data-trend-slice]")).toBeNull();
+
+    const { container: again } = render(<TrendMonitor rows={rows} showTimeZoneLabel={false} />);
+    expect(again.querySelector("[data-trend-bar]").dataset.trendColors).toBe("model");
+  });
+
   describe("year curve", () => {
     const yearRows = Array.from({ length: 70 }, (_, i) => ({
       day: new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
@@ -169,7 +194,7 @@ describe("TrendMonitor", () => {
       expect(again.container.querySelector("[data-trend-curve]")).not.toBeNull();
       again.unmount();
       const { container: bare } = render(<TrendMonitor rows={rows} yearRows={[]} />);
-      expect(screen.queryByRole("tab")).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Year" })).toBeNull();
       expect(bare.querySelector("[data-trend-bar]")).not.toBeNull();
     });
 

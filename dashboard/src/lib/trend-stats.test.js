@@ -7,6 +7,7 @@ import {
   getTrendInsightKey,
   granularityFromPeriod,
   monthOverMonth,
+  modelColorSlices,
   monthTicks,
   trailingAverage,
   trendTicks,
@@ -143,6 +144,27 @@ describe("getTrendInsightKey", () => {
     expect(getTrendInsightKey({ activeBuckets: 3, totalTokens: 100_000_000 })).toBe("trend.zoom.insight.steady");
     expect(getTrendInsightKey({ activeBuckets: 3, totalTokens: 1_000_000_000 })).toBe("trend.zoom.insight.heavy");
     expect(getTrendInsightKey({ activeBuckets: 3, totalTokens: 10_000_000_000 })).toBe("trend.zoom.insight.massive");
+  });
+});
+
+describe("modelColorSlices", () => {
+  const color = () => "#000";
+  const models = (values) => values.map((value, index) => ({ type: "model", name: `m${index}`, value }));
+
+  it("splits three equal models into thirds that fill the bar", () => {
+    const slices = modelColorSlices(models([1, 1, 1]), color, { colorMode: "model" });
+    expect(slices.map((slice) => slice.share)).toEqual([33.3, 33.4, 33.3]);
+    expect(slices.reduce((sum, slice) => sum + slice.share, 0)).toBeCloseTo(100, 5);
+  });
+
+  it("keeps a height for a tiny last model", () => {
+    const slices = modelColorSlices(models([167, 167, 167, 167, 167, 166, 1]), color, { colorMode: "model" });
+    expect(slices.every((slice) => slice.share > 0)).toBe(true);
+    expect(slices.reduce((sum, slice) => sum + slice.share, 0)).toBeCloseTo(100, 5);
+  });
+
+  it("stays one color when the models do not add up to the bar", () => {
+    expect(modelColorSlices(models([70, 30]), color, { colorMode: "model", total: 200 })).toBeNull();
   });
 });
 
