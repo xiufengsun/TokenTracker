@@ -6,6 +6,8 @@ in, and supports `agy usage --json`. If the command is unavailable, update the
 official CLI. Users who only have the desktop app can check quota in
 Antigravity's model settings.
 
+For a second account with an independent CLI home, see [Additional accounts in Limits](local-limit-profiles.md#antigravity). When you check that account from a terminal, run the same executable described in [CLI discovery](#cli-discovery), including `TOKENTRACKER_ANTIGRAVITY_CLI_PATH` when it is set. The snapshot and fallback rules below apply to the main account.
+
 ## CLI discovery
 
 TokenTracker searches for `agy` (`agy.exe` on Windows) in this order:

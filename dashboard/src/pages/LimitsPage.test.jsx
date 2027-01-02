@@ -6,6 +6,7 @@ import {
   resetDashboardPreload,
 } from "../lib/dashboard-preload.js";
 import { pickTime, pressDay } from "../test/date-picker.js";
+import { copy } from "../lib/copy";
 import { LimitsPage } from "./LimitsPage.jsx";
 
 const useUsageLimitsMock = vi.hoisted(() => vi.fn());
@@ -95,6 +96,16 @@ describe("LimitsPage", () => {
     );
 
     expect(screen.getByText("Kimi connected")).toBeInTheDocument();
+  });
+
+  it("offers Add account when Antigravity is the only visible profile provider", async () => {
+    useLimitsDisplayPrefsMock.mockReturnValue({
+      order: ["antigravity"],
+      visibility: { codex: false, qoder: false, qoderCn: false, antigravity: true },
+      displayMode: "remaining",
+    });
+    render(<MemoryRouter><LimitsPage /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: copy("limits.profiles.add") })).toBeVisible();
   });
 
   it("uses matching preloaded limits as the hook initial state and skips the full skeleton", () => {
