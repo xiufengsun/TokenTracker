@@ -392,11 +392,14 @@ const readQueueData = createAsyncQueueReader({
 });
 
 // Reconciliation must not treat a failed queue read as "no local records" or
-// reuse a cached snapshot. Other dashboard endpoints keep the resilient reader.
+// reuse a cached snapshot, and a malformed record it cannot count must not
+// shrink the local total into a false match. Other dashboard endpoints keep
+// the resilient reader.
 const readQueueDataOrThrow = createAsyncQueueReader({
   label: "readQueueDataOrThrow",
   parseRow: parseUsageQueueRow,
   throwOnError: true,
+  rejectMalformed: true,
 });
 
 function rowDayKey(row, timeZoneContext) {

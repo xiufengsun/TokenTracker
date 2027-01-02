@@ -162,6 +162,31 @@ async function postReconciliation(handler, token) {
   return { status, body: JSON.parse(body) };
 }
 
+test("a malformed complete queue record fails the comparison instead of understating local counts", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-recon-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const queuePath = path.join(dir, "queue.jsonl");
+  fs.writeFileSync(queuePath, JSON.stringify({
+    source: "codex", model: "gpt-5.4", hour_start: "2026-06-18T00:00:00Z", total_tokens: 10,
+  }) + "\n" + '{"source":"codex","model":"gpt-5.4","hour_start":"2026-06-18T00:00:00Z","total_tokens":');
+  const handler = createLocalApiHandler({
+    queuePath,
+    trackerDataDir: dir,
+    readCodexDays: async () => ({ counts: new Map([["2026-06-18", 10]]) }),
+  });
+  const token = await readLocalAuth(handler);
+  // A snapshot a concurrent writer has not finished stays provisional.
+  const partial = await postReconciliation(handler, token);
+  assert.equal(partial.body.days[0].local, 10);
+
+  // Once that record is complete, unparseable JSON must not silently leave the
+  // earlier snapshot in place as a false match.
+  fs.appendFileSync(queuePath, "not-json}\n");
+  const failed = await postReconciliation(handler, token);
+  assert.equal(failed.status, 200);
+  assert.deepEqual(failed.body, { error: "localRead" });
+});
+
 test("a failed local queue read surfaces an error instead of empty or stale counts", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-recon-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
